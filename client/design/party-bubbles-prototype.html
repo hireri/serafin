@@ -1,0 +1,211 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Serafin Party Bubbles</title>
+<style>
+/* Titlebar party pill: today's 44px bubbles against a flatter 36px layout. Sizes are the app's logical px (titlebar 52,
+   buttons 32); the seat tables for 44 are the ones in party_bubbles.rs. */
+:root { color-scheme: dark; --s0: oklch(.17 .012 265); --s1: oklch(.205 .012 265); --s2: oklch(.25 .012 265); --s3: oklch(.30 .012 265);
+  --tx: oklch(.96 .008 265); --tm: oklch(.76 .02 265); --d: 420ms; --ease: cubic-bezier(.3, 1.25, .5, 1); }
+* { box-sizing: border-box; }
+body { margin: 0 auto; padding: 20px; max-width: 980px; background: #0d0e11; color: var(--tx); font: 13px/1.5 Inter, system-ui, sans-serif; }
+h1 { font-size: 15px; margin: 0 0 2px; }
+h2 { font-size: 12px; color: var(--tm); margin: 18px 0 6px; font-weight: 600; }
+p { color: var(--tm); margin: 0 0 14px; }
+.bar { display: flex; flex-wrap: wrap; gap: 6px; }
+button { font: inherit; color: var(--tx); background: var(--s2); border: 0; border-radius: 14px; height: 28px; padding: 0 12px; cursor: pointer; }
+button:hover { background: var(--s3); }
+button[aria-pressed=true] { background: var(--tx); color: var(--s0); }
+.tb { height: 52px; background: var(--s0); border: 1px solid #23262d; display: flex; align-items: center; justify-content: flex-end; padding-right: 20px; position: relative; }
+.search { position: absolute; left: 50%; translate: -50% 0; width: min(300px, 26%); height: 32px; border-radius: 16px; background: var(--s2); }
+.ic { width: 32px; height: 32px; border-radius: 16px; flex: none; display: grid; place-items: center; color: var(--tm); font-size: 17px; }
+.bell { margin-right: 4px; } .gear { margin-left: 6px; }
+.hover .ic, .hover .pill { --bg: var(--s2); }
+.ic { background: var(--bg, transparent); }
+.zooms { display: grid; grid-template-columns: repeat(auto-fit, minmax(330px, 1fr)); gap: 8px; }
+.zoom { height: 170px; background: var(--s0); border: 1px solid #23262d; border-radius: 12px; display: grid; place-items: center; }
+.zoom > div { display: flex; align-items: center; zoom: 3; }
+.pill { --bg: var(--s0); position: relative; isolation: isolate; flex: none; background: var(--bg); transition: width var(--d) var(--ease), background 120ms; cursor: pointer; }
+.pill:hover { --bg: var(--s2); }
+.b { position: absolute; left: 0; top: 0; border-radius: 50%; display: grid; place-items: center; font-weight: 600; color: #fff; box-shadow: 0 0 0 1.5px var(--bg);
+  transition: transform var(--d) var(--ease), width var(--d) var(--ease), height var(--d) var(--ease), opacity 200ms, font-size var(--d), box-shadow 120ms; }
+.b.icon { box-shadow: none; color: var(--tm); border: 1.5px solid var(--s3); }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px; }
+.cell { background: var(--s0); border: 1px solid #23262d; border-radius: 12px; padding: 6px 10px; }
+.cell small { color: var(--tm); }
+.cell > div { display: flex; justify-content: center; zoom: 1.6; margin: 3px 0; }
+@media (prefers-reduced-motion: reduce) { :root { --d: 0ms; } }
+</style>
+
+<h1>Party bubbles: 44, 36 or 32px</h1>
+<p>All three follow the same room. The first three bars are actual app size; at 100% browser zoom they match the app at 100% display scale.</p>
+<div class="bar">
+  <button id="join">Someone joins</button><button id="leave">Someone leaves</button><button id="auto" aria-pressed="false">Auto play</button><button id="slow" aria-pressed="false">Slow motion</button><button id="hov" aria-pressed="false">Show hover backgrounds</button>
+</div>
+<h2>Now: 44px</h2><div class="tb"><div class="search"></div><div class="ic bell">♪</div><div data-v="tall"></div><div class="ic gear">⚙</div></div>
+<h2>Flatter: 36px</h2><div class="tb"><div class="search"></div><div class="ic bell">♪</div><div data-v="flat"></div><div class="ic gear">⚙</div></div>
+<h2>Same height as the buttons: 32px</h2><div class="tb"><div class="search"></div><div class="ic bell">♪</div><div data-v="small"></div><div class="ic gear">⚙</div></div>
+<h2>Enlarged: 44, 36, 32</h2>
+<div class="zooms"><div class="zoom"><div data-v="tall"></div></div><div class="zoom"><div data-v="flat"></div></div><div class="zoom"><div data-v="small"></div></div></div>
+<h2>A room filling up (44, 36 and 32px, top to bottom)</h2>
+<div class="grid" id="grid"></div>
+
+<script>
+// Seats are [distance out from the host, y, diameter]; side[n] is that side's layout with n guests on it.
+const VARIANT = {
+  // What the app draws now: spaced seats, then every bubble grown 18% so neighbours overlap.
+  tall: { R: 22, grow: 1.18, host: 24, icon: [27, 0, 20],
+    right: [[], [[22,5.5,18]], [[20.5,10,18],[20.5,-9,17]], [[19,11.5,17],[19.5,-10,17],[34.5,1.5,17]], [[19,11.5,17],[19,-11.5,17],[36.5,5.5,17],[35.5,-11,13]]],
+    left: [[], [[22.5,-4.5,19]], [[21,-8,18],[19,10.5,15]], [[19.5,-10.5,17],[19,10,16],[35.5,-1.5,17]], [[19,-11,17],[19,10.5,16],[36.5,-5.5,16],[35,10.5,13]]] },
+  // Same host, less up-and-down scatter. Final sizes, no growing.
+  flat: { R: 18, grow: 1, host: 28, icon: [26, 0, 19],
+    right: [[], [[22.5,3,19]], [[20,7.5,17.5],[21,-7,17.5]], [[20,7.5,17],[20.5,-7.5,17],[34.5,1,17.5]], [[20,7.5,17],[20,-7.5,17],[34,5.5,16.5],[33,-8.5,15]]],
+    left: [[], [[22.5,-2.5,19.5]], [[20.5,-6.5,18],[20,8,16]], [[20,-7,17.5],[20,8,16],[34.5,-2,17.5]], [[20,-7.5,17],[20,8,16],[34.5,-6,16.5],[33.5,8,15]]] },
+  // The buttons' own height.
+  small: { R: 16, grow: 1, host: 26, icon: [24, 0, 18],
+    right: [[], [[21,2.5,18]], [[19,6.5,15],[19.5,-6.5,15]], [[19,6.5,15],[19,-6.5,15],[32,1,16]], [[19,6.5,14.5],[19,-6.5,14.5],[31.5,5,14],[30.5,-7,13]]],
+    left: [[], [[21,-2,18]], [[19,-6,15.5],[18.5,7,14]], [[19,-6.5,15],[18.5,7,14],[32,-1.5,16]], [[19,-6.5,15],[18.5,7,14],[32,-5,14.5],[31,7,13]]] },
+};
+const INSET = 2;
+const PEOPLE = [["A",265],["M",25],["J",155],["S",75],["K",320],["R",200],["T",110],["N",355]];
+
+function circle(v, side, [x, y, d]) {
+  d *= v.grow;
+  const lim = v.R - INSET - d / 2;
+  return [side === "left" ? -x : x, Math.max(-lim, Math.min(lim, y)), d];
+}
+// The shortest pill that holds every circle with INSET to spare, round ends included: [left edge, width].
+function capsule(v, circles) {
+  let a = Infinity, b = -Infinity;
+  for (const [x, y, d] of circles) {
+    const reach = Math.sqrt(Math.max(0, (v.R - INSET - d / 2) ** 2 - y * y));
+    a = Math.min(a, x + reach);
+    b = Math.max(b, x - reach);
+  }
+  if (a > b) a = b = (a + b) / 2;
+  return [a - v.R, b - a + 2 * v.R];
+}
+// Who sits where on each side is shared by both variants.
+const room = () => ({ left: [], right: [] });
+const add = (r, p) => (r.left.length < r.right.length ? r.left : r.right).push(p);
+function reseat(people, from, to) {
+  let best, cost = Infinity;
+  (function go(left, order, c) {
+    if (c >= cost) return;
+    if (!left.length) { best = order; cost = c; return; }
+    const [x, y] = to[order.length];
+    left.forEach(p => go(left.filter(q => q !== p), [...order, p], c + Math.hypot(from.get(p)[0] - x, from.get(p)[1] - y)));
+  })(people, [], 0);
+  return best;
+}
+function remove(r, p) {
+  for (const side of ["left", "right"]) {
+    const old = r[side];
+    if (!old.includes(p)) continue;
+    const seats = VARIANT.tall[side], from = new Map(old.map((q, i) => [q, seats[old.length][i]]));
+    const stay = old.filter(q => q !== p);
+    r[side] = stay.length ? reseat(stay, from, seats[stay.length]) : [];
+  }
+}
+function placed(v, r) {
+  const list = [[0, circle(v, "right", [0, 0, v.host])]];
+  for (const s of ["left", "right"]) r[s].forEach((p, i) => list.push([p, circle(v, s, v[s][r[s].length][i])]));
+  if (list.length === 1) list.push(["icon", v.icon]);
+  return list;
+}
+
+function pill(host, v) {
+  const root = host.appendChild(document.createElement("div"));
+  root.className = "pill";
+  root.style.height = 2 * v.R + "px";
+  root.style.borderRadius = v.R + "px";
+  const els = new Map();
+  return {
+    root,
+    show(r) {
+      const list = placed(v, r), [x0, w] = capsule(v, list.map(e => e[1]));
+      root.style.width = w + "px";
+      for (const [p, el] of els) if (!list.some(e => e[0] === p)) {
+        els.delete(p);
+        el.style.opacity = 0;
+        el.style.transform += " scale(.3)";
+        setTimeout(() => el.remove(), 450);
+      }
+      for (const [p, [x, y, d]] of list) {
+        const at = k => `translate(${x - x0 - d / 2}px, ${v.R + y - d / 2}px) scale(${k})`;
+        let el = els.get(p);
+        const fresh = !el;
+        if (fresh) {
+          el = root.appendChild(document.createElement("div"));
+          el.className = p === "icon" ? "b icon" : "b";
+          el.textContent = p === "icon" ? "+" : PEOPLE[p][0];
+          if (p !== "icon") el.style.background = `linear-gradient(140deg, oklch(.55 .13 ${PEOPLE[p][1]}), oklch(.42 .12 ${PEOPLE[p][1] + 40}))`;
+          els.set(p, el);
+          el.style.opacity = 0;
+          el.style.width = el.style.height = d + "px";
+          el.style.transform = at(.3);
+          el.getBoundingClientRect(); // commit the start state so the entrance transitions
+        }
+        el.style.opacity = 1;
+        el.style.width = el.style.height = d + "px";
+        el.style.fontSize = (p === "icon" ? 14 : d * .375) + "px";
+        el.style.zIndex = 100 - Math.round(Math.abs(x));
+        el.style.transform = at(1);
+      }
+    },
+  };
+}
+
+const $ = id => document.getElementById(id);
+const live = room();
+const views = [...document.querySelectorAll("[data-v]")].map(h => pill(h, VARIANT[h.dataset.v]));
+const render = () => views.forEach(v => v.show(live));
+const guests = () => [...live.left, ...live.right];
+function join() {
+  const out = [1,2,3,4,5,6,7].filter(i => !guests().includes(i));
+  if (out.length) add(live, out[Math.random() * out.length | 0]);
+  render();
+}
+function leave() {
+  const g = guests();
+  if (g.length) remove(live, g[Math.random() * g.length | 0]);
+  render();
+}
+$("join").onclick = join;
+$("leave").onclick = leave;
+const toggle = (id, fn) => $(id).onclick = e => {
+  const on = e.target.getAttribute("aria-pressed") !== "true";
+  e.target.setAttribute("aria-pressed", on);
+  fn(on);
+};
+let timer, up = true;
+toggle("auto", on => {
+  clearInterval(timer);
+  if (on) timer = setInterval(() => { if (guests().length === 7) up = false; if (!guests().length) up = true; up ? join() : leave(); }, 1100);
+});
+toggle("slow", on => document.documentElement.style.setProperty("--d", on ? "2000ms" : "420ms"));
+toggle("hov", on => document.body.classList.toggle("hover", on));
+
+const fill = room();
+for (let n = 1; n <= 8; n++) {
+  if (n > 1) add(fill, n - 1);
+  const cell = $("grid").appendChild(document.createElement("div"));
+  cell.className = "cell";
+  cell.innerHTML = `<small>${n}</small>`;
+  for (const v of Object.values(VARIANT)) pill(cell.appendChild(document.createElement("div")), v).show(fill);
+}
+for (let i = 1; i <= 4; i++) add(live, i);
+render();
+
+// Self-check: every left/right mix fits its pill and no two bubbles bite deeper than 4.5px.
+for (const [name, v] of Object.entries(VARIANT)) for (let l = 0; l <= 4; l++) for (let r = 0; r <= 4 && l + r <= 7; r++) {
+  const c = placed(v, { left: Array(l).fill(1), right: Array(r).fill(2) }).map(e => e[1]);
+  c.forEach(([x, y, d], i) => {
+    console.assert(Math.abs(y) + d / 2 <= v.R - INSET + .01, `${name} ${l}/${r} bubble ${i} too tall`);
+    c.slice(i + 1).forEach(([x2, y2, d2]) => {
+      const bite = (d + d2) / 2 - Math.hypot(x - x2, y - y2);
+      console.assert(bite < 4.5 || (l + r === 0), `${name} ${l}/${r} bite ${bite.toFixed(1)}`);
+    });
+  });
+}
+</script>

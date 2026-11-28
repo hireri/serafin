@@ -24,6 +24,7 @@ mod modal;
 mod page;
 mod palette;
 mod party;
+mod party_bubbles;
 mod player;
 mod settings;
 mod sources;

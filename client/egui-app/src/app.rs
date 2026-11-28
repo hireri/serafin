@@ -30,6 +30,36 @@ const PLAYER_MAX: f32 = 760.;
 const MAIN_MIN: f32 = 380.;
 const PEEK_W: f32 = 56.;
 
+/// Auto-collapse bookkeeping, `[library, player]`. A window too narrow for both sidebars shuts the one
+/// opened longest ago and brings it back once there is room, without touching the saved preference.
+#[derive(Default)]
+struct Narrow {
+    auto: [bool; 2],
+    was: [bool; 2],
+    player_yields: bool,
+}
+
+impl Narrow {
+    fn fit(&mut self, width: f32, mut open: [bool; 2]) -> [bool; 2] {
+        // Opened since the last frame: that one gets the space from now on. The library yields by default.
+        if open[0] && !self.was[0] {
+            self.player_yields = true;
+        }
+        if open[1] && !self.was[1] {
+            self.player_yields = false;
+        }
+        for (o, auto) in open.iter_mut().zip(&mut self.auto) {
+            *o |= std::mem::take(auto);
+        }
+        if open == [true; 2] && width < LIB_MIN + PLAYER_MIN + MAIN_MIN {
+            let i = usize::from(self.player_yields);
+            (open[i], self.auto[i]) = (false, true);
+        }
+        self.was = open;
+        open
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Route {
     Home,
@@ -97,7 +127,11 @@ pub struct App {
     pub g: Gfx,
     pub lib_open: bool,
     pub player_open: bool,
+    /// Width the player is drawn at: `player_pref` squeezed to fit the window.
     pub player_w: f32,
+    player_pref: f32,
+    lib_pref: f32,
+    narrow: Narrow,
     pub view: PlayerView,
     pub route: Route,
     pub back: Vec<Loc>,
@@ -230,6 +264,8 @@ struct Prefs {
     guest: String,
     /// The last signed-in name and picture, so a party can be joined before the account has loaded.
     me: (String, String),
+    /// The party to get back into: its code and our session token.
+    party: Option<(String, String)>,
     /// The queue, current index and playhead, kept only while `opts.restore_queue` is on.
     queue: Vec<crate::data::Track>,
     queue_cur: usize,
@@ -238,7 +274,7 @@ struct Prefs {
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { lib_open: true, player_open: true, lib_w: LIB_OPEN, player_w: PLAYER_W, lib_sort: LibSort::Recents, lib_view: LibView::List, view: PlayerView::Art, volume: 0.7, opts: Opts::default(), recents: Vec::new(), pin_flipped: Vec::new(), shuffle: false, repeat: 0, guest: String::new(), me: Default::default(), queue: Vec::new(), queue_cur: 0, queue_pos: 0. }
+        Prefs { lib_open: true, player_open: true, lib_w: LIB_OPEN, player_w: PLAYER_W, lib_sort: LibSort::Recents, lib_view: LibView::List, view: PlayerView::Art, volume: 0.7, opts: Opts::default(), recents: Vec::new(), pin_flipped: Vec::new(), shuffle: false, repeat: 0, guest: String::new(), me: Default::default(), party: None, queue: Vec::new(), queue_cur: 0, queue_pos: 0. }
     }
 }
 
@@ -316,7 +352,8 @@ impl App {
         crate::data::HIDE_VIDEO.store(prefs.opts.hide_video, std::sync::atomic::Ordering::Relaxed);
         let t = Theme::idle(true);
         visuals(&cc.egui_ctx, &t);
-        App {
+        let saved = prefs.party.clone();
+        let mut app = App {
             t,
             theme_anim: (t, t, 0.),
             art_tone: None,
@@ -326,6 +363,9 @@ impl App {
             lib_open: prefs.lib_open,
             player_open: prefs.player_open,
             player_w: prefs.player_w,
+            player_pref: prefs.player_w,
+            lib_pref: prefs.lib_w,
+            narrow: Narrow::default(),
             view: prefs.view,
             route: Route::Home,
             back: Vec::new(),
@@ -397,7 +437,11 @@ impl App {
             name_ask: None,
             pl_ctx: None,
             lfm_buf: None,
+        };
+        if let Some(saved) = saved {
+            app.party_rejoin(&cc.egui_ctx, saved);
         }
+        app
     }
 
     /// A clipped child `Ui` covering `rect`.
@@ -1323,7 +1367,7 @@ impl eframe::App for App {
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         let (queue, queue_cur) = if self.opts.restore_queue { self.pl.snapshot() } else { Default::default() };
-        let p = Prefs { lib_open: self.lib_open, player_open: self.player_open, lib_w: self.lib_w, player_w: self.player_w, lib_sort: self.lib_sort, lib_view: self.lib_view, view: self.view, volume: self.volume, opts: self.opts.clone(), recents: self.recents.clone(), pin_flipped: self.pin_flipped.clone(), shuffle: self.opts.remember_modes && self.pl.shuffle, repeat: if self.opts.remember_modes { self.pl.repeat } else { 0 }, guest: self.guest.clone(), me: self.me.clone(), queue, queue_cur, queue_pos: self.pl.pos };
+        let p = Prefs { lib_open: self.lib_open || self.narrow.auto[0], player_open: self.player_open || self.narrow.auto[1], lib_w: self.lib_pref, player_w: self.player_pref, lib_sort: self.lib_sort, lib_view: self.lib_view, view: self.view, volume: self.volume, opts: self.opts.clone(), recents: self.recents.clone(), pin_flipped: self.pin_flipped.clone(), shuffle: self.opts.remember_modes && self.pl.shuffle, repeat: if self.opts.remember_modes { self.pl.repeat } else { 0 }, guest: self.guest.clone(), me: self.me.clone(), party: self.party.saved(), queue, queue_cur, queue_pos: self.pl.pos };
         eframe::set_value(storage, PREFS, &p);
     }
 
@@ -1367,11 +1411,16 @@ impl eframe::App for App {
         if b5 {
             self.forward();
         }
+        [self.lib_open, self.player_open] = self.narrow.fit(full.width(), [self.lib_open, self.player_open]);
         let lib_t = anim(&ctx, "lib", self.lib_open);
         let pl_t = anim(&ctx, "player", self.player_open);
-        self.lib_w = self.lib_w.clamp(LIB_MIN, LIB_MAX.min(full.width() - self.player_w - MAIN_MIN).max(LIB_MIN));
+        // Squeeze to fit without overwriting the widths the user dragged to.
+        let beside = lerp(PEEK_W + 10.0..=self.player_pref, pl_t);
+        let lib_max = LIB_MAX.min(full.width() - beside - MAIN_MIN).max(LIB_MIN);
+        self.lib_w = self.lib_pref.clamp(LIB_MIN, lib_max);
         let lw = lerp(LIB_SHUT..=self.lib_w, lib_t);
-        self.player_w = self.player_w.clamp(PLAYER_MIN, PLAYER_MAX.min(full.width() - lw - MAIN_MIN).max(PLAYER_MIN));
+        let player_max = PLAYER_MAX.min(full.width() - lw - MAIN_MIN).max(PLAYER_MIN);
+        self.player_w = self.player_pref.clamp(PLAYER_MIN, player_max);
 
         let tb = Rect::from_min_size(full.min, vec2(full.width(), TB_H));
         let body = Rect::from_min_max(pos2(full.min.x, tb.max.y), full.max);
@@ -1399,9 +1448,9 @@ impl eframe::App for App {
                 ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
             }
             if let (true, Some(p)) = (r.dragged(), r.interact_pointer_pos()) {
-                self.lib_w = p.x - body.min.x;
+                self.lib_pref = (p.x - body.min.x).clamp(LIB_MIN, lib_max);
             } else if r.double_clicked() {
-                self.lib_w = LIB_OPEN;
+                self.lib_pref = LIB_OPEN;
             }
         }
         self.player(ui, pl_r, pl_t);
@@ -1413,9 +1462,9 @@ impl eframe::App for App {
                 ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
             }
             if let (true, Some(p)) = (r.dragged(), r.interact_pointer_pos()) {
-                self.player_w = body.max.x - p.x;
+                self.player_pref = (body.max.x - p.x).clamp(PLAYER_MIN, player_max);
             } else if r.double_clicked() {
-                self.player_w = PLAYER_W;
+                self.player_pref = PLAYER_W;
             }
         }
         self.island_tick(&ctx);
@@ -1447,3 +1496,24 @@ pub struct NameAsk {
     pub text: String,
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::Narrow;
+
+    #[test]
+    fn narrow_window_collapses_and_restores() {
+        let mut n = Narrow::default();
+        assert_eq!(n.fit(800., [true, true]), [false, true]);
+        assert_eq!(n.fit(800., [false, true]), [false, true]);
+        assert_eq!(n.fit(1200., [false, true]), [true, true]);
+        // Opening the collapsed one while narrow swaps which is shown, and it stays that way.
+        let open = n.fit(800., [true, true]);
+        assert_eq!(open, [false, true]);
+        assert_eq!(n.fit(800., [true, open[1]]), [true, false]);
+        assert_eq!(n.fit(800., [true, false]), [true, false]);
+        // Closing it by hand sticks; the other comes back.
+        assert_eq!(n.fit(800., [false, false]), [false, true]);
+        assert_eq!(n.fit(1200., [false, true]), [false, true]);
+    }
+}

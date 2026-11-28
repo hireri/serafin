@@ -46,6 +46,7 @@ const ICONS: &[(&str, &[u8])] = &[
     ("bytes://icons/aqs.svg", include_bytes!("../assets/icons/aqs.svg")),
     ("bytes://icons/art.svg", include_bytes!("../assets/icons/art.svg")),
     ("bytes://icons/back.svg", include_bytes!("../assets/icons/back.svg")),
+    ("bytes://icons/revert.svg", include_bytes!("../assets/icons/revert.svg")),
     ("bytes://icons/bell.svg", include_bytes!("../assets/icons/bell.svg")),
     ("bytes://icons/explicit.svg", include_bytes!("../assets/icons/explicit.svg")),
     ("bytes://icons/lock.svg", include_bytes!("../assets/icons/lock.svg")),
@@ -218,13 +219,33 @@ pub fn bezier(x1: f32, y1: f32, x2: f32, y2: f32, t: f32) -> f32 {
 pub fn tween(ctx: &Context, id: egui::Id, target: f32, secs: f32, ease: impl Fn(f32) -> f32) -> f32 {
     let now = ctx.input(|i| i.time);
     let (from, to, t0) = ctx.data(|d| d.get_temp::<(f32, f32, f64)>(id)).unwrap_or((target, target, f64::NEG_INFINITY));
-    let k = |t0: f64| ((now - t0) / secs as f64).clamp(0., 1.) as f32;
+    let k = |t0: f64| if secs <= 0. { 1. } else { ((now - t0) / secs as f64).clamp(0., 1.) as f32 };
     let (from, t0) = if to != target { (egui::lerp(from..=to, ease(k(t0))), now) } else { (from, t0) };
     ctx.data_mut(|d| d.insert_temp(id, (from, target, t0)));
     if k(t0) < 1. {
         ctx.request_repaint();
     }
     egui::lerp(from..=target, ease(k(t0)))
+}
+
+// Drag-to-reorder parts shared by the settings' ranked lists and the queue.
+
+/// Where row `i` sits once row `from` has been moved to `to`.
+pub fn shifted(i: usize, from: usize, to: usize) -> usize {
+    if i == from {
+        to
+    } else if from < i && i <= to {
+        i - 1
+    } else if to <= i && i < from {
+        i + 1
+    } else {
+        i
+    }
+}
+
+/// A row's animated position: follows the pointer exactly while `held`, otherwise slides (or settles after release) to `target`.
+pub fn slide(ctx: &Context, id: egui::Id, target: f32, held: bool) -> f32 {
+    tween(ctx, id, target, if held || reduced_motion() { 0. } else { 0.16 }, ease_out)
 }
 
 /// Gaussian blur of a galley (`sigma` in points) as copies at whole physical-pixel offsets: egui snaps text to the pixel grid, so

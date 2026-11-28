@@ -35,14 +35,54 @@ pub struct Song {
 /// Seconds the queue takes to slide after a skip.
 const QSLIDE: f64 = 0.45;
 
-/// Top of queue row `j` below the "NOW PLAYING" slot while `c` plays: rows before it stack up out of sight, the first upcoming
-/// row sits 80 down (room for its heading), and endless mode's own heading opens a gap before its first row.
+/// Top of queue row `j` below the list's top while `c` plays: the first upcoming row sits 28 down (room for its heading), the
+/// current song and those before it stack up out of sight (the header shows the current one), and endless mode's own heading
+/// opens a gap before its first row.
 fn qpos(queue: &[Song], j: usize, c: usize) -> f32 {
-    if j <= c {
-        return -((c - j) as f32) * 54.;
+    let gap = j > c && (c + 1..queue.len()).find(|&i| queue[i].auto).is_some_and(|a| a > c + 1 && j >= a);
+    28. + (j as f32 - c as f32 - 1.) * 54. + if gap { 26. } else { 0. }
+}
+
+/// Where a song's cover and two text lines sit, so one can travel between the header and a queue row.
+#[derive(Clone, Copy)]
+struct Place {
+    art: Rect,
+    tx: f32,
+    title_y: f32,
+    artist_y: f32,
+    title_size: f32,
+    artist_size: f32,
+    right: f32,
+}
+
+impl Place {
+    /// `a` is the cover's width over height (1 unless it is a wide video thumbnail).
+    fn header(x0: f32, x1: f32, top: f32, a: f32) -> Place {
+        let art = Rect::from_min_size(pos2(x0, top), vec2(46. * a, 46.));
+        Place { art, tx: art.max.x + 10., title_y: top + 14., artist_y: top + 33., title_size: 15., artist_size: 13., right: x1 - 72. }
     }
-    let gap = (c + 1..queue.len()).find(|&i| queue[i].auto).is_some_and(|a| a > c + 1 && j >= a);
-    80. + (j - c - 1) as f32 * 54. + if gap { 26. } else { 0. }
+
+    fn row(x0: f32, x1: f32, top: f32, a: f32) -> Place {
+        let art = Rect::from_center_size(pos2(x0 + 37., top + 26.), vec2(38., 38. / a));
+        Place { art, tx: x0 + 66., title_y: top + 18., artist_y: top + 35., title_size: 13., artist_size: 12., right: x1 - 30. }
+    }
+
+    fn lerp(self, to: Place, k: f32) -> Place {
+        let f = |a: f32, b: f32| a + (b - a) * k;
+        Place {
+            art: Rect::from_min_max(self.art.min.lerp(to.art.min, k), self.art.max.lerp(to.art.max, k)),
+            tx: f(self.tx, to.tx),
+            title_y: f(self.title_y, to.title_y),
+            artist_y: f(self.artist_y, to.artist_y),
+            title_size: f(self.title_size, to.title_size),
+            artist_size: f(self.artist_size, to.artist_size),
+            right: f(self.right, to.right),
+        }
+    }
+
+    fn up(self, dy: f32) -> Place {
+        Place { art: self.art.translate(vec2(0., -dy)), title_y: self.title_y - dy, artist_y: self.artist_y - dy, ..self }
+    }
 }
 
 fn song_of(t: &Track) -> Song {
@@ -155,6 +195,8 @@ pub struct Player {
     pub scrub: bool,
     /// Bumped by every seek, so the video reopens at the new spot.
     pub seeks: u32,
+    /// Counts songs that ran out by themselves, as opposed to being skipped.
+    pub ends: u32,
     /// Stream lookup in flight for the current song.
     pending: Option<Receiver<Resolved>>,
     req: u64,
@@ -182,8 +224,8 @@ pub struct Player {
     qgrab: f32,
     /// The song that was playing before the last jump (skip, back, or a click in the queue) and when, so the queue can slide.
     qjump: Option<(usize, f64)>,
-    /// Song just dropped by hand and when, for a fading highlight.
-    moved: Option<(String, f64)>,
+    /// Row just let go of: queue index, `qgen`, how far from its slot it was released (px) and when.
+    qsettle: Option<(usize, u32, f32, f64)>,
     /// Radio lookup in flight for a seed song, and the last seed asked about (so an empty or failed one is not retried in a loop).
     more: Option<Receiver<Result<Vec<Track>, String>>>,
     seeded: String,
@@ -265,7 +307,7 @@ fn own_copy(t: &Track) -> Option<audio::StreamInfo> {
 
 impl Player {
     pub fn new(engine: audio::Engine) -> Self {
-        Player { engine, quality: None, queue: vec![], cur: 0, playing: false, pos: 0., loaded: false, scrub: false, seeks: 0, pending: None, req: 0, retried: false, error: None, shuffle: false, repeat: 0, endless: false, no_dupes: false, skip_on_error: false, off: vec![], fails: 0, qdrag: None, qgen: 0, qgrab: 26., qjump: None, moved: None, more: None, seeded: String::new(), liked: false, like: None, like_event: None, scroll: 0., lyr_anim: LyrAnim::default(), card_scroll: 0., lyr: Lyr::Idle, romaji: false, lyr_size: 1., shown: (PlayerView::Art, f64::NEG_INFINITY), ahead: None, queued: None }
+        Player { engine, quality: None, queue: vec![], cur: 0, playing: false, pos: 0., loaded: false, scrub: false, seeks: 0, ends: 0, pending: None, req: 0, retried: false, error: None, shuffle: false, repeat: 0, endless: false, no_dupes: false, skip_on_error: false, off: vec![], fails: 0, qdrag: None, qgen: 0, qgrab: 26., qjump: None, qsettle: None, more: None, seeded: String::new(), liked: false, like: None, like_event: None, scroll: 0., lyr_anim: LyrAnim::default(), card_scroll: 0., lyr: Lyr::Idle, romaji: false, lyr_size: 1., shown: (PlayerView::Art, f64::NEG_INFINITY), ahead: None, queued: None }
     }
 
     /// Drops every stored egui timestamp. A new window's `Context` restarts its clock near zero, so times taken from the
@@ -273,8 +315,15 @@ impl Player {
     pub fn reset_clock(&mut self) {
         self.shown.1 = f64::NEG_INFINITY;
         self.qjump = None;
-        self.moved = None;
+        self.qsettle = None;
         self.lyr_anim = LyrAnim::default();
+    }
+
+    /// While the queue slides after a jump: the index that was playing and the eased progress.
+    fn qflight(&self, now: f64) -> Option<(usize, f32)> {
+        let (from, t0) = self.qjump?;
+        let moving = from != self.cur && from < self.queue.len() && from.abs_diff(self.cur) <= 8 && now - t0 < QSLIDE;
+        moving.then(|| (from, ease_out_soft(((now - t0) / QSLIDE) as f32)))
     }
 
     pub fn song(&self) -> Option<&Song> {
@@ -561,6 +610,7 @@ impl Player {
     /// Stops at the end of the queue.
     fn halt(&mut self) {
         self.engine.stop();
+        self.engine.pause(); // lets the output device idle; `stop` alone runs on every track change
         self.pending = None;
         self.loaded = false;
         self.playing = false;
@@ -576,6 +626,7 @@ impl Player {
             crate::toast::error(format!("Skipped a track that can't play: {e}"));
             return self.next(ctx);
         }
+        self.engine.pause();
         crate::toast::error(format!("Can't play this track: {e}\nDetails: {}", backend::log_path().display()));
         self.error = Some(e);
     }
@@ -730,6 +781,9 @@ impl Player {
             // Events from a stream that was replaced or stopped are stale.
             if !self.loaded {
                 break;
+            }
+            if matches!(ev, audio::Event::Advanced | audio::Event::Ended) {
+                self.ends = self.ends.wrapping_add(1);
             }
             match ev {
                 // The engine chained into `queued` before a song was added or moved ahead of it: only follow it if it is still next.
@@ -1120,16 +1174,26 @@ impl App {
         let shown = lerp(1.0..=open, va);
         let cr_corners = CornerRadius { nw: top_r, ne: top_r, sw: bot_r, se: bot_r };
         let tint = Color32::WHITE.gamma_multiply(shown);
+        // In the queue the header is part of the list: skipping moves songs through it, so it neither crossfades nor, while a song
+        // is travelling, draws anything of its own.
+        let in_queue = view == PlayerView::Queue && va > 0.99 && !empty;
+        let flying = in_queue && self.pl.qflight(ui.input(|i| i.time)).is_some();
+        let (f, vf) = if flying { (0., 0.) } else if in_queue { (1., vf) } else { (f, vf) };
+        if in_queue {
+            // Kept for the next frame, so leaving the queue doesn't crossfade from a song that is long gone.
+            (st.shown, st.prev) = (url.clone(), None);
+            ctx.data_mut(|d| d.insert_temp(id, st.clone()));
+        }
         if floats {
             shadow(ui.painter(), cr, 12., 8, 28, (90. * (1. - va)) as u8);
         }
-        if let Some(p) = st.prev.as_deref().filter(|_| f < 1.) {
+        if let Some(p) = st.prev.as_deref().filter(|_| f < 1. && !in_queue) {
             paint_cover(ui, p, cr, cr_corners, tint);
         }
         match st.shown.as_deref() {
             Some(u) => paint_cover(ui, u, cr, cr_corners, tint.gamma_multiply(f)),
             None if url.is_none() && empty => icon(ui, icon!("song"), square.center(), 72., it.tf.gamma_multiply(1. - va)),
-            None if url.is_none() => {
+            None if url.is_none() && !flying => {
                 ui.painter().rect_filled(cr, cr_corners, it.s3.gamma_multiply(shown));
             }
             None => {}
@@ -1351,16 +1415,19 @@ impl App {
         let tx = lerp(x0..=small.max.x + 10., va);
         let text_w = x1 - 72. - tx;
         let explicit = pl.song().is_some_and(|s| s.explicit).then_some((16., it.tm));
-        let title_r = title_trunc(ui, &p, pos2(tx, cy - 9.), text_w, &title, font_w(15., Weight::Bold), it.tx, explicit);
-        let mark = pl.song().filter(|_| self.sources.multi()).map_or(0., |s| crate::live::source_mark_at(ui, &self.t, &s.source, &self.sources.name(&s.source), tx, cy + 10., it.tm));
-        let artist_r = trunc(&p, pos2(tx + mark, cy + 10.), text_w - mark, &artist, font(13.), it.tm);
+        let (mut title_r, mut artist_r) = (Rect::NOTHING, Rect::NOTHING);
+        if !flying {
+            title_r = title_trunc(ui, &p, pos2(tx, cy - 9.), text_w, &title, font_w(15., Weight::Bold), it.tx, explicit);
+            let mark = pl.song().filter(|_| self.sources.multi()).map_or(0., |s| crate::live::source_mark_at(ui, &self.t, &s.source, &self.sources.name(&s.source), tx, cy + 10., it.tm));
+            artist_r = trunc(&p, pos2(tx + mark, cy + 10.), text_w - mark, &artist, font(13.), it.tm);
+        }
         let (mut title_click, mut artist_click) = (false, false);
-        if !empty {
+        if !empty && !flying {
             let resp = ui.interact(title_r, ui.scope_id().with("pl-title"), Sense::click());
             link_hover(ui.ctx(), &p, &resp, title_r, it.tx);
             title_click = resp.clicked();
         }
-        if artist_id.is_some() {
+        if artist_id.is_some() && !flying {
             let resp = ui.interact(artist_r, ui.scope_id().with("pl-artist"), Sense::click());
             link_hover(ui.ctx(), &p, &resp, artist_r, it.tm);
             artist_click = resp.clicked();
@@ -1595,16 +1662,18 @@ impl App {
                 b.painter().text(pos2(x0, body.min.y + 12.), Align2::LEFT_CENTER, "Nothing in the queue", font(14.), it.tm);
             }
             PlayerView::Queue => {
-                let mut b = App::region(ui, body);
+                // How far a held row's highlight reaches left of the text column, so the grip sits as far in as the remove button.
+                const BLEED: f32 = 10.;
+                let mut b = App::region(ui, body.expand2(vec2(BLEED, 0.)));
                 b.set_clip_rect(b.clip_rect().intersect(below));
                 b.set_opacity(op);
                 let bp = b.painter().clone();
                 bp.text(pos2(x0, body.min.y + 12.), Align2::LEFT_CENTER, "Queue", font_w(20., Weight::Bold), it.tx);
-                let list = Rect::from_min_max(pos2(x0, body.min.y + 30.), body.max);
+                let list = Rect::from_min_max(pos2(x0 - BLEED, body.min.y + 30.), body.max);
                 let upcoming = pl.queue.len() - pl.cur - 1;
                 // Endless mode's songs sit under their own heading, which replaces "NEXT UP" when no queued song is left.
                 let auto_at = (pl.cur + 1..pl.queue.len()).find(|&i| pl.queue[i].auto);
-                let content = 20. + 52. + 14. + 14. + upcoming as f32 * 54. + if auto_at.is_some_and(|a| a > pl.cur + 1) { 26. } else { 0. };
+                let content = 28. + upcoming as f32 * 54. + if auto_at.is_some_and(|a| a > pl.cur + 1) { 26. } else { 0. };
                 let max_scroll = (content - list.height()).max(0.);
                 if b.rect_contains_pointer(list) {
                     pl.scroll = (pl.scroll - ui.input(|i| i.smooth_scroll_delta.y)).clamp(0., max_scroll);
@@ -1631,29 +1700,24 @@ impl App {
                     clear = hit.clicked();
                 }
                 let lp = bp.with_clip_rect(list);
-                let label = |y: f32, s: &str| { lp.text(pos2(x0, y), Align2::LEFT_CENTER, s, font_w(10.5, Weight::Semi), it.tf); };
-                let slot = list.min.y - pl.scroll + 20.;
-                label(slot - 12., "NOW PLAYING");
-                // Skipping slides the rows from where they were (`from` playing) to where they are now: the old song leaves up
-                // under the heading, the next one takes its slot; going back does the reverse.
+                let slot = list.min.y - pl.scroll;
+                // Skipping slides the rows from where they were (`from` playing) to where they are now: the next song travels up
+                // into the header while the old one leaves; going back, the old one travels down out of the header.
                 let now = ui.input(|i| i.time);
                 let (cur, n) = (pl.cur, pl.queue.len());
-                let (from, e) = match pl.qjump {
-                    Some((f, t0)) if f != cur && f < n && f.abs_diff(cur) <= 8 && now - t0 < QSLIDE => (f, ease_out_soft(((now - t0) / QSLIDE) as f32)),
-                    _ => (cur, 1.),
-                };
-                if e < 1. {
+                let flight = pl.qflight(now).filter(|_| va > 0.99);
+                let (from, e) = flight.unwrap_or((cur, 1.));
+                if flight.is_some() {
                     ui.ctx().request_repaint();
                 }
                 let shift = |j: usize| (qpos(&pl.queue, j, from) - qpos(&pl.queue, j, cur)) * (1. - e);
-                // Rows are cut off under the "NOW PLAYING" heading, so a leaving or arriving row vanishes there instead of overlapping it.
-                let clip = Rect::from_min_max(pos2(list.min.x, slot.max(list.min.y)), list.max);
+                let clip = list;
                 let vp = bp.with_clip_rect(clip);
                 // Returns (clicked, removed, right-click position, drag handle). Only upcoming rows have a remove button and a handle.
                 // Songs from a source that is off stay in the queue, greyed out and skipped; the source's mark shows with 2+ sources on.
                 let (offs, th) = (pl.off.clone(), self.t);
                 let names = (self.sources.multi() && crate::sources::mixed(pl.queue.iter().map(Song::source))).then(|| self.sources.names());
-                let row = |b: &mut egui::Ui, id: usize, s: &Song, qy: f32, on: bool, removable: bool, pad: f32, alpha: f32| -> (bool, bool, Option<egui::Pos2>, Option<egui::Response>) {
+                let row = |b: &mut egui::Ui, id: usize, s: &Song, qy: f32, removable: bool, alpha: f32| -> (bool, bool, Option<egui::Pos2>, Option<egui::Response>) {
                     let sid = if s.source == "youtube" { "yt" } else { s.source.as_str() };
                     let why = offs.iter().find(|(o, _)| o == sid).map(|(_, r)| r.as_str());
                     let r = Rect::from_min_size(pos2(x0, qy), vec2(w, 52.));
@@ -1661,7 +1725,7 @@ impl App {
                     if let Some(w) = why {
                         crate::tip::tip(&resp, &th, w, false);
                     }
-                    let play = !on && resp.clicked();
+                    let play = resp.clicked();
                     let menu = resp.interact_pointer_pos().filter(|_| resp.secondary_clicked());
                     let cy = r.center().y;
                     let mut gone = false;
@@ -1669,7 +1733,8 @@ impl App {
                         gone = glyph_button(b, ("qx", id), pos2(r.max.x - 16., cy), 24., icon!("x"), 14., it.tf).clicked();
                     }
                     let handle = removable.then(|| {
-                        let at = pos2(r.min.x + 12., cy);
+                        // The grip's dots line up with the headings' left edge.
+                        let at = pos2(r.min.x + 5., cy);
                         let h = b.interact(Rect::from_center_size(at, vec2(22., 44.)), b.scope_id().with(("qh", id)), Sense::drag());
                         if h.hovered() || h.dragged() {
                             b.ctx().set_cursor_icon(if h.dragged() { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab });
@@ -1682,7 +1747,7 @@ impl App {
                     }
                     // Every thumbnail is 38 wide so the text lines up; a wide video thumbnail gets shorter instead of wider.
                     let aspect = s.thumbnail.as_deref().and_then(|u| cover_aspect(b.ctx(), u, vec2(38., 38.))).filter(|&a| a > 1.3).unwrap_or(1.);
-                    let art = Rect::from_center_size(pos2(r.min.x + pad + 19., cy), vec2(38., 38. / aspect));
+                    let art = Rect::from_center_size(pos2(r.min.x + 37., cy), vec2(38., 38. / aspect));
                     match &s.thumbnail {
                         Some(u) if why.is_some() => paint_cover_gray(b, u, art, rad(6.), Color32::WHITE),
                         Some(u) => paint_cover(b, u, art, rad(6.), Color32::WHITE),
@@ -1697,7 +1762,7 @@ impl App {
                         crate::live::source_mark_at(b, &th, sid, name, tx, cy + 9., if why.is_some() { it.tf } else { it.tm })
                     });
                     let lp = b.painter().with_clip_rect(clip);
-                    title_trunc(b, &lp, pos2(tx, cy - 8.), tw, &s.title, font_w(13., Weight::Medium), if why.is_some() { it.tf } else if on { it.ax } else { it.tx }, s.explicit.then_some((14., it.tm)));
+                    title_trunc(b, &lp, pos2(tx, cy - 8.), tw, &s.title, font_w(13., Weight::Medium), if why.is_some() { it.tf } else { it.tx }, s.explicit.then_some((14., it.tm)));
                     trunc(&lp, pos2(tx + mark, cy + 9.), tw - mark, s.artist_line(), font(12.), if why.is_some() { it.tf } else { it.tm });
                     (play, gone, menu, handle.map(|h| h.0))
                 };
@@ -1732,43 +1797,36 @@ impl App {
                     let k = tops.iter().enumerate().min_by(|a, b| (a.1 - mid).abs().total_cmp(&(b.1 - mid).abs())).map_or(0, |(k, _)| k);
                     (from, first + k)
                 });
+                // A released row eases from where it was let go into its slot, its highlight fading with it.
+                let settle = pl.qsettle.filter(|s| s.1 == pl.qgen && s.0 > cur && s.0 < n).and_then(|(j, _, dy, t0)| {
+                    let k = ((now - t0) / 0.16) as f32;
+                    (k < 1.).then(|| (j, dy, ease_out(k.max(0.))))
+                });
                 for j in from.min(cur)..n {
+                    // The current song lives in the header; the one travelling out of it is drawn last.
+                    if j == cur || (flight.is_some() && j == from) {
+                        continue;
+                    }
                     if pl.qdrag == Some(j) {
                         dragged = Some(j);
+                        continue;
+                    }
+                    if settle.is_some_and(|s| s.0 == j) {
                         continue;
                     }
                     let y = slot + qpos(&pl.queue, j, cur) + shift(j);
                     if y > list.max.y || y + 52. < clip.min.y {
                         continue;
                     }
-                    let (on, removable, pad, alpha) = if j > cur {
-                        (false, true, if j == from { 24. * e } else { 24. }, 1.)
-                    } else if j == cur {
-                        (true, false, if from < cur { 24. * (1. - e) } else { 0. }, 1.)
-                    } else {
-                        (j == from, false, if j == from { 0. } else { 24. }, 1. - e)
-                    };
-                    let want = match drag_to {
-                        Some((from, to)) if from < to && j > from && j <= to => -54.,
-                        Some((from, to)) if to < from && j >= to && j < from => 54.,
-                        _ => 0.,
-                    };
-                    let off = if removable { tween(ui.ctx(), ui.scope_id().with(("qoff", pl.qgen, j)), want, 0.16, ease_out) } else { 0. };
-                    if let Some((id, t0)) = &pl.moved {
-                        let a = 1. - ((now - t0) / 1.4) as f32;
-                        if *id == pl.queue[j].id && a > 0. {
-                            vp.rect_filled(Rect::from_min_size(pos2(x0, y + off), vec2(w, 52.)), rad(10.), it.ax.gamma_multiply(0.28 * a * a));
-                            ui.ctx().request_repaint();
-                        }
-                    }
-                    let (p_, g_, menu, handle) = row(&mut b, j, &pl.queue[j], y + off, on, removable, pad, alpha);
-                    if j >= cur {
-                        if let Some(at) = menu {
-                            pending_menu = Some((at, Target::Queue(j)));
-                        }
-                    }
+                    let (removable, alpha) = if j > cur { (true, 1.) } else { (false, 1. - e) };
+                    let want = drag_to.map_or(0., |(f, to)| (shifted(j, f, to) as f32 - j as f32) * 54.);
+                    let off = if removable { slide(ui.ctx(), ui.scope_id().with(("qoff", pl.qgen, j)), want, false) } else { 0. };
+                    let (p_, g_, menu, handle) = row(&mut b, j, &pl.queue[j], y + off, removable, alpha);
                     if j < cur {
                         continue;
+                    }
+                    if let Some(at) = menu {
+                        pending_menu = Some((at, Target::Queue(j)));
                     }
                     if handle.is_some_and(|h| h.drag_started()) {
                         pl.qdrag = Some(j);
@@ -1777,27 +1835,47 @@ impl App {
                     if p_ { play = Some(j); }
                     if g_ { gone = Some(j); }
                 }
-                // Equaliser bars on the current row.
-                let (ex, ey) = (list.max.x - 12., slot + shift(cur) + 26.);
-                let time = now as f32;
-                for k in 0..3 {
-                    let h = if pl.playing { 4. + 8. * (0.5 + 0.5 * (time * (5. + k as f32 * 1.7)).sin()) } else { 6. };
-                    vp.rect_filled(Rect::from_min_max(pos2(ex - 10. + k as f32 * 5., ey + 6.), pos2(ex - 7. + k as f32 * 5., ey + 6. - h)), rad(1.), it.ax);
-                }
-                if pl.playing {
-                    ui.ctx().request_repaint_after(Duration::from_millis(60));
-                }
                 let mut drop_to = None;
                 if let (Some(i), Some(py)) = (dragged, ptr_y) {
                     let y = (py - pl.qgrab).clamp(list.min.y, list.max.y - 52.);
                     let target = drag_to.map_or(i, |d| d.1);
-                    lp.rect_filled(Rect::from_min_size(pos2(x0, y), vec2(w, 52.)), rad(10.), it.tx.gamma_multiply(0.12));
-                    if row(&mut b, i, &pl.queue[i], y, false, true, 24., 1.).3.is_some_and(|h| h.drag_stopped()) {
-                        drop_to = Some((i, target));
+                    lp.rect_filled(Rect::from_min_size(pos2(x0 - BLEED, y), vec2(w + BLEED, 52.)), rad(12.), it.tx.gamma_multiply(0.12));
+                    if row(&mut b, i, &pl.queue[i], y, true, 1.).3.is_some_and(|h| h.drag_stopped()) {
+                        drop_to = Some((i, target, y));
                     }
+                }
+                if let Some((j, dy, e)) = settle {
+                    let y = slot + qpos(&pl.queue, j, cur) + dy * (1. - e);
+                    vp.rect_filled(Rect::from_min_size(pos2(x0 - BLEED, y), vec2(w + BLEED, 52.)), rad(12.), it.tx.gamma_multiply(0.12 * (1. - e)));
+                    row(&mut b, j, &pl.queue[j], y, true, 1.);
+                    ui.ctx().request_repaint();
                 }
                 if !ui.input(|i| i.pointer.any_down()) {
                     pl.qdrag = None;
+                }
+                if flight.is_some() {
+                    let aspect = |s: &Song| s.thumbnail.as_deref().and_then(|u| cover_aspect(ui.ctx(), u, vec2(46., 46.))).filter(|&a| a > 1.2 && self.opts.cover_style != 2).unwrap_or(1.);
+                    let head = |s: &Song| Place::header(x0, x1, ident_top, aspect(s));
+                    let at_row = |s: &Song, y: f32| Place::row(x0, x1, y, aspect(s));
+                    let draw = |s: &Song, at: Place, alpha: f32| {
+                        match &s.thumbnail {
+                            Some(u) => paint_cover(ui, u, at.art, rad(6.), Color32::WHITE.gamma_multiply(alpha)),
+                            None => {
+                                p.rect_filled(at.art, rad(6.), it.s3.gamma_multiply(alpha));
+                            }
+                        }
+                        let tw = (at.right - at.tx).max(0.);
+                        trunc(&p, pos2(at.tx, at.title_y), tw, &s.title, font_w(at.title_size, Weight::Bold), it.tx.gamma_multiply(alpha));
+                        trunc(&p, pos2(at.tx, at.artist_y), tw, s.artist_line(), font(at.artist_size), it.tm.gamma_multiply(alpha));
+                    };
+                    let (new, old) = (&pl.queue[cur], &pl.queue[from]);
+                    if from < cur {
+                        draw(old, head(old).up(30. * e), 1. - e);
+                        draw(new, at_row(new, slot + qpos(&pl.queue, cur, from)).lerp(head(new), e), 1.);
+                    } else {
+                        draw(new, head(new).up(30. * (1. - e)), e);
+                        draw(old, head(old).lerp(at_row(old, slot + qpos(&pl.queue, from, cur)), e), 1.);
+                    }
                 }
                 if let Some(tex) = blur {
                     if pl.scroll > 0.5 {
@@ -1809,11 +1887,13 @@ impl App {
                 }
                 if clear {
                     pl.clear_upcoming();
-                } else if let Some((from, to)) = drop_to {
+                } else if let Some((from, to, y)) = drop_to {
                     let id = pl.queue.get(from).map(|s| s.id.clone());
                     pl.move_to(from, to);
-                    if from != to {
-                        pl.moved = id.map(|id| (id, now));
+                    let at = (cur + 1..pl.queue.len()).find(|&j| Some(&pl.queue[j].id) == id.as_ref()).unwrap_or(from);
+                    if !reduced_motion() {
+                        pl.qsettle = Some((at, pl.qgen, y - (slot + qpos(&pl.queue, at, cur)), now));
+                        ui.ctx().request_repaint();
                     }
                 } else if let Some(i) = gone {
                     pl.remove_at(i);

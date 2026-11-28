@@ -218,7 +218,7 @@ pub struct Track {
     pub album: Option<String>,
     pub duration_sec: Option<u32>,
     pub thumbnail: Option<String>,
-    /// youtube | spotify
+    /// `youtube` or `yt` for YouTube Music, otherwise a source's id.
     pub source: String,
     /// Browse id of the first artist (YouTube only).
     pub artist_id: Option<String>,
@@ -255,8 +255,8 @@ pub(crate) struct Match {
     retry: bool,
 }
 
-/// The daemon route that finds a Spotify track's YouTube Music counterpart.
-fn match_path(t: &Track) -> String {
+/// The daemon route that finds a track's YouTube Music counterpart.
+pub(crate) fn match_path(t: &Track) -> String {
     format!(
         "/youtube/match?id={}&title={}&artist={}&duration={}&album={}",
         backend::enc(&t.id),

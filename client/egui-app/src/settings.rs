@@ -74,6 +74,8 @@ pub struct Opts {
     pub discord_link: u8,
     /// Host: let people in without asking.
     pub party_auto_accept: bool,
+    /// Pull our player back to the party whenever it drifts; off leaves that to the Sync button.
+    pub party_auto_sync: bool,
     pub party_fallback: bool,
     /// Party notifications: join requests and answers to yours; people joining and leaving; being removed or the party ending.
     pub notify_requests: bool,
@@ -172,7 +174,7 @@ pub struct Opts {
 
 impl Default for Opts {
     fn default() -> Self {
-        Opts { compact: false, hide_off: false, home_layout: 0, tint: true, mode: 0, colours: Colours::Artwork, custom: false, auto_theme: true, accent: 0, spotify_direct: false, spotify_connect: false, crossfade: 0, gapless: true, endless: false, video: true, video_h: VIDEO_HEIGHTS[0], discord: true, discord_paused: false, discord_party: true, discord_listen: true, discord_get: false, discord_cover: true, discord_link: 0, party_auto_accept: false, party_fallback: true, notify_requests: true, notify_people: false, notify_ended: true, notify_background: true, cache_mb: 512, hide_explicit: false, hide_video: false, show_bio: true, show_subs: true, show_monthly: true, artist_banner: true, pure_black: false, normalize: true, font: String::new(), romaji: false, lyrics_size: 100, lyrics_center: false, lyrics_follow: true, lyrics_tap_seek: true, reduce_motion: false, close_tray: true, start_minimized: false, autostart: false, seek_step: 5, vol_step: 5, no_dupes: false, keep_search: true, ui_scale: 100, scroll_speed: 100, target_lufs: -14, remember_modes: false, sleep_fade: false, progressive_seek: false, image_cache: 96, hide_recents: false, hide_moods: false, hide_top_picks: false, hide_shorts: false, music_only: false, auto_playlists: true, auto_update: true, restore_queue: false, skip_on_error: false, output: String::new(), viz_style: 1, viz_logo: false, logo: 1, viz_ambient: false, viz_wave: false, viz_fps: 60, cover_style: 0 }
+        Opts { compact: false, hide_off: false, home_layout: 0, tint: true, mode: 0, colours: Colours::Artwork, custom: false, auto_theme: true, accent: 0, spotify_direct: false, spotify_connect: false, crossfade: 0, gapless: true, endless: false, video: true, video_h: VIDEO_HEIGHTS[0], discord: true, discord_paused: false, discord_party: true, discord_listen: false, discord_get: false, discord_cover: true, discord_link: 0, party_auto_accept: false, party_auto_sync: true, party_fallback: true, notify_requests: true, notify_people: false, notify_ended: true, notify_background: true, cache_mb: 512, hide_explicit: false, hide_video: false, show_bio: true, show_subs: true, show_monthly: true, artist_banner: true, pure_black: false, normalize: true, font: String::new(), romaji: false, lyrics_size: 100, lyrics_center: false, lyrics_follow: true, lyrics_tap_seek: true, reduce_motion: false, close_tray: true, start_minimized: false, autostart: false, seek_step: 5, vol_step: 5, no_dupes: false, keep_search: true, ui_scale: 100, scroll_speed: 100, target_lufs: -14, remember_modes: false, sleep_fade: false, progressive_seek: false, image_cache: 96, hide_recents: false, hide_moods: false, hide_top_picks: false, hide_shorts: false, music_only: false, auto_playlists: true, auto_update: true, restore_queue: true, skip_on_error: false, output: String::new(), viz_style: 1, viz_logo: true, logo: 1, viz_ambient: false, viz_wave: false, viz_fps: 60, cover_style: 0 }
     }
 }
 
@@ -276,19 +278,6 @@ struct Ranked {
     dragging: bool,
 }
 
-/// Where row `i` sits once row `from` has been moved to `to`.
-fn shifted(i: usize, from: usize, to: usize) -> usize {
-    if i == from {
-        to
-    } else if from < i && i <= to {
-        i - 1
-    } else if to <= i && i < from {
-        i + 1
-    } else {
-        i
-    }
-}
-
 /// Symbolic and brand-colour logo of a source type; Navidrome has no mark of its own.
 fn source_icons(ty: &str) -> (&'static str, Option<&'static str>) {
     match ty {
@@ -322,6 +311,8 @@ struct Page {
     rows: usize,
     /// Extra left inset of a row's text, for rows that carry their own leading art.
     pad: f32,
+    /// Where the last row's revert arrow goes: just past its title.
+    mark: egui::Pos2,
 }
 
 impl Page {
@@ -348,7 +339,7 @@ impl App {
             let hid = ui.scope_id().with(("settings-h", tab, !q.is_empty()));
             let h = ui.data(|d| d.get_temp::<f32>(hid)).unwrap_or(area.height());
             let (_, virt) = ui.allocate_space(vec2(area.width(), h));
-            let mut pg = Page { x0: virt.min.x, x1: virt.max.x, y: virt.min.y + 4., q, tab: TABS[tab], head: None, card: None, rows: 0, pad: 0. };
+            let mut pg = Page { x0: virt.min.x, x1: virt.max.x, y: virt.min.y + 4., q, tab: TABS[tab], head: None, card: None, rows: 0, pad: 0., mark: Default::default() };
             if pg.q.is_empty() {
                 match tab {
                     0 => self.appearance(ui, &mut pg),
@@ -532,7 +523,8 @@ impl App {
         let card = Rect::from_min_size(pos2(pg.x0, pg.y), vec2(pg.x1 - pg.x0, ROW_H + body_h + 8.));
         p.rect_filled(card, rad(16.), t.s2);
         let w = (card.width() - 40. - 120.).max(120.);
-        trunc(p, pos2(card.min.x + 20., card.min.y + 23.), w, title, font(13.), t.tx);
+        let tr = trunc(p, pos2(card.min.x + 20., card.min.y + 23.), w, title, font(13.), t.tx);
+        pg.mark = pos2(tr.max.x + 14., tr.center().y);
         trunc(p, pos2(card.min.x + 20., card.min.y + 43.), w, desc, font(12.), t.tm);
         pg.rows += 1;
         pg.y = card.max.y + 22.;
@@ -551,7 +543,8 @@ impl App {
         }
         let w = (pg.x1 - pg.x0 - 40. - CONTROL_W - pg.pad).max(120.);
         let (ty, dy) = if desc.is_empty() { (pg.y + ROW_H / 2., 0.) } else { (pg.y + 23., pg.y + 43.) };
-        trunc(p, pos2(pg.x0 + 20. + pg.pad, ty), w, title, font(13.), t.tx);
+        let tr = trunc(p, pos2(pg.x0 + 20. + pg.pad, ty), w, title, font(13.), t.tx);
+        pg.mark = pos2(tr.max.x + 14., tr.center().y);
         if dy > 0. {
             trunc(p, pos2(pg.x0 + 20. + pg.pad, dy), w, desc, font(12.), t.tm);
         }
@@ -570,11 +563,11 @@ impl App {
         let pointer = ui.input(|i| i.pointer.latest_pos());
         // Top of the first row and, while dragging, the lifted row's position in row units.
         let mut top = ui.data(|d| d.get_temp::<f32>(drag_id.with("top"))).unwrap_or(pg.y);
-        let lifted = match (from, &drag, pointer) {
+        let held_at = match (from, &drag, pointer) {
             (Some(_), Some((_, grab)), Some(p)) => Some(((p.y - grab - top) / ROW_H).clamp(0., (n - 1) as f32)),
             _ => None,
         };
-        let to = lifted.map(|v| v.round() as usize);
+        let to = held_at.map(|v| v.round() as usize);
         let mut out = Ranked::default();
         let mut held = None;
         for (i, r) in items.iter().enumerate() {
@@ -589,13 +582,12 @@ impl App {
                 ui.data_mut(|d| d.insert_temp(drag_id.with("top"), top));
             }
             let dragged = from == Some(i);
-            let slot = match (lifted, from, to) {
+            let slot = match (held_at, from, to) {
                 (Some(v), Some(f), _) if f == i => v,
                 (_, Some(f), Some(to)) => shifted(i, f, to) as f32,
                 _ => i as f32,
             };
-            let time = if dragged || crate::gfx::reduced_motion() { 0. } else { 0.16 };
-            let slot = ui.ctx().animate_value_with_time(ui.scope_id().with((key, "slot", r.id)), slot, time);
+            let slot = slide(ui.ctx(), ui.scope_id().with((key, "slot", r.id)), slot, dragged);
             let y = if dragged { top + slot * ROW_H } else { pg.y + (slot - i as f32) * ROW_H };
             let rect = Rect::from_min_size(pos2(pg.x0, y), vec2(pg.x1 - pg.x0, ROW_H));
             pg.rows += 1;
@@ -650,14 +642,14 @@ impl App {
         }
         let p = ui.painter();
         if can_drag {
-            icon(ui, icon!("grip"), pos2(rect.min.x + 26., cy), 16., if hit.hovered() { t.tm } else { t.tf });
+            icon(ui, icon!("grip"), pos2(rect.min.x + 22., cy), 16., if hit.hovered() { t.tm } else { t.tf });
         }
-        p.text(pos2(rect.min.x + 42., cy), Align2::LEFT_CENTER, i + 1, font_w(12., Weight::Semi), t.tm);
+        p.text(pos2(rect.min.x + 42., cy), Align2::CENTER_CENTER, i + 1, font_w(12., Weight::Semi), t.tm);
         let pad = if let Some((uri, tint)) = r.icon {
-            icon(ui, uri, pos2(rect.min.x + 84., cy), 22., tint);
-            84.
+            icon(ui, uri, pos2(rect.min.x + 70., cy), 22., tint);
+            75.
         } else {
-            44.
+            40.
         };
         let (x, w) = (rect.min.x + 20. + pad, (rect.width() - 40. - CONTROL_W - pad).max(120.));
         let ty = if r.desc.is_empty() { cy } else { rect.min.y + 23. };
@@ -678,6 +670,29 @@ impl App {
             trunc(ui.painter(), pos2(pg.x0 + 6., pg.y + 22.), pg.x1 - pg.x0 - 12., text, font(13.), self.t.tf);
             pg.y += 44.;
         }
+    }
+
+    /// A revert arrow beside the last row's title while the preference `f` copies over from the defaults differs from it;
+    /// true when clicked.
+    fn revert(&mut self, ui: &egui::Ui, pg: &Page, f: impl FnOnce(&mut Opts, &Opts)) -> bool {
+        let mut o = self.opts.clone();
+        f(&mut o, &Opts::default());
+        if o == self.opts {
+            return false;
+        }
+        let t = self.t;
+        let hit = press(ui, ("revert", pg.tab, pg.rows), Rect::from_center_size(pg.mark, vec2(22., 22.)));
+        icon(ui, icon!("revert"), pg.mark, 13., if hit.hovered() { t.tx } else { t.tm });
+        let clicked = hit.clicked();
+        hit.tip(&t, "Reset to default");
+        if clicked {
+            // `apply_opts` also resets what the player's own toggles changed for this session; one row must not do that.
+            let session = (self.pl.endless, self.video_on, self.video_h);
+            self.apply_opts(ui.ctx(), o);
+            (self.pl.endless, self.video_on, self.video_h) = session;
+            ui.ctx().request_repaint();
+        }
+        clicked
     }
 
     /// Dims the row centred on `cy` while `why` is set and, over it, blocks the controls and says why on hover.
@@ -703,9 +718,11 @@ impl App {
         let right = pg.right();
         self.sec(ui, pg, "Theme");
         if let Some((_, body)) = self.block(ui, pg, "Mode", "Light, dark, or follow the system", 100.) {
+            self.revert(ui, pg, |o, d| o.mode = d.mode);
             self.mode_tiles(ui, body);
         }
         if let Some(cy) = self.row(ui, pg, "Colours", "Custom reads theme.toml") {
+            self.revert(ui, pg, |o, d| o.colours = d.colours);
             const SOURCES: [Colours; 3] = [Colours::Accent, Colours::Artwork, Colours::Custom];
             let cur = SOURCES.iter().position(|c| *c == self.opts.colours).unwrap_or(1);
             let sel = segmented(ui, &self.t, "colours", right, cy, &["Accent", "Artwork", "Custom"], cur);
@@ -716,6 +733,7 @@ impl App {
         }
         let cols = (((pg.x1 - pg.x0 - 40.) / 40.).floor() as usize).clamp(1, PRESETS.len());
         if let Some((card, body)) = self.block(ui, pg, "Accent colour", "Also used by Artwork while the queue is empty", PRESETS.len().div_ceil(cols) as f32 * 40.) {
+            self.revert(ui, pg, |o, d| o.accent = d.accent);
             for (i, (name, ..)) in PRESETS.iter().enumerate() {
                 let c = pos2(body.min.x + 18. + (i % cols) as f32 * 40., body.min.y + 18. + (i / cols) as f32 * 40.);
                 let hit = press(ui, ("accent", i), Rect::from_center_size(c, vec2(36., 36.)));
@@ -734,10 +752,12 @@ impl App {
             self.gate_rect(ui, card.shrink2(vec2(0., 1.)), id, k, why);
         }
         if let Some(cy) = self.row(ui, pg, "Pure black", "True black in dark mode") {
+            self.revert(ui, pg, |o, d| o.pure_black = d.pure_black);
             toggle(ui, &self.t, "pure-black", right, cy, &mut self.opts.pure_black);
         }
         self.sec(ui, pg, "Display");
         if let Some(cy) = self.row(ui, pg, "Interface scale", "Size of text and controls") {
+            self.revert(ui, pg, |o, d| o.ui_scale = d.ui_scale);
             let labels = SCALES.map(|v| format!("{v}%"));
             let cur = SCALES.iter().position(|v| *v == self.opts.ui_scale).unwrap_or(2);
             let sel = dropdown(ui, &self.t, "ui-scale", right, cy, &labels.each_ref().map(String::as_str), cur);
@@ -747,6 +767,7 @@ impl App {
             }
         }
         if let Some(cy) = self.row(ui, pg, "Scroll speed", "Mouse wheel only, not touchpads") {
+            self.revert(ui, pg, |o, d| o.scroll_speed = d.scroll_speed);
             let cur = SCROLL.iter().position(|v| *v == self.opts.scroll_speed).unwrap_or(1);
             let sel = segmented(ui, &self.t, "scroll-speed", right, cy, &["Slow", "Normal", "Fast"], cur);
             if SCROLL[sel] != self.opts.scroll_speed {
@@ -755,46 +776,59 @@ impl App {
             }
         }
         if let Some(cy) = self.row(ui, pg, "Reduce motion", "Fewer animations and no lyrics blur") {
+            self.revert(ui, pg, |o, d| o.reduce_motion = d.reduce_motion);
             if toggle(ui, &self.t, "reduce-motion", right, cy, &mut self.opts.reduce_motion) {
                 crate::gfx::set_reduced_motion(self.opts.reduce_motion);
             }
         }
         if let Some(cy) = self.row(ui, pg, "Player art", "Auto keeps videos wide. Framed floats covers and shrinks them when paused. Cropped squares videos") {
+            self.revert(ui, pg, |o, d| o.cover_style = d.cover_style);
             self.opts.cover_style = segmented(ui, &self.t, "cover-style", right, cy, &["Auto", "Framed", "Cropped"], (self.opts.cover_style as usize).min(2)) as u8;
         }
         self.sec(ui, pg, "Visualizer");
         if let Some(cy) = self.row(ui, pg, "Style", "Opens from the button in the player header") {
+            self.revert(ui, pg, |o, d| o.viz_style = d.viz_style);
             // MilkDrop only appears when libprojectM is installed.
             let n = if crate::viz_pm::available() { crate::viz::STYLES.len() } else { crate::viz::STYLES.len() - 1 };
             self.opts.viz_style = dropdown(ui, &self.t, "viz-style", right, cy, &crate::viz::STYLES[..n], (self.opts.viz_style as usize).min(n - 1)) as u8;
         }
         if let Some(cy) = self.row(ui, pg, "Pulse the logo", "The app logo beats with the bass") {
+            self.revert(ui, pg, |o, d| o.viz_logo = d.viz_logo);
             toggle(ui, &self.t, "viz-logo", right, cy, &mut self.opts.viz_logo);
         }
         if let Some(cy) = self.row(ui, pg, "Logo", "Metal is a 3D logo you can drag") {
+            self.revert(ui, pg, |o, d| o.logo = d.logo);
             self.opts.logo = segmented(ui, &self.t, "logo", right, cy, &["Flat", "Metal", "Fuzzy"], (self.opts.logo as usize).min(2)) as u8;
         }
         if let Some(cy) = self.row(ui, pg, "Ambient glow", "Soft glow behind album covers") {
+            self.revert(ui, pg, |o, d| o.viz_ambient = d.viz_ambient);
             toggle(ui, &self.t, "viz-ambient", right, cy, &mut self.opts.viz_ambient);
         }
         if let Some(cy) = self.row(ui, pg, "Visualizer frame rate", "Lower when the window isn't focused") {
+            self.revert(ui, pg, |o, d| o.viz_fps = d.viz_fps);
             let sel = segmented(ui, &self.t, "viz-fps", right, cy, &["30", "60", "Uncapped"], match self.opts.viz_fps { 0 => 2, 60.. => 1, _ => 0 });
             self.opts.viz_fps = [30, 60, 0][sel];
             crate::viz::set_fps(self.opts.viz_fps);
         }
         if let Some(cy) = self.row(ui, pg, "Waveform progress bar", "Seek on a waveform of the track") {
+            self.revert(ui, pg, |o, d| o.viz_wave = d.viz_wave);
             toggle(ui, &self.t, "viz-wave", right, cy, &mut self.opts.viz_wave);
         }
         self.sec(ui, pg, "Layout");
         if let Some(cy) = self.row(ui, pg, "Row density", "Height of track rows") {
+            self.revert(ui, pg, |o, d| o.compact = d.compact);
             let sel = segmented(ui, &self.t, "density", right, cy, &["Comfortable", "Compact"], self.opts.compact as usize);
             self.opts.compact = sel == 1;
         }
         if let Some(cy) = self.row(ui, pg, "Tint headers from artwork", "On album and artist pages") {
+            self.revert(ui, pg, |o, d| o.tint = d.tint);
             toggle(ui, &self.t, "tint", right, cy, &mut self.opts.tint);
         }
         if let Some(cy) = self.row(ui, pg, "Font", "Any installed font, or leave empty for Allo") {
             let id = ui.scope_id().with("font-buf");
+            if self.revert(ui, pg, |o, d| o.font = d.font.clone()) {
+                ui.data_mut(|d| d.remove_temp::<String>(id));
+            }
             let mut buf = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| self.opts.font.clone());
             if text_field(ui, &self.t, "font", right, cy, &mut buf, false) && buf.trim() != self.opts.font {
                 if set_fonts(ui.ctx(), &buf) {
@@ -809,13 +843,16 @@ impl App {
         }
         self.sec(ui, pg, "Window");
         if let Some(cy) = self.row(ui, pg, "Keep playing in the tray", "Closing the window keeps music playing") {
+            self.revert(ui, pg, |o, d| o.close_tray = d.close_tray);
             toggle(ui, &self.t, "close-tray", right, cy, &mut self.opts.close_tray);
         }
         if let Some(cy) = self.row(ui, pg, "Start minimized", "Open hidden in the tray") {
+            self.revert(ui, pg, |o, d| o.start_minimized = d.start_minimized);
             toggle(ui, &self.t, "start-min", right, cy, &mut self.opts.start_minimized);
         }
         if cfg!(target_os = "linux") {
             if let Some(cy) = self.row(ui, pg, "Launch on login", "Start Serafin when you sign in") {
+                self.revert(ui, pg, |o, d| o.autostart = d.autostart);
                 if toggle(ui, &self.t, "autostart", right, cy, &mut self.opts.autostart) {
                     crate::tray::set_autostart(self.opts.autostart);
                 }
@@ -872,11 +909,13 @@ impl App {
             self.gate(ui, pg, cy, "aq", offline);
         }
         if let Some(cy) = self.row(ui, pg, "Normalize volume", "Keeps songs at a similar volume") {
+            self.revert(ui, pg, |o, d| o.normalize = d.normalize);
             if toggle(ui, &self.t, "normalize", right, cy, &mut self.opts.normalize) {
                 self.pl.engine.set_normalize(self.opts.normalize);
             }
         }
         if let Some(cy) = self.row(ui, pg, "Loudness target", "How loud normalized songs play") {
+            self.revert(ui, pg, |o, d| o.target_lufs = d.target_lufs);
             let cur = LOUD.iter().position(|v| *v == self.opts.target_lufs).unwrap_or(1);
             let sel = segmented(ui, &self.t, "loudness", right, cy, &["Quiet", "Balanced", "Loud"], cur);
             if LOUD[sel] != self.opts.target_lufs {
@@ -885,6 +924,7 @@ impl App {
             }
         }
         if let Some((card, body)) = self.block(ui, pg, "Crossfade", "Blend one song into the next", 130.) {
+            self.revert(ui, pg, |o, d| o.crossfade = d.crossfade);
             let label = if self.opts.crossfade == 0 { "Off".into() } else { format!("{} s", self.opts.crossfade) };
             pill(ui.painter(), &self.t, card.max.x - 20., card.min.y + 33., &label, self.opts.crossfade > 0);
             crossfade_graph(ui, &self.t, Rect::from_min_size(body.min, vec2(body.width(), 70.)), self.opts.crossfade);
@@ -898,11 +938,13 @@ impl App {
             }
         }
         if let Some(cy) = self.row(ui, pg, "Gapless playback", "No gap between songs") {
+            self.revert(ui, pg, |o, d| o.gapless = d.gapless);
             if toggle(ui, &self.t, "gapless", right, cy, &mut self.opts.gapless) {
                 self.pl.engine.set_gapless(self.opts.gapless);
             }
         }
         if let Some(cy) = self.row(ui, pg, "Output device", "Uses the default if it disconnects") {
+            self.revert(ui, pg, |o, d| o.output = d.output.clone());
             let label = if self.opts.output.is_empty() { "Default" } else { &self.opts.output };
             if picker_pill(ui, &self.t, "output-device", right, cy, label) {
                 self.out_menu = !self.out_menu;
@@ -919,29 +961,36 @@ impl App {
         }
         self.sec(ui, pg, "Queue");
         if let Some(cy) = self.row(ui, pg, "Start with Endless on", "Plays similar songs when the queue ends") {
+            self.revert(ui, pg, |o, d| o.endless = d.endless);
             toggle(ui, &self.t, "endless", right, cy, &mut self.opts.endless);
         }
         if let Some(cy) = self.row(ui, pg, "Prevent duplicate songs", "Skip songs that are already in the queue") {
+            self.revert(ui, pg, |o, d| o.no_dupes = d.no_dupes);
             if toggle(ui, &self.t, "no-dupes", right, cy, &mut self.opts.no_dupes) {
                 self.pl.no_dupes = self.opts.no_dupes;
             }
         }
         if let Some(cy) = self.row(ui, pg, "Remember shuffle and repeat", "Kept between sessions") {
+            self.revert(ui, pg, |o, d| o.remember_modes = d.remember_modes);
             toggle(ui, &self.t, "remember-modes", right, cy, &mut self.opts.remember_modes);
         }
         if let Some(cy) = self.row(ui, pg, "Restore last queue", "Pick up where you left off, paused") {
+            self.revert(ui, pg, |o, d| o.restore_queue = d.restore_queue);
             toggle(ui, &self.t, "restore-queue", right, cy, &mut self.opts.restore_queue);
         }
         if let Some(cy) = self.row(ui, pg, "Skip songs that fail", "Move on when a song can't play") {
+            self.revert(ui, pg, |o, d| o.skip_on_error = d.skip_on_error);
             if toggle(ui, &self.t, "skip-on-error", right, cy, &mut self.opts.skip_on_error) {
                 self.pl.skip_on_error = self.opts.skip_on_error;
             }
         }
         self.sec(ui, pg, "Video");
         if let Some(cy) = self.row(ui, pg, "Play music videos by default", "Show video instead of the cover") {
+            self.revert(ui, pg, |o, d| o.video = d.video);
             toggle(ui, &self.t, "video", right, cy, &mut self.opts.video);
         }
         if let Some(cy) = self.row(ui, pg, "Default video quality", "Highest resolution to play") {
+            self.revert(ui, pg, |o, d| o.video_h = d.video_h);
             let labels = VIDEO_HEIGHTS.map(|h| format!("{h}p"));
             let cur = VIDEO_HEIGHTS.iter().position(|h| *h == self.opts.video_h).unwrap_or(0);
             let sel = segmented(ui, &self.t, "video-h", right, cy, &labels.each_ref().map(String::as_str), cur);
@@ -949,19 +998,23 @@ impl App {
         }
         self.sec(ui, pg, "Controls");
         if let Some(cy) = self.row(ui, pg, "Seek step", "How far the arrow keys jump") {
+            self.revert(ui, pg, |o, d| o.seek_step = d.seek_step);
             let cur = SEEK.iter().position(|s| *s == self.opts.seek_step).unwrap_or(0);
             let d = stepper(ui, &self.t, "seek-step", right, cy, &format!("{} s", SEEK[cur]), cur > 0, cur + 1 < SEEK.len());
             self.opts.seek_step = SEEK[(cur as i32 + d) as usize];
         }
         if let Some(cy) = self.row(ui, pg, "Progressive seek", "Each repeat jumps 5 s further, up to 60 s") {
+            self.revert(ui, pg, |o, d| o.progressive_seek = d.progressive_seek);
             toggle(ui, &self.t, "progressive-seek", right, cy, &mut self.opts.progressive_seek);
         }
         if let Some(cy) = self.row(ui, pg, "Volume step", "Ctrl with the up or down arrow") {
+            self.revert(ui, pg, |o, d| o.vol_step = d.vol_step);
             let cur = VOL.iter().position(|s| *s == self.opts.vol_step).unwrap_or(0);
             let d = stepper(ui, &self.t, "vol-step", right, cy, &format!("{}%", VOL[cur]), cur > 0, cur + 1 < VOL.len());
             self.opts.vol_step = VOL[(cur as i32 + d) as usize];
         }
         if let Some(cy) = self.row(ui, pg, "Fade out before sleep", "Volume drops over the last 30 s") {
+            self.revert(ui, pg, |o, d| o.sleep_fade = d.sleep_fade);
             toggle(ui, &self.t, "sleep-fade", right, cy, &mut self.opts.sleep_fade);
         }
         if let Some(cy) = self.row(ui, pg, "Sleep timer", &self.sleep.describe()) {
@@ -986,6 +1039,7 @@ impl App {
             ("hide-video", "Hide video songs", "In lists and search"),
         ] {
             if let Some(cy) = self.row(ui, pg, title, desc) {
+                changed |= self.revert(ui, pg, |o, d| if key == "hide-explicit" { o.hide_explicit = d.hide_explicit } else { o.hide_video = d.hide_video });
                 let v = if key == "hide-explicit" { &mut self.opts.hide_explicit } else { &mut self.opts.hide_video };
                 changed |= toggle(ui, &self.t, key, right, cy, v);
             }
@@ -1005,6 +1059,13 @@ impl App {
             ("music-only", "Music only", "No videos or podcasts"),
         ] {
             if let Some(cy) = self.row(ui, pg, title, desc) {
+                self.revert(ui, pg, |o, d| match key {
+                    "hide-recents" => o.hide_recents = d.hide_recents,
+                    "hide-moods" => o.hide_moods = d.hide_moods,
+                    "hide-top-picks" => o.hide_top_picks = d.hide_top_picks,
+                    "hide-shorts" => o.hide_shorts = d.hide_shorts,
+                    _ => o.music_only = d.music_only,
+                });
                 let o = &mut self.opts;
                 let v = match key { "hide-recents" => &mut o.hide_recents, "hide-moods" => &mut o.hide_moods, "hide-top-picks" => &mut o.hide_top_picks, "hide-shorts" => &mut o.hide_shorts, _ => &mut o.music_only };
                 toggle(ui, &self.t, key, right, cy, v);
@@ -1016,6 +1077,7 @@ impl App {
         }
         self.sec(ui, pg, "Sidebar");
         if let Some(cy) = self.row(ui, pg, "Show auto playlists", "Liked songs, Downloads and History & stats") {
+            self.revert(ui, pg, |o, d| o.auto_playlists = d.auto_playlists);
             toggle(ui, &self.t, "auto-playlists", right, cy, &mut self.opts.auto_playlists);
         }
         self.sec(ui, pg, "Artist page");
@@ -1026,6 +1088,12 @@ impl App {
             ("show-monthly", "Monthly listeners", ""),
         ] {
             if let Some(cy) = self.row(ui, pg, title, desc) {
+                self.revert(ui, pg, |o, d| match key {
+                    "artist-banner" => o.artist_banner = d.artist_banner,
+                    "show-bio" => o.show_bio = d.show_bio,
+                    "show-subs" => o.show_subs = d.show_subs,
+                    _ => o.show_monthly = d.show_monthly,
+                });
                 let v = match key { "artist-banner" => &mut self.opts.artist_banner, "show-bio" => &mut self.opts.show_bio, "show-subs" => &mut self.opts.show_subs, _ => &mut self.opts.show_monthly };
                 toggle(ui, &self.t, key, right, cy, v);
             }
@@ -1091,23 +1159,28 @@ impl App {
         let right = pg.right();
         self.sec(ui, pg, "Lyrics");
         if let Some(cy) = self.row(ui, pg, "Romanize Japanese", "Latin reading under Japanese lyrics") {
+            self.revert(ui, pg, |o, d| o.romaji = d.romaji);
             if toggle(ui, &self.t, "romaji", right, cy, &mut self.opts.romaji) {
                 self.pl.set_romaji(self.opts.romaji);
             }
         }
         if let Some(cy) = self.row(ui, pg, "Lyrics size", "Text size in the player") {
+            self.revert(ui, pg, |o, d| o.lyrics_size = d.lyrics_size);
             let cur = LYR_SIZES.iter().position(|v| *v == self.opts.lyrics_size).unwrap_or(1);
             let sel = segmented(ui, &self.t, "lyrics-size", right, cy, &["Small", "Medium", "Large"], cur);
             self.opts.lyrics_size = LYR_SIZES[sel];
             self.pl.lyr_size = self.opts.lyrics_size as f32 / 100.;
         }
         if let Some(cy) = self.row(ui, pg, "Center lyrics", "Align lines to the middle") {
+            self.revert(ui, pg, |o, d| o.lyrics_center = d.lyrics_center);
             toggle(ui, &self.t, "lyrics-center", right, cy, &mut self.opts.lyrics_center);
         }
         if let Some(cy) = self.row(ui, pg, "Auto-scroll lyrics", "Scroll along with the song") {
+            self.revert(ui, pg, |o, d| o.lyrics_follow = d.lyrics_follow);
             toggle(ui, &self.t, "lyrics-follow", right, cy, &mut self.opts.lyrics_follow);
         }
         if let Some(cy) = self.row(ui, pg, "Tap to seek", "Click a line to jump to it") {
+            self.revert(ui, pg, |o, d| o.lyrics_tap_seek = d.lyrics_tap_seek);
             toggle(ui, &self.t, "lyrics-tap-seek", right, cy, &mut self.opts.lyrics_tap_seek);
         }
     }
@@ -1157,6 +1230,7 @@ impl App {
             self.gate(ui, pg, cy, "report-history", offline);
         }
         if let Some(cy) = self.row(ui, pg, "Remember searches", "Recent searches in the command palette") {
+            self.revert(ui, pg, |o, d| o.keep_search = d.keep_search);
             if toggle(ui, &self.t, "keep-search", right, cy, &mut self.opts.keep_search) && !self.opts.keep_search {
                 self.recents.clear();
             }
@@ -1181,6 +1255,7 @@ impl App {
             meter(ui.painter(), &self.t, Rect::from_min_size(pos2(body.min.x, body.min.y + 4.), vec2(body.width(), 10.)), frac);
         }
         if let Some(cy) = self.row(ui, pg, "Cache limit", "How big the cache can get") {
+            self.revert(ui, pg, |o, d| o.cache_mb = d.cache_mb);
             const CACHE: [u16; 5] = [0, 256, 512, 1024, 2048];
             let labels = ["Off", "256 MB", "512 MB", "1 GB", "2 GB"];
             let sel = segmented(ui, &self.t, "cache-mb", right, cy, &labels, CACHE.iter().position(|m| *m == self.opts.cache_mb).unwrap_or(usize::MAX));
@@ -1197,6 +1272,7 @@ impl App {
         }
         let (n, bytes) = crate::gfx::cover_usage(ui.ctx());
         if let Some(cy) = self.row(ui, pg, "Image cache", &format!("{n} covers, {:.0} MB in memory", bytes as f64 / (1 << 20) as f64)) {
+            self.revert(ui, pg, |o, d| o.image_cache = d.image_cache);
             let labels = ["48", "96", "192", "384"];
             let sel = segmented(ui, &self.t, "image-cache", right, cy, &labels, IMAGE_CACHE.iter().position(|m| *m == self.opts.image_cache).unwrap_or(usize::MAX));
             if let Some(v) = IMAGE_CACHE.get(sel).filter(|v| **v != self.opts.image_cache) {
@@ -1357,9 +1433,13 @@ impl App {
         self.add_source(ui, pg);
         self.info(ui, pg, "When a song is in more than one source, the one higher up plays.");
         if let Some(cy) = self.row(ui, pg, "Unavailable items", "Items from sources that are off or offline") {
+            self.revert(ui, pg, |o, d| o.hide_off = d.hide_off);
             self.opts.hide_off = segmented(ui, &self.t, "hide-off", right, cy, &["Gray out", "Hide"], self.opts.hide_off as usize) == 1;
         }
         if let Some(cy) = self.row(ui, pg, "Home layout", "") {
+            if self.revert(ui, pg, |o, d| o.home_layout = d.home_layout) {
+                self.data.home.reset();
+            }
             let cur = self.opts.home_layout as usize;
             let sel = segmented(ui, &self.t, "home-layout", right, cy, &["Mixed shelves", "One section per source"], cur);
             if sel != cur {
@@ -1428,6 +1508,11 @@ impl App {
         }
         if s.id == "spotify" {
             if let Some(cy) = self.row(ui, pg, "Spotify songs play from", "Spotify needs Premium") {
+                if self.revert(ui, pg, |o, d| o.spotify_direct = d.spotify_direct) {
+                    crate::spotify::set_direct(self.opts.spotify_direct);
+                    self.data.reset_content();
+                    self.pl.restream(ui.ctx());
+                }
                 let cur = self.opts.spotify_direct as usize;
                 let sel = segmented(ui, &self.t, "spsrc", right, cy, &["YouTube Music", "Spotify"], cur);
                 if sel != cur {
@@ -1438,6 +1523,7 @@ impl App {
                 }
             }
             if let Some(cy) = self.row(ui, pg, "Spotify Connect", "Control Serafin from Spotify apps. Titles of what plays are sent to Spotify") {
+                self.revert(ui, pg, |o, d| o.spotify_connect = d.spotify_connect);
                 toggle(ui, &self.t, "spconnect", right, cy, &mut self.opts.spotify_connect);
             }
         }
@@ -1554,43 +1640,60 @@ impl App {
         self.lastfm(ui, pg);
         self.sec(ui, pg, "Discord");
         if let Some(cy) = self.row(ui, pg, "Discord activity", "Current song on your Discord profile") {
+            self.revert(ui, pg, |o, d| o.discord = d.discord);
             toggle(ui, &self.t, "discord", pg.right(), cy, &mut self.opts.discord);
         }
         if let Some(cy) = self.row(ui, pg, "Keep activity when paused", "Show as paused instead of clearing") {
+            self.revert(ui, pg, |o, d| o.discord_paused = d.discord_paused);
             toggle(ui, &self.t, "discord-paused", pg.right(), cy, &mut self.opts.discord_paused);
         }
         if let Some(cy) = self.row(ui, pg, "Show listening party", "Party size instead of progress bar") {
+            self.revert(ui, pg, |o, d| o.discord_party = d.discord_party);
             toggle(ui, &self.t, "discord-party", pg.right(), cy, &mut self.opts.discord_party);
         }
         if let Some(cy) = self.row(ui, pg, "Listen button", "\"Listen on YouTube Music\" link on your activity") {
+            self.revert(ui, pg, |o, d| o.discord_listen = d.discord_listen);
             toggle(ui, &self.t, "discord-listen", pg.right(), cy, &mut self.opts.discord_listen);
         }
         if let Some(cy) = self.row(ui, pg, "Get Serafin button", "Link to the Serafin repository on your activity") {
+            self.revert(ui, pg, |o, d| o.discord_get = d.discord_get);
             toggle(ui, &self.t, "discord-get", pg.right(), cy, &mut self.opts.discord_get);
         }
         if let Some(cy) = self.row(ui, pg, "Cover art for server songs", "Uses a public cover from MusicBrainz, never your server's") {
+            self.revert(ui, pg, |o, d| o.discord_cover = d.discord_cover);
             toggle(ui, &self.t, "discord-cover", pg.right(), cy, &mut self.opts.discord_cover);
         }
         if let Some(cy) = self.row(ui, pg, "Link button for server songs", "A public Last.fm or MusicBrainz link, never your server's") {
+            self.revert(ui, pg, |o, d| o.discord_link = d.discord_link);
             self.opts.discord_link = segmented(ui, &self.t, "discord-link", pg.right(), cy, &["None", "Last.fm", "MusicBrainz"], (self.opts.discord_link as usize).min(2)) as u8;
         }
         self.sec(ui, pg, "Listening party");
         if let Some(cy) = self.row(ui, pg, "Let people in automatically", "Accept join requests without asking") {
+            self.revert(ui, pg, |o, d| o.party_auto_accept = d.party_auto_accept);
             toggle(ui, &self.t, "party-auto", pg.right(), cy, &mut self.opts.party_auto_accept);
         }
-        if let Some(cy) = self.row(ui, pg, "Fill in unavailable songs", "Play them from your other sources when YouTube can't") {
+        if let Some(cy) = self.row(ui, pg, "Stay in sync automatically", "Jump back when you drift from the host") {
+            self.revert(ui, pg, |o, d| o.party_auto_sync = d.party_auto_sync);
+            toggle(ui, &self.t, "party-sync", pg.right(), cy, &mut self.opts.party_auto_sync);
+        }
+        if let Some(cy) = self.row(ui, pg, "Fill in unavailable songs", "Songs are shared as YouTube matches. Other sources cover any that fail") {
+            self.revert(ui, pg, |o, d| o.party_fallback = d.party_fallback);
             toggle(ui, &self.t, "party-fallback", pg.right(), cy, &mut self.opts.party_fallback);
         }
         if let Some(cy) = self.row(ui, pg, "Notify about join requests", "Requests and the host's replies") {
+            self.revert(ui, pg, |o, d| o.notify_requests = d.notify_requests);
             toggle(ui, &self.t, "notify-requests", pg.right(), cy, &mut self.opts.notify_requests);
         }
         if let Some(cy) = self.row(ui, pg, "Notify when people join or leave", "") {
+            self.revert(ui, pg, |o, d| o.notify_people = d.notify_people);
             toggle(ui, &self.t, "notify-people", pg.right(), cy, &mut self.opts.notify_people);
         }
         if let Some(cy) = self.row(ui, pg, "Notify when the party ends", "When you're removed or the party closes") {
+            self.revert(ui, pg, |o, d| o.notify_ended = d.notify_ended);
             toggle(ui, &self.t, "notify-ended", pg.right(), cy, &mut self.opts.notify_ended);
         }
         if let Some(cy) = self.row(ui, pg, "Only when Serafin is in the background", "Not while the window is in front") {
+            self.revert(ui, pg, |o, d| o.notify_background = d.notify_background);
             toggle(ui, &self.t, "notify-background", pg.right(), cy, &mut self.opts.notify_background);
         }
     }
@@ -1734,6 +1837,7 @@ impl App {
             }
         }
         if let Some(cy) = self.row(ui, pg, "Check automatically", "Checks GitHub when Serafin starts") {
+            self.revert(ui, pg, |o, d| o.auto_update = d.auto_update);
             toggle(ui, &self.t, "auto-update", right, cy, &mut self.opts.auto_update);
         }
         if let Some(r) = release.filter(|r| !r.body.trim().is_empty()) {
