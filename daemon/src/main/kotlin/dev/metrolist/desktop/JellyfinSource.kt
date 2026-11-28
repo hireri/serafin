@@ -229,8 +229,7 @@ class JellyfinSource(override val config: SourceConfig) : MusicSource {
         val songs = mapOf("userId" to u, "IncludeItemTypes" to "Audio", "Recursive" to "true", "Limit" to "20")
         // Same queries as jellyfin-web's music views. /UserItems/Resume is for half-heard long tracks, not recently played.
         val cont = items(list("/Items", songs + mapOf("SortBy" to "DatePlayed", "SortOrder" to "Descending", "Filters" to "IsPlayed")))
-        // Latest groups new tracks by album, ordered by when the tracks were added; asking for MusicAlbum sorts by folder dates instead.
-        val recent = items(list("/Items/Latest", mapOf("userId" to u, "IncludeItemTypes" to "Audio", "Limit" to "20")))
+        val recent = items(recentlyAdded(u))
         val playedRaw = list("/Items", songs + mapOf("SortBy" to "PlayCount", "SortOrder" to "Descending", "Filters" to "IsPlayed"))
         val seed = list("/Items", songs + mapOf("Filters" to "IsFavorite", "Limit" to "1")).firstOrNull() ?: playedRaw.firstOrNull()
         val mixes = seed?.str("Id")?.let { id -> items(mix(id)) }.orEmpty()
@@ -240,6 +239,28 @@ class JellyfinSource(override val config: SourceConfig) : MusicSource {
             SectionDto("Most played", items(playedRaw), "played"),
             SectionDto("Mix from ${seed?.str("Name").orEmpty()}", mixes, "mixes"),
         ).filter { it.items.isNotEmpty() }
+    }
+
+    /**
+     * New tracks grouped by album, newest first, as /Items/Latest groups them. Latest itself can't be used: unless the user
+     * turned "hide watched from latest" off, it drops everything already played, and no parameter asks for both.
+     */
+    private suspend fun recentlyAdded(u: String): List<JsonObject> {
+        // ponytail: 300 newest tracks, so a few very large imports can leave fewer than 20 entries
+        val tracks = list("/Items", mapOf("userId" to u, "IncludeItemTypes" to "Audio", "Recursive" to "true", "SortBy" to "DateCreated", "SortOrder" to "Descending", "Limit" to "300"))
+        return tracks.groupBy { it.str("AlbumId") ?: it.str("Id") }.values.take(20).map { g -> g.singleOrNull() ?: albumOf(g.first()) ?: g.first() }
+    }
+
+    /** The album of a track, built from the track's own fields so a shelf needs no request per album. */
+    private fun albumOf(t: JsonObject): JsonObject? {
+        val id = t["AlbumId"] ?: return null
+        return JsonObject(buildMap {
+            put("Type", JsonPrimitive("MusicAlbum"))
+            put("Id", id)
+            t["Album"]?.let { put("Name", it) }
+            listOf("AlbumArtist", "AlbumArtists", "ProductionYear").forEach { k -> t[k]?.let { put(k, it) } }
+            t["AlbumPrimaryImageTag"]?.let { put("ImageTags", JsonObject(mapOf("Primary" to it))) }
+        })
     }
 
     private suspend fun mix(id: String) = list("/Items/${enc(id)}/InstantMix", mapOf("userId" to uid(), "Limit" to "50"))

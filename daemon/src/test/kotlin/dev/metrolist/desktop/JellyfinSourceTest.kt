@@ -14,6 +14,7 @@ import kotlin.test.assertTrue
 class JellyfinSourceTest {
     private val seen = Collections.synchronizedList(mutableListOf<String>())
     private var logins = 0
+    private var added = ""
     private var rejectNext = false
     private var password = "pw"
     private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
@@ -31,10 +32,10 @@ class JellyfinSourceTest {
                 path == "/Items" && x.requestURI.query.contains("AlbumArtistIds=ar1") -> x.reply(200, """{"Items":[$ALBUM]}""")
                 path == "/Items/a1" -> x.reply(200, ALBUM)
                 path == "/Items/ar1" -> x.reply(200, """{"Id":"ar1","Name":"Main","Type":"MusicArtist"}""")
+                path == "/Items" && x.requestURI.query.contains("SortBy=DateCreated") -> x.reply(200, """{"Items":[$added]}""")
                 path == "/Items" && x.requestURI.query.contains("Audio") -> x.reply(200, ITEMS)
                 path == "/Items" && x.requestURI.query.contains("Ids=") -> x.reply(200, """{"Items":[$SONG2,$SONG]}""")
                 path == "/Items/s1" -> x.reply(200, SONG)
-                path == "/UserItems/Resume" || path == "/Items/Latest" -> x.reply(200, if (path == "/Items/Latest") "[]" else ITEMS)
                 path == "/Items/s1/InstantMix" -> x.reply(200, ITEMS)
                 path.startsWith("/Sessions/") || path.startsWith("/UserFavoriteItems/") -> x.reply(204, "")
                 else -> x.reply(200, """{"Items":[]}""")
@@ -93,9 +94,18 @@ class JellyfinSourceTest {
 
     @Test fun homeAsksJellyfinForRecentlyPlayedAndAddedTracks() = runBlocking {
         source().home()
-        assertTrue(seen.any { it.startsWith("GET /Items/Latest?") && it.contains("IncludeItemTypes=Audio") })
+        assertTrue(seen.any { it.contains("SortBy=DateCreated") && it.contains("IncludeItemTypes=Audio") })
         assertTrue(seen.any { it.contains("SortBy=DatePlayed") && it.contains("Filters=IsPlayed") })
         assertFalse(seen.any { it.contains("/UserItems/Resume") })
+    }
+
+    @Test fun recentlyAddedGroupsByAlbumAndKeepsPlayedTracks() = runBlocking {
+        fun t(id: String, album: String) = """{"Id":"$id","Name":"$id","Type":"Audio","AlbumId":"$album","Album":"LP $album","AlbumArtist":"Main","AlbumPrimaryImageTag":"g","UserData":{"Played":true}}"""
+        added = listOf(t("n1", "x"), t("n2", "y"), t("n3", "x")).joinToString(",")
+        val recent = source().home().single { it.shelf == "recent" }.items
+        assertEquals(listOf("album x LP x", "song n2 n2"), recent.map { "${it.type} ${it.id} ${it.title}" })
+        assertEquals("Main", recent.first().subtitle); assertTrue(recent.first().thumbnail!!.contains("/Items/x/Images/Primary"))
+        assertFalse(seen.any { it.contains("/Items/Latest") })
     }
 
     @Test fun artistPageIsShelvesNotATrackList() = runBlocking {
