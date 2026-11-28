@@ -121,7 +121,7 @@ fn show() {
     ctx.request_repaint();
 }
 
-fn quit() {
+pub fn quit() {
     QUITTING.store(true, Ordering::Relaxed);
     if let Some(c) = &*CTX.lock().unwrap() {
         c.send_viewport_cmd(ViewportCommand::Close);

@@ -1388,6 +1388,10 @@ impl eframe::App for App {
         if ctx.input(|i| i.viewport().close_requested()) && self.opts.close_tray && crate::tray::hide_on_close() {
             crate::tray::hide(&ctx);
         }
+        // egui's own Ctrl+Q only closes the window, which hides to the tray; taking the key first makes it a real quit.
+        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Q)) {
+            crate::tray::quit();
+        }
         crate::gfx::trim_covers(&ctx);
         if self.opts.auto_update {
             crate::update::check(&ctx, false);

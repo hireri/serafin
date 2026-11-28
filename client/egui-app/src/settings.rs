@@ -257,6 +257,7 @@ const SHORTCUTS: &[(&str, &[&str])] = &[
     ("Back", &["Alt", "←"]),
     ("Forward", &["Alt", "→"]),
     ("Command palette", &["Ctrl", "K"]),
+    ("Quit", &["Ctrl", "Q"]),
 ];
 
 /// One row of `App::ranked`.
