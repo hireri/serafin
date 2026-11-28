@@ -513,7 +513,7 @@ func (s *Server) handleJoinRoom(c *Client, payload []byte) {
 	waiting := JoinPendingPayload{Position: uint32(len(room.PendingJoins)), HostAway: !hostConnected}
 	for _, u := range room.State.Users {
 		if u.UserID == room.State.HostID {
-			waiting.HostName = u.Username
+			waiting.HostName, waiting.HostAvatarURL = u.Username, u.AvatarURL
 		}
 	}
 	room.mu.Unlock()
@@ -524,8 +524,9 @@ func (s *Server) handleJoinRoom(c *Client, payload []byte) {
 	// Notify host of join request if host is currently connected.
 	if hostConnected {
 		host.sendMessage(s.logger, MsgTypeJoinRequest, JoinRequestPayload{
-			UserID:   clientID,
-			Username: username,
+			UserID:    clientID,
+			Username:  username,
+			AvatarURL: sanitizeAvatarURL(c.avatarURL()),
 		})
 	} else {
 		s.logger.Info("Host unavailable, join request queued",

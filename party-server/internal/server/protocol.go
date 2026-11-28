@@ -108,8 +108,9 @@ type JoinRoomPayload struct {
 
 // JoinRequestPayload is sent to the host when someone wants to join
 type JoinRequestPayload struct {
-	UserID   string `json:"user_id"`
-	Username string `json:"username"`
+	UserID    string `json:"user_id"`
+	Username  string `json:"username"`
+	AvatarURL string `json:"avatar_url,omitempty"`
 }
 
 // ApproveJoinPayload is for approving a join request
@@ -253,6 +254,8 @@ type JoinPendingPayload struct {
 	HostName string `json:"host_name"`
 	Position uint32 `json:"position"`
 	HostAway bool   `json:"host_away,omitempty"`
+
+	HostAvatarURL string `json:"host_avatar_url,omitempty"`
 }
 
 // MemberSyncPayload tells the room when one member's playback drifts out of step or recovers.

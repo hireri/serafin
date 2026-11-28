@@ -155,6 +155,7 @@ message RoomCreatedPayload {
 message JoinRequestPayload {
   string user_id = 1;
   string username = 2;
+  string avatar_url = 3;
 }
 
 message JoinApprovedPayload {
@@ -220,6 +221,7 @@ message JoinPendingPayload {
   uint32 position = 2;
   // The host is disconnected; the request waits for them to come back.
   bool host_away = 3;
+  string host_avatar_url = 4;
 }
 
 // A member's playback fell out of, or came back into, step with the room.

@@ -219,7 +219,7 @@ func toProtoMessage(payload interface{}) (proto.Message, error) {
 			SessionToken: p.SessionToken,
 		}, nil
 	case *JoinRequestPayload:
-		return &pb.JoinRequestPayload{UserId: p.UserID, Username: p.Username}, nil
+		return &pb.JoinRequestPayload{UserId: p.UserID, Username: p.Username, AvatarUrl: p.AvatarURL}, nil
 	case *JoinApprovedPayload:
 		pbPayload := &pb.JoinApprovedPayload{
 			RoomCode:     p.RoomCode,
@@ -237,7 +237,7 @@ func toProtoMessage(payload interface{}) (proto.Message, error) {
 	case *UserLeftPayload:
 		return &pb.UserLeftPayload{UserId: p.UserID, Username: p.Username}, nil
 	case *JoinPendingPayload:
-		return &pb.JoinPendingPayload{HostName: p.HostName, Position: p.Position, HostAway: p.HostAway}, nil
+		return &pb.JoinPendingPayload{HostName: p.HostName, Position: p.Position, HostAway: p.HostAway, HostAvatarUrl: p.HostAvatarURL}, nil
 	case *MemberSyncPayload:
 		return &pb.MemberSyncPayload{UserId: p.UserID, InSync: p.InSync, DriftMs: p.DriftMs}, nil
 	case *BufferWaitPayload:
@@ -293,7 +293,7 @@ func toProtoMessage(payload interface{}) (proto.Message, error) {
 			SessionToken: p.SessionToken,
 		}, nil
 	case JoinRequestPayload:
-		return &pb.JoinRequestPayload{UserId: p.UserID, Username: p.Username}, nil
+		return &pb.JoinRequestPayload{UserId: p.UserID, Username: p.Username, AvatarUrl: p.AvatarURL}, nil
 	case JoinApprovedPayload:
 		pbPayload := &pb.JoinApprovedPayload{
 			RoomCode:     p.RoomCode,
@@ -311,7 +311,7 @@ func toProtoMessage(payload interface{}) (proto.Message, error) {
 	case UserLeftPayload:
 		return &pb.UserLeftPayload{UserId: p.UserID, Username: p.Username}, nil
 	case JoinPendingPayload:
-		return &pb.JoinPendingPayload{HostName: p.HostName, Position: p.Position, HostAway: p.HostAway}, nil
+		return &pb.JoinPendingPayload{HostName: p.HostName, Position: p.Position, HostAway: p.HostAway, HostAvatarUrl: p.HostAvatarURL}, nil
 	case MemberSyncPayload:
 		return &pb.MemberSyncPayload{UserId: p.UserID, InSync: p.InSync, DriftMs: p.DriftMs}, nil
 	case BufferWaitPayload:

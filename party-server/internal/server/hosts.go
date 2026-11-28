@@ -47,7 +47,7 @@ func pendingHostWorkLocked(room *Room) ([]JoinRequestPayload, []SuggestionReceiv
 		if pendingClient == nil || pendingClient.isClosed() {
 			continue
 		}
-		joins = append(joins, JoinRequestPayload{UserID: pendingClient.clientID(), Username: pendingClient.userName()})
+		joins = append(joins, JoinRequestPayload{UserID: pendingClient.clientID(), Username: pendingClient.userName(), AvatarURL: sanitizeAvatarURL(pendingClient.avatarURL())})
 	}
 	suggestions := make([]SuggestionReceivedPayload, 0, len(room.PendingSuggestions))
 	for _, suggestion := range room.PendingSuggestions {
