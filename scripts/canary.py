@@ -61,6 +61,11 @@ def main():
                 assert r.status == 206 and len(body) > 1000, f"HTTP {r.status}, {len(body)} bytes"
             return f"{s['client']} {s['mimeType']}, {len(body)} bytes"
         check("stream", stream)
+    except SystemExit:
+        # the HTTP error alone says nothing; the cause is in the daemon's log
+        with open(os.path.join(cfg, "err.log"), errors="replace") as f:
+            print("".join(f.readlines()[-60:]), file=sys.stderr)
+        raise
     finally:
         p.kill()
 
