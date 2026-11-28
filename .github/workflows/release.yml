@@ -48,8 +48,10 @@ jobs:
       - name: Bundled JRE
         run: |
           lib=daemon/build/install/daemon/lib
-          mods=$(jdeps -R --print-module-deps --ignore-missing-deps --multi-release 21 --class-path "$lib/*" $lib/daemon.jar)
-          jlink --add-modules "$mods,java.naming,java.sql,jdk.unsupported,jdk.crypto.ec,jdk.charsets" --strip-debug --no-header-files --no-man-pages --compress zip-6 --output dist/jre
+          # java.desktop is only wanted by Typesafe Config's optional bean support, and doubles the compressed runtime.
+          mods=$(jdeps -R --print-module-deps --ignore-missing-deps --multi-release 21 --class-path "$lib/*" $lib/daemon.jar | tr -d '\r' | tr ',' '\n' | grep -vx java.desktop | paste -sd, -)
+          # zip-0: the AppImage/tar/zip around it compresses far better than jlink's own per-class zip.
+          jlink --add-modules "$mods,java.naming,java.sql,jdk.unsupported,jdk.crypto.ec,jdk.charsets" --strip-debug --no-header-files --no-man-pages --compress zip-0 --output dist/jre
       - name: UTF-8 code page for the bundled Java
         # Without it java.exe fails with "could not find java.dll" in folders named outside the ANSI code page.
         if: runner.os == 'Windows'

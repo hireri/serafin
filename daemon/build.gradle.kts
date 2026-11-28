@@ -4,7 +4,11 @@ plugins {
     application
 }
 
-application { mainClass.set("dev.metrolist.desktop.MainKt") }
+application {
+    mainClass.set("dev.metrolist.desktop.MainKt")
+    // For the start script; the bundled release passes the same list from client/egui-app/src/backend.rs (JVM_ARGS).
+    applicationDefaultJvmArgs = listOf("-XX:+UseSerialGC", "-Xms16m", "-Xmx384m", "-XX:MinHeapFreeRatio=10", "-XX:MaxHeapFreeRatio=20", "-Xlog:disable", "-Xlog:all=warning:stderr")
+}
 
 val ktor = libs.versions.ktor.get()
 

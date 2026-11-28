@@ -63,6 +63,10 @@ fn potoken_helper() -> std::path::PathBuf {
     exe_dir().map(|d| d.join(format!("serafin-potoken{}", std::env::consts::EXE_SUFFIX))).unwrap_or_default()
 }
 
+/// Small-footprint JVM settings; keep in step with daemon/build.gradle.kts. `-Xlog` keeps JVM warnings off stdout,
+/// whose first line is the handshake. C1-only (`TieredStopAtLevel=1`) saves more but cripples TLS throughput.
+const JVM_ARGS: &[&str] = &["-XX:+UseSerialGC", "-Xms16m", "-Xmx384m", "-XX:MinHeapFreeRatio=10", "-XX:MaxHeapFreeRatio=20", "-Xlog:disable", "-Xlog:all=warning:stderr"];
+
 fn daemon_command() -> Command {
     let script = if cfg!(windows) { "daemon.bat" } else { "daemon" };
     let bundled = exe_dir().map(|d| d.join("daemon").join("bin").join(script)).filter(|p| p.exists());
@@ -73,7 +77,7 @@ fn daemon_command() -> Command {
         // ("The input line is too long"); java expands `lib/*` itself. Also means kill() stops the JVM, not just a wrapper.
         (Some(jre), Some(lib)) if std::env::var_os("METROLIST_DAEMON").is_none() => {
             let mut c = Command::new(jre.join("bin").join(format!("java{}", std::env::consts::EXE_SUFFIX)));
-            c.arg("-cp").arg(lib.join("*")).arg("dev.metrolist.desktop.MainKt");
+            c.args(JVM_ARGS).arg("-cp").arg(lib.join("*")).arg("dev.metrolist.desktop.MainKt");
             c
         }
         _ => {

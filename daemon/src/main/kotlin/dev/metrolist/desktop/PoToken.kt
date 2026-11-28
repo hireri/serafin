@@ -8,7 +8,11 @@ import com.music.bitchord.data.innertube.potoken.parseIntegrityTokenData
 import com.music.bitchord.data.innertube.potoken.stringToU8
 import com.music.bitchord.data.innertube.potoken.u8ToBase64
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -34,7 +38,7 @@ import kotlin.coroutines.cancellation.CancellationException
 /**
  * BotGuard PoTokens for WEB_REMIX and friends, which have no WebView here: the `serafin-potoken` helper
  * (path in SERAFIN_POTOKEN_HELPER, set by the client) hosts the page, this does the network calls.
- * One page per visitor data, reused until its integrity token expires.
+ * One page per visitor data, reused until its integrity token expires or it sits unused for [idleMs].
  * ponytail: no proxy support on the two botguard calls, add it if proxied users report init failures.
  */
 object PoToken {
@@ -47,6 +51,10 @@ object PoToken {
     private val http = HttpClient.newHttpClient()
     private val lock = Mutex()
     private var page: Page? = null
+    private var idle: Job? = null
+
+    /** How long the webview (some 260 MB across its processes) outlives the last request. A var so the test can shorten it. */
+    internal var idleMs = 10 * 60_000L
 
     fun install() {
         PoTokenGenerator.provider = { videoId, visitorData -> mint(videoId, visitorData) }
@@ -70,11 +78,22 @@ object PoToken {
 
     private suspend fun attempt(helper: String, videoId: String, visitorData: String, retry: Boolean): PoTokenResult {
         val p = lock.withLock {
-            page?.takeIf { it.visitorData == visitorData && it.alive && !it.expired }
+            idle?.cancel()
+            val current = page?.takeIf { it.visitorData == visitorData && it.alive && !it.expired }
                 ?: run {
                     page?.close()
                     Page.create(helper, visitorData).also { page = it }
                 }
+            // Armed as the page is handed out: a mint times out long before the idle limit does.
+            idle = CoroutineScope(Dispatchers.Default).launch {
+                delay(idleMs)
+                lock.withLock {
+                    Timber.tag(TAG).d("Closing idle PoToken page")
+                    page?.close()
+                    page = null
+                }
+            }
+            current
         }
         return try {
             PoTokenResult(playerRequestPoToken = p.streamingPot, streamingDataPoToken = p.mint(videoId))
@@ -137,13 +156,14 @@ object PoToken {
         companion object {
             suspend fun create(helper: String, visitorData: String): Page {
                 Timber.tag(TAG).d("Creating PoToken page")
-                val html = File.createTempFile("potoken", ".html").apply { deleteOnExit(); writeText(PO_TOKEN_HTML) }
+                val html = File.createTempFile("potoken", ".html").apply { writeText(PO_TOKEN_HTML) }
                 val process = withContext(Dispatchers.IO) {
                     ProcessBuilder(helper, html.path).redirectError(ProcessBuilder.Redirect.INHERIT).start()
                 }
                 val page = Page(process, visitorData)
                 try {
                     withTimeout(20_000) { page.ready.await() }
+                    html.delete() // the helper has read it
                     val challenge = parseChallengeData(post("https://www.youtube.com/api/jnn/v1/Create", "[ \"$REQUEST_KEY\" ]"))
                     val botguardResponse = page.eval("const r = await runBotGuard($challenge); window.webPoSignalOutput = r.webPoSignalOutput; return r.botguardResponse")
                     val (integrityToken, seconds) = parseIntegrityTokenData(post("https://www.youtube.com/api/jnn/v1/GenerateIT", "[ \"$REQUEST_KEY\", \"$botguardResponse\" ]"))
@@ -153,6 +173,7 @@ object PoToken {
                     Timber.tag(TAG).d("Streaming PoToken generated")
                     return page
                 } catch (e: Throwable) {
+                    html.delete()
                     process.destroy()
                     throw e
                 }

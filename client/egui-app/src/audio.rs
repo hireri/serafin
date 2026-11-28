@@ -8,7 +8,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicI32, AtomicU32};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
 
@@ -31,7 +31,8 @@ const OPUS_MAX_FRAME: usize = 5760;
 /// Decoded audio kept ahead of the output; also what an in-buffer seek can jump within.
 // Also bounds the longest crossfade: the old track's tail must still be in the ring when the next one is mixed over it.
 const RING_SECS: usize = 14;
-const POLL: Duration = Duration::from_millis(10);
+/// How long the decode thread waits on a full ring. Seeks and loads cut the wait short, and the ring holds seconds of audio.
+const POLL: Duration = Duration::from_millis(100);
 /// Default loudness target, in LUFS.
 const TARGET_LUFS: i8 = -14;
 
@@ -568,7 +569,7 @@ struct Shared {
 
 impl Shared {
     /// Wait between ring checks. Paused, nothing drains the ring, so back off; the ring covers the resume latency.
-    // ponytail: polling backoff; a Condvar woken by play()/seek() would make it zero-wake if this still shows up in profiles.
+    // ponytail: polling backoff; a Condvar woken by the output callback would make it zero-wake if this still shows up in profiles.
     fn poll(&self) -> Duration {
         if self.playing.load(Relaxed) { POLL } else { PAUSED_POLL }
     }
@@ -680,8 +681,10 @@ fn run(shared: &Shared, rx: &Receiver<f32>, info: &StreamInfo, mut epoch: u64, l
     // While the ring still holds the end of the track before this one: its session, its stream and the advance count at the hand-over.
     let mut prev: Option<(Session, StreamInfo, u64)> = None;
     let mut mix = Mix::default();
+    // A seek that arrived while waiting on the ring.
+    let mut woke = None;
     loop {
-        let cmd = match rx.try_recv() {
+        let cmd = match woke.take().map(Ok).unwrap_or_else(|| rx.try_recv()) {
             Ok(secs) => Some(secs),
             Err(TryRecvError::Disconnected) => return Ok(()),
             Err(TryRecvError::Empty) if ended => match rx.recv() {
@@ -705,14 +708,14 @@ fn run(shared: &Shared, rx: &Receiver<f32>, info: &StreamInfo, mut epoch: u64, l
             ended = false;
         } else if !pending.is_empty() {
             if !shared.try_push(epoch, &mut pending, &mut mix) {
-                thread::sleep(shared.poll());
+                woke = rx.recv_timeout(shared.poll()).ok();
             }
         } else if eos {
             if shared.drained(epoch) {
                 shared.finish(epoch);
                 ended = true;
             } else {
-                thread::sleep(shared.poll());
+                woke = rx.recv_timeout(shared.poll()).ok();
             }
         } else if !s.decode_next(shared, &mut pending)? {
             match shared.chain(epoch, &mut mix) {
@@ -725,14 +728,12 @@ fn run(shared: &Shared, rx: &Receiver<f32>, info: &StreamInfo, mut epoch: u64, l
 
 fn build_stream(dev: &cpal::Device, cfg: &SupportedStreamConfig, shared: Arc<Shared>) -> Result<cpal::Stream, String> {
     let c = cfg.config();
-    let stream = match cfg.sample_format() {
-        SampleFormat::F32 => build::<f32>(dev, c, shared)?,
-        SampleFormat::I16 => build::<i16>(dev, c, shared)?,
-        SampleFormat::U16 => build::<u16>(dev, c, shared)?,
-        f => return Err(format!("unsupported sample format {f:?}")),
-    };
-    stream.play().map_err(|e| e.to_string())?;
-    Ok(stream)
+    match cfg.sample_format() {
+        SampleFormat::F32 => build::<f32>(dev, c, shared),
+        SampleFormat::I16 => build::<i16>(dev, c, shared),
+        SampleFormat::U16 => build::<u16>(dev, c, shared),
+        f => Err(format!("unsupported sample format {f:?}")),
+    }
 }
 
 fn build<T: SizedSample + FromSample<f32>>(
@@ -849,7 +850,9 @@ fn merge_ranges(mut v: Vec<(f32, f32)>) -> Vec<(f32, f32)> {
 
 pub struct Engine {
     shared: Arc<Shared>,
-    stream: Option<cpal::Stream>,
+    device: Option<(cpal::Device, SupportedStreamConfig)>,
+    /// Opened and started by the first play: PipeWire counts even a never-started stream as running, which keeps the card awake.
+    stream: OnceLock<Option<cpal::Stream>>,
     /// Whether the device stream is running; redundant play() calls on a running ALSA stream raise I/O errors.
     stream_on: AtomicBool,
     tx: Mutex<Option<Sender<f32>>>,
@@ -895,14 +898,7 @@ impl Engine {
             lost: AtomicBool::new(false),
             wake: Arc::new(wake),
         });
-        let stream = device.and_then(|(dev, cfg)| match build_stream(&dev, &cfg, shared.clone()) {
-            Ok(s) => Some(s),
-            Err(e) => {
-                eprintln!("audio: {e}");
-                None
-            }
-        });
-        Engine { shared, stream, stream_on: AtomicBool::new(true), tx: Mutex::new(None) }
+        Engine { shared, device, stream: OnceLock::new(), stream_on: AtomicBool::new(false), tx: Mutex::new(None) }
     }
 
     /// True once the output device has disappeared; the engine is then silent and should be replaced.
@@ -912,7 +908,7 @@ impl Engine {
 
     /// Stop whatever plays, open `s`, seek to `start_secs`, start playing.
     pub fn load(&self, s: StreamInfo, start_secs: f32) {
-        if self.stream.is_none() {
+        if self.stream().is_none() {
             return self.shared.emit(Event::Error("no audio output device".into()));
         }
         let (epoch, load) = {
@@ -950,15 +946,26 @@ impl Engine {
     /// in the callback, so the position stays put. Errors are ignored: where a backend can't pause, the `playing` flag still silences it.
     pub fn pause(&self) {
         self.shared.playing.store(false, Relaxed);
-        if let Some(s) = self.stream.as_ref().filter(|_| self.stream_on.swap(false, Relaxed)) {
+        if let Some(Some(s)) = self.stream.get().filter(|_| self.stream_on.swap(false, Relaxed)) {
             let _ = s.pause();
         }
         (self.shared.wake)();
     }
 
+    fn stream(&self) -> Option<&cpal::Stream> {
+        self.stream
+            .get_or_init(|| {
+                let (dev, cfg) = self.device.as_ref()?;
+                build_stream(dev, cfg, self.shared.clone()).map_err(|e| eprintln!("audio: {e}")).ok()
+            })
+            .as_ref()
+    }
+
     fn resume_stream(&self) {
-        if let Some(s) = self.stream.as_ref().filter(|_| !self.stream_on.swap(true, Relaxed)) {
-            let _ = s.play();
+        if let Some(s) = self.stream().filter(|_| !self.stream_on.swap(true, Relaxed)) {
+            if let Err(e) = s.play() {
+                eprintln!("audio: {e}");
+            }
         }
     }
 

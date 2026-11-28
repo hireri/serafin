@@ -9,6 +9,7 @@ import java.nio.file.StandardCopyOption
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 @Serializable
 internal data class CachedMatch(val track: TrackDto? = null, val at: Long = 0L)
@@ -49,8 +50,12 @@ internal class MatchCache(private val file: File = File(DesktopPaths.dataDir, "s
 
     fun saveNow() = save()
 
+    /** One save per window however many puts land in it; cleared before saving so a put during the write queues another. */
+    private val queued = AtomicBoolean()
+
     private fun scheduleSave() {
-        saver.schedule({ runCatching(::save) }, SAVE_DEBOUNCE_MS, TimeUnit.MILLISECONDS)
+        if (!queued.compareAndSet(false, true)) return
+        saver.schedule({ queued.set(false); runCatching(::save) }, SAVE_DEBOUNCE_MS, TimeUnit.MILLISECONDS)
     }
 
     @Synchronized
