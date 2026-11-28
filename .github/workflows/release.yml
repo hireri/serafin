@@ -50,6 +50,25 @@ jobs:
           lib=daemon/build/install/daemon/lib
           mods=$(jdeps -R --print-module-deps --ignore-missing-deps --multi-release 21 --class-path "$lib/*" $lib/daemon.jar)
           jlink --add-modules "$mods,java.naming,java.sql,jdk.unsupported,jdk.crypto.ec,jdk.charsets" --strip-debug --no-header-files --no-man-pages --compress zip-6 --output dist/jre
+      - name: UTF-8 code page for the bundled Java
+        # Without it java.exe fails with "could not find java.dll" in folders named outside the ANSI code page.
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          @'
+          <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+          <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+            <application xmlns="urn:schemas-microsoft-com:asm.v3">
+              <windowsSettings>
+                <activeCodePage xmlns="http://schemas.microsoft.com/SMI/2019/WindowsSettings">UTF-8</activeCodePage>
+              </windowsSettings>
+            </application>
+          </assembly>
+          '@ | Set-Content utf8.manifest -Encoding utf8
+          $mt = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\mt.exe" | Select-Object -Last 1
+          attrib -r dist\jre\bin\java.exe
+          & $mt.FullName -nologo "-inputresource:dist\jre\bin\java.exe;#1" -manifest utf8.manifest "-outputresource:dist\jre\bin\java.exe;#1"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Version from tag
         if: startsWith(github.ref, 'refs/tags/v')
         # The app reads its version from Cargo.toml (update check, "What's new"); the tag is the only place it is set.
@@ -61,6 +80,13 @@ jobs:
         run: |
           [ "$RUNNER_OS" = Linux ] && sudo apt-get install -y cmake libgl-dev
           git clone --depth 1 --branch v4.1.4 --recurse-submodules --shallow-submodules https://github.com/projectM-visualizer/projectm.git pm-src
+          if [ "$RUNNER_OS" = Windows ]; then
+            # GLEW is linked into the DLL, so only projectM itself can initialise it.
+            f=pm-src/src/libprojectM/ProjectMCWrapper.cpp
+            sed -i 's|^#include "ProjectMCWrapper.hpp"|#include <GL/glew.h>\n&|' "$f"
+            sed -i '/^projectm_handle projectm_create()/,/try/ s|^{.*|&\n    glewExperimental = GL_TRUE;\n    if (glewInit() != GLEW_OK) return nullptr;|' "$f"
+            grep -q 'glewInit()' "$f" # stop the build if the patch didn't apply
+          fi
           extra=()
           if [ "$RUNNER_OS" = Windows ]; then
             # projectM needs GLEW; the static triplet links it in, so no extra DLL ships.
@@ -102,6 +128,8 @@ jobs:
             chmod +x appimagetool
             ARCH=x86_64 ./appimagetool --appimage-extract-and-run -u "gh-releases-zsync|${GITHUB_REPOSITORY%/*}|${GITHUB_REPOSITORY#*/}|latest|Serafin-*x86_64.AppImage.zsync" AppDir Serafin-x86_64.AppImage
           fi
+          # serafin.exe and projectM need the VC++ runtime next to them; jre\bin isn't on their search path.
+          if [ "$RUNNER_OS" = Windows ]; then cp dist/jre/bin/{vcruntime140,vcruntime140_1,msvcp140}.dll dist/; fi
           mv dist "$pkg"
           if [ "$RUNNER_OS" = Windows ]; then 7z a "$pkg.zip" "$pkg" >/dev/null; else tar czf "$pkg.tar.gz" "$pkg"; fi
       - uses: actions/upload-artifact@v4
