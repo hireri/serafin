@@ -43,6 +43,9 @@ type Room struct {
 	// TrackRevision is the revision of the last change_track broadcast.
 	TrackChangedAt int64 // server ms of the last accepted change_track
 	TrackRevision  uint64
+	// waiting holds who has yet to load the new song before it starts; nil when not holding.
+	// Not persisted: after a restart the clock starts by itself once LastUpdate passes.
+	waiting map[string]bool
 	// PendingNotices holds suggestion outcomes for disconnected guests.
 	PendingNotices map[string][]pendingNotice
 	syncMu         sync.Mutex // Serializes playback snapshots and their delivery.

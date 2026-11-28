@@ -1097,6 +1097,11 @@ impl Engine {
     }
 
     /// Playing but the decoded ring is empty: the output is silent while the stream catches up.
+    /// Decoded audio is waiting to play, paused or not.
+    pub fn primed(&self) -> bool {
+        !self.shared.ring.lock().unwrap().samples.is_empty()
+    }
+
     pub fn starved(&self) -> bool {
         self.is_playing() && self.shared.ring.lock().unwrap().samples.is_empty()
     }

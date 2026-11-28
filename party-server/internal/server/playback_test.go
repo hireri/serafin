@@ -776,3 +776,30 @@ func TestJoinDropsOfflineEntryWithSameName(t *testing.T) {
 		t.Fatalf("someone else's entry was touched: %#v", room.State.Users)
 	}
 }
+
+func TestStartGateHoldsUntilEveryoneLoaded(t *testing.T) {
+	server, host, guest, room := playbackTestRoom()
+	host.setFeatures([]string{FeatureStartGate})
+	guest.setFeatures([]string{FeatureStartGate})
+	server.handlePlaybackAction(host, encodeTestPayload(t, MsgTypePlaybackAction, &PlaybackActionPayload{
+		Action: ActionChangeTrack, TrackInfo: &TrackInfo{ID: "next", Title: "Next"},
+	}))
+	drainTypes(t, host)
+	drainTypes(t, guest)
+	if got := livePlaybackPosition(room.State, serverNowMs()+1000); got != 0 {
+		t.Fatalf("position while holding = %d, want 0", got)
+	}
+
+	ready := encodeTestPayload(t, MsgTypeBufferReady, &BufferReadyPayload{TrackID: "next"})
+	server.handleBufferReady(host, ready)
+	if types := drainTypes(t, guest); hasType(types, MsgTypeSyncPlayback) {
+		t.Fatalf("started before the guest loaded: %v", types)
+	}
+	drainTypes(t, host)
+	server.handleBufferReady(guest, ready)
+	requirePlaybackMessage(t, host, ActionSeek)
+	requirePlaybackMessage(t, host, ActionPlay)
+	if room.waiting != nil || room.State.LastUpdate > serverNowMs() {
+		t.Fatal("room still holding")
+	}
+}

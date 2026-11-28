@@ -45,6 +45,8 @@ const HOST_DRIFT_MS: i64 = 500;
 const OFF_GRACE: Duration = Duration::from_secs(3);
 /// Upcoming songs shared with the room.
 const QUEUE_MAX: usize = 50;
+/// Longest a new song stays held if the room's go-ahead never arrives; the server gives up waiting sooner.
+const START_TIMEOUT: Duration = Duration::from_secs(8);
 
 /// Wire types (listentogether.proto in Metrolist); only the fields we read or write.
 mod pb {
@@ -58,6 +60,18 @@ mod pb {
         pub payload: Vec<u8>,
         #[prost(bool, tag = "3")]
         pub compressed: bool,
+    }
+
+    #[derive(Clone, PartialEq, Message)]
+    pub struct Capabilities {
+        #[prost(bool, tag = "1")]
+        pub supports_protobuf: bool,
+        #[prost(bool, tag = "2")]
+        pub supports_compression: bool,
+        #[prost(string, tag = "3")]
+        pub client_version: String,
+        #[prost(string, repeated, tag = "4")]
+        pub features: Vec<String>,
     }
 
     #[derive(Clone, PartialEq, Message)]
@@ -416,6 +430,8 @@ fn worker(ctx: Context, out: Receiver<Vec<u8>>, inbox: Sender<In>, clock: Arc<Mu
         if let Some(s) = sock {
             let _ = s.set_read_timeout(Some(Duration::from_millis(50)));
         }
+        let caps = pb::Capabilities { supports_protobuf: true, supports_compression: true, client_version: env!("CARGO_PKG_VERSION").into(), features: vec!["start_gate".into()] };
+        let _ = ws.send(tungstenite::Message::Binary(encode("client_capabilities", Some(&caps)).into()));
         let resume = token.lock().unwrap().clone();
         if !resume.is_empty() {
             let _ = ws.send(tungstenite::Message::Binary(encode("reconnect", Some(&pb::Id { id: resume, reason: String::new() })).into()));
@@ -606,6 +622,8 @@ pub struct Party {
     exact: bool,
     checked: Option<Instant>,
     ready_sent: String,
+    /// A new song held paused until the room says everyone has loaded it: (id, since).
+    starting: Option<(String, Instant)>,
     /// When this connection was started, for the timing lines in the terminal.
     t0: Option<Instant>,
     /// Listeners shown as bubbles on the titlebar button, including ones still shrinking away.
@@ -810,7 +828,7 @@ impl App {
         self.pl.endless = false;
         self.party_match(ctx);
         // Announce first: a local change must replace the room's old position before drift is checked against it.
-        self.party_announce();
+        self.party_announce(ctx);
         self.party_follow_tick(ctx);
         self.party_check(ctx);
         let (track, pos_ms) = match self.current_shared() {
@@ -1149,7 +1167,8 @@ impl App {
             return;
         }
         // The server's own nudges (after a song loads) are for guests; the host is what they are measured against.
-        if host && a.origin_user_id.is_empty() && matches!(a.action.as_str(), "play" | "pause" | "seek") {
+        // While holding a new song, that nudge is the go-ahead for everyone.
+        if host && self.party.starting.is_none() && a.origin_user_id.is_empty() && matches!(a.action.as_str(), "play" | "pause" | "seek") {
             return;
         }
         let at = if a.server_time > 0 { a.server_time } else { a.captured_at_server_time };
@@ -1160,6 +1179,12 @@ impl App {
                 // We got there on our own, so we have no room position for this song yet.
                 if self.party.held.take().is_some() || self.party.target.as_ref().is_none_or(|t| t.id != a.track_id) {
                     self.party_set_queue(&a.queue);
+                    // Still loading it: wait with everyone else.
+                    if self.pl.buffering() {
+                        self.pl.toggle(ctx);
+                        self.party.starting = Some((a.track_id.clone(), Instant::now()));
+                        self.party.ready_sent.clear();
+                    }
                     self.party.sent = Some(self.local_sent());
                     (self.party.target, self.party.fresh) = (Some(Target { id: a.track_id, playing: true, pos: 0, at }), true);
                 }
@@ -1183,6 +1208,7 @@ impl App {
                 if self.party.held.take().is_some() {
                     self.party.sent = Some(self.local_sent());
                 }
+                self.party.starting = None;
                 (self.party.target, self.party.fresh) = (Some(Target { id, playing, pos: a.position, at }), true);
             }
             _ => {}
@@ -1220,6 +1246,9 @@ impl App {
             self.pl.play_tracks(ctx, &list, 0, false);
             self.pl.playing = false;
             self.party.ready_sent.clear();
+            self.party.starting = playing.then(|| (t.id.clone(), Instant::now()));
+        } else {
+            self.party.starting = None;
         }
         self.party.sent = Some(Sent { vid: t.id.clone(), playing: self.pl.playing, seeks: self.pl.seeks, ends: self.pl.ends, queue: vec![] });
         self.party.held = None;
@@ -1251,9 +1280,24 @@ impl App {
             return;
         }
         if self.party.ready_sent != vid {
+            if !self.pl.primed() {
+                return ctx.request_repaint_after(Duration::from_millis(50));
+            }
             self.party.lap("song loaded");
             self.party.id("buffer_ready", &vid);
             self.party.ready_sent = vid.clone();
+        }
+        if let Some((_, since)) = self.party.starting.as_ref().filter(|s| s.0 == vid) {
+            if since.elapsed() < START_TIMEOUT {
+                return ctx.request_repaint_after(Duration::from_millis(250));
+            }
+            // The go-ahead got lost: start from where the song was held.
+            self.party.starting = None;
+            let at = self.party.clock.lock().unwrap().now().unwrap_or(0);
+            if let Some(t) = &mut self.party.target {
+                t.at = at;
+                self.party.fresh = true;
+            }
         }
         // A stalled stream falls behind on its own; seeking would only make it load again.
         let host = self.party.room.as_ref().is_some_and(Room::is_host);
@@ -1292,10 +1336,10 @@ impl App {
     }
 
     /// Tells the room what changed in our player: a new song (with the queue), play or pause, a seek, or the queue.
-    fn party_announce(&mut self) {
+    fn party_announce(&mut self, ctx: &Context) {
         if self.off_air() {
             // Forget what was sent, so coming back to a shared song announces it again.
-            (self.party.target, self.party.held) = (None, None);
+            (self.party.target, self.party.held, self.party.starting) = (None, None, None);
             if let Some(s) = &mut self.party.sent {
                 s.vid.clear();
             }
@@ -1321,6 +1365,9 @@ impl App {
         }
         // The song can be well under way by the time we tell the room: after a hold, or a stand-in that arrived late.
         let late = self.party.held.take().is_some() || (self.pl.song().is_some_and(|s| needs_stand_in(s.source())) && self.pl.pos > 1.);
+        // A new song we are still loading starts for everyone at once; one already sounding (gapless, a late stand-in)
+        // carries on, and telling the room where it is ends the server's hold.
+        let waits = now.vid != last.vid && now.playing && !late && self.pl.buffering();
         let (vid, pos) = (now.vid.clone(), self.pl.pos);
         let party = &self.party;
         if now.vid != last.vid {
@@ -1331,8 +1378,7 @@ impl App {
             if !now.playing {
                 party.action("pause", &vid, pos, None, vec![]);
             }
-            // A stand-in can arrive after our copy started.
-            if late {
+            else if !waits {
                 party.action("seek", &vid, pos, None, vec![]);
             }
         } else {
@@ -1349,10 +1395,18 @@ impl App {
         }
         if now.vid != last.vid || now.playing != last.playing || now.seeks != last.seeks {
             // Our own broadcast is ignored, so record here where the room now is.
-            let pos = if now.vid != last.vid && now.playing && !late { 0 } else { (pos * 1000.) as i64 };
+            let pos = if waits { 0 } else { (pos * 1000.) as i64 };
             let at = self.party.clock.lock().unwrap().now();
-            self.party.target = at.map(|at| Target { id: vid, playing: now.playing, pos, at });
+            self.party.target = at.map(|at| Target { id: vid.clone(), playing: now.playing, pos, at });
             self.party.fresh = false;
+            self.party.starting = None;
+        }
+        let mut now = now;
+        if waits {
+            self.pl.toggle(ctx);
+            now.playing = false;
+            self.party.starting = Some((vid, Instant::now()));
+            self.party.ready_sent.clear();
         }
         self.party.sent = Some(now);
     }
@@ -2046,6 +2100,46 @@ mod tests {
             }
         }
         h.out.send(encode("leave_room", None)).unwrap();
+    }
+
+    /// A new song starts for everyone once all have loaded it, or after the server stops waiting. Run like `shared_control`.
+    #[test]
+    #[ignore = "needs the party server running locally"]
+    fn start_waits_for_everyone() {
+        let host = connect(encode("create_room", Some(&pb::Name { username: "host".into(), avatar_url: String::new() })));
+        let code = pb::Session::decode(&wait(&host, "room_created")[..]).unwrap().room_code;
+        let guest = connect(encode("join_room", Some(&pb::Join { room_code: code, username: "guest".into(), avatar_url: String::new() })));
+        let req = pb::User::decode(&wait(&host, "join_request")[..]).unwrap();
+        host.out.send(encode("approve_join", Some(&pb::Id { id: req.user_id, reason: String::new() }))).unwrap();
+        wait(&guest, "join_approved");
+        let change = |id: &str| {
+            let info = pb::TrackInfo { id: id.into(), title: id.into(), ..Default::default() };
+            host.out.send(encode("playback_action", Some(&pb::PlaybackAction { action: "change_track".into(), track_info: Some(info), ..Default::default() }))).unwrap();
+        };
+        let ready = |c: &Conn, id: &str| c.out.send(encode("buffer_ready", Some(&pb::Id { id: id.into(), reason: String::new() }))).unwrap();
+        let play = |c: &Conn| loop {
+            let a = pb::PlaybackAction::decode(&wait(c, "sync_playback")[..]).unwrap();
+            if a.action == "play" {
+                break a.position;
+            }
+        };
+
+        change("one");
+        wait(&guest, "buffer_wait");
+        ready(&host, "one");
+        std::thread::sleep(Duration::from_secs(1));
+        let t = Instant::now();
+        ready(&guest, "one");
+        assert_eq!((play(&host), play(&guest)), (0, 0));
+        assert!(t.elapsed() < Duration::from_secs(1), "starts as soon as the last one loads");
+
+        // A listener who never finishes loading only holds the room so long.
+        std::thread::sleep(Duration::from_secs(1));
+        let t = Instant::now();
+        change("two");
+        ready(&host, "two");
+        assert_eq!(play(&host), 0);
+        assert!((4..7).contains(&t.elapsed().as_secs()), "{:?}", t.elapsed());
     }
 
     /// Joins the party in PARTY_CODE as a listener with no audio and acts on commands written (one per line) to the file

@@ -63,11 +63,13 @@ const (
 	FeatureHostSequence     = "host_sequence"     // playback_action.host_sequence stale-observation guard
 	FeatureTrackRevision    = "track_revision"    // buffer_ready.track_revision
 	FeatureUpdateTrack      = "update_track"      // update_track action (metadata change without restart)
+	FeatureStartGate        = "start_gate"        // this member's change_track waits for everyone to load
 )
 
 var serverFeatures = []string{
 	FeatureRequestID, FeatureOriginTag, FeatureDriftReport, FeatureDesyncCanary, FeatureServerRestarting,
 	FeatureSuggestionAck, FeatureReplaceQueue, FeatureHostSequence, FeatureTrackRevision, FeatureUpdateTrack,
+	FeatureStartGate,
 }
 
 // Playback actions

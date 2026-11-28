@@ -13,6 +13,48 @@ const maxActionTransitCompensation = 30 * time.Second
 // duplicateChangeWindow is how long a repeat change_track to the playing song is ignored.
 const duplicateChangeWindow = 5 * time.Second
 
+// startWait is the longest a new song is held for members still loading it.
+const startWait = 5 * time.Second
+
+// stillLoadingLocked lists who the room is holding for and is still here.
+func stillLoadingLocked(room *Room) []string {
+	ids := []string{}
+	for id := range room.waiting {
+		if room.Clients[id] != nil {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+// startLocked ends the hold and starts the song for everyone. Caller holds
+// room.syncMu and room.mu; room.mu is released.
+func (s *Server) startLocked(room *Room) {
+	room.waiting = nil
+	nowMs := serverNowMs()
+	room.State.LastUpdate = nowMs
+	trackID, revision := room.State.CurrentTrack.ID, room.State.Revision
+	clients := roomClientsLocked(room)
+	room.mu.Unlock()
+	for _, action := range []string{ActionSeek, ActionPlay} {
+		sendMessageToClients(s.logger, clients, MsgTypeSyncPlayback, PlaybackActionPayload{
+			Action: action, TrackID: trackID, ServerTime: nowMs, Revision: revision,
+		})
+	}
+	sendMessageToClients(s.logger, clients, MsgTypeBufferComplete, BufferCompletePayload{TrackID: trackID})
+}
+
+func (s *Server) startOnTimeout(room *Room, revision uint64) {
+	room.syncMu.Lock()
+	defer room.syncMu.Unlock()
+	room.mu.Lock()
+	if room.waiting == nil || room.TrackRevision != revision {
+		room.mu.Unlock()
+		return
+	}
+	s.startLocked(room)
+}
+
 func roomClientsLocked(room *Room) []*Client {
 	clients := make([]*Client, 0, len(room.Clients))
 	for _, client := range room.Clients {
@@ -406,6 +448,30 @@ func (s *Server) handlePlaybackAction(c *Client, payload []byte) {
 		room.TrackRevision = p.Revision
 	}
 	p.ServerTime = nowMs
+	var holding []string
+	released := false
+	switch p.Action {
+	case ActionChangeTrack:
+		room.waiting = nil
+		// An older client is already playing its own change, so there is nothing to hold for.
+		if c.hasFeature(FeatureStartGate) {
+			room.waiting = map[string]bool{}
+			for id, member := range room.Clients {
+				// An older host never reports loading: it does not follow the room.
+				if member != nil && (member.hasFeature(FeatureStartGate) || member != room.Host) {
+					room.waiting[id] = true
+				}
+			}
+			// A clock that starts in the future stays at zero until then.
+			room.State.LastUpdate = nowMs + startWait.Milliseconds()
+			holding = stillLoadingLocked(room)
+			revision := p.Revision
+			time.AfterFunc(startWait, func() { s.startOnTimeout(room, revision) })
+		}
+	case ActionPlay, ActionPause, ActionSeek:
+		// Someone acting on the song overrides the hold.
+		released, room.waiting = room.waiting != nil, nil
+	}
 	// The position is already compensated; forwarding the capture time would
 	// invite clients to compensate twice.
 	p.CapturedAtServerTime = 0
@@ -419,6 +485,12 @@ func (s *Server) handlePlaybackAction(c *Client, payload []byte) {
 	room.mu.Unlock()
 
 	sendMessageToClients(s.logger, clients, MsgTypeSyncPlayback, p)
+	if holding != nil {
+		sendMessageToClients(s.logger, clients, MsgTypeBufferWait, BufferWaitPayload{TrackID: p.TrackID, WaitingFor: holding})
+	}
+	if released {
+		sendMessageToClients(s.logger, clients, MsgTypeBufferComplete, BufferCompletePayload{TrackID: p.TrackID})
+	}
 	s.logger.Debug("Playback action processed",
 		zap.String("action", p.Action),
 		zap.String("room_code", room.Code),
@@ -460,6 +532,19 @@ func (s *Server) handleBufferReady(c *Client, payload []byte) {
 	if p.TrackID != room.State.CurrentTrack.ID || (p.TrackRevision != 0 && p.TrackRevision != room.TrackRevision) {
 		room.mu.Unlock()
 		c.sendError(s.logger, "stale_track", "Buffer readiness targets a stale track")
+		return
+	}
+
+	if room.waiting != nil {
+		delete(room.waiting, clientID)
+		left := stillLoadingLocked(room)
+		if len(left) == 0 {
+			s.startLocked(room)
+			return
+		}
+		trackID, clients := room.State.CurrentTrack.ID, roomClientsLocked(room)
+		room.mu.Unlock()
+		sendMessageToClients(s.logger, clients, MsgTypeBufferWait, BufferWaitPayload{TrackID: trackID, WaitingFor: left})
 		return
 	}
 

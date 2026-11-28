@@ -350,6 +350,11 @@ impl Player {
         self.loaded
     }
 
+    /// The current song could sound the moment it is told to play.
+    pub fn primed(&self) -> bool {
+        self.loaded && self.engine.primed()
+    }
+
     /// Fills in what a bare track (a party's: title, artist and maybe a thumbnail) lacks from a full lookup of the same song.
     pub fn fill_current(&mut self, t: &Track) {
         let Some(s) = self.queue.get_mut(self.cur).filter(|s| s.vid == t.id) else { return };
