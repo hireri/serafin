@@ -2,4 +2,13 @@
 
 ## WARNING !!! SERAFIN IS ALPHA !!
 
+A *magical* music player for everyone and everything!
 </div>
+
+<table>
+  <tr>
+    <td><img src="" width="100%"></td>
+    <td><img src="" width="100%"></td>
+    <td><img src="" width="100%"></td>
+  </tr>
+</table>
