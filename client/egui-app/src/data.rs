@@ -4,7 +4,6 @@ use crate::backend;
 use eframe::egui::Context;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -316,11 +315,11 @@ impl SpotifyMatcher {
         this
     }
 
-    fn request(&self, ctx: &Context, id: &str, detail: &Arc<Remote<Detail>>, range: Range<usize>) {
+    fn request(&self, ctx: &Context, id: &str, detail: &Arc<Remote<Detail>>, rows: Vec<usize>) {
         let mut desired = BTreeSet::new();
         if let State::Ready(d) = &mut *detail.lock() {
             let d = Arc::make_mut(d);
-            for i in range {
+            for i in rows {
                 let Some(t) = d.tracks.get_mut(i) else { continue };
                 // Direct playback needs no match; the import page (bare ids) still does.
                 if t.source != "spotify" || t.unavailable || t.matched || (crate::spotify::direct() && t.id.starts_with("spotify:")) {
@@ -609,13 +608,14 @@ impl Data {
     }
 
     /// Queues the visible Spotify rows (± padding, filtered in page.rs) of the page `kind/id` for matching.
-    pub fn want_spotify(&self, ctx: &Context, kind: &str, id: &str, range: Range<usize>) {
-        if range.is_empty() {
+    pub fn want_spotify(&self, ctx: &Context, kind: &str, id: &str, rows: impl Iterator<Item = usize>) {
+        let rows: Vec<usize> = rows.collect();
+        if rows.is_empty() {
             return;
         }
         let detail = self.details.lock().unwrap().get(&format!("{kind}/{id}")).cloned();
         if let Some(detail) = detail {
-            self.matcher.request(ctx, id, &detail, range);
+            self.matcher.request(ctx, id, &detail, rows);
         }
     }
 

@@ -17,6 +17,8 @@ const COVER_PAD: f32 = 14.;
 pub const HERO_H: f32 = 249.;
 pub const HERO_MIN: f32 = 72.;
 pub const HEAD: f32 = 32.;
+/// Width of a playlist's search field once opened from its header icon.
+const FIND_W: f32 = 220.;
 
 /// How a table's rows look: width of the cover beside each row (0 for a number column) and whether a click opens the song's album instead of playing it.
 #[derive(Clone, Copy)]
@@ -31,6 +33,17 @@ impl Look {
     fn num(self) -> f32 {
         if self.cover_w > 0. { 30. + self.cover_w } else { 36. }
     }
+}
+
+/// A playlist's header search, kept per page like the sort.
+#[derive(Clone, Default)]
+struct Find {
+    query: String,
+    open: bool,
+    /// Take the keyboard when the field is next drawn.
+    grab: bool,
+    /// The query the list was last laid out for.
+    seen: String,
 }
 
 /// What the pointer did in a batch of rows, applied once drawing is done.
@@ -84,17 +97,27 @@ pub fn spinner(p: &Painter, center: egui::Pos2, r: f32, time: f32, col: Color32)
     p.circle_filled(center, r * 0.2, col.gamma_multiply(0.8 + 0.2 * (time * 4.5).sin()));
 }
 
-/// `tracks` ordered by column `col` (1 title, 2 artist, 3 album, 4 time), case-insensitively; blanks first when ascending.
-fn sort_tracks(tracks: &[Track], col: usize, asc: bool) -> Vec<Track> {
-    let mut v = tracks.to_vec();
-    match col {
-        1 => v.sort_by_cached_key(|t| t.title.to_lowercase()),
-        2 => v.sort_by_cached_key(|t| t.artists.join(", ").to_lowercase()),
-        3 => v.sort_by_cached_key(|t| t.album.as_deref().unwrap_or("").to_lowercase()),
-        _ => v.sort_by_key(|t| t.duration_sec),
-    }
-    if !asc {
-        v.reverse();
+/// Indices into `tracks` of the rows to show: those matching every word of `query` (in the title, artists or album),
+/// ordered by `sort` = (column: 1 title, 2 artist, 3 album, 4 time; ascending), case-insensitively; blanks first when ascending.
+fn view(tracks: &[Track], query: &str, sort: Option<(usize, bool)>) -> Vec<usize> {
+    let query = query.to_lowercase();
+    let mut v: Vec<usize> = (0..tracks.len())
+        .filter(|&i| {
+            let t = &tracks[i];
+            let text = format!("{}\n{}\n{}", t.title, t.artists.join(", "), t.album.as_deref().unwrap_or("")).to_lowercase();
+            query.split_whitespace().all(|w| text.contains(w))
+        })
+        .collect();
+    if let Some((col, asc)) = sort {
+        match col {
+            1 => v.sort_by_cached_key(|&i| tracks[i].title.to_lowercase()),
+            2 => v.sort_by_cached_key(|&i| tracks[i].artists.join(", ").to_lowercase()),
+            3 => v.sort_by_cached_key(|&i| tracks[i].album.as_deref().unwrap_or("").to_lowercase()),
+            _ => v.sort_by_key(|&i| tracks[i].duration_sec),
+        }
+        if !asc {
+            v.reverse();
+        }
     }
     v
 }
@@ -277,7 +300,7 @@ impl App {
                     banner: loaded.as_ref().and_then(|i| i.banner.clone()),
                     author: loaded.as_ref().and_then(|i| i.author.clone()),
                     author_avatar: loaded.as_ref().and_then(|i| i.author_avatar.clone()),
-                    editable: loaded.is_some_and(|i| i.editable),
+                    editable: loaded.is_some_and(|i| i.editable) || self.data.library_item(id).is_some_and(|i| i.editable),
                     ..Default::default()
                 })
             }
@@ -343,10 +366,13 @@ impl App {
 
         // Action buttons: below the wash at the top, right-aligned in the row once collapsed.
         let play_w = 14. + 16. + 8. + text_w(&p, "Play", font_w(13., Weight::Semi)) + 18.;
-        let mut labels = vec!["Shuffle"];
+        let mut labels = Vec::new();
         if let Some((kind, id, saved)) = save {
+            // Your own playlists have nothing to save; deleting them is in the "more" menu.
             let owned = saved && kind == "playlists" && self.data.library_item(id).is_some_and(|i| i.editable);
-            labels.push(if owned { "Delete" } else if saved { "Saved" } else { "Save" });
+            if !owned {
+                labels.push(if saved { "Saved" } else { "Save" });
+            }
         }
         if matches!(self.sel.as_ref().map(|s| s.0), Some("spotify")) {
             labels.push("Export");
@@ -354,7 +380,9 @@ impl App {
         if self.route == Route::Artist {
             labels.push("Discography");
         }
-        let acts_w = play_w + labels.iter().map(|l| text_w(&p, l, font(13.)) + 32.).sum::<f32>() + if page_item.is_some() { 43. } else { 0. };
+        let searchable = self.route == Route::Album && matches!(self.sel.as_ref().map(|s| s.0), Some("playlists" | "spotify"));
+        let find_w = if !searchable { 0. } else if ui.ctx().data(|d| d.get_temp::<Find>(self.find_id())).is_some_and(|f| f.open) { FIND_W } else { 35. };
+        let acts_w = play_w + 43. + labels.iter().map(|l| text_w(&p, l, font(13.)) + 32.).sum::<f32>() + if page_item.is_some() { 43. } else { 0. } + if searchable { find_w + 8. } else { 0. };
         let ay = card.min.y + lerp(HERO_H - 43., (HERO_MIN - 35.) / 2.);
         let ax = lerp(card.min.x + 22., card.max.x - 22. - acts_w);
         let liked = page_item.as_ref().is_some_and(|i| i.r#type == "playlist" && crate::live::is_liked_list(&i.id));
@@ -435,6 +463,10 @@ impl App {
             self.pl.play_tracks(ui.ctx(), tracks, 0, false);
         }
         let mut x = play.max.x + 8.;
+        if icon_button(ui, &t, "page-shuffle", pos2(x + 17.5, ay + 17.5), 35., icon!("shuf"), 18., t.tm).clicked() {
+            self.pl.play_tracks(ui.ctx(), tracks, 0, true);
+        }
+        x += 43.;
         for label in labels {
             let w = text_w(&p, label, font(13.)) + 24.;
             let b = Rect::from_min_size(pos2(x, ay), vec2(w, 35.));
@@ -449,10 +481,8 @@ impl App {
                         self.open(Route::Discography, Some(("discography", id)));
                     }
                 } else {
-                    match save {
-                        Some((_, id, _)) if label == "Delete" => self.confirm_delete(ui.ctx(), id),
-                        Some((kind, id, saved)) if label != "Shuffle" => self.data.save(ui.ctx(), kind, id, !saved),
-                        _ => self.pl.play_tracks(ui.ctx(), tracks, 0, true),
+                    if let Some((kind, id, saved)) = save {
+                        self.data.save(ui.ctx(), kind, id, !saved);
                     }
                 }
             }
@@ -464,6 +494,13 @@ impl App {
             if icon_button(ui, &t, "page-more", more.center(), 35., icon!("more"), 18., t.tm).clicked() {
                 self.toggle_menu(Some(more), (pos2(more.min.x, more.max.y + 6.), Target::Item(it.clone())));
             }
+            x += 43.;
+        }
+        if searchable {
+            // Flush right in both layouts; narrower if the buttons leave less room.
+            let right = card.max.x - 22.;
+            let w = find_w.min(right - x).max(35.);
+            self.find_box(ui, Rect::from_min_size(pos2(right - w, ay), vec2(w, 35.)));
         }
     }
 
@@ -482,12 +519,16 @@ impl App {
         // Header clicks sort the list: (column, ascending); kept per page so it survives a visit elsewhere.
         let sort_id = ui.scope_id().with(("sort", self.route, &self.sel));
         let mut sort: Option<(usize, bool)> = ui.ctx().data(|d| d.get_temp(sort_id)).flatten();
-        // ponytail: re-sorted and cloned every frame while a sort is active; cache by (page, sort) if huge playlists lag.
-        let sorted;
-        let tracks = match sort {
-            Some((col, asc)) => {
-                sorted = sort_tracks(tracks, col, asc);
-                &sorted[..]
+        let find_id = self.find_id();
+        let find: Find = ui.ctx().data(|d| d.get_temp(find_id)).unwrap_or_default();
+        let query = find.query.as_str();
+        // ponytail: re-filtered, sorted and cloned every frame while active; cache by (page, query, sort) if huge playlists lag.
+        let order = (sort.is_some() || !query.trim().is_empty()).then(|| view(tracks, query, sort));
+        let shown;
+        let tracks = match &order {
+            Some(o) => {
+                shown = o.iter().map(|&i| tracks[i].clone()).collect::<Vec<_>>();
+                &shown[..]
             }
             None => tracks,
         };
@@ -509,11 +550,16 @@ impl App {
                 let pad = 16;
                 let start = first.saturating_sub(pad);
                 let end = (last + pad).min(n);
-                self.data.want_spotify(ui.ctx(), kind, id, start..end);
+                // Matching works on the page's own order, not the searched or sorted one.
+                self.data.want_spotify(ui.ctx(), kind, id, (start..end).map(|i| order.as_ref().map_or(i, |o| o[i])));
             }
             ui.add_space(first as f32 * rh);
             let acts = self.track_rows(ui, "table", tracks, first..last, (tl, tr), rh, look);
             ui.add_space((n - last) as f32 * rh);
+            if n == 0 && !query.is_empty() {
+                let (_, r) = ui.allocate_space(vec2(list.width(), ROW_H));
+                trunc(ui.painter(), pos2(tl + 12., r.center().y), tr - tl - 24., "No songs match your search.", font(13.), self.t.tm);
+            }
             if let Some((artist_id, own, note)) = footer {
                 self.track_footer(ui, (card.min.x + 14., card.width() - 28., list.width()), tracks, artist_id, own, note);
             }
@@ -522,11 +568,62 @@ impl App {
         scroll_fades(&lui, &out, self.t.s1);
         crate::gfx::page_bar(&lui, out.id, &out, card.min.y + HERO_H - out.state.clamped_offset().y.min(HERO_H - HERO_MIN), self.t.tf);
         self.apply_acts(ui, tracks, out.inner, look);
+        // A new query starts from the first match, not from wherever the full list was scrolled to.
+        if find.query != find.seen {
+            if out.state.clamped_offset().y > HERO_H - HERO_MIN {
+                ui.ctx().data_mut(|d| d.insert_temp(lui.scope_id().with("page-bar-set"), HERO_H - HERO_MIN));
+                ui.ctx().request_repaint();
+            }
+            ui.ctx().data_mut(|d| d.get_temp_mut_or_default::<Find>(find_id).seen = find.query.clone());
+        }
         if sort != shown_sort {
             ui.ctx().data_mut(|d| d.insert_temp(sort_id, sort));
             ui.ctx().request_repaint();
         }
         out.state.clamped_offset().y
+    }
+
+    fn find_id(&self) -> egui::Id {
+        egui::Id::unique(("find", self.route, &self.sel))
+    }
+
+    /// Playlist search at the right end of the header, in `r`: an icon until clicked (or Ctrl F), then a field.
+    /// Esc closes it, as does leaving it empty.
+    fn find_box(&self, ui: &mut egui::Ui, r: Rect) {
+        let t = self.t;
+        let (key, id) = (self.find_id(), egui::Id::unique("find-box"));
+        let mut f: Find = ui.ctx().data(|d| d.get_temp(key)).unwrap_or_default();
+        let before = (f.query.clone(), f.open);
+        if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
+            (f.open, f.grab) = (true, true);
+        }
+        // A field gives up focus on Esc before it is drawn, so "lost this frame" counts too.
+        let had = ui.memory(|m| m.has_focus(id) || m.had_focus_last_frame(id));
+        if f.open && had && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            (f.open, f.query) = (false, String::new());
+        }
+        if !f.open {
+            if icon_button(ui, &t, "find", pos2(r.max.x - 17.5, r.center().y), 35., icon!("search"), 18., t.tm).clicked() {
+                (f.open, f.grab) = (true, true);
+            }
+        } else {
+            if std::mem::take(&mut f.grab) {
+                ui.memory_mut(|m| m.request_focus(id));
+            }
+            ui.painter().rect_filled(r, rad(8.), t.s2);
+            if ui.memory(|m| m.has_focus(id)) {
+                ui.painter().rect_stroke(r, rad(8.), egui::Stroke::new(2., t.ax), egui::StrokeKind::Inside);
+            }
+            icon(ui, icon!("search"), pos2(r.min.x + 18., r.center().y), 16., t.tm);
+            let edit = Rect::from_min_max(pos2(r.min.x + 34., r.min.y), pos2(r.max.x - 8., r.max.y));
+            ui.put(edit, egui::TextEdit::singleline(&mut f.query).id(id).frame(egui::Frame::NONE).align(Align2::LEFT_CENTER)
+                .font(font(12.5)).hint_text(egui::RichText::new("Search in playlist").color(t.tm)).desired_width(edit.width()));
+            f.open = !f.query.is_empty() || ui.memory(|m| m.has_focus(id));
+        }
+        if (f.query.clone(), f.open) != before {
+            ui.ctx().request_repaint();
+        }
+        ui.ctx().data_mut(|d| d.insert_temp(key, f));
     }
 
     /// "# TITLE ARTIST TIME" with its rule, centred on `hy`. With `sort`, the labels are buttons: a click on a column
@@ -832,5 +929,20 @@ impl App {
         let what = if tracks.len() == 1 { "this song" } else { "songs from this album" };
         let text = format!("You've played {what} {n} time{} recently", if n == 1 { "" } else { "s" });
         trunc(ui.painter(), pos2(l + 8., r.center().y + 8.), w - 16., &text, font(13.), self.t.tm);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn view_searches_and_sorts() {
+        let track = |title: &str, artist: &str| Track { title: title.into(), artists: vec![artist.into()], ..Default::default() };
+        let t = [track("Bravo", "Zed"), track("alpha", "Zed"), track("Charlie", "Yan")];
+        assert_eq!(view(&t, "", None), [0, 1, 2]);
+        assert_eq!(view(&t, "ZED", Some((1, true))), [1, 0]);
+        assert_eq!(view(&t, "zed bra", None), [0]);
+        assert!(view(&t, "nope", None).is_empty());
     }
 }

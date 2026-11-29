@@ -253,6 +253,7 @@ const SHORTCUTS: &[(&str, &[&str])] = &[
     ("Player: lyrics", &["Ctrl", "2"]),
     ("Player: queue", &["Ctrl", "3"]),
     ("Collapse library", &["Ctrl", "B"]),
+    ("Search in playlist", &["Ctrl", "F"]),
     ("Show / hide player", &["Ctrl", "P"]),
     ("Back", &["Alt", "←"]),
     ("Forward", &["Alt", "→"]),
