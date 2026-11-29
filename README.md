@@ -7,8 +7,8 @@ A *magical* music player for everyone and everything!
 
 <table>
   <tr>
-    <td><img src="" width="100%"></td>
-    <td><img src="" width="100%"></td>
-    <td><img src="" width="100%"></td>
+    <td><img src="assets/1.png" width="100%"></td>
+    <td><img src="assets/2.png" width="100%"></td>
+    <td><img src="assets/3.png" width="100%"></td>
   </tr>
 </table>
