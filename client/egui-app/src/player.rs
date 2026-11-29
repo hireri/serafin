@@ -417,6 +417,14 @@ impl Player {
         if self.queue.is_empty() {
             return self.play_tracks(ctx, tracks, 0, false);
         }
+        // Without duplicates, "play next" moves an already queued copy up instead of doing nothing.
+        if next && self.no_dupes {
+            for i in (0..self.queue.len()).rev() {
+                if tracks.iter().any(|t| t.id == self.queue[i].id) {
+                    self.remove_at(i);
+                }
+            }
+        }
         let fresh: Vec<Song> = tracks.iter().filter(|t| !self.no_dupes || !self.queue.iter().any(|s| s.id == t.id)).map(song_of).collect();
         // "Add to queue" goes ahead of endless mode's songs, which stay last.
         let at = if next { self.cur + 1 } else { (self.cur + 1..self.queue.len()).find(|&i| self.queue[i].auto).unwrap_or(self.queue.len()) };
