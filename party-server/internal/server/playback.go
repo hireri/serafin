@@ -175,6 +175,7 @@ func syncSnapshotLocked(room *Room, nowMs int64) *SyncStatePayload {
 		LastUpdate:   nowMs,
 		Queue:        append([]TrackInfo(nil), room.State.Queue...),
 		Volume:       room.State.Volume,
+		Modes:        room.State.Modes,
 		Revision:     room.State.Revision,
 		QueueTitle:   room.State.QueueTitle,
 	}
@@ -424,6 +425,9 @@ func (s *Server) handlePlaybackAction(c *Client, payload []byte) {
 		p.TrackID = p.TrackInfo.ID
 		p.Position = livePlaybackPosition(room.State, nowMs)
 
+	case ActionSetModes:
+		room.State.Modes = p.Modes
+
 	case ActionSetVolume:
 		if math.IsNaN(p.Volume) || math.IsInf(p.Volume, 0) || p.Volume < 0 || p.Volume > 1 {
 			room.mu.Unlock()
@@ -481,6 +485,9 @@ func (s *Server) handlePlaybackAction(c *Client, payload []byte) {
 	clients := roomClientsLocked(room)
 	if p.Action == ActionUpdateTrack {
 		clients = withFeature(clients, FeatureUpdateTrack)
+	}
+	if p.Action == ActionSetModes {
+		clients = withFeature(clients, FeatureModes)
 	}
 	room.mu.Unlock()
 

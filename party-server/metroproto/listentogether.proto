@@ -50,6 +50,8 @@ message RoomState {
   repeated TrackInfo queue = 9;
   uint64 revision = 10;
   string queue_title = 11;
+  // Shared player toggles: bit 0 shuffle, bits 1-2 repeat, bit 3 endless.
+  uint32 modes = 12;
 }
 
 // Client -> Server messages
@@ -95,6 +97,8 @@ message PlaybackActionPayload {
   // Client -> server: monotonically increasing per host connection; older
   // play/pause/seek observations are rejected as stale.
   uint64 host_sequence = 14;
+  // Shared player toggles: bit 0 shuffle, bits 1-2 repeat, bit 3 endless.
+  uint32 modes = 15;
 }
 
 message PingPayload {
@@ -212,6 +216,8 @@ message SyncStatePayload {
   float volume = 6;
   uint64 revision = 7;
   string queue_title = 8;
+  // Shared player toggles: bit 0 shuffle, bits 1-2 repeat, bit 3 endless.
+  uint32 modes = 9;
 }
 
 // Sent to someone who asked to join, while the host has yet to answer.

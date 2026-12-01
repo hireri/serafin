@@ -803,3 +803,22 @@ func TestStartGateHoldsUntilEveryoneLoaded(t *testing.T) {
 		t.Fatal("room still holding")
 	}
 }
+
+func TestSetModesReachesTheRoomAndSkipsOlderClients(t *testing.T) {
+	for _, features := range [][]string{{FeatureModes}, nil} {
+		server, host, guest, room := playbackTestRoom()
+		guest.setFeatures(features)
+		server.handlePlaybackAction(host, encodeTestPayload(t, MsgTypePlaybackAction, &PlaybackActionPayload{Action: ActionSetModes, Modes: 11}))
+
+		if room.State.Modes != 11 || syncSnapshotLocked(room, 0).Modes != 11 || roomStateToProto(room.State).Modes != 11 {
+			t.Fatalf("modes not kept: %#v", room.State)
+		}
+		if features == nil {
+			if len(guest.Send) != 0 {
+				t.Fatal("older client was sent set_modes")
+			}
+		} else if got := requirePlaybackMessage(t, guest, ActionSetModes); got.Modes != 11 {
+			t.Fatalf("broadcast modes = %d, want 11", got.Modes)
+		}
+	}
+}

@@ -64,12 +64,13 @@ const (
 	FeatureTrackRevision    = "track_revision"    // buffer_ready.track_revision
 	FeatureUpdateTrack      = "update_track"      // update_track action (metadata change without restart)
 	FeatureStartGate        = "start_gate"        // this member's change_track waits for everyone to load
+	FeatureModes            = "modes"             // set_modes action (shared shuffle/repeat/endless)
 )
 
 var serverFeatures = []string{
 	FeatureRequestID, FeatureOriginTag, FeatureDriftReport, FeatureDesyncCanary, FeatureServerRestarting,
 	FeatureSuggestionAck, FeatureReplaceQueue, FeatureHostSequence, FeatureTrackRevision, FeatureUpdateTrack,
-	FeatureStartGate,
+	FeatureStartGate, FeatureModes,
 }
 
 // Playback actions
@@ -86,6 +87,7 @@ const (
 	ActionSyncQueue   = "sync_queue"
 	ActionSetVolume   = "set_volume"
 	ActionUpdateTrack = "update_track"
+	ActionSetModes    = "set_modes"
 )
 
 // CreateRoomPayload is for creating a new room
@@ -168,6 +170,7 @@ type PlaybackActionPayload struct {
 	ReplaceQueue         bool        `json:"replace_queue,omitempty"`
 	OriginUserID         string      `json:"origin_user_id,omitempty"`
 	HostSequence         uint64      `json:"host_sequence,omitempty"`
+	Modes                uint32      `json:"modes,omitempty"` // set_modes only
 }
 
 type PingPayload struct {
@@ -297,6 +300,7 @@ type RoomState struct {
 	Queue        []TrackInfo `json:"queue,omitempty"`
 	Revision     uint64      `json:"revision,omitempty"`
 	QueueTitle   string      `json:"queue_title,omitempty"`
+	Modes        uint32      `json:"modes,omitempty"`
 }
 
 // UserInfo contains information about a user
@@ -340,6 +344,7 @@ type SyncStatePayload struct {
 	Queue        []TrackInfo `json:"queue,omitempty"`
 	Revision     uint64      `json:"revision,omitempty"`
 	QueueTitle   string      `json:"queue_title,omitempty"`
+	Modes        uint32      `json:"modes,omitempty"`
 }
 
 // ReconnectPayload is for reconnecting to a room

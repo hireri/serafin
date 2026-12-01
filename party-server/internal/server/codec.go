@@ -332,6 +332,7 @@ func toProtoMessage(payload interface{}) (proto.Message, error) {
 			Volume:     float32(p.Volume),
 			Revision:   p.Revision,
 			QueueTitle: p.QueueTitle,
+			Modes:      p.Modes,
 		}
 		if p.CurrentTrack != nil {
 			pbPayload.CurrentTrack = trackInfoToProto(p.CurrentTrack)
@@ -389,6 +390,7 @@ func toProtoMessage(payload interface{}) (proto.Message, error) {
 			ReplaceQueue:         p.ReplaceQueue,
 			OriginUserId:         p.OriginUserID,
 			HostSequence:         p.HostSequence,
+			Modes:                p.Modes,
 		}
 		if p.TrackInfo != nil {
 			pbPayload.TrackInfo = trackInfoToProto(p.TrackInfo)
@@ -474,6 +476,7 @@ func fromProtoMessage(msgType string, data []byte) (interface{}, error) {
 			CapturedAtServerTime: pbMsg.CapturedAtServerTime,
 			ReplaceQueue:         pbMsg.ReplaceQueue,
 			HostSequence:         pbMsg.HostSequence,
+			Modes:                pbMsg.Modes,
 		}
 		if pbMsg.TrackInfo != nil {
 			payload.TrackInfo = protoToTrackInfo(pbMsg.TrackInfo)
@@ -634,6 +637,7 @@ func roomStateToProto(r *RoomState) *pb.RoomState {
 		Volume:     float32(r.Volume),
 		Revision:   r.Revision,
 		QueueTitle: r.QueueTitle,
+		Modes:      r.Modes,
 	}
 
 	if r.CurrentTrack != nil {
