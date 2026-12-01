@@ -7,9 +7,11 @@ package com.metrolist.music.lyrics
 
 object LyricsProviderRegistry {
     private val providerMap = mapOf(
+        "Spotify" to SpotifyLyricsProvider,
         "BetterLyrics" to BetterLyricsProvider,
         "Paxsenix" to PaxsenixLyricsProvider,
         "LrcLib" to LrcLibLyricsProvider,
+        "NetEase" to NetEaseLyricsProvider,
         "KuGou" to KuGouLyricsProvider,
         "LyricsPlus" to LyricsPlusProvider,
         "Zemer" to ZemerLyricsProvider,
@@ -29,7 +31,9 @@ object LyricsProviderRegistry {
             return getDefaultProviderOrder()
         }
         val saved = orderString.split(",").map { it.trim() }.filter { it in providerNames }
-        return saved + getDefaultProviderOrder().filter { it !in saved }
+        val missing = getDefaultProviderOrder().filter { it !in saved }
+        // Spotify was asked first before it had a row, so an order saved back then keeps it there.
+        return missing.filter { it == "Spotify" } + saved + missing.filter { it != "Spotify" }
     }
 
     fun serializeProviderOrder(providers: List<String>): String {
@@ -37,8 +41,10 @@ object LyricsProviderRegistry {
     }
 
     fun getDefaultProviderOrder(): List<String> = listOf(
+        "Spotify",
         "BetterLyrics",
         "LrcLib",
+        "NetEase",
         "KuGou",
         "Paxsenix",
         "LyricsPlus",
