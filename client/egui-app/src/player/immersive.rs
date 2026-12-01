@@ -1,0 +1,795 @@
+//! The fullscreen player: the side card grows to fill the window, laid out like Apple Music or YouTube Music.
+//! Both are drawn on a board 900 tall (at least 1440 wide) that scales with the window; a wider window widens the board, as the
+//! mockup's flex layout would, so the top bar and the content share the same edges.
+
+use super::*;
+
+pub struct Immersive {
+    pub on: bool,
+    /// Navigation depth on entry; going somewhere else leaves fullscreen.
+    pub depth: usize,
+    lyrics: bool,
+    queue: bool,
+    viz: bool,
+    was_fullscreen: bool,
+    /// Just opened: whatever changed while closed is shown as it is now, not animated into place.
+    snap: bool,
+    /// Backdrop being shown, the one it is replacing, and a counter that restarts the crossfade.
+    art: (Option<String>, Option<String>, u32),
+    list: QueueScroll,
+    /// The fullscreen lyrics scroll on their own, so the side card fading underneath does not fight it.
+    anim: LyrAnim,
+    scroll: f32,
+    /// Where the queue was last open, so it fades out in place instead of sliding across what replaces it.
+    queue_at: [f32; 4],
+    /// Wrap width of the lyrics column while it was last open, so it does not reflow as it fades out.
+    wrap: f32,
+}
+
+impl Default for Immersive {
+    fn default() -> Self {
+        Immersive { on: false, depth: 0, lyrics: true, queue: true, viz: false, was_fullscreen: false, snap: false, art: Default::default(), list: Default::default(), anim: Default::default(), scroll: 0., queue_at: [0.; 4], wrap: 510. }
+    }
+}
+
+/// Where the fullscreen queue is scrolled to, driven by song changes, the wheel and its scrollbar.
+#[derive(Default)]
+struct QueueScroll {
+    /// Queue position last scrolled to, so the list follows song changes but not the wheel.
+    followed: Option<usize>,
+    /// The row at the middle of the column (so it holds its place while the column resizes), and its follow animation
+    /// (from, to, start). Kept unclamped, so a column briefly too tall for it doesn't lose the place.
+    mid: f32,
+    follow: Option<(f32, f32, f64)>,
+    /// Where on the scrollbar's thumb it is being held.
+    grab: f32,
+}
+
+impl QueueScroll {
+    /// Takes this frame's input and paints the scrollbar beside `area`. Returns the row at the top of it, and the last such row.
+    fn update(&mut self, ui: &mut egui::Ui, area: Rect, s: f32, row_h: f32, n: usize, cur: usize) -> (f32, f32) {
+        let ctx = ui.ctx().clone();
+        let now = ctx.input(|i| i.time);
+        let half = area.height() / row_h / 2.;
+        let max = (n as f32 - 2. * half).max(0.);
+        let top = |mid: f32| (mid - half).clamp(0., max);
+        let target = (cur.saturating_sub(1) as f32).min(max) + half;
+        match self.followed {
+            None => (self.mid, self.follow) = (target, None),
+            Some(f) if f != cur => self.follow = Some((top(self.mid) + half, target, now)),
+            _ => {}
+        }
+        self.followed = Some(cur);
+
+        // The scrollbar sits in the gutter right of the rows; its whole height takes the pointer.
+        let track = Rect::from_min_max(pos2(area.max.x + 6. * s, area.min.y), pos2(area.max.x + 26. * s, area.max.y));
+        let wheel = if ui.rect_contains_pointer(area.union(track)) { ui.input(|i| i.smooth_scroll_delta.y) } else { 0. };
+        if wheel != 0. {
+            self.follow = None;
+            self.mid = (top(self.mid) - wheel / row_h).clamp(0., max) + half;
+        }
+        let th = (track.height() * 2. * half / n as f32).max(36. * s).min(track.height());
+        let free = (track.height() - th).max(1.);
+        let bar = (max > 0.).then(|| ui.interact(track, ui.scope_id().with("im-qbar"), Sense::click_and_drag()));
+        if let Some((r, at)) = bar.as_ref().filter(|r| r.is_pointer_button_down_on()).and_then(|r| Some((r, r.interact_pointer_pos()?))) {
+            let y = track.min.y + free * top(self.mid) / max;
+            // A press on the thumb holds it where it was taken; one elsewhere brings its middle to the pointer.
+            if r.ctx.input(|i| i.pointer.primary_pressed()) {
+                self.grab = if (y..=y + th).contains(&at.y) { at.y - y } else { th / 2. };
+            }
+            self.follow = None;
+            self.mid = ((at.y - self.grab - track.min.y) / free).clamp(0., 1.) * max + half;
+        }
+
+        if let Some((from, to, t0)) = self.follow {
+            let k = if reduced_motion() { 1. } else { ((now - t0) / 0.5) as f32 };
+            self.mid = lerp(from..=to, ease_out_soft(k.min(1.)));
+            if k >= 1. {
+                self.follow = None;
+            } else {
+                ctx.request_repaint();
+            }
+        }
+        let qpos = top(self.mid);
+
+        if let Some(r) = bar {
+            let held = r.hovered() || r.is_pointer_button_down_on();
+            // Only there while the pointer is on the queue.
+            let a = ctx.calm_bool(r.id.with("shown"), held || ui.rect_contains_pointer(area.union(track)), 0.2);
+            let w = lerp(4. ..=8., ctx.calm_bool(r.id.with("wide"), held, 0.15)) * s;
+            let thumb = Rect::from_min_size(pos2(track.center().x - w / 2., track.min.y + free * qpos / max), vec2(w, th));
+            ui.painter().rect_filled(thumb, w / 2., white(if held { 0.55 } else { 0.3 } * a));
+        }
+        (qpos, max)
+    }
+}
+
+/// The design board everything is laid out on.
+const BOARD: egui::Vec2 = vec2(1440., 900.);
+
+fn white(a: f32) -> Color32 {
+    Color32::WHITE.gamma_multiply(a)
+}
+
+/// The board's scale, width and the mapping from board coordinates to the window.
+#[derive(Clone, Copy)]
+struct Board {
+    s: f32,
+    w: f32,
+    origin: egui::Pos2,
+}
+
+impl Board {
+    fn new(full: Rect) -> Self {
+        let s = (full.width() / BOARD.x).min(full.height() / BOARD.y);
+        let w = (full.width() / s).max(BOARD.x);
+        Board { s, w, origin: full.center() - vec2(w, BOARD.y) * s / 2. }
+    }
+    fn rect(&self, [x, y, w, h]: [f32; 4]) -> Rect {
+        Rect::from_min_size(self.origin + vec2(x, y) * self.s, vec2(w, h) * self.s)
+    }
+}
+
+// Indices into `layout`.
+const MEDIA: usize = 0; // x, y, w, h
+const LEFT: usize = 4; // left, width of the controls
+const TITLE: usize = 6; // middle, title size, artist size
+const SCRUB: usize = 9;
+const ROW: usize = 10;
+const VOL: usize = 11; // Apple Music's own volume row
+const QUEUE: usize = 12; // x, y, w, h
+
+/// Where everything sits on the board (the mockup's numbers) for one combination of open panels; all plain numbers, so
+/// toggling a panel can ease between two of them. `wide` is the aspect of a video, `None` for a square cover.
+fn layout(youtube: bool, lyrics: bool, queue: bool, wide: Option<f32>, bw: f32) -> [f32; 16] {
+    let stacked = |x: f32, y: f32, w: f32, h: f32, q: [f32; 4]| {
+        let end = y + h;
+        [x, y, w, h, x, w, end + 40., 22., 16., end + 102., end + 158., end + 212., q[0], q[1], q[2], q[3]]
+    };
+    if youtube {
+        let (w, h, gap) = match wide {
+            Some(a) => {
+                let w = (495. * a).min(880.);
+                (w, w / a, 40.)
+            }
+            None => (500., 500., 72.),
+        };
+        let with_queue = (bw - (w + gap + 380.)) / 2.;
+        let x = if queue { with_queue } else { (bw - w) / 2. };
+        return stacked(x, 92., w, h, [with_queue + w + gap, 92., 380., 772.]);
+    }
+    // Lyrics push the queue to the right edge; on its own the queue and the cover share the middle.
+    let mid = (bw - BOARD.x) / 2.;
+    let q = if lyrics { [bw - 370., 202., 320., 540.] } else { [816. + mid, 130., 420., 660.] };
+    if lyrics || queue {
+        let (x, w) = if lyrics { (40., 400.) } else { (244. + mid, 460.) };
+        let h = wide.map_or(w, |a| w / a);
+        return stacked(x, 472. - (h + 186.) / 2., w, h, q);
+    }
+    // Controls only: the cover, then the controls (gap 64 beside a video, 96 a cover), centred as one group.
+    let (w, h, gap) = match wide {
+        Some(a) => (640., 640. / a, 64.),
+        None => (600., 600., 96.),
+    };
+    let width = (bw - 192. - gap - w).min(560.);
+    let x = (bw - w - gap - width) / 2.;
+    [x, 472. - h / 2., w, h, x + w + gap, width, 349., 40., 20., 448., 536., 609., q[0], q[1], q[2], q[3]]
+}
+
+/// A round top-bar button; `on` fills it white.
+fn disc(ui: &egui::Ui, key: &str, at: egui::Pos2, uri: &'static str, on: bool, s: f32) -> egui::Response {
+    let hit = press(ui, key, Rect::from_center_size(at, vec2(44., 44.) * s));
+    ui.painter().circle_filled(at, 22. * s, if on { white(0.92) } else { white(if hit.hovered() { 0.24 } else { 0.14 }) });
+    icon(ui, uri, at, 20. * s, if on { Color32::from_gray(24) } else { Color32::WHITE });
+    hit
+}
+
+/// YouTube's ambient mode: darkness closing in from the edges of the window, centred left of the middle like the media.
+fn vignette(p: &egui::Painter, full: Rect, alpha: f32) {
+    const N: u32 = 64;
+    let c = pos2(full.min.x + full.width() * 0.42, full.min.y + full.height() * 0.48);
+    let radii = vec2(full.width() * 0.62, full.height() * 0.7);
+    let rings = [(0., 0.), (0.3, 0.2), (0.55, 0.5), (0.8, 0.78), (1., 0.94), (3., 0.94)];
+    let mut m = egui::Mesh::default();
+    for (k, a) in rings {
+        for i in 0..N {
+            let (sin, cos) = (i as f32 / N as f32 * std::f32::consts::TAU).sin_cos();
+            m.colored_vertex(c + vec2(cos * radii.x, sin * radii.y) * k, Color32::from_rgba_unmultiplied(10, 7, 14, (a * alpha * 255.) as u8));
+        }
+    }
+    for r in 1..rings.len() as u32 {
+        for i in 0..N {
+            let (a, b) = ((r - 1) * N + i, (r - 1) * N + (i + 1) % N);
+            m.indices.extend([a, b, b + N, a, b + N, a + N]);
+        }
+    }
+    p.add(m);
+}
+
+/// YouTube's ambient light: `tex`, an [`ambient_image`](crate::gfx::ambient_image) of the media, drawn over the media grown by
+/// its blurred margin (and a little more), so light spills from every edge as a soft copy of what is next to it.
+fn glow(p: &egui::Painter, tex: egui::TextureId, media: Rect, alpha: f32) {
+    use crate::gfx::{GLOW_PAD, GLOW_W};
+    let Some([_, th]) = p.ctx().tex_manager().read().meta(tex).map(|m| m.size) else { return };
+    let (cw, ch) = (GLOW_W as f32, th.saturating_sub(2 * GLOW_PAD).max(1) as f32);
+    let pad = vec2(media.width() / cw, media.height() / ch) * GLOW_PAD as f32;
+    let r = media.expand2(pad);
+    p.image(tex, Rect::from_center_size(r.center(), r.size() * 1.18), Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)), white(alpha));
+}
+
+/// Darkens the lower part of a video behind its lyrics, following the rounded bottom corners.
+fn scrim(p: &egui::Painter, r: Rect, radius: f32, alpha: f32) {
+    const ROWS: u32 = 48;
+    let top = r.min.y + r.height() * 0.35;
+    let mut m = egui::Mesh::default();
+    for i in 0..=ROWS {
+        // Rows bunch up towards the bottom, where the corner curves.
+        let k = 1. - (1. - i as f32 / ROWS as f32).powi(2);
+        let y = lerp(top..=r.max.y, k);
+        let d = (radius - (r.max.y - y)).max(0.);
+        let inset = radius - (radius * radius - d * d).max(0.).sqrt();
+        let c = Color32::from_rgba_unmultiplied(10, 7, 14, (k * 0.82 * alpha * 255.) as u8);
+        m.colored_vertex(pos2(r.min.x + inset, y), c);
+        m.colored_vertex(pos2(r.max.x - inset, y), c);
+        if i > 0 {
+            let b = i * 2;
+            m.indices.extend([b - 2, b - 1, b + 1, b - 2, b + 1, b]);
+        }
+    }
+    p.add(m);
+}
+
+impl App {
+    pub fn set_immersive(&mut self, ctx: &egui::Context, on: bool) {
+        if on == self.im.on {
+            return;
+        }
+        self.im.on = on;
+        if on {
+            self.im.depth = self.back.len();
+            self.im.list.followed = None;
+            self.im.anim = Default::default();
+            self.im.snap = true;
+            self.im.was_fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+            (self.me_menu, self.party_open, self.ctx_menu, self.vol_open, self.lib_menu) = (None, None, None, false, false);
+        }
+        if !self.im.was_fullscreen {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(on));
+        }
+    }
+
+    /// `t` is the opacity: the fullscreen player crossfades with the app under it.
+    pub fn immersive(&mut self, ui: &mut egui::Ui, full: Rect, t: f32) {
+        let app_theme = self.t;
+        self.t = self.theme_for(true);
+        let url = self.pl.song().and_then(|s| s.thumbnail.clone());
+        if let Some(Some(Some(tone))) = url.as_deref().map(|u| self.g.tone(u)) {
+            self.t = Theme::tinted(tone, true);
+        }
+        self.immersive_inner(ui, full, t, url);
+        self.t = app_theme;
+    }
+
+    fn immersive_inner(&mut self, ui: &mut egui::Ui, full: Rect, t: f32, url: Option<String>) {
+        let ctx = ui.ctx().clone();
+        let th = self.t;
+        let youtube = self.opts.immersive_style == 1;
+        let mut ui = App::region(ui, full);
+        let ui = &mut ui;
+        ui.set_opacity(t);
+        // Nothing underneath may be clicked through it.
+        ui.interact(full, ui.scope_id().with("im-block"), Sense::click_and_drag());
+        let p = ui.painter().clone();
+        let b = Board::new(full);
+        let s = b.s;
+
+        // Backdrop: a new cover replaces the shown one only once its blur and size have loaded, so the media morphs to the
+        // new cover's shape as the new cover crossfades in, never with the old one stretched into it.
+        // Asked at the largest bucket: the media animates between sizes, and sizing the request by it would fetch and upload a
+        // new copy of the cover at every 64px step, mid-animation.
+        let thumb_aspect = |u: &str| cover_aspect(&ctx, u, vec2(800., 800.));
+        let ready = url.as_deref().is_none_or(|u| self.g.backdrop(&ctx, u).is_some() && thumb_aspect(u).is_some());
+        if ready && url != self.im.art.0 {
+            let old = std::mem::replace(&mut self.im.art.0, url.clone());
+            (self.im.art.1, self.im.art.2) = (old.filter(|_| !self.im.snap), self.im.art.2 + 1);
+        }
+        // Held until the window has faded in and the cover has loaded.
+        let snap = self.im.snap;
+        self.im.snap &= t < 1. || !ready;
+        let still = snap || reduced_motion();
+
+        // A video's thumbnail is wide: "Video" plays it, "Song" shows the thumbnail, still wide (unless videos are set to crop).
+        let is_wide = |a: Option<f32>| a.filter(|a| *a > 1.2);
+        let song_wide = is_wide(url.as_deref().and_then(thumb_aspect)).is_some();
+        let thumb_wide = is_wide(self.im.art.0.as_deref().and_then(thumb_aspect));
+        let videos = self.sources.can("yt", "video") && cfg!(feature = "video");
+        let want = (videos && self.video_on && song_wide).then(|| self.pl.song().map(|s| s.vid.clone())).flatten().filter(|v| !v.is_empty());
+        #[cfg(feature = "video")]
+        let frame = if self.im.on { self.video_frame(&ctx, want.as_deref(), self.video_h, youtube) } else { None };
+        #[cfg(not(feature = "video"))]
+        let frame: Option<(egui::TextureHandle, f32)> = want.and(None);
+        let wide = frame.as_ref().map(|f| f.1).or(thumb_wide).filter(|_| self.opts.cover_style != 2);
+        #[cfg(feature = "video")]
+        let live_glow = self.video.as_ref().filter(|_| frame.is_some()).and_then(|v| v.glow());
+        #[cfg(not(feature = "video"))]
+        let live_glow: Option<egui::TextureId> = None;
+
+        // Opening or closing a panel eases everything to its new place.
+        let (lyr, que) = (self.im.lyrics, self.im.queue);
+        // Motion starts quickly and settles softly; only crossfades ease in and out.
+        let secs = if still { 0. } else { 0.45 };
+        let lk = tween(&ctx, egui::Id::unique("im-lyr"), lyr as u8 as f32, secs, ease_out_soft);
+        let qk = tween(&ctx, egui::Id::unique("im-que"), que as u8 as f32, secs, ease_out_soft);
+        let at = |l, q| layout(youtube, l, q, wide, b.w);
+        // Every number eases on its own, so a cover turning into a video moves as smoothly as a panel opening.
+        let target = at(lyr, que);
+        let v: [f32; 16] = std::array::from_fn(|i| tween(&ctx, egui::Id::unique(("im-v", i)), target[i], secs, ease_out_soft));
+        let art = b.rect([v[MEDIA], v[MEDIA + 1], v[MEDIA + 2], v[MEDIA + 3]]);
+        // The mockup rounds a video less than a cover in Apple Music's layout.
+        let r = if wide.is_some() && !youtube { 10. } else { 14. } * s;
+        // Follows the eased layout, so a panel or a new media shape moves it smoothly too.
+        if que || self.im.queue_at[2] == 0. {
+            self.im.queue_at = std::array::from_fn(|i| v[QUEUE + i]);
+        }
+        if lyr {
+            self.im.wrap = b.w - if que { 930. } else { 580. };
+        }
+        // A panel is only visible once the rest has mostly moved out of its way, and gone before it moves back.
+        let shown = |k: f32| ((k - 0.4) / 0.6).clamp(0., 1.);
+        let (la, qa) = (shown(lk), shown(qk));
+
+        let gen = self.im.art.2;
+        let fade = (ctx.calm_value(ui.scope_id().with("im-gen"), gen as f32, if still { 0. } else { ART_FADE }) - gen.saturating_sub(1) as f32).clamp(0., 1.);
+        let old = self.im.art.1.clone().and_then(|u| self.g.backdrop(&ctx, &u));
+        let cur = self.im.art.0.clone().and_then(|u| self.g.backdrop(&ctx, &u));
+        // The visualizer rises in rather than cutting in: MilkDrop fades over the backdrop, the bars grow from the bottom.
+        let vk = tween(&ctx, egui::Id::unique("im-viz"), (self.im.viz && self.opts.viz_style > 0) as u8 as f32, if still { 0. } else { 0.6 }, ease_out);
+        let milk_k = if self.opts.viz_style == crate::viz::MILKDROP { vk } else { 0. };
+        let milk = milk_k > 0.;
+        let layers = [old.filter(|_| fade < 1.).map(|o| (o, 1.)), cur.map(|c| (c, fade))];
+        p.rect_filled(full, 0., if youtube { Color32::from_rgb(12, 9, 16) } else { th.s1 });
+        for (tex, a) in layers.into_iter().flatten() {
+            // The texture comes dimmed to 150/255; ambient mode wants 55% of the undimmed cover.
+            let tint = if youtube { Color32::from_rgba_premultiplied((238. * a) as u8, (238. * a) as u8, (238. * a) as u8, (140. * a) as u8) } else { white(a) };
+            egui::Image::new(sized(tex, 1.)).fit_to_exact_size(full.size()).uv(backdrop_uv(full, full)).tint(tint).paint_at(ui, full);
+        }
+        if youtube && milk_k < 1. {
+            // Ambient mode follows a playing video live: the room takes its colours and its edges spill out of it as it plays.
+            let lv = tween(&ctx, egui::Id::unique("im-live"), live_glow.is_some() as u8 as f32, if still { 0. } else { 0.8 }, ease_in_out);
+            // The live copy goes with its video, so it only fades in; the cover's light fades back in under it when it stops.
+            let live = live_glow;
+            let room = 1. - milk_k;
+            vignette(&p, full, room);
+            let urls = [self.im.art.1.as_deref().filter(|_| fade < 1.).map(|u| (u, 1.)), self.im.art.0.as_deref().map(|u| (u, fade))];
+            for (u, a) in urls.into_iter().flatten() {
+                if let Some(tex) = ambient_cover(&ctx, u) {
+                    glow(&p, tex, art, a * room * (1. - lv));
+                }
+            }
+            if let Some(tex) = live {
+                glow(&p, tex, art, lv * room);
+            }
+        }
+        if milk {
+            crate::viz_pm::paint(ui, full, &crate::viz::pcm(&self.pl.engine), t * milk_k, 0.);
+            p.rect_filled(full, 0., Color32::from_black_alpha((90. * milk_k) as u8));
+        }
+
+        shadow(&p, art, r, 12, 40, (110. * t) as u8);
+        if let Some(u) = self.im.art.1.as_deref().filter(|_| fade < 1. && self.im.art.0.is_some()) {
+            paint_cover(ui, u, art, rad(r), Color32::WHITE);
+        }
+        match &self.im.art.0 {
+            Some(u) => paint_cover(ui, u, art, rad(r), white(if self.im.art.1.is_some() { ease_in_out(fade) } else { 1. })),
+            None => {
+                p.rect_filled(art, rad(r), th.s3);
+                icon(ui, icon!("song"), art.center(), 96. * s, th.tf);
+            }
+        }
+        let vf = ctx.calm_bool_ease(ui.scope_id().with("im-vid"), frame.is_some(), if still { 0. } else { ART_FADE }, ease_in_out);
+        if let Some((tex, a)) = &frame {
+            egui::Image::new(sized(tex.id(), 1.)).fit_to_exact_size(art.size()).uv(crop_uv(*a, art.width() / art.height())).corner_radius(rad(r)).tint(white(vf)).paint_at(ui, art);
+        }
+        #[cfg(feature = "video")]
+        if self.im.on && want.is_some() && self.video.as_ref().is_some_and(|v| v.waiting(self.pl.heard(), self.pl.dur())) {
+            p.rect_filled(art, rad(r), Color32::from_black_alpha((90. * t) as u8));
+            crate::page::spinner(&p, art.center(), 22. * s, ctx.input(|i| i.time) as f32, white(t));
+        }
+        let mut menu = None;
+        let cover_hit = ui.interact(art, ui.scope_id().with("im-cover"), Sense::click());
+        if let (true, Some(pos), Some(song)) = (cover_hit.secondary_clicked(), cover_hit.interact_pointer_pos(), self.pl.song()) {
+            menu = Some((None, (pos, Target::Track(song.track()))));
+        }
+
+        // Lyrics: their own column (Apple Music), or over the media (YouTube Music), as a strip along the bottom of a video.
+        if la > 0. {
+            {
+                // Over the media (YouTube Music) the lyrics are the same component as everywhere else, in a strip along the
+                // bottom of a video or across a dimmed cover.
+                let (body, clip, size) = if youtube {
+                    let body = if wide.is_some() {
+                        scrim(&p, art, r, la);
+                        Rect::from_min_max(pos2(art.min.x + 40. * s, lerp(art.min.y..=art.max.y, 0.35)), pos2(art.max.x - 40. * s, art.max.y))
+                    } else {
+                        p.rect_filled(art, rad(r), Color32::from_rgba_unmultiplied(10, 7, 14, (140. * la) as u8));
+                        art.shrink2(vec2(36. * s, 0.))
+                    };
+                    (body, art, s)
+                } else {
+                    // The wrap width follows the target, not the animation, so lines do not reflow while panels move.
+                    let body = b.rect([497., 90., self.im.wrap, 750.]);
+                    (body, body.expand2(vec2(GLOW_ROOM, 0.)), 1.4 * s)
+                };
+                let mut region = App::region(ui, clip);
+                region.set_opacity(t * la);
+                let edge = cur.filter(|_| !youtube && !milk).map(|tex| (tex, full, full));
+                std::mem::swap(&mut self.pl.lyr_anim, &mut self.im.anim);
+                std::mem::swap(&mut self.pl.scroll, &mut self.im.scroll);
+                self.lyrics_view(&mut region, body, clip, th, t * la, size, true, edge);
+                std::mem::swap(&mut self.pl.lyr_anim, &mut self.im.anim);
+                std::mem::swap(&mut self.pl.scroll, &mut self.im.scroll);
+            }
+        }
+
+        // Title, scrubber and transport.
+        let (title, artist) = self.pl.song().map_or_else(|| ("Nothing playing".to_string(), "Pick a song to start listening".to_string()), |s| (s.title.clone(), s.artist_line().to_string()));
+        let artist_id = self.pl.song().and_then(|s| s.artist_id.clone());
+        let empty = self.pl.song().is_none();
+        let l = b.rect([v[LEFT], v[TITLE], v[LEFT + 1], 0.]);
+        let (x0, x1) = (l.min.x, l.max.x);
+        let w = x1 - x0;
+        let at_y = |y: f32| b.origin.y + y * s;
+        let cy = at_y(v[TITLE]);
+        let (ts, subs) = (v[TITLE + 1] * s, v[TITLE + 2] * s);
+        let tw = (w - 100. * s).max(0.);
+        let title_r = title_trunc(ui, &p, pos2(x0, cy - ts * 0.15), tw, &title, font_w(ts, Weight::Bold), Color32::WHITE, None);
+        let ay = cy + ts * 0.5 + subs * 0.8;
+        let mark = self.pl.song().filter(|_| self.sources.multi()).map_or(0., |s| crate::live::source_mark_at(ui, &th, &s.source, &self.sources.name(&s.source), x0, ay, subs, white(0.72)));
+        let artist_r = trunc(&p, pos2(x0 + mark, ay), tw - mark, &artist, font(subs), white(0.72));
+        let (mut open_title, mut open_artist) = (false, false);
+        if !empty {
+            let resp = ui.interact(title_r, ui.scope_id().with("im-title"), Sense::click());
+            link_hover(&ctx, &p, &resp, title_r, Color32::WHITE);
+            open_title = resp.clicked();
+            if artist_id.is_some() {
+                let resp = ui.interact(artist_r, ui.scope_id().with("im-artist"), Sense::click());
+                link_hover(&ctx, &p, &resp, artist_r, white(0.72));
+                open_artist = resp.clicked();
+            }
+            let icons_y = cy + 5. * s;
+            if glyph_button(ui, "im-fav", pos2(x1 - 74. * s, icons_y), 44. * s, if self.pl.liked { icon!("starf") } else { icon!("star") }, 22. * s, if self.pl.liked { th.ax } else { Color32::WHITE }).clicked() {
+                self.pl.set_like(&ctx);
+            }
+            let more = Rect::from_center_size(pos2(x1 - 22. * s, icons_y), vec2(44., 44.) * s);
+            if glyph_button(ui, "im-more", more.center(), 44. * s, icon!("more"), 22. * s, Color32::WHITE).clicked() {
+                if let Some(song) = self.pl.song() {
+                    menu = Some((Some(more), (pos2(more.min.x - 200., more.max.y + 6.), Target::Track(song.track()))));
+                }
+            }
+        }
+
+        let fade_k = self.fade();
+        let pl = &mut self.pl;
+        let dur = pl.dur();
+        let scrub = Rect::from_center_size(pos2((x0 + x1) / 2., at_y(v[SCRUB])), vec2(w, 6. * s));
+        if let Some(f) = bar(ui, "im-scrub", scrub, white(0.25), Color32::WHITE, pl.frac(), true, &pl.engine.cached(dur)) {
+            pl.pos = f * dur;
+            pl.scrub = true;
+        } else if pl.scrub {
+            pl.scrub = false;
+            pl.seek(pl.pos);
+        }
+        p.text(pos2(x0, scrub.max.y + 15. * s), Align2::LEFT_CENTER, clock(pl.pos), font(12. * s), white(0.7));
+        p.text(pos2(x1, scrub.max.y + 15. * s), Align2::RIGHT_CENTER, format!("−{}", clock((dur - pl.pos).max(0.))), font(12. * s), white(0.7));
+
+        // YouTube Music keeps volume left of the transport and the modes right; Apple Music frames the transport with the modes.
+        let row = at_y(v[ROW]);
+        let centre = (x0 + x1) / 2.;
+        let (xs, gap) = if youtube { ([x1 - 74. * s, x1 - 22. * s], 58. * s) } else { ([x0 + 22. * s, x1 - 22. * s], w * 0.22) };
+        let main_icon = if pl.playing { icon!("pause") } else { icon!("play") };
+        let buffering = pl.buffering();
+        for (i, (ic, size)) in [(icon!("rw"), 28.), (main_icon, 38.), (icon!("ff"), 28.)].into_iter().enumerate() {
+            let at = pos2(centre + (i as f32 - 1.) * gap, row);
+            if i == 1 && buffering {
+                crate::page::spinner(&p, at, 14. * s, ctx.input(|i| i.time) as f32, Color32::WHITE);
+            }
+            let col = if i == 1 && buffering { Color32::TRANSPARENT } else { white(if empty { 0.5 } else { 1. }) };
+            if glyph_button(ui, ("im-tr", i), at, 56. * s, ic, size * s, col).clicked() {
+                match i {
+                    0 => pl.prev(&ctx),
+                    1 => pl.toggle(&ctx),
+                    _ => pl.next(&ctx),
+                }
+            }
+        }
+        let modes = [(icon!("shuf"), pl.shuffle), (if pl.repeat == 2 { icon!("rep1") } else { icon!("rep") }, pl.repeat != 0)];
+        for (i, (ic, on)) in modes.into_iter().enumerate() {
+            let at = pos2(xs[i], row);
+            if on {
+                p.circle_filled(at, 20. * s, white(0.18));
+            }
+            if glyph_button(ui, ("im-pm", i), at, 44. * s, ic, 20. * s, white(if on { 1. } else { 0.75 })).clicked() {
+                match i {
+                    0 => pl.toggle_shuffle(),
+                    _ => pl.toggle_repeat(),
+                }
+            }
+        }
+        // (left, right, middle)
+        let (a, z, vy) = if youtube {
+            let bar_w = if wide.is_some() { 110. } else { 64. };
+            (x0, x0 + (bar_w + 56.) * s, row)
+        } else {
+            (x0, x1, at_y(v[VOL]))
+        };
+        icon(ui, icon!("vlo"), pos2(a + 9. * s, vy), 20. * s, white(0.85));
+        icon(ui, icon!("vhi"), pos2(z - 9. * s, vy), 20. * s, white(0.85));
+        if let Some(v) = bar(ui, "im-vol", Rect::from_min_max(pos2(a + 28. * s, vy - 2.5 * s), pos2(z - 28. * s, vy + 2.5 * s)), white(0.25), Color32::WHITE, self.volume, false, &[]) {
+            self.volume = v;
+            pl.engine.set_volume(v * fade_k);
+        }
+        if let Some(e) = &pl.error {
+            trunc(&p, pos2(x0, row.max(vy) + 42. * s), w, e, font(12. * s), white(0.8));
+        }
+        if vk > 0. && !milk && self.opts.viz_style > 0 {
+            let lv = crate::viz::levels(&ctx, &pl.engine);
+            crate::viz::repaint(&ctx, &lv);
+            let area = Rect::from_min_max(pos2(full.min.x + 40., full.max.y - 12. - 78. * vk), pos2(full.max.x - 40., full.max.y - 12.));
+            crate::viz::draw(&p, self.opts.viz_style, area, &lv, white(0.45 * vk));
+        } else if milk {
+            crate::viz::repaint(&ctx, &crate::viz::levels(&ctx, &pl.engine));
+        }
+
+        if let Some((ic, label)) = self.pl.quality_label() {
+            let f = font(12. * s);
+            let x = full.center().x - (text_w(&p, &label, f.clone()) + 20. * s) / 2.;
+            let y = full.max.y - 20. * s;
+            icon(ui, ic, pos2(x + 7. * s, y), 13. * s, white(0.65));
+            p.text(pos2(x + 20. * s, y), Align2::LEFT_CENTER, label, f, white(0.65));
+        }
+
+        if qa > 0. {
+            let area = b.rect(self.im.queue_at).translate(vec2(48. * s * (1. - qk), 0.));
+            let mut q = App::region(ui, full);
+            q.set_opacity(t * qa);
+            if let Some(m) = self.immersive_queue(&mut q, area, s, youtube) {
+                menu = Some((None, m));
+            }
+        } else {
+            // Only once it has faded out, so it does not jump while closing.
+            self.im.list.followed = None;
+        }
+
+        // Top bar: leave, song/video, then the panel toggles.
+        let top = full.min.y + 50. * s;
+        let edge = 62. * s;
+        let leave = disc(ui, "im-leave", pos2(full.min.x + edge, top), icon!("shrink"), false, s).tip(&th, "Leave fullscreen (Esc)").clicked();
+        if videos && song_wide {
+            let pill = Rect::from_center_size(pos2(full.center().x, top), vec2(176., 44.) * s);
+            // The selection slides along the track; the quality pill slides out from under the switch as one surface with it,
+            // its label fading in once it is clear.
+            let mk = tween(&ctx, egui::Id::unique("im-media-k"), self.video_on as u8 as f32, if still { 0. } else { 0.3 }, ease_out_soft);
+            let label = format!("{}p", self.video_h);
+            let qw = text_w(&p, &label, font_w(14. * s, Weight::Semi)) + 28. * s;
+            let q = Rect::from_min_size(pos2(lerp(pill.max.x - qw..=pill.max.x + 8. * s, mk), pill.min.y), vec2(qw, 44. * s));
+            let hit = press(ui, "im-vq", q.intersect(Rect::everything_right_of(pill.max.x))).tip(&th, "Video quality (right-click for lower)");
+            let live = mk > 0.9;
+            crate::gfx::pill_union(&p, &[pill, q], white(0.14));
+            if live && hit.hovered() {
+                p.rect_filled(q, rad(22. * s), white(0.1));
+            }
+            p.text(q.center(), Align2::CENTER_CENTER, &label, font_w(14. * s, Weight::Semi), white(((mk - 0.5) / 0.5).clamp(0., 1.)));
+            let hs = crate::app::VIDEO_HEIGHTS;
+            let i = hs.iter().position(|h| *h == self.video_h).unwrap_or(0);
+            if live && hit.clicked() {
+                self.video_h = hs[(i + 1) % hs.len()];
+            } else if live && hit.secondary_clicked() {
+                self.video_h = hs[(i + hs.len() - 1) % hs.len()];
+            }
+            p.rect_filled(Rect::from_min_size(pill.min + vec2(3. + mk * 85., 3.) * s, vec2(85., 38.) * s), rad(19. * s), white(0.92));
+            for (i, name) in ["Song", "Video"].into_iter().enumerate() {
+                let r = Rect::from_min_size(pill.min + vec2(3. + i as f32 * 85., 3.) * s, vec2(85., 38.) * s);
+                let on = 1. - (mk - i as f32).abs().min(1.);
+                p.text(r.center(), Align2::CENTER_CENTER, name, font_w(14. * s, Weight::Semi), mix(Color32::WHITE, Color32::from_gray(24), on));
+                if press(ui, ("im-media", i), r).clicked() {
+                    self.video_on = i == 1;
+                }
+            }
+        }
+        let mut right = full.max.x - edge;
+        let step = 52. * s;
+        if disc(ui, "im-queue", pos2(right, top), icon!("que"), que, s).tip(&th, "Queue").clicked() {
+            self.im.queue = !que;
+        }
+        right -= step;
+        if !youtube {
+            if disc(ui, "im-controls", pos2(right, top), icon!("sliders"), !lyr && !que, s).tip(&th, "Controls only").clicked() {
+                (self.im.lyrics, self.im.queue) = (false, false);
+            }
+            right -= step;
+        }
+        if disc(ui, "im-lyrics", pos2(right, top), icon!("lyr"), lyr, s).tip(&th, "Lyrics").clicked() {
+            self.im.lyrics = !lyr;
+        }
+        right -= step;
+        if self.opts.viz_style > 0 {
+            if disc(ui, "im-viz", pos2(right, top), icon!("viz"), self.im.viz, s).tip(&th, "Visualizer").clicked() {
+                self.im.viz = !self.im.viz;
+            }
+            right -= step;
+        }
+        if self.party.room.is_some() {
+            // The titlebar's party pill, scaled up as a whole to the top bar's buttons; its own layer carries the scale, so
+            // its faces, springs and hit areas all stay as they are.
+            let anchor = pos2(right + 22. * s, top);
+            let k = 44. * s / (2. * crate::party_bubbles::R);
+            let tf = egui::emath::TSTransform::from_translation(anchor.to_vec2()) * egui::emath::TSTransform::from_scaling(k) * egui::emath::TSTransform::from_translation(-anchor.to_vec2());
+            let layer = egui::LayerId::new(egui::Order::Middle, ui.scope_id().with("im-party"));
+            ctx.set_transform_layer(layer, tf);
+            let mut pu = ui.new_child(egui::UiBuilder::new().layer_id(layer).max_rect(tf.inverse() * full));
+            pu.set_clip_rect(tf.inverse() * full);
+            self.party_button(&mut pu, anchor.x, anchor.y, true);
+            self.party_btn = tf * self.party_btn;
+        }
+
+        if leave {
+            self.set_immersive(&ctx, false);
+        }
+        if open_title {
+            if let Some(tr) = self.pl.song().map(Song::track) {
+                self.set_immersive(&ctx, false);
+                self.open_song(tr);
+            }
+        }
+        if let (true, Some(id)) = (open_artist, &artist_id) {
+            self.set_immersive(&ctx, false);
+            self.open_artist(id);
+        }
+        if let Some((btn, m)) = menu {
+            self.toggle_menu(btn, m);
+        }
+    }
+
+    /// The whole queue with the current song highlighted. Returns the menu to open, if one was asked for.
+    /// `youtube`: the recommendations column, which hangs from the top instead of centring.
+    /// Rows are one size whatever is playing, so the list never rescales under the reader. Scrolled by hand rather
+    /// than by a `ScrollArea`, so a song change glides to the new song.
+    // ponytail: no drag-to-reorder here; the side player's queue has it.
+    fn immersive_queue(&mut self, ui: &mut egui::Ui, area: Rect, s: f32, youtube: bool) -> Option<(egui::Pos2, Target)> {
+        let (n, cur) = (self.pl.queue.len(), self.pl.cur);
+        if n == 0 {
+            ui.painter().text(area.left_top() + vec2(8., 20.), Align2::LEFT_CENTER, "Nothing in the queue", font(14. * s), white(0.7));
+            return None;
+        }
+        let ctx = ui.ctx().clone();
+        let row_h = 60. * s;
+        let thumb = vec2(44., 44.) * s;
+        let pad = if youtube { 10. } else { 12. } * s;
+        // A short queue sits in the middle of its column (Apple Music) or at its top (YouTube Music).
+        let area = if youtube { area } else { Rect::from_center_size(area.center(), vec2(area.width(), area.height().min(n as f32 * row_h))) };
+        let (qpos, max) = self.im.list.update(ui, area, s, row_h, n, cur);
+
+        let ui = &mut App::region(ui, area);
+        let (layer, start) = (ui.layer_id(), ui.ctx().graphics(|g| g.get(ui.layer_id()).map_or(0, |l| l.next_idx().0)));
+        let (mut play, mut menu) = (None, None);
+        let pl = &self.pl;
+        let names = (self.sources.multi() && crate::sources::mixed(pl.queue.iter().map(Song::source))).then(|| self.sources.names());
+        let first = qpos.floor() as usize;
+        let last = ((qpos + area.height() / row_h).ceil() as usize + 1).min(n);
+        for i in first..last {
+            let song = &pl.queue[i];
+            let r = Rect::from_min_size(pos2(area.min.x, area.min.y + (i as f32 - qpos) * row_h), vec2(area.width(), row_h));
+            let resp = ui.interact(r, ui.scope_id().with(("im-q", i)), Sense::click());
+            let mut p = ui.painter().clone();
+            // Read off the pointer, not `resp`, so the row stays lit under its own button.
+            if i == cur || ui.rect_contains_pointer(r) {
+                p.rect_filled(r, rad(10. * s), white(if i == cur { 0.16 } else { 0.08 }));
+            }
+            // Each cover keeps its own shape inside the row's thumbnail slot.
+            let slot = Rect::from_center_size(pos2(r.min.x + pad + thumb.x / 2., r.center().y), thumb);
+            let art = match song.thumbnail.as_deref().and_then(|u| cover_aspect(&ctx, u, thumb)) {
+                Some(a) if a > thumb.x / thumb.y => Rect::from_center_size(slot.center(), vec2(thumb.x, thumb.x / a)),
+                Some(a) => Rect::from_center_size(slot.center(), vec2(thumb.y * a, thumb.y)),
+                None => slot,
+            };
+            // Nothing can play it: grey and dim.
+            let dead = pl.off_of(song).is_some();
+            let dim = if dead { 0.4 } else { 1. };
+            p.multiply_opacity(dim);
+            match &song.thumbnail {
+                Some(u) if dead => paint_cover_gray(ui, u, art, rad(6. * s), white(dim)),
+                Some(u) => paint_cover(ui, u, art, rad(6. * s), Color32::WHITE),
+                None => {
+                    p.rect_filled(art, rad(6. * s), white(0.12));
+                }
+            }
+            let tx = slot.max.x + 12. * s;
+            let tw = (r.max.x - 52. * s - tx).max(0.);
+            title_trunc(ui, &p, pos2(tx, r.center().y - 9. * s), tw, &song.title, font_w(14. * s, Weight::Semi), Color32::WHITE, song.explicit.then_some((14., white(0.65))));
+            let mark = names.as_ref().map_or(0., |n| {
+                let sid = if song.source() == "youtube" { "yt" } else { song.source() };
+                let name = n.iter().find(|(i, _)| i == sid).map_or(sid, |(_, nm)| nm.as_str());
+                crate::live::source_mark_at(ui, &self.t, sid, name, tx, r.center().y + 9. * s, 12., white(0.65))
+            });
+            trunc(&p, pos2(tx + mark, r.center().y + 9. * s), tw - mark, song.artist_line(), font(12. * s), white(0.65));
+            let end = pos2(r.max.x - 22. * s, r.center().y);
+            let target = || if i > cur { Target::Queue(i) } else { Target::Track(song.track()) };
+            if i == cur {
+                icon(ui, icon!("vhi"), end, 18. * s, Color32::WHITE);
+            } else if glyph_button(ui, ("im-qm", i), end, 32. * s, icon!("more"), 16. * s, white(0.7)).clicked() {
+                menu = Some((end + vec2(-200., 16.), target()));
+            }
+            if let (true, Some(pos)) = (resp.secondary_clicked(), resp.interact_pointer_pos()) {
+                menu = Some((pos, target()));
+            }
+            if resp.clicked() && i != cur {
+                play = Some(i);
+            }
+        }
+        // The mockup's mask: an edge with more queue past it fades to nothing over 12% of the column, as a true gradient.
+        let fade = area.height() * 0.12;
+        let (above, below) = ((qpos * row_h / fade).clamp(0., 1.), (((max - qpos) * row_h) / fade).clamp(0., 1.));
+        if above > 0. || below > 0. {
+            let edge = |d: f32, k: f32| 1. - k * (1. - (d / fade).clamp(0., 1.));
+            crate::gfx::fade_painted(&ctx, layer, start, &[area.min.y, area.min.y + fade, area.max.y - fade, area.max.y], |y| edge(y - area.min.y, above) * edge(area.max.y - y, below));
+        }
+        if let Some(i) = play {
+            self.pl.play_at(&ctx, i, 0.);
+        }
+        menu
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn queue_scrollbar_drag_then_wheel_stays_put() {
+        use egui::{Event, Modifiers, PointerButton, TouchPhase};
+        let ctx = egui::Context::default();
+        let area = Rect::from_min_size(pos2(100., 100.), vec2(300., 600.));
+        let mut list = QueueScroll::default();
+        let (mut time, mut at) = (0., 0.);
+        let mut frame = |events: Vec<Event>| {
+            time += 1. / 60.;
+            let input = egui::RawInput { time: Some(time), screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(800., 800.))), events, ..Default::default() };
+            let mut out = 0.;
+            ctx.run_ui(input, |ui| out = list.update(ui, area, 1., 60., 50, 0).0).textures_delta.clear();
+            out
+        };
+        let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        let wheel = |y| Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0., y), phase: TouchPhase::Move, modifiers: Modifiers::NONE, source: egui::MouseWheelSource::Wheel };
+        // The thumb starts at the top of the gutter right of the rows; take it and pull it down.
+        let (from, to) = (pos2(416., 110.), pos2(416., 410.));
+        frame(vec![]);
+        frame(vec![Event::PointerMoved(from)]);
+        frame(vec![button(from, true)]);
+        frame(vec![Event::PointerMoved(to)]);
+        let dragged = frame(vec![button(to, false)]);
+        assert!(dragged > 15., "drag moved to row {dragged}");
+        frame(vec![Event::PointerMoved(pos2(250., 400.))]);
+        // A wheel notch moves on from there instead of jumping elsewhere.
+        frame(vec![wheel(-40.)]);
+        for _ in 0..30 {
+            at = frame(vec![]);
+        }
+        assert!(at > dragged && at < dragged + 2., "wheel went from {dragged} to {at}");
+    }
+
+    #[test]
+    fn layout_matches_the_mockup() {
+        let media = |youtube, lyrics, queue, wide| layout(youtube, lyrics, queue, wide, BOARD.x)[..4].to_vec();
+        assert_eq!(media(true, true, true, None), [244., 92., 500., 500.]);
+        assert_eq!(media(true, true, true, Some(16. / 9.)), [70., 92., 880., 495.]);
+        assert_eq!(media(true, true, true, Some(4. / 3.)), [180., 92., 660., 495.]);
+        assert_eq!(media(false, true, true, None), [40., 179., 400., 400.]);
+        assert_eq!(media(false, false, false, None), [96., 172., 600., 600.]);
+        // Controls only is centred at any width, and a wider window moves the queue with the right edge.
+        for (wide, bw) in [(None, BOARD.x), (None, 1600.), (Some(16. / 9.), BOARD.x), (Some(16. / 9.), 1920.)] {
+            let v = layout(false, false, false, wide, bw);
+            assert_eq!(v[MEDIA], bw - v[LEFT] - v[LEFT + 1]);
+        }
+        assert_eq!(layout(false, true, true, None, 1600.)[QUEUE], 1230.);
+    }
+}

@@ -170,11 +170,13 @@ pub struct Opts {
     /// Player art: 0 auto (covers fill the card, videos float 16:9), 1 all framed (covers float in their own square like a
     /// video and shrink while paused), 2 all cropped (videos are cropped to a square cover).
     pub cover_style: u8,
+    /// Fullscreen player layout: 0 Apple Music, 1 YouTube Music.
+    pub immersive_style: u8,
 }
 
 impl Default for Opts {
     fn default() -> Self {
-        Opts { compact: false, hide_off: false, home_layout: 0, tint: true, mode: 0, colours: Colours::Artwork, custom: false, auto_theme: true, accent: 0, spotify_direct: false, spotify_connect: false, crossfade: 0, gapless: true, endless: false, video: true, video_h: VIDEO_HEIGHTS[0], discord: true, discord_paused: false, discord_party: true, discord_listen: false, discord_get: false, discord_cover: true, discord_link: 0, party_auto_accept: false, party_auto_sync: true, party_fallback: true, notify_requests: true, notify_people: false, notify_ended: true, notify_background: true, cache_mb: 512, hide_explicit: false, hide_video: false, show_bio: true, show_subs: true, show_monthly: true, artist_banner: true, pure_black: false, normalize: true, font: String::new(), romaji: false, lyrics_size: 100, lyrics_center: false, lyrics_follow: true, lyrics_tap_seek: true, reduce_motion: false, close_tray: true, start_minimized: false, autostart: false, seek_step: 5, vol_step: 5, no_dupes: false, keep_search: true, ui_scale: 100, scroll_speed: 100, target_lufs: -14, remember_modes: false, sleep_fade: false, progressive_seek: false, image_cache: 96, hide_recents: false, hide_moods: false, hide_top_picks: false, hide_shorts: false, music_only: false, auto_playlists: true, auto_update: true, restore_queue: true, skip_on_error: false, output: String::new(), viz_style: 1, viz_logo: true, logo: 1, viz_ambient: false, viz_wave: false, viz_fps: 60, cover_style: 0 }
+        Opts { compact: false, hide_off: false, home_layout: 0, tint: true, mode: 0, colours: Colours::Artwork, custom: false, auto_theme: true, accent: 0, spotify_direct: false, spotify_connect: false, crossfade: 0, gapless: true, endless: false, video: true, video_h: VIDEO_HEIGHTS[0], discord: true, discord_paused: false, discord_party: true, discord_listen: false, discord_get: false, discord_cover: true, discord_link: 0, party_auto_accept: false, party_auto_sync: true, party_fallback: true, notify_requests: true, notify_people: false, notify_ended: true, notify_background: true, cache_mb: 512, hide_explicit: false, hide_video: false, show_bio: true, show_subs: true, show_monthly: true, artist_banner: true, pure_black: false, normalize: true, font: String::new(), romaji: false, lyrics_size: 100, lyrics_center: false, lyrics_follow: true, lyrics_tap_seek: true, reduce_motion: false, close_tray: true, start_minimized: false, autostart: false, seek_step: 5, vol_step: 5, no_dupes: false, keep_search: true, ui_scale: 100, scroll_speed: 100, target_lufs: -14, remember_modes: false, sleep_fade: false, progressive_seek: false, image_cache: 96, hide_recents: false, hide_moods: false, hide_top_picks: false, hide_shorts: false, music_only: false, auto_playlists: true, auto_update: true, restore_queue: true, skip_on_error: false, output: String::new(), viz_style: 1, viz_logo: true, logo: 1, viz_ambient: false, viz_wave: false, viz_fps: 60, cover_style: 0, immersive_style: 0 }
     }
 }
 
@@ -255,6 +257,7 @@ const SHORTCUTS: &[(&str, &[&str])] = &[
     ("Collapse library", &["Ctrl", "B"]),
     ("Search in playlist", &["Ctrl", "F"]),
     ("Show / hide player", &["Ctrl", "P"]),
+    ("Fullscreen player", &["F"]),
     ("Back", &["Alt", "←"]),
     ("Forward", &["Alt", "→"]),
     ("Command palette", &["Ctrl", "K"]),
@@ -817,6 +820,10 @@ impl App {
             toggle(ui, &self.t, "viz-wave", right, cy, &mut self.opts.viz_wave);
         }
         self.sec(ui, pg, "Layout");
+        if let Some(cy) = self.row(ui, pg, "Fullscreen player", "Opens from the player header, or with F") {
+            self.revert(ui, pg, |o, d| o.immersive_style = d.immersive_style);
+            self.opts.immersive_style = segmented(ui, &self.t, "immersive-style", right, cy, &["Apple Music", "YouTube Music"], (self.opts.immersive_style as usize).min(1)) as u8;
+        }
         if let Some(cy) = self.row(ui, pg, "Row density", "Height of track rows") {
             self.revert(ui, pg, |o, d| o.compact = d.compact);
             let sel = segmented(ui, &self.t, "density", right, cy, &["Comfortable", "Compact"], self.opts.compact as usize);
@@ -1196,7 +1203,7 @@ impl App {
         if let Some(cy) = self.row(ui, pg, "Your servers", &desc) {
             self.gate(ui, pg, cy, "lyr-servers", servers.is_empty().then_some("No server is connected"));
         }
-        let items: Vec<Rank> = d.lyrics.order.iter().map(|name| Rank { id: name, title: name, desc: String::new(), icon: None, on: d.lyrics.enabled.get(name).copied().unwrap_or(true) }).collect();
+        let items: Vec<Rank> = d.lyrics.order.iter().map(|name| Rank { id: name, title: name, desc: if name == "Spotify" { "Spotify songs only".into() } else { String::new() }, icon: None, on: d.lyrics.enabled.get(name).copied().unwrap_or(true) }).collect();
         let act = self.ranked(ui, pg, "lyr", &items, |_, _, _, _| {});
         if let Some((i, on)) = act.toggled {
             let name = &d.lyrics.order[i];

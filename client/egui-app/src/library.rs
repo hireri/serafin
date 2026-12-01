@@ -77,7 +77,35 @@ impl LibItem {
     }
 }
 
+/// "Recents": what was last played comes first. The rest takes turns across kinds and sources,
+/// each keeping the order its provider sent, so no kind or source sits in a block.
+fn sort_recents(order: &mut [usize], items: &[LibItem], used: &[String]) {
+    let mut seen = std::collections::HashMap::new();
+    let turn: Vec<usize> = items
+        .iter()
+        .map(|i| {
+            let n = seen.entry((i.kind, i.source.as_deref())).or_insert(0);
+            *n += 1;
+            *n
+        })
+        .collect();
+    order.sort_by_cached_key(|&i| (used.iter().position(|u| *u == items[i].id).unwrap_or(usize::MAX), turn[i]));
+}
+
 impl App {
+    pub fn touch_lib(&mut self, id: &str) {
+        self.lib_played.retain(|u| u != id);
+        self.lib_played.insert(0, id.to_string());
+        self.lib_played.truncate(200);
+    }
+
+    /// Something was played from the open album, playlist or artist page.
+    pub fn touch_page(&mut self) {
+        if let (Route::Album | Route::Artist, Some((_, id))) = (self.route, self.sel.clone()) {
+            self.touch_lib(&id);
+        }
+    }
+
     /// Liked/favorites lists start pinned, everything else unpinned.
     pub fn is_pinned(&self, id: &str) -> bool {
         crate::live::is_liked_list(id) != self.pin_flipped.iter().any(|p| p == id)
@@ -91,10 +119,6 @@ impl App {
         let p = ui.painter().clone();
         let d = self.data.clone();
         let _ = self.sources.list(ui.ctx());
-        let off = self.sources.off_list();
-        if self.pl.off != off {
-            self.pl.off = off;
-        }
         match self.sources.take_changed(ui.ctx()) {
             Some(true) => {
                 d.reset_content();
@@ -137,7 +161,16 @@ impl App {
         if icon_button(ui, &t, "lib-toggle", hdr_c, 32., icon!("col"), 16., t.tm).clicked() {
             self.lib_open = !self.lib_open;
         }
-        trunc(&p, pos2(x0 + 58., y + 16.), 180., "Your library", font_w(14., Weight::Semi), t.tx.gamma_multiply(ta));
+        trunc(&p, pos2(x0 + 58., y + 16.), (x1 - x0 - 58. - 40.).clamp(0., 180.), "Your library", font_w(14., Weight::Semi), t.tx.gamma_multiply(ta));
+        if self.lib_open && open_t > 0.5 {
+            let busy = self.lib_shuffle.is_some();
+            let c = pos2(x1 - 16., y + 16.);
+            let r = icon_button(ui, &t, "lib-shuffle", c, 32., icon!("shuf"), 16., if busy { t.tf } else { t.tm }.gamma_multiply(ta));
+            crate::tip::tip(&r, &t, if busy { "Gathering your library…" } else { "Shuffle your library" }, false);
+            if r.clicked() {
+                self.shuffle_library(ui.ctx());
+            }
+        }
         y += 32. + 8.;
 
         // Search: real text input when open, plain icon button when collapsed.
@@ -224,7 +257,7 @@ impl App {
             .collect();
         let items = &self.lib_items;
         match self.lib_sort {
-            LibSort::Recents => {}
+            LibSort::Recents => sort_recents(&mut order, items, &self.lib_played),
             LibSort::Alpha => order.sort_by_cached_key(|&i| items[i].title.to_lowercase()),
             LibSort::Creator => order.sort_by_cached_key(|&i| (items[i].by.to_lowercase(), items[i].title.to_lowercase())),
         }
@@ -369,5 +402,19 @@ impl App {
         if let Some(m) = menu_at {
             self.ctx_menu = Some(m);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recents_mixes_kinds_and_sources() {
+        let it = |id: &str, kind, source: &str| LibItem { id: id.into(), thumb: None, title: id.into(), sub: String::new(), by: String::new(), kind, editable: false, off: None, source: Some(source.into()) };
+        let items = [it("p1", 1, "yt"), it("p2", 1, "yt"), it("p3", 1, "sp"), it("a1", 2, "yt"), it("r1", 3, "yt")];
+        let mut order: Vec<usize> = (0..items.len()).collect();
+        sort_recents(&mut order, &items, &["r1".into(), "p2".into()]);
+        assert_eq!(order, [4, 1, 0, 2, 3]);
     }
 }

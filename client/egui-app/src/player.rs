@@ -12,7 +12,10 @@ use crate::menu::Target;
 use crate::theme::{mix, oklch, Theme};
 use eframe::egui::{self, lerp, pos2, vec2, Align2, Color32, CornerRadius, Rect, Sense};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+mod immersive;
+pub use immersive::Immersive;
 
 pub struct Song {
     /// Track id as the daemon reports it (Spotify tracks carry a Spotify id here).
@@ -38,9 +41,15 @@ const QSLIDE: f64 = 0.45;
 /// Top of queue row `j` below the list's top while `c` plays: the first upcoming row sits 28 down (room for its heading), the
 /// current song and those before it stack up out of sight (the header shows the current one), and endless mode's own heading
 /// opens a gap before its first row.
-fn qpos(queue: &[Song], j: usize, c: usize) -> f32 {
-    let gap = j > c && (c + 1..queue.len()).find(|&i| queue[i].auto).is_some_and(|a| a > c + 1 && j >= a);
+/// `auto` is `first_auto` for `c`, found once by the caller: searching the queue for every row is quadratic.
+fn qpos(auto: Option<usize>, j: usize, c: usize) -> f32 {
+    let gap = j > c && auto.is_some_and(|a| a > c + 1 && j >= a);
     28. + (j as f32 - c as f32 - 1.) * 54. + if gap { 26. } else { 0. }
+}
+
+/// Index of the first endless mode song after `c`.
+fn first_auto(queue: &[Song], c: usize) -> Option<usize> {
+    queue.iter().enumerate().skip(c + 1).find(|(_, s)| s.auto).map(|(i, _)| i)
 }
 
 /// Where a song's cover and two text lines sit, so one can travel between the header and a queue row.
@@ -169,6 +178,29 @@ impl Song {
     }
 }
 
+/// A "Start radio" lookup in flight.
+struct RadioJob {
+    /// `Player::starts` when asked: a queue started since then wins.
+    starts: u32,
+    source: String,
+    /// A song's radio goes after the playing seed; any other replaces the queue.
+    song: bool,
+    rx: Receiver<Result<Vec<Track>, String>>,
+}
+
+/// The daemon's radio route. A Spotify song is asked for by its own id, not its YouTube match's.
+fn radio_path(kind: &str, id: &str, title: &str, artist: &str) -> String {
+    format!("/music/radio/{}?kind={kind}&title={}&artist={}", backend::enc(id), backend::enc(title), backend::enc(artist))
+}
+
+fn seed_id(source: &str, id: &str, vid: &str) -> String {
+    match source {
+        "spotify" if !id.is_empty() && !id.starts_with("spotify:") => format!("spotify:{id}"),
+        "spotify" => id.to_string(),
+        _ => vid.to_string(),
+    }
+}
+
 enum Lyr {
     Idle,
     Loading(Receiver<Result<Option<Lyrics>, String>>),
@@ -209,17 +241,25 @@ pub struct Player {
     pub repeat: u8,
     /// Endless mode: when the queue is about to run out, YouTube Music's radio for its last song is appended.
     pub endless: bool,
+    /// A party guest: endless shows as on, but the host adds the songs.
+    pub radio_off: bool,
     /// Adding a song that is already queued does nothing (a setting).
     pub no_dupes: bool,
     /// A song that fails to play is skipped (a setting), up to `fails` times in a row.
     pub skip_on_error: bool,
     /// (source id, reason) for each source that is turned off or unreachable; set by the app. Their songs stay queued but are skipped.
     pub off: Vec<(String, String)>,
+    /// Stand-ins for queued songs whose source is off, by song id; `None` means no other source has it.
+    alts: std::collections::HashMap<String, Option<Track>>,
+    alt_job: Option<(String, Receiver<Result<Option<Track>, String>>)>,
+    alt_wait: Option<Instant>,
     fails: usize,
     /// Queue row being dragged by its handle (queue index).
     qdrag: Option<usize>,
     /// Bumped on every reorder so the rows' slide animations restart from their new places instead of replaying.
     qgen: u32,
+    /// How many times a new queue has been started, so a late result can tell it has been overtaken.
+    pub starts: u32,
     /// Where on the dragged row the pointer took hold (px from its top), so it follows the pointer from there.
     qgrab: f32,
     /// The song that was playing before the last jump (skip, back, or a click in the queue) and when, so the queue can slide.
@@ -229,6 +269,7 @@ pub struct Player {
     /// Radio lookup in flight for a seed song, and the last seed asked about (so an empty or failed one is not retried in a loop).
     more: Option<Receiver<Result<Vec<Track>, String>>>,
     seeded: String,
+    radio_job: Option<RadioJob>,
     /// The current song's like as the star shows it; `App` refreshes it from the loaded likes every frame.
     pub liked: bool,
     /// Like request in flight: the value it asked for, and the daemon's answer.
@@ -261,53 +302,94 @@ struct Queued {
     dur: u32,
 }
 
-fn shuffle_in_place(songs: &mut [Song]) {
+/// A time-seeded xorshift64: `below(n)` is a number under `n`.
+fn rng() -> impl FnMut(usize) -> usize {
     let mut x = SystemTime::now().duration_since(UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64) | 1;
-    for i in (1..songs.len()).rev() {
+    move |n| {
         x ^= x << 13;
         x ^= x >> 7;
         x ^= x << 17;
-        songs.swap(i, (x % (i as u64 + 1)) as usize);
+        (x % n as u64) as usize
     }
 }
 
-/// Blocking: the stream for a song. A Spotify song has no YouTube id until the daemon matches it.
-fn stream(vid: &str, spotify: &Track) -> Result<(String, audio::StreamInfo), String> {
-    if spotify.source == "spotify" && crate::spotify::direct() {
-        // The match is still wanted for lyrics and likes, but a song without one plays all the same.
-        let vid = if vid.is_empty() { crate::data::youtube_match(spotify).unwrap_or_default() } else { vid.to_string() };
-        return Ok((vid, audio::StreamInfo::spotify(&spotify.id, spotify.duration_sec)));
+fn shuffle_in_place<T>(songs: &mut [T]) {
+    let mut below = rng();
+    for i in (1..songs.len()).rev() {
+        songs.swap(i, below(i + 1));
     }
-    let vid = if vid.is_empty() { crate::data::youtube_match(spotify)? } else { vid.to_string() };
-    let info = backend::get(&format!("/music/stream/{vid}")).or_else(|e| match spotify.source.as_str() {
-        "youtube" if crate::party::fallback() => own_copy(spotify).ok_or(e),
+}
+
+/// Spreads `new` randomly through `old`, which keeps its own order.
+fn interleave<T>(old: Vec<T>, mut new: Vec<T>) -> Vec<T> {
+    shuffle_in_place(&mut new);
+    let mut below = rng();
+    let mut out = Vec::with_capacity(old.len() + new.len());
+    let (mut old, mut new) = (old.into_iter(), new.into_iter());
+    while old.len() + new.len() > 0 {
+        let take_new = below(old.len() + new.len()) < new.len();
+        out.extend(if take_new { new.next() } else { old.next() });
+    }
+    out
+}
+
+const NO_COPY: &str = "No other source has this song";
+
+/// Blocking: the stream for a song. A Spotify song has no YouTube id until the daemon matches it.
+/// `off` is set when the song's own source is turned off, holding its stand-in if one is already known.
+fn stream(vid: &str, track: &Track, off: Option<Option<Track>>) -> Result<(String, audio::StreamInfo), String> {
+    if let Some(known) = off {
+        let m = match known {
+            Some(m) => m,
+            None => find_copy(track, true)?.ok_or(NO_COPY)?,
+        };
+        let info = copy_stream(&m)?;
+        let yt = matches!(m.source.as_str(), "youtube" | "yt");
+        return Ok((if vid.is_empty() && yt { m.id } else { vid.to_string() }, info));
+    }
+    if track.source == "spotify" && crate::spotify::direct() {
+        // The match is still wanted for lyrics and likes, but a song without one plays all the same.
+        let vid = if vid.is_empty() { crate::data::youtube_match(track).unwrap_or_default() } else { vid.to_string() };
+        return Ok((vid, audio::StreamInfo::spotify(&track.id, track.duration_sec)));
+    }
+    let vid = if vid.is_empty() { crate::data::youtube_match(track)? } else { vid.to_string() };
+    let info = backend::get(&format!("/music/stream/{vid}")).or_else(|e| match track.source.as_str() {
+        "youtube" if crate::party::fallback() => own_copy(track).ok_or(e),
         _ => Err(e),
     })?;
     Ok((vid, info))
 }
 
-/// The same song from one of the user's other sources. The YouTube id stays, so the room still knows it.
-fn own_copy(t: &Track) -> Option<audio::StreamInfo> {
+/// Blocking: the same song on one of the user's other enabled sources. `youtube` allows YouTube Music to be it.
+fn find_copy(t: &Track, youtube: bool) -> Result<Option<Track>, String> {
     let path = format!(
-        "/mix/match?title={}&artist={}&duration={}&spotify={}",
+        "/mix/match?title={}&artist={}&duration={}&spotify={}&youtube={youtube}",
         backend::enc(&t.title),
         backend::enc(&t.artists.join(", ")),
         t.duration_sec.map_or(String::new(), |d| d.to_string()),
         crate::spotify::direct(),
     );
-    let m = backend::get::<Vec<Track>>(&path).ok()?.into_iter().next()?;
-    let info = if m.source == "spotify" {
-        audio::StreamInfo::spotify(&m.id, m.duration_sec)
-    } else {
-        backend::get(&format!("/music/stream/{}", backend::enc(&m.id))).ok()?
-    };
+    Ok(backend::get::<Vec<Track>>(&path)?.into_iter().next())
+}
+
+fn copy_stream(m: &Track) -> Result<audio::StreamInfo, String> {
+    if m.source == "spotify" {
+        return Ok(audio::StreamInfo::spotify(&m.id, m.duration_sec));
+    }
+    backend::get(&format!("/music/stream/{}", backend::enc(&m.id)))
+}
+
+/// A party's song that YouTube failed to play, from elsewhere. The YouTube id stays, so the room still knows it.
+fn own_copy(t: &Track) -> Option<audio::StreamInfo> {
+    let m = find_copy(t, false).ok()??;
+    let info = copy_stream(&m).ok()?;
     eprintln!("party: “{}” is unavailable on YouTube, playing it from {}", t.title, m.source);
     Some(info)
 }
 
 impl Player {
     pub fn new(engine: audio::Engine) -> Self {
-        Player { engine, quality: None, queue: vec![], cur: 0, playing: false, pos: 0., loaded: false, scrub: false, seeks: 0, ends: 0, pending: None, req: 0, retried: false, error: None, shuffle: false, repeat: 0, endless: false, no_dupes: false, skip_on_error: false, off: vec![], fails: 0, qdrag: None, qgen: 0, qgrab: 26., qjump: None, qsettle: None, more: None, seeded: String::new(), liked: false, like: None, like_event: None, scroll: 0., lyr_anim: LyrAnim::default(), card_scroll: 0., lyr: Lyr::Idle, romaji: false, lyr_size: 1., shown: (PlayerView::Art, f64::NEG_INFINITY), ahead: None, queued: None }
+        Player { engine, quality: None, queue: vec![], cur: 0, playing: false, pos: 0., loaded: false, scrub: false, seeks: 0, ends: 0, pending: None, req: 0, retried: false, error: None, shuffle: false, repeat: 0, endless: false, radio_off: false, no_dupes: false, skip_on_error: false, off: vec![], alts: Default::default(), alt_job: None, alt_wait: None, fails: 0, qdrag: None, qgen: 0, starts: 0, qgrab: 26., qjump: None, qsettle: None, more: None, seeded: String::new(), radio_job: None, liked: false, like: None, like_event: None, scroll: 0., lyr_anim: LyrAnim::default(), card_scroll: 0., lyr: Lyr::Idle, romaji: false, lyr_size: 1., shown: (PlayerView::Art, f64::NEG_INFINITY), ahead: None, queued: None }
     }
 
     /// Drops every stored egui timestamp. A new window's `Context` restarts its clock near zero, so times taken from the
@@ -335,14 +417,85 @@ impl Player {
         self.queue.iter().skip(self.cur + 1).find(|s| self.off_of(s).is_none())
     }
 
-    /// Why `s` cannot play (its source is off or unreachable), if so.
+    /// Why `s` cannot play, if so: its source is off and no other source has it. Until that is known it counts as playable.
     pub fn off_of(&self, s: &Song) -> Option<&str> {
-        // A party can still play a YouTube song from another source.
-        if s.source == "youtube" && crate::party::fallback() {
-            return None;
+        self.source_off(s).filter(|_| matches!(self.alts.get(&s.id), Some(None)))
+    }
+
+    fn source_off(&self, s: &Song) -> Option<&str> {
+        self.off.iter().find(|(o, _)| o == s.source()).map(|(_, r)| r.as_str())
+    }
+
+    /// What `stream` needs to know about `s`'s source being off.
+    fn off_copy(&self, s: &Song) -> Option<Option<Track>> {
+        self.source_off(s).map(|_| self.alts.get(&s.id).cloned().flatten())
+    }
+
+    /// Ids of the sources the queue's songs come from.
+    /// The loaded stream's quality as (icon, text), for under the transport.
+    pub fn quality_label(&self) -> Option<(&'static str, String)> {
+        let song = self.song()?;
+        let (codec, kbps) = self.quality.as_ref()?;
+        let (ic, tier) = if *kbps >= 256 { (icon!("aqh"), "High") } else { (icon!("aqs"), "Standard") };
+        let label = if *kbps == 0 { codec.clone() } else { format!("{tier} · {codec} · {kbps} kbps") };
+        // A Spotify song playing its match says where the audio is really from (only the direct stream is Vorbis).
+        Some((ic, if codec != "VORBIS" && song.source() == "spotify" { format!("From YouTube Music · {label}") } else { label }))
+    }
+
+    pub fn queued_sources(&self) -> std::collections::BTreeSet<String> {
+        let mut ids = std::collections::BTreeSet::new();
+        for s in &self.queue {
+            if !ids.contains(s.source()) {
+                ids.insert(s.source().to_string());
+            }
         }
-        let id = if s.source == "youtube" { "yt" } else { s.source.as_str() };
-        self.off.iter().find(|(o, _)| o == id).map(|(_, r)| r.as_str())
+        ids
+    }
+
+    /// Which sources can play changed: everything looked up against the old set is stale.
+    pub fn set_off(&mut self, ctx: &egui::Context, off: Vec<(String, String)>) {
+        if self.off != off {
+            self.off = off;
+            self.alts.clear();
+            self.alt_job = None;
+            self.alt_wait = None;
+            self.ahead = None;
+            if self.queued.take().is_some() {
+                self.engine.clear_next();
+            }
+            // A song stalled on a server that went away carries on from a stand-in.
+            if self.playing && self.buffering() && self.song().is_some_and(|s| self.source_off(s).is_some()) {
+                self.resolve(ctx, self.pos);
+            }
+        }
+    }
+
+    /// Looks up stand-ins for queued songs whose source is off, one at a time, the current song and those after it first.
+    fn match_off(&mut self, ctx: &egui::Context) {
+        if let Some((id, rx)) = &self.alt_job {
+            match rx.try_recv() {
+                Err(TryRecvError::Empty) => return,
+                Ok(Ok(found)) => {
+                    self.alts.insert(id.clone(), found);
+                }
+                // ponytail: a failing lookup holds up the ones behind it; track retries per song if that bites.
+                _ => self.alt_wait = Some(Instant::now()),
+            }
+            self.alt_job = None;
+        }
+        if self.off.is_empty() || self.alt_wait.is_some_and(|t| t.elapsed() < Duration::from_secs(10)) {
+            return;
+        }
+        let at = self.cur.min(self.queue.len());
+        let Some(s) = self.queue[at..].iter().chain(&self.queue[..at]).find(|s| self.source_off(s).is_some() && !self.alts.contains_key(&s.id)) else { return };
+        let (id, track) = (s.id.clone(), s.track());
+        let (tx, rx) = channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(find_copy(&track, true));
+            ctx.request_repaint();
+        });
+        self.alt_job = Some((id, rx));
     }
 
     /// True when the engine holds the current song's stream.
@@ -395,6 +548,7 @@ impl Player {
         if start >= tracks.len() {
             return;
         }
+        self.starts += 1;
         self.queue = tracks.iter().map(song_of).collect();
         self.play_at(ctx, start, at);
         self.qjump = None;
@@ -431,6 +585,17 @@ impl Player {
         self.queue.splice(at..at, fresh);
     }
 
+    /// Shuffles more songs into those still to come. The next one stays (its stream may already be loading), and
+    /// endless mode's songs stay last.
+    pub fn mix_in(&mut self, tracks: &[Track]) {
+        let from = (self.cur + 2).min(self.queue.len());
+        let (auto, old): (Vec<Song>, Vec<Song>) = self.queue.split_off(from).into_iter().partition(|s| s.auto);
+        self.queue.extend(interleave(old, tracks.iter().map(song_of).collect()));
+        self.queue.extend(auto);
+        self.qdrag = None;
+        self.qgen += 1;
+    }
+
     /// Drops queue item `i`; the current song is not removable.
     pub fn remove_at(&mut self, i: usize) {
         if i != self.cur && i < self.queue.len() {
@@ -465,6 +630,8 @@ impl Player {
 
     /// Drops every song after the current one.
     pub fn clear_upcoming(&mut self) {
+        // Also stops a library shuffle still adding songs.
+        self.starts += 1;
         self.queue.truncate(self.cur + 1);
     }
 
@@ -510,6 +677,7 @@ impl Player {
         } else {
             start
         };
+        self.starts += 1;
         self.queue = songs;
         self.play_at(ctx, start, 0.);
         self.qjump = None;
@@ -541,7 +709,7 @@ impl Player {
 
     fn resolve(&mut self, ctx: &egui::Context, at: f32) {
         let Some(s) = self.song() else { return };
-        let (idx, id, vid, track) = (self.cur, s.id.clone(), s.vid.clone(), s.track());
+        let (idx, id, vid, track, off) = (self.cur, s.id.clone(), s.vid.clone(), s.track(), self.off_copy(s));
         let ahead = match &self.ahead {
             Some((a, _)) if *a == id => self.ahead.take().map(|(_, rx)| rx),
             _ => None,
@@ -557,7 +725,7 @@ impl Player {
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             // A failed look-ahead gets a fresh try.
-            let r = ahead.and_then(|rx| rx.recv().ok()).filter(Result::is_ok).unwrap_or_else(|| stream(&vid, &track));
+            let r = ahead.and_then(|rx| rx.recv().ok()).filter(Result::is_ok).unwrap_or_else(|| stream(&vid, &track, off));
             let _ = tx.send((idx, req, r));
             ctx.request_repaint();
         });
@@ -570,10 +738,10 @@ impl Player {
         if self.ahead.as_ref().is_some_and(|(id, _)| *id == s.id) {
             return;
         }
-        let (id, vid, track) = (s.id.clone(), s.vid.clone(), s.track());
+        let (id, vid, track, off) = (s.id.clone(), s.vid.clone(), s.track(), self.off_copy(s));
         let (tx, rx) = channel();
         std::thread::spawn(move || {
-            let _ = tx.send(stream(&vid, &track));
+            let _ = tx.send(stream(&vid, &track, off));
         });
         self.ahead = Some((id, rx));
     }
@@ -604,7 +772,7 @@ impl Player {
             Some(i) => {
                 let skipped = i.saturating_sub(self.cur + 1);
                 if skipped > 0 {
-                    crate::toast::info(format!("Skipped {skipped} song{} from a source that is turned off", if skipped == 1 { "" } else { "s" }));
+                    crate::toast::info(format!("Skipped {skipped} song{} that can't play right now", if skipped == 1 { "" } else { "s" }));
                 }
                 self.play_at(ctx, i, 0.);
             }
@@ -712,6 +880,82 @@ impl Player {
         self.endless = !self.endless;
     }
 
+    /// Shuffle, repeat and endless as a party shares them: bit 0, bits 1-2, bit 3.
+    pub fn modes(&self) -> u32 {
+        self.shuffle as u32 | (self.repeat as u32) << 1 | (self.endless as u32) << 3
+    }
+
+    /// Takes another listener's toggles. The queue is left alone: whoever shuffled shares the new order itself.
+    pub fn set_modes(&mut self, m: u32) {
+        self.shuffle = m & 1 != 0;
+        self.repeat = ((m >> 1 & 3).min(2)) as _;
+        self.endless = m & 8 != 0;
+    }
+
+    /// Plays `t` (or leaves it playing) and replaces what is up next with its radio.
+    pub fn song_radio(&mut self, ctx: &egui::Context, t: &Track) {
+        if !self.is_current(t) {
+            self.play_tracks(ctx, std::slice::from_ref(t), 0, false);
+            // A song that can't be played has said why; there is nothing to follow.
+            if !self.is_current(t) {
+                return;
+            }
+        }
+        let s = song_of(t);
+        let path = radio_path("song", &seed_id(&s.source, &s.id, &s.vid), &s.title, &s.artist);
+        self.ask_radio(ctx, path, s.source, true);
+    }
+
+    /// Replaces the queue with the radio of an album, artist or playlist once it arrives.
+    pub fn item_radio(&mut self, ctx: &egui::Context, kind: &str, id: &str, source: &str) {
+        self.ask_radio(ctx, radio_path(kind, id, "", ""), source.to_string(), false);
+    }
+
+    fn ask_radio(&mut self, ctx: &egui::Context, path: String, source: String, song: bool) {
+        // Endless must not answer for the lone seed while the radio is on its way.
+        self.more = None;
+        self.seeded.clear();
+        let (tx, rx) = channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(backend::get(&path));
+            ctx.request_repaint();
+        });
+        self.radio_job = Some(RadioJob { starts: self.starts, source, song, rx });
+        crate::toast::info("Starting radio…");
+    }
+
+    fn poll_radio(&mut self, ctx: &egui::Context) {
+        let Some(job) = &self.radio_job else { return };
+        let got = match job.rx.try_recv() {
+            Err(TryRecvError::Empty) => return,
+            got => got,
+        };
+        let Some(job) = self.radio_job.take() else { return };
+        if job.starts != self.starts {
+            return;
+        }
+        match got {
+            Ok(Ok(tracks)) if !tracks.is_empty() => {
+                let plain = |s: &str| if s == "youtube" { "yt".to_string() } else { s.to_string() };
+                if tracks.iter().all(|t| plain(&t.source) != plain(&job.source)) {
+                    let youtube = tracks.iter().all(|t| plain(&t.source) == "yt");
+                    crate::toast::info(if youtube { "Radio from YouTube Music" } else { "Radio from another source" });
+                }
+                if job.song {
+                    let new: Vec<Track> = tracks.into_iter().filter(|t| !self.is_current(t)).collect();
+                    // Also stops a library shuffle still adding songs.
+                    self.clear_upcoming();
+                    self.set_upcoming(&new);
+                } else {
+                    self.play_tracks(ctx, &tracks, 0, false);
+                }
+            }
+            Ok(Err(e)) => crate::toast::error(format!("Can't start radio: {e}")),
+            _ => crate::toast::info("No radio for this"),
+        }
+    }
+
     /// Endless mode: once the last song is the one playing, asks the daemon for its radio and appends what is new.
     fn extend_queue(&mut self, ctx: &egui::Context) {
         if let Some(rx) = &self.more {
@@ -731,15 +975,16 @@ impl Player {
         if !near_end {
             self.seeded.clear();
         }
-        let Some(vid) = self.queue.last().map(|s| s.vid.clone()).filter(|v| !v.is_empty() && near_end && self.endless && self.repeat != 2) else { return };
-        if self.seeded == vid {
+        let wanted = near_end && self.endless && !self.radio_off && self.repeat != 2 && self.radio_job.is_none();
+        let Some((seed, title, artist)) = self.queue.last().map(|s| (seed_id(&s.source, &s.id, &s.vid), s.title.clone(), s.artist.clone())).filter(|(id, ..)| !id.is_empty() && wanted) else { return };
+        if self.seeded == seed {
             return;
         }
-        self.seeded.clone_from(&vid);
+        self.seeded.clone_from(&seed);
         let (tx, rx) = channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(backend::get(&format!("/music/radio/{vid}")));
+            let _ = tx.send(backend::get(&format!("{}&endless=true", radio_path("song", &seed, &title, &artist))));
             ctx.request_repaint();
         });
         self.more = Some(rx);
@@ -845,6 +1090,14 @@ impl Player {
                             self.engine.pause();
                         }
                     }
+                    // Found out only now that nothing else has it: dim it and move on.
+                    Err(e) if e == NO_COPY => {
+                        if let Some(id) = self.song().map(|s| s.id.clone()) {
+                            self.alts.insert(id, None);
+                        }
+                        crate::toast::info(e);
+                        self.next(ctx);
+                    }
                     Err(e) => self.fail(ctx, e),
                 }
             }
@@ -867,7 +1120,9 @@ impl Player {
                 self.fails = 0;
             }
         }
+        self.poll_radio(ctx);
         self.extend_queue(ctx);
+        self.match_off(ctx);
         if self.loaded {
             self.look_ahead();
             self.chain_next();
@@ -888,11 +1143,13 @@ impl Player {
     pub fn poll_lyrics(&mut self, ctx: &egui::Context) {
         if let Lyr::Idle = self.lyr {
             if let Some(s) = self.song() {
-                let (id, title, artist, dur, album) = (s.vid.clone(), s.title.clone(), s.artist.clone(), s.dur, s.album.clone());
+                // A Spotify song asks Spotify first; anything else is looked up by its YouTube id as before.
+                let id = if s.source == "spotify" { format!("spotify:{}", s.id) } else { s.vid.clone() };
+                let (vid, title, artist, dur, album) = (s.vid.clone(), s.title.clone(), s.artist.clone(), s.dur, s.album.clone());
                 let (tx, rx) = channel();
                 let (ctx, romaji) = (ctx.clone(), self.romaji);
                 std::thread::spawn(move || {
-                    let _ = tx.send(backend::lyrics(&id, &title, &artist, dur, &album, romaji));
+                    let _ = tx.send(backend::lyrics(&id, &vid, &title, &artist, dur, &album, romaji));
                     ctx.request_repaint();
                 });
                 self.lyr = Lyr::Loading(rx);
@@ -913,7 +1170,8 @@ impl Player {
 /// Thin progress/volume bar; grows on hover like the scrubber in the mock. Returns the pointer fraction while pressed.
 fn bar(ui: &egui::Ui, key: &str, rect: Rect, track: Color32, fill: Color32, frac: f32, grow: bool, cached: &[(f32, f32)]) -> Option<f32> {
     let resp = ui.interact(rect.expand2(vec2(0., 6.)), ui.scope_id().with(key), Sense::click_and_drag());
-    let h = if grow { 4. + 2. * ui.ctx().calm_bool_ease(ui.scope_id().with((key, "h")), resp.hovered(), 0.12, ease_out) } else { 4. };
+    let base = rect.height().max(4.);
+    let h = if grow { base + 2. * ui.ctx().calm_bool_ease(ui.scope_id().with((key, "h")), resp.hovered(), 0.12, ease_out) } else { base };
     let r = Rect::from_center_size(rect.center(), vec2(rect.width(), h));
     ui.painter().rect_filled(r, rad(h / 2.), track);
     for &(a, b) in cached {
@@ -984,10 +1242,26 @@ struct ArtFade {
 /// Opacity of the button backgrounds over the backdrop, low enough for the cover to show through.
 const GLASS: f32 = 0.6;
 
-/// The blur's dimming at alpha `a`, premultiplied so a layer fades over whatever lies beneath it.
-fn dim_alpha(a: f32) -> Color32 {
-    let g = (DIM as f32 * a) as u8;
-    Color32::from_rgba_premultiplied(g, g, g, (a * 255.) as u8)
+/// The card's ink and surfaces over its tone-mapped backdrop: `dark` (the cover-tinted theme) with light ink, or at
+/// `light` = 1 black ink on a light theme of the same tone. There is no faint tier: small text needs the muted one.
+fn card_ink(dark: Theme, tone: Option<(f32, f32)>, light: f32) -> Theme {
+    let hue = dark.hue;
+    let muted = oklch(0.82, 0.02, hue);
+    let d = Theme { tm: muted, tf: muted, ..dark };
+    if light == 0. {
+        return d;
+    }
+    let base = tone.map_or_else(|| Theme::idle(false), |t| Theme::tinted(t, false));
+    let muted = oklch(0.32, 0.02, hue);
+    let l = Theme { tx: oklch(0.18, 0.02, hue), tm: muted, tf: muted, ax: oklch(0.36, 0.12, hue), ..base };
+    // `lerp` is opaque, and the light surfaces are translucent black so the backdrop stays bright under them.
+    let t = d.lerp(&l, light);
+    Theme { dark: light < 0.5, s2: d.s2.lerp_to_gamma(Color32::from_black_alpha(30), light), s3: d.s3.lerp_to_gamma(Color32::from_black_alpha(46), light), ..t }
+}
+
+/// Disc behind a header button on the cover: dark under light ink, light under black.
+fn disc_fill(light: f32) -> Color32 {
+    Color32::from_black_alpha(140).lerp_to_gamma(Color32::from_white_alpha(191), light)
 }
 
 impl App {
@@ -1020,37 +1294,15 @@ impl App {
         let empty = self.pl.song().is_none();
         let url = self.pl.song().and_then(|s| s.thumbnail.clone());
         // The card's tints (ink hue, accent, controls) follow the playing cover, whatever the app theme or accent is.
+        let tone = url.as_deref().and_then(|u| self.g.tone(u)).flatten();
         let t = match url.as_deref().map(|u| self.g.tone(u)) {
             Some(Some(Some(tone))) => Theme::tinted(tone, true),
             Some(Some(None)) => Theme::idle(true),
             _ => t,
         };
-        let blur = url.as_deref().and_then(|u| self.g.backdrop(owned.ctx(), u));
+        let blur = url.as_deref().and_then(|u| self.g.card_backdrop(owned.ctx(), u));
         let ui = &mut App::region(&mut owned, c);
         let ui_id = ui.scope_id();
-
-        // Ink: text and controls over the backdrop switch to dark tones when the cover is bright, so they stay readable.
-        // 0.575 is where white and dark ink have equal contrast; the faint tiers keep a lightness gap from mid-tone backdrops.
-        // The controls sit on the cover's lower 40%; the lyrics/queue body sits on a different band, so it gets its own ink.
-        // MilkDrop paints over the backdrop, so the cover's brightness says nothing: always white ink.
-        let milk = view == PlayerView::Viz && self.opts.viz_style.max(1) == crate::viz::MILKDROP;
-        let tones = |ctx: &egui::Context, key: &str, l: f32| {
-            let l = if milk { 0. } else { l };
-            let dark = ctx.calm_value(ui_id.with(key), if l > 0.575 { 1. } else { 0. }, 0.4);
-            let ink = |light: f32, gap: f32, dark_l: f32| mix(oklch(light.max((l + gap).min(0.9)), 0.02, t.hue), oklch(dark_l, 0.02, t.hue), dark);
-            let theme = Theme {
-                tx: mix(t.tx, oklch(0.18, 0.02, t.hue), dark),
-                tm: ink(0.72, 0.30, 0.28),
-                tf: ink(0.56, 0.20, 0.36),
-                ax: mix(t.ax, oklch(0.36, 0.12, t.hue), dark),
-                s2: t.s2.lerp_to_gamma(Color32::from_black_alpha(30), dark),
-                s3: t.s3.lerp_to_gamma(Color32::from_black_alpha(46), dark),
-                ..t
-            };
-            (theme, dark)
-        };
-        let l = url.as_deref().and_then(|u| self.g.luma(u, 0.3, 0.5)).unwrap_or(0.);
-        let (it, dark) = tones(ui.ctx(), "pl-ink", l);
 
         // The whole card scrolls: cover/lyrics/queue slot, then the controls (CTRL_H), then the info cards.
         // `va` morphs the art view (0) into the compact header (1) so the cover and title travel between them.
@@ -1105,7 +1357,7 @@ impl App {
         let videos = self.sources.can("yt", "video");
         let want = (videos && self.video_on && video.is_some() && open > 0.5).then(|| self.pl.song().map(|s| s.vid.clone())).flatten().filter(|v| !v.is_empty());
         #[cfg(feature = "video")]
-        let frame = self.video_frame(ui.ctx(), want.as_deref(), self.video_h);
+        let frame = if self.im.on { None } else { self.video_frame(ui.ctx(), want.as_deref(), self.video_h, false) };
         #[cfg(not(feature = "video"))]
         let frame: Option<(egui::TextureHandle, f32)> = want.and(None);
 
@@ -1126,14 +1378,20 @@ impl App {
             st.last = None;
         }
         let vtex = frame.clone().or(st.last.clone());
-        let old_blur = st.prev.as_deref().and_then(|u| self.g.backdrop(&ctx, u));
-        let cur_blur = st.shown.as_deref().and_then(|u| self.g.backdrop(&ctx, u));
+        let old_blur = st.prev.as_deref().and_then(|u| self.g.card_backdrop(&ctx, u));
+        let cur_blur = st.shown.as_deref().and_then(|u| self.g.card_backdrop(&ctx, u));
         ctx.data_mut(|d| d.insert_temp(id, st.clone()));
+
+        // Ink follows the backdrop on screen (the shown cover, not one still loading). MilkDrop paints over it: light ink.
+        let milk = view == PlayerView::Viz && self.opts.viz_style.max(1) == crate::viz::MILKDROP;
+        let bright = !milk && st.shown.as_deref().is_some_and(|u| self.g.light(u));
+        let light = ctx.calm_value(ui_id.with("pl-ink"), if bright { 1. } else { 0. }, 0.4);
+        let it = card_ink(t, tone, light);
 
         // Backdrop: the blurred, dimmed cover lined up with the art view's square cover and reflected below it. Scrolls with the card.
         let layers = [old_blur.filter(|_| f < 1.).map(|o| (o, 1.)), cur_blur.map(|b| (b, f))];
         for (tex, a) in layers.into_iter().flatten() {
-            egui::Image::new(sized(tex, 1.)).fit_to_exact_size(c.size()).uv(backdrop_uv(square, c)).corner_radius(rad(18.)).tint(dim_alpha(a)).paint_at(ui, c);
+            egui::Image::new(sized(tex, 1.)).fit_to_exact_size(c.size()).uv(backdrop_uv(square, c)).corner_radius(rad(18.)).tint(Color32::WHITE.gamma_multiply(a)).paint_at(ui, c);
         }
         if cur_blur.is_none() {
             ui.painter().rect_filled(c, rad(18.), t.s1);
@@ -1219,7 +1477,6 @@ impl App {
             let time = ctx.input(|i| i.time) as f32;
             ui.painter().rect_filled(cr, cr_corners, Color32::BLACK.gamma_multiply(0.35 * shown));
             crate::page::spinner(ui.painter(), cr.center(), (cr.height() * 0.1).clamp(8., 16.), time, Color32::WHITE);
-            ctx.request_repaint();
         }
         if let Some(u) = self.pl.next_song().and_then(|s| s.thumbnail.as_deref()) {
             preload_cover(ui.ctx(), u, square.size());
@@ -1230,12 +1487,14 @@ impl App {
         if !floats && dis > 0. {
             // Runs a pixel past the cover: at a fractional edge the cover's last row would otherwise show as a bright line.
             let end = cr.max.y + 1.;
+            // Solid backdrop from above the title row down: no text sits on the sharp cover.
+            let solid = cr.max.y.min(body_bottom - 50.).max(cr.center().y + 1.);
             let fp = ui.painter().with_clip_rect(Rect::from_min_max(cr.min, pos2(cr.max.x, end)));
             if let Some(o) = old_blur.filter(|_| f < 1.) {
-                fade_blur_under(&fp, o, c, square, cr.center().y, end, dis, f);
+                fade_blur_under(&fp, o, c, square, cr.center().y, solid, end, dis, f);
             }
             if let Some(b) = cur_blur {
-                fade_blur(&fp, b, c, square, cr.center().y, end, dis * f);
+                fade_blur_under(&fp, b, c, square, cr.center().y, solid, end, dis * f, 0.);
             }
         }
         if open < 0.02 {
@@ -1311,7 +1570,7 @@ impl App {
             let resp = ui.interact(r.expand2(vec2(0., 4.)), ui.scope_id().with("scrub-wave"), Sense::click_and_drag());
             resp.is_pointer_button_down_on().then(|| resp.interact_pointer_pos().map(|q| ((q.x - r.min.x) / r.width()).clamp(0., 1.))).flatten()
         } else {
-            bar(ui, "scrub", Rect::from_min_size(scrub.min, vec2(w, 4.)), it.s3, it.tx, pl.frac(), true, &pl.engine.cached(dur))
+            bar(ui, "scrub", Rect::from_min_size(scrub.min, vec2(w, 4.)), it.tx.gamma_multiply(0.25), it.tx, pl.frac(), true, &pl.engine.cached(dur))
         };
         if let Some(f) = seek {
             pl.pos = f * dur;
@@ -1331,7 +1590,6 @@ impl App {
             let col = if i == 1 && buffering { Color32::TRANSPARENT } else if empty { it.tf } else { it.tx };
             if i == 1 && buffering {
                 crate::page::spinner(ui.painter(), pos2(tr_x[i], tr_y), 14., ui.input(|i| i.time) as f32, it.tx);
-                ui.ctx().request_repaint();
             }
             if glyph_button(ui, ("tr", i), pos2(tr_x[i], tr_y), 52., ic, s, col).clicked() {
                 match i {
@@ -1342,11 +1600,7 @@ impl App {
             }
         }
 
-        if let Some((codec, kbps)) = pl.quality.as_ref().filter(|_| !empty) {
-            let (ic, tier) = if *kbps >= 256 { (icon!("aqh"), "High") } else { (icon!("aqs"), "Standard") };
-            let label = if *kbps == 0 { codec.clone() } else { format!("{tier} · {codec} · {kbps} kbps") };
-            // A Spotify song playing its match says where the audio is really from (only the direct stream is Vorbis).
-            let label = if codec != "VORBIS" && pl.song().is_some_and(|s| s.source() == "spotify") { format!("From YouTube Music · {label}") } else { label };
+        if let Some((ic, label)) = pl.quality_label() {
             let font = font(11.);
             let tw = text_w(ui.painter(), &label, font.clone());
             let x = (x0 + x1) / 2. - (tw + 18.) / 2.;
@@ -1355,7 +1609,7 @@ impl App {
         }
         icon(ui, icon!("vlo"), pos2(x0 + 8., vol_y), 16., it.tm);
         icon(ui, icon!("vhi"), pos2(x1 - 8., vol_y), 16., it.tm);
-        if let Some(v) = bar(ui, "vol", Rect::from_min_max(pos2(x0 + 26., vol_y - 2.), pos2(x1 - 26., vol_y + 2.)), it.s3, it.tm, self.volume, false, &[]) {
+        if let Some(v) = bar(ui, "vol", Rect::from_min_max(pos2(x0 + 26., vol_y - 2.), pos2(x1 - 26., vol_y + 2.)), it.tx.gamma_multiply(0.25), it.tm, self.volume, false, &[]) {
             self.volume = v;
             pl.engine.set_volume(v * fade);
         }
@@ -1404,17 +1658,17 @@ impl App {
         let corner = pos2(cr.max.x - 24., cr.min.y + 24.);
         let hide_at = pos2(x1 - 16., top + 16.).lerp(corner, k);
         if va < 0.99 && ha > 0. {
-            let disc = Color32::from_black_alpha(90).lerp_to_gamma(Color32::from_white_alpha(70), dark).gamma_multiply((1. - va) * ha);
+            let disc = disc_fill(light).gamma_multiply((1. - va) * ha);
             p.circle_filled(hide_at, 16., disc);
         }
         if va > 0.01 {
-            trunc(&p, pos2(x0 + 4., top + 16.), w - if self.opts.viz_style > 0 { 82. } else { 44. }, if album.is_empty() { &title } else { &album }, font_w(13., Weight::Semi), it.tx.gamma_multiply(va));
+            trunc(&p, pos2(x0 + 4., top + 16.), w - if self.opts.viz_style > 0 { 120. } else { 82. }, if album.is_empty() { &title } else { &album }, font_w(13., Weight::Semi), it.tx.gamma_multiply(va));
         }
         let hide = ha > 0.05 && glyph_button(ui, "hide", hide_at, 32., icon!("colr"), 16., (if va < 0.5 { it.tx } else { it.tm }).gamma_multiply(ha)).clicked();
         if self.opts.viz_style > 0 {
             let at = hide_at - vec2(38., 0.);
             let on = view == PlayerView::Viz;
-            let disc = if on { it.tx.gamma_multiply(0.9) } else { Color32::from_black_alpha(90).lerp_to_gamma(Color32::from_white_alpha(70), dark).gamma_multiply(1. - va) };
+            let disc = if on { it.tx.gamma_multiply(0.9) } else { disc_fill(light).gamma_multiply(1. - va) };
             if ha > 0. {
                 p.circle_filled(at, 16., disc.gamma_multiply(ha));
             }
@@ -1423,6 +1677,11 @@ impl App {
                 pl.scroll = 0.;
             }
         }
+        let at = hide_at - vec2(if self.opts.viz_style > 0 { 76. } else { 38. }, 0.);
+        if ha > 0. {
+            p.circle_filled(at, 16., disc_fill(light).gamma_multiply((1. - va) * ha));
+        }
+        let expand = ha > 0.05 && glyph_button(ui, "expand", at, 32., icon!("expand"), 16., (if va < 0.5 { it.tx } else { it.tm }).gamma_multiply(ha)).tip(&self.t, "Fullscreen (F)").clicked();
         // Identity row; in the art view it sits on the cover's lower edge. Title and artist are links.
         let cy = lerp(body_bottom - 50. + 23.0..=ident_top + 23., va);
         let tx = lerp(x0..=small.max.x + 10., va);
@@ -1431,7 +1690,7 @@ impl App {
         let (mut title_r, mut artist_r) = (Rect::NOTHING, Rect::NOTHING);
         if !flying {
             title_r = title_trunc(ui, &p, pos2(tx, cy - 9.), text_w, &title, font_w(15., Weight::Bold), it.tx, explicit);
-            let mark = pl.song().filter(|_| self.sources.multi()).map_or(0., |s| crate::live::source_mark_at(ui, &self.t, &s.source, &self.sources.name(&s.source), tx, cy + 10., it.tm));
+            let mark = pl.song().filter(|_| self.sources.multi()).map_or(0., |s| crate::live::source_mark_at(ui, &self.t, &s.source, &self.sources.name(&s.source), tx, cy + 10., 12., it.tm));
             artist_r = trunc(&p, pos2(tx + mark, cy + 10.), text_w - mark, &artist, font(13.), it.tm);
         }
         let (mut title_click, mut artist_click) = (false, false);
@@ -1458,11 +1717,8 @@ impl App {
         let top = ident_top + 46. + 14.;
 
         // Body (lyrics / queue) fills what is left.
-        let v = |y: f32| (y - square.min.y) / square.height() * 0.5;
-        let lb = url.as_deref().and_then(|u| self.g.luma(u, v(top), v(body_bottom))).unwrap_or(0.);
-        let (mut it, _) = tones(ui.ctx(), "pl-ink-body", lb);
-        // Small text over a cover-tinted backdrop needs more than the faint tier, and an accent of the cover's own hue vanishes into it.
-        (it.tf, it.ax) = (it.tm, it.tx);
+        // An accent of the cover's own hue vanishes into the backdrop under small text.
+        let it = Theme { ax: it.tx, ..it };
         // Enter animation on view change (mock: 180ms ease-out, fade + 6px rise); restarts from wherever it is, so it is interruptible.
         let now = ui.input(|i| i.time);
         if self.pl.shown.0 != view {
@@ -1476,7 +1732,6 @@ impl App {
         let op = k;
         let body = Rect::from_min_max(pos2(x0, top), pos2(x1, body_bottom)).translate(vec2(0., 6. * (1. - k)));
         let pl = &mut self.pl;
-        let mut seek_to = None;
         // While the cover travels to the header it still overlaps the body, which must not paint (text, edge fades) over it.
         let below = Rect::everything_below(cr.max.y);
         match view {
@@ -1490,184 +1745,7 @@ impl App {
                     crate::viz::draw(&p, viz_style, area, &lv, it.tx.gamma_multiply(op));
                 }
             }
-            PlayerView::Lyrics => {
-                // Wider than `body` so the hover highlight's padding isn't clipped flat at the text edge.
-                let mut b = App::region(ui, body.expand2(vec2(GLOW_ROOM, 0.)));
-                b.set_clip_rect(b.clip_rect().intersect(below));
-                b.set_opacity(op);
-                let bp = b.painter().clone();
-                let foot_h = 28.;
-                let area = Rect::from_min_max(body.min, pos2(body.max.x, body.max.y - foot_h - 4.));
-                let msg = match &pl.lyr {
-                    Lyr::Done(Some(l)) if !l.lines.is_empty() => None,
-                    Lyr::Done(_) => Some("No lyrics for this song".to_string()),
-                    Lyr::Failed(e) => Some(format!("Lyrics unavailable: {e}")),
-                    _ => Some("Loading lyrics…".to_string()),
-                };
-                if let Some(m) = msg {
-                    bp.text(pos2(x0 + 2., area.min.y + 20.), Align2::LEFT_CENTER, m, font(14.), it.tm);
-                } else if let Lyr::Done(Some(l)) = &pl.lyr {
-                    let cur = if l.synced { l.lines.iter().rposition(|(s, _)| *s <= pl.pos) } else { None };
-                    let n = l.lines.len();
-                    let now = ui.input(|i| i.time);
-                    let ctx = ui.ctx().clone();
-                    let (ls, gap_row) = (pl.lyr_size, GAP_ROW * pl.lyr_size);
-                    let mid = self.opts.lyrics_center;
-                    // Centered jobs anchor each wrapped row around x = 0, so every row (not just the block) is centered.
-                    let lay = |tx: &str, f: egui::FontId| {
-                        let mut j = egui::text::LayoutJob::simple(tx.to_owned(), f, Color32::WHITE, w);
-                        if mid {
-                            j.halign = egui::Align::Center;
-                        }
-                        bp.layout_job(j)
-                    };
-                    let gs: Vec<_> = l.lines.iter().map(|(_, tx)| lay(tx, font_w(30. * ls, Weight::Extra))).collect();
-                    // Romaji sits under its line in a smaller face, drawn separately so it can be dimmer.
-                    let rs: Vec<_> = (0..n).map(|i| l.romaji.get(i).filter(|r| !r.is_empty()).map(|r| lay(r, font_w(17. * ls, Weight::Medium)))).collect();
-                    let ex = |i: usize| rs[i].as_ref().map_or(0., |r| r.size().y + 2.);
-                    // Instrumental breaks (empty lines) swell open while they play: a row of three dots that fill with the break.
-                    let until = |i: usize| l.lines.get(i + 1).map_or(f32::INFINITY, |n| n.0);
-                    let swell: Vec<f32> = (0..n).map(|i| {
-                        if !l.lines[i].1.is_empty() { return 1. }
-                        let on = l.synced && pl.pos >= l.lines[i].0 && pl.pos < until(i);
-                        tween(&ctx, ui.scope_id().with(("lyr-gap", i)), on as u8 as f32, if on { 0.4 } else { 0.35 }, lyr_ease)
-                    }).collect();
-                    // Row tops from the animated heights; `ys_end` is the same with every break at its target, so the follow target
-                    // does not drift while one opens.
-                    let (mut ys, mut ys_end) = (vec![], vec![]);
-                    let (mut ly, mut ly_end) = (30., 30.);
-                    for (i, g) in gs.iter().enumerate() {
-                        let gap = l.lines[i].1.is_empty();
-                        ys.push(ly);
-                        ys_end.push(ly_end);
-                        ly += if gap { gap_row * swell[i] } else { g.size().y + ex(i) + 2. * GLOW_ROOM };
-                        ly_end += if gap { if Some(i) == cur { gap_row } else { 0. } } else { g.size().y + ex(i) + 2. * GLOW_ROOM };
-                    }
-                    let max_scroll = (ly + area.height() * 0.8 - area.height()).max(0.);
-                    let wheel = if b.rect_contains_pointer(area) { ui.input(|i| i.smooth_scroll_delta.y) } else { 0. };
-                    let mut offs = vec![pl.scroll; n];
-                    let mut browsing = false;
-                    let mut follow = 0.;
-                    if l.synced && self.opts.lyrics_follow {
-                        let want = cur.map_or(0., |i| ys_end[i] - 30.).clamp(0., max_scroll);
-                        let an = &mut pl.lyr_anim;
-                        if an.from.len() != n || now - an.seen > 0.3 {
-                            *an = LyrAnim { cur, t0: f64::NEG_INFINITY, to: want, from: vec![want; n], shown: vec![want; n], seen: now, ..Default::default() };
-                        }
-                        an.seen = now;
-                        if wheel != 0. {
-                            let at = an.browse.map_or_else(|| an.shown.get(cur.unwrap_or(0)).copied().unwrap_or(want), |b| b.0);
-                            an.browse = Some(((at - wheel).clamp(0., max_scroll), now));
-                        }
-                        follow = want;
-                        // Only an idle view with the playing line on screen resumes by itself; otherwise the resync button does it.
-                        let cur_visible = |at: f32| cur.is_none_or(|c| {
-                            let rh = if l.lines[c].1.is_empty() { gap_row } else { gs[c].size().y + ex(c) + 2. * GLOW_ROOM };
-                            ys[c] - at + rh > 0. && ys[c] - at < area.height()
-                        });
-                        if an.browse.is_some_and(|b| now - b.1 > BROWSE_HOLD && cur_visible(b.0)) {
-                            // Hand back to following: every row animates from where the user left it.
-                            let at = an.browse.take().map_or(want, |b| b.0);
-                            (an.from, an.cur, an.t0, an.to, an.back) = (vec![at; n], cur, now, want, want < at);
-                        }
-                        if let Some((at, _)) = an.browse {
-                            browsing = true;
-                            (an.cur, an.to) = (cur, want);
-                            offs = vec![at; n];
-                            ctx.request_repaint_after(std::time::Duration::from_millis(250));
-                        } else {
-                            if an.cur != cur || (an.to - want).abs() > 0.5 {
-                                // Interrupting: every row restarts from where it is drawn now.
-                                an.back = want < an.to;
-                                an.from = an.shown.clone();
-                                (an.cur, an.t0, an.to) = (cur, now, want);
-                            }
-                            let c0 = cur.unwrap_or(0) as isize;
-                            let mut moving = false;
-                            for i in 0..n {
-                                let d = if an.back { c0 - i as isize } else { i as isize - c0 }.clamp(0, 3) as f32;
-                                let k = if reduced_motion() { 1. } else { ((now - an.t0) as f32 - d * LYR_STAGGER) / LYR_DUR };
-                                moving |= k < 1.;
-                                offs[i] = lerp(an.from[i]..=an.to, lyr_ease(k.clamp(0., 1.)));
-                            }
-                            if moving {
-                                ctx.request_repaint();
-                            }
-                        }
-                        an.shown.clone_from(&offs);
-                        pl.scroll = want;
-                    } else if wheel != 0. {
-                        pl.scroll = (pl.scroll - wheel).clamp(0., max_scroll);
-                        offs = vec![pl.scroll; n];
-                    }
-                    let lp = bp.with_clip_rect(area.expand2(vec2(GLOW_ROOM, 0.)));
-                    let btn = browsing.then(|| {
-                        let bw = crate::gfx::text_w(&bp, "Resync", font_w(12., Weight::Semi)) + 28.;
-                        Rect::from_min_size(pos2(x1 - bw, area.max.y - 44.), vec2(bw, 30.))
-                    });
-                    let hover_ok = l.synced && self.opts.lyrics_tap_seek && b.rect_contains_pointer(area) && !btn.is_some_and(|r| ui.rect_contains_pointer(r));
-                    let scroll_line = cur.unwrap_or(0);
-                    let lx = |_: &std::sync::Arc<egui::Galley>| if mid { x0 + w / 2. } else { x0 };
-                    for (i, g) in gs.into_iter().enumerate() {
-                        let gap = l.lines[i].1.is_empty();
-                        let rh = if gap { gap_row * swell[i] } else { g.size().y + ex(i) + 2. * GLOW_ROOM };
-                        let top = area.min.y + ys[i] - offs[i];
-                        if rh <= 0.5 || top + rh < area.min.y - 24. || top > area.max.y + 24. {
-                            continue;
-                        }
-                        let row = Rect::from_min_size(pos2(x0 - GLOW_ROOM, top), vec2(w + 2. * GLOW_ROOM, rh));
-                        let id = ("lyr-line", i);
-                        let hit = hover_ok && ui.rect_contains_pointer(row.intersect(area));
-                        let ha = ctx.calm_bool_ease(ui.scope_id().with(id), hit, 0.18, ease_out);
-                        if ha > 0. {
-                            lp.rect_filled(row, rad(10.), it.tx.gamma_multiply(0.10 * ha));
-                        }
-                        if hit && press(ui, id, row.intersect(area)).clicked() {
-                            seek_to = Some(l.lines[i].0);
-                            pl.lyr_anim.browse = None;
-                        }
-                        // Falloff by distance from the line: dimmer and blurrier the further away; browsing or the line itself keeps it sharp.
-                        let active = l.synced && Some(i) == cur;
-                        let di = i.abs_diff(scroll_line).min(4);
-                        let sid = ui.scope_id().with(("lyr-fx", i));
-                        let ta = if !l.synced { 0.95 } else if active { 1. } else if browsing { 0.5 } else { LINE_ALPHA[di] };
-                        let tb = if !l.synced || browsing || active || reduced_motion() { 0. } else { LINE_BLUR[di] };
-                        let a = tween(&ctx, sid.with("a"), ta, 0.4, lyr_ease);
-                        let r = tween(&ctx, sid.with("r"), tb, 0.4, lyr_ease);
-                        if gap {
-                            let p = ((pl.pos - l.lines[i].0) / (until(i) - l.lines[i].0)).clamp(0., 1.);
-                            for k in 0..3 {
-                                let f = (p * 3. - k as f32).clamp(0., 1.);
-                                let at = pos2(x0 + (6.5 + k as f32 * 18.) * ls, top + rh / 2.);
-                                lp.circle_filled(at, 6.5 * ls * swell[i], it.tx.gamma_multiply(lerp(0.3..=1., f) * a * swell[i]));
-                            }
-                        } else {
-                            let up = rs[i].as_ref().map_or(0., |rg| {
-                                blur_galley(&lp, rg, pos2(lx(rg), top + GLOW_ROOM), it.tx, a * 0.6, r);
-                                ex(i)
-                            });
-                            blur_galley(&lp, &g, pos2(lx(&g), top + GLOW_ROOM + up), it.tx, a, r);
-                        }
-                    }
-                    if let Some(b) = blur {
-                        let fp = p.with_clip_rect(below);
-                        fade_blur(&fp, b, c, square, area.min.y + 28., area.min.y, 1.);
-                        fade_blur(&fp, b, c, square, area.max.y - 28., area.max.y, 1.);
-                    }
-                    if let Some(r) = btn {
-                        let hit = press(ui, "lyr-sync", r);
-                        bp.rect_filled(r, rad(15.), it.s3.gamma_multiply(if hit.hovered() { 1. } else { 0.9 }));
-                        bp.text(r.center(), Align2::CENTER_CENTER, "Resync", font_w(12., Weight::Semi), it.tx);
-                        if hit.clicked() {
-                            // Animate every row from where the user left it back to the playing line.
-                            let an = &mut pl.lyr_anim;
-                            let at = an.shown.first().copied().unwrap_or(follow);
-                            (an.from, an.t0, an.to, an.back, an.browse) = (vec![at; n], now, follow, follow < at, None);
-                        }
-                    }
-                    p.text(pos2(x0, body.max.y - foot_h / 2.), Align2::LEFT_CENTER, format!("Lyrics by {}", l.provider), font(12.), it.tm);
-                }
-            }
+            PlayerView::Lyrics => self.lyrics_view(ui, body, below, it, op, 1., false, blur.map(|b| (b, c, square))),
             PlayerView::Queue if pl.queue.is_empty() => {
                 let mut b = App::region(ui, body);
                 b.set_clip_rect(b.clip_rect().intersect(below));
@@ -1685,7 +1763,7 @@ impl App {
                 let list = Rect::from_min_max(pos2(x0 - BLEED, body.min.y + 30.), body.max);
                 let upcoming = pl.queue.len() - pl.cur - 1;
                 // Endless mode's songs sit under their own heading, which replaces "NEXT UP" when no queued song is left.
-                let auto_at = (pl.cur + 1..pl.queue.len()).find(|&i| pl.queue[i].auto);
+                let auto_at = first_auto(&pl.queue, pl.cur);
                 let content = 28. + upcoming as f32 * 54. + if auto_at.is_some_and(|a| a > pl.cur + 1) { 26. } else { 0. };
                 let max_scroll = (content - list.height()).max(0.);
                 if b.rect_contains_pointer(list) {
@@ -1723,16 +1801,21 @@ impl App {
                 if flight.is_some() {
                     ui.ctx().request_repaint();
                 }
-                let shift = |j: usize| (qpos(&pl.queue, j, from) - qpos(&pl.queue, j, cur)) * (1. - e);
+                let auto_from = first_auto(&pl.queue, from);
+                let shift = |j: usize| (qpos(auto_from, j, from) - qpos(auto_at, j, cur)) * (1. - e);
+                // Rows that can be on screen, padded for the slide after a skip (up to 8 rows) and the autoplay heading.
+                let top_row = cur + 1 + (pl.scroll / 54.) as usize;
+                let seen = top_row.saturating_sub(11).max(from.min(cur))..n.min(top_row + (list.height() / 54.) as usize + 11);
                 let clip = list;
                 let vp = bp.with_clip_rect(clip);
                 // Returns (clicked, removed, right-click position, drag handle). Only upcoming rows have a remove button and a handle.
-                // Songs from a source that is off stay in the queue, greyed out and skipped; the source's mark shows with 2+ sources on.
-                let (offs, th) = (pl.off.clone(), self.t);
+                // Songs from a source that is off play from another one; with no match they are greyed out, dimmed and skipped.
+                let th = self.t;
+                let dead: std::collections::HashMap<String, String> = pl.queue.get(seen.clone()).unwrap_or_default().iter().chain(pl.queue.get(cur)).chain(pl.qdrag.and_then(|i| pl.queue.get(i))).chain(pl.qsettle.and_then(|s| pl.queue.get(s.0))).filter_map(|s| Some((s.id.clone(), pl.off_of(s)?.to_string()))).collect();
                 let names = (self.sources.multi() && crate::sources::mixed(pl.queue.iter().map(Song::source))).then(|| self.sources.names());
                 let row = |b: &mut egui::Ui, id: usize, s: &Song, qy: f32, removable: bool, alpha: f32| -> (bool, bool, Option<egui::Pos2>, Option<egui::Response>) {
                     let sid = if s.source == "youtube" { "yt" } else { s.source.as_str() };
-                    let why = offs.iter().find(|(o, _)| o == sid).map(|(_, r)| r.as_str());
+                    let why = dead.get(&s.id).map(String::as_str);
                     let r = Rect::from_min_size(pos2(x0, qy), vec2(w, 52.));
                     let resp = press(b, ("q", id), r);
                     if let Some(w) = why {
@@ -1754,7 +1837,7 @@ impl App {
                         }
                         (h, at)
                     });
-                    b.set_opacity(op * alpha);
+                    b.set_opacity(op * alpha * if why.is_some() { 0.5 } else { 1. });
                     if let Some((h, at)) = &handle {
                         icon(b, icon!("grip"), *at, 16., if h.hovered() || h.dragged() { it.tx } else { it.tf });
                     }
@@ -1772,7 +1855,7 @@ impl App {
                     let tw = (r.max.x - 30. - tx).max(0.);
                     let mark = names.as_ref().map_or(0., |n| {
                         let name = n.iter().find(|(i, _)| i == sid).map_or(sid, |(_, nm)| nm.as_str());
-                        crate::live::source_mark_at(b, &th, sid, name, tx, cy + 9., if why.is_some() { it.tf } else { it.tm })
+                        crate::live::source_mark_at(b, &th, sid, name, tx, cy + 9., 12., if why.is_some() { it.tf } else { it.tm })
                     });
                     let lp = b.painter().with_clip_rect(clip);
                     title_trunc(b, &lp, pos2(tx, cy - 8.), tw, &s.title, font_w(13., Weight::Medium), if why.is_some() { it.tf } else { it.tx }, s.explicit.then_some((14., it.tm)));
@@ -1792,42 +1875,42 @@ impl App {
                         format!("NEXT FROM {}", album.to_uppercase())
                     };
                     // Fixed in place: the rows slide over the headings instead of carrying them along.
-                    let y = slot + qpos(&pl.queue, first, cur) - 14.;
+                    let y = slot + qpos(auto_at, first, cur) - 14.;
                     vp.text(pos2(x0, y), Align2::LEFT_CENTER, text, font_w(10.5, Weight::Semi), it.tf);
                     if let Some(a) = auto_at.filter(|&a| a > first) {
-                        let y = slot + qpos(&pl.queue, a, cur) - 14.;
+                        let y = slot + qpos(auto_at, a, cur) - 14.;
                         vp.text(pos2(x0, y), Align2::LEFT_CENTER, "AUTOPLAY", font_w(10.5, Weight::Semi), it.tf);
                     }
                 }
                 let (mut play, mut gone) = (None, None);
                 let ptr_y = ui.input(|i| i.pointer.interact_pos()).map(|p| p.y);
                 // Natural row centres, to find where a dragged row would land; the dragged row is drawn last, under the pointer.
-                let mut dragged = None;
-                let tops: Vec<f32> = (first..n).map(|j| slot + qpos(&pl.queue, j, cur) + 26.).collect();
+                // The held row is drawn even once scrolling has taken its own slot off screen.
+                let dragged = pl.qdrag.filter(|&j| j > cur && j < n);
                 // The rows the dragged one passes slide a row's height out of its way, opening a gap where it will land.
                 let drag_to = pl.qdrag.zip(ptr_y).map(|(from, py)| {
                     let mid = (py - pl.qgrab).clamp(list.min.y, list.max.y - 52.) + 26.;
-                    let k = tops.iter().enumerate().min_by(|a, b| (a.1 - mid).abs().total_cmp(&(b.1 - mid).abs())).map_or(0, |(k, _)| k);
-                    (from, first + k)
+                    let off = |j: &usize| (slot + qpos(auto_at, *j, cur) + 26. - mid).abs();
+                    let to = seen.clone().filter(|&j| j > cur).min_by(|a, b| off(a).total_cmp(&off(b))).unwrap_or(from);
+                    (from, to)
                 });
                 // A released row eases from where it was let go into its slot, its highlight fading with it.
                 let settle = pl.qsettle.filter(|s| s.1 == pl.qgen && s.0 > cur && s.0 < n).and_then(|(j, _, dy, t0)| {
                     let k = ((now - t0) / 0.16) as f32;
                     (k < 1.).then(|| (j, dy, ease_out(k.max(0.))))
                 });
-                for j in from.min(cur)..n {
+                for j in seen.clone() {
                     // The current song lives in the header; the one travelling out of it is drawn last.
                     if j == cur || (flight.is_some() && j == from) {
                         continue;
                     }
                     if pl.qdrag == Some(j) {
-                        dragged = Some(j);
                         continue;
                     }
                     if settle.is_some_and(|s| s.0 == j) {
                         continue;
                     }
-                    let y = slot + qpos(&pl.queue, j, cur) + shift(j);
+                    let y = slot + qpos(auto_at, j, cur) + shift(j);
                     if y > list.max.y || y + 52. < clip.min.y {
                         continue;
                     }
@@ -1858,7 +1941,7 @@ impl App {
                     }
                 }
                 if let Some((j, dy, e)) = settle {
-                    let y = slot + qpos(&pl.queue, j, cur) + dy * (1. - e);
+                    let y = slot + qpos(auto_at, j, cur) + dy * (1. - e);
                     vp.rect_filled(Rect::from_min_size(pos2(x0 - BLEED, y), vec2(w + BLEED, 52.)), rad(12.), it.tx.gamma_multiply(0.12 * (1. - e)));
                     row(&mut b, j, &pl.queue[j], y, true, 1.);
                     ui.ctx().request_repaint();
@@ -1884,10 +1967,10 @@ impl App {
                     let (new, old) = (&pl.queue[cur], &pl.queue[from]);
                     if from < cur {
                         draw(old, head(old).up(30. * e), 1. - e);
-                        draw(new, at_row(new, slot + qpos(&pl.queue, cur, from)).lerp(head(new), e), 1.);
+                        draw(new, at_row(new, slot + qpos(auto_from, cur, from)).lerp(head(new), e), 1.);
                     } else {
                         draw(new, head(new).up(30. * (1. - e)), e);
-                        draw(old, head(old).lerp(at_row(old, slot + qpos(&pl.queue, from, cur)), e), 1.);
+                        draw(old, head(old).lerp(at_row(old, slot + qpos(auto_at, from, cur)), e), 1.);
                     }
                 }
                 if let Some(tex) = blur {
@@ -1905,7 +1988,7 @@ impl App {
                     pl.move_to(from, to);
                     let at = (cur + 1..pl.queue.len()).find(|&j| Some(&pl.queue[j].id) == id.as_ref()).unwrap_or(from);
                     if !reduced_motion() {
-                        pl.qsettle = Some((at, pl.qgen, y - (slot + qpos(&pl.queue, at, cur)), now));
+                        pl.qsettle = Some((at, pl.qgen, y - (slot + qpos(first_auto(&pl.queue, cur), at, cur)), now));
                         ui.ctx().request_repaint();
                     }
                 } else if let Some(i) = gone {
@@ -1915,15 +1998,21 @@ impl App {
                 }
             }
         }
-        if let Some(s) = seek_to {
-            self.pl.seek(s);
-        }
         if !empty {
+            // The info cards take the app theme; over a bright backdrop they need the card's light one.
+            let app = self.t;
+            if bright {
+                self.t = it;
+            }
             self.info_cards(ui, c, yb + 6., true);
+            self.t = app;
         }
         corners(behind);
         if hide {
             self.set_player(None);
+        }
+        if expand {
+            self.set_immersive(ui.ctx(), true);
         }
         if title_click {
             if let Some(tr) = self.pl.song().map(Song::track) {
@@ -1937,6 +2026,234 @@ impl App {
         }
         if let Some(m) = pending_menu {
             self.toggle_menu(menu_btn, m);
+        }
+    }
+
+    /// Synced lyrics in `body`; `size` scales the text, `full` (the fullscreen view) holds the playing line mid-column with no footer, and `fade` is the (backdrop, card, anchor) the edges dissolve into.
+    fn lyrics_view(&mut self, ui: &mut egui::Ui, body: Rect, below: Rect, it: Theme, op: f32, size: f32, full: bool, fade: Option<(egui::TextureId, Rect, Rect)>) {
+        let (x0, x1) = (body.min.x, body.max.x);
+        let w = x1 - x0;
+        let p = ui.painter().clone();
+        let pl = &mut self.pl;
+        let mut seek_to = None;
+        // Wider than `body` so the hover highlight's padding isn't clipped flat at the text edge.
+        let mut b = App::region(ui, body.expand2(vec2(GLOW_ROOM, 0.)));
+        b.set_clip_rect(b.clip_rect().intersect(below));
+        b.set_opacity(op);
+        let bp = b.painter().clone();
+        let foot_h = if full { -4. } else { 28. };
+        let area = Rect::from_min_max(body.min, pos2(body.max.x, body.max.y - foot_h - 4.));
+        // (title, detail, still loading)
+        let msg = match &pl.lyr {
+            Lyr::Done(Some(l)) if !l.lines.is_empty() => None,
+            Lyr::Done(_) => Some(("No lyrics", "None of the lyrics providers has this song yet".to_string(), false)),
+            Lyr::Failed(e) => Some(("Lyrics unavailable", e.clone(), false)),
+            _ => Some(("Loading lyrics", String::new(), true)),
+        };
+        if let Some((title, detail, loading)) = msg {
+            // Centred in the space the lyrics would fill: a question mark when there are none (a badge on errors, a spinner while they load), the title, then why.
+            let k = if full { size } else { 1. };
+            let c = pos2(body.center().x, area.center().y - 24. * k);
+            let badge = pos2(c.x, c.y - 30. * k);
+            if loading {
+                crate::page::spinner(&bp, badge, 12. * k, ui.input(|i| i.time) as f32, it.tm);
+            } else if matches!(pl.lyr, Lyr::Done(_)) {
+                icon(&b, icon!("qmark"), badge, 48. * k, it.tm);
+            } else {
+                bp.circle_filled(badge, 28. * k, it.tx.gamma_multiply(0.08));
+                icon(&b, icon!("lyr"), badge, 24. * k, it.tm);
+            }
+            bp.text(pos2(c.x, c.y + 20. * k), Align2::CENTER_CENTER, title, font_w(17. * k, Weight::Semi), it.tx);
+            if !detail.is_empty() {
+                let mut j = egui::text::LayoutJob::simple(detail, font(13. * k), it.tm, (w - 24.).min(320. * k));
+                j.halign = egui::Align::Center;
+                bp.galley(pos2(c.x, c.y + 36. * k), bp.layout_job(j), it.tm);
+            }
+        } else if let Lyr::Done(Some(l)) = &pl.lyr {
+            // Background vocals never take over as the current line: they light up alongside the one they follow.
+            let bg = |i: usize| l.voices[i].bg;
+            let cur = if l.synced { (0..l.lines.len()).rfind(|&i| !bg(i) && l.lines[i].0 <= pl.pos) } else { None };
+            let n = l.lines.len();
+            let now = ui.input(|i| i.time);
+            let ctx = ui.ctx().clone();
+            let (ls, gap_row) = (pl.lyr_size * size, GAP_ROW * pl.lyr_size * size);
+            let mid = self.opts.lyrics_center;
+            // Centered jobs anchor each wrapped row around x = 0, so every row (not just the block) is centered.
+            // A duet has two sides whatever the alignment setting: the second singer on the right, everything else on the left.
+            let duet = l.voices.iter().any(|v| v.agent == 2);
+            let align = |i: usize| match l.voices[i].agent {
+                2 if duet => egui::Align::Max,
+                _ if duet => egui::Align::Min,
+                _ if mid => egui::Align::Center,
+                _ => egui::Align::Min,
+            };
+            let lay = |i: usize, tx: &str, px: f32, weight: Weight| {
+                let (k, wrap) = (if bg(i) { 0.7 } else { 1. }, if duet { w * 0.85 } else { w });
+                let mut j = egui::text::LayoutJob::simple(tx.to_owned(), font_w(px * k * ls, weight), Color32::WHITE, wrap);
+                j.sections[0].format.italics = bg(i);
+                j.halign = align(i);
+                bp.layout_job(j)
+            };
+            let gs: Vec<_> = l.lines.iter().enumerate().map(|(i, (_, tx))| lay(i, tx, 30., Weight::Extra)).collect();
+            // Romaji sits under its line in a smaller face, drawn separately so it can be dimmer.
+            let rs: Vec<_> = (0..n).map(|i| l.romaji.get(i).filter(|r| !r.is_empty()).map(|r| lay(i, r, 17., Weight::Medium))).collect();
+            let ex = |i: usize| rs[i].as_ref().map_or(0., |r| r.size().y + 2.);
+            // Instrumental breaks (empty lines) swell open while they play: a row of three dots that fill with the break.
+            let until = |i: usize| (i + 1..n).find(|&j| !bg(j)).map_or(f32::INFINITY, |j| l.lines[j].0);
+            let swell: Vec<f32> = (0..n).map(|i| {
+                if !l.lines[i].1.is_empty() { return 1. }
+                let on = l.synced && pl.pos >= l.lines[i].0 && pl.pos < until(i);
+                tween(&ctx, ui.scope_id().with(("lyr-gap", i)), on as u8 as f32, if on { 0.4 } else { 0.35 }, lyr_ease)
+            }).collect();
+            // Row tops from the animated heights; `ys_end` is the same with every break at its target, so the follow target
+            // does not drift while one opens.
+            let (mut ys, mut ys_end) = (vec![], vec![]);
+            let lead = if full { area.height() * 0.38 } else { 30. };
+                    let (mut ly, mut ly_end) = (lead, lead);
+            for (i, g) in gs.iter().enumerate() {
+                let gap = l.lines[i].1.is_empty();
+                ys.push(ly);
+                ys_end.push(ly_end);
+                ly += if gap { gap_row * swell[i] } else { g.size().y + ex(i) + 2. * GLOW_ROOM };
+                ly_end += if gap { if Some(i) == cur { gap_row } else { 0. } } else { g.size().y + ex(i) + 2. * GLOW_ROOM };
+            }
+            let max_scroll = (ly + area.height() * 0.8 - area.height()).max(0.);
+            let wheel = if b.rect_contains_pointer(area) { ui.input(|i| i.smooth_scroll_delta.y) } else { 0. };
+            let mut offs = vec![pl.scroll; n];
+            let mut browsing = false;
+            let mut follow = 0.;
+            if l.synced && self.opts.lyrics_follow {
+                let want = cur.map_or(0., |i| ys_end[i] - lead).clamp(0., max_scroll);
+                let an = &mut pl.lyr_anim;
+                if an.from.len() != n || now - an.seen > 0.3 {
+                    *an = LyrAnim { cur, t0: f64::NEG_INFINITY, to: want, from: vec![want; n], shown: vec![want; n], seen: now, ..Default::default() };
+                }
+                an.seen = now;
+                if wheel != 0. {
+                    let at = an.browse.map_or_else(|| an.shown.get(cur.unwrap_or(0)).copied().unwrap_or(want), |b| b.0);
+                    an.browse = Some(((at - wheel).clamp(0., max_scroll), now));
+                }
+                follow = want;
+                // Only an idle view with the playing line on screen resumes by itself; otherwise the resync button does it.
+                let cur_visible = |at: f32| cur.is_none_or(|c| {
+                    let rh = if l.lines[c].1.is_empty() { gap_row } else { gs[c].size().y + ex(c) + 2. * GLOW_ROOM };
+                    ys[c] - at + rh > 0. && ys[c] - at < area.height()
+                });
+                if an.browse.is_some_and(|b| now - b.1 > BROWSE_HOLD && cur_visible(b.0)) {
+                    // Hand back to following: every row animates from where the user left it.
+                    let at = an.browse.take().map_or(want, |b| b.0);
+                    (an.from, an.cur, an.t0, an.to, an.back) = (vec![at; n], cur, now, want, want < at);
+                }
+                if let Some((at, _)) = an.browse {
+                    browsing = true;
+                    (an.cur, an.to) = (cur, want);
+                    offs = vec![at; n];
+                    ctx.request_repaint_after(std::time::Duration::from_millis(250));
+                } else {
+                    if an.cur != cur || (an.to - want).abs() > 0.5 {
+                        // Interrupting: every row restarts from where it is drawn now.
+                        an.back = want < an.to;
+                        an.from = an.shown.clone();
+                        (an.cur, an.t0, an.to) = (cur, now, want);
+                    }
+                    let c0 = cur.unwrap_or(0) as isize;
+                    let mut moving = false;
+                    for i in 0..n {
+                        let d = if an.back { c0 - i as isize } else { i as isize - c0 }.clamp(0, 3) as f32;
+                        let k = if reduced_motion() { 1. } else { ((now - an.t0) as f32 - d * LYR_STAGGER) / LYR_DUR };
+                        moving |= k < 1.;
+                        offs[i] = lerp(an.from[i]..=an.to, lyr_ease(k.clamp(0., 1.)));
+                    }
+                    if moving {
+                        ctx.request_repaint();
+                    }
+                }
+                an.shown.clone_from(&offs);
+                pl.scroll = want;
+            } else if wheel != 0. {
+                pl.scroll = (pl.scroll - wheel).clamp(0., max_scroll);
+                offs = vec![pl.scroll; n];
+            }
+            let lp = bp.with_clip_rect(area.expand2(vec2(GLOW_ROOM, 0.)));
+            let btn = browsing.then(|| {
+                let bw = crate::gfx::text_w(&bp, "Resync", font_w(12., Weight::Semi)) + 28.;
+                Rect::from_min_size(pos2(x1 - bw, area.max.y - 44.), vec2(bw, 30.))
+            });
+            let hover_ok = l.synced && self.opts.lyrics_tap_seek && b.rect_contains_pointer(area) && !btn.is_some_and(|r| ui.rect_contains_pointer(r));
+            let scroll_line = cur.unwrap_or(0);
+            let lx = |g: &std::sync::Arc<egui::Galley>| match g.job.halign {
+                egui::Align::Min => x0,
+                egui::Align::Center => x0 + w / 2.,
+                egui::Align::Max => x1,
+            };
+            for (i, g) in gs.into_iter().enumerate() {
+                let gap = l.lines[i].1.is_empty();
+                let rh = if gap { gap_row * swell[i] } else { g.size().y + ex(i) + 2. * GLOW_ROOM };
+                let top = area.min.y + ys[i] - offs[i];
+                if rh <= 0.5 || top + rh < area.min.y - 24. || top > area.max.y + 24. {
+                    continue;
+                }
+                let row = Rect::from_min_size(pos2(x0 - GLOW_ROOM, top), vec2(w + 2. * GLOW_ROOM, rh));
+                let id = ("lyr-line", i);
+                let hit = hover_ok && ui.rect_contains_pointer(row.intersect(area));
+                let ha = ctx.calm_bool_ease(ui.scope_id().with(id), hit, 0.18, ease_out);
+                if ha > 0. {
+                    lp.rect_filled(row, rad(10.), it.tx.gamma_multiply(0.10 * ha));
+                }
+                if hit && press(ui, id, row.intersect(area)).clicked() {
+                    seek_to = Some(l.lines[i].0);
+                    pl.lyr_anim.browse = None;
+                }
+                // Falloff by distance from the line: dimmer and blurrier the further away; browsing or the line itself keeps it sharp.
+                let backing = bg(i) && l.synced && pl.pos >= l.lines[i].0 && (0..i).rfind(|&j| !bg(j)) == cur;
+                let active = l.synced && (Some(i) == cur || backing);
+                let di = if active { 0 } else { i.abs_diff(scroll_line).min(4) };
+                let sid = ui.scope_id().with(("lyr-fx", i));
+                let ta = if !l.synced { 0.95 } else if active { 1. } else if browsing { 0.5 } else { LINE_ALPHA[di] };
+                let ta = if bg(i) { ta * 0.65 } else { ta };
+                let tb = if !l.synced || browsing || active || reduced_motion() { 0. } else { LINE_BLUR[di] };
+                let a = tween(&ctx, sid.with("a"), ta, 0.4, lyr_ease);
+                let r = tween(&ctx, sid.with("r"), tb, 0.4, lyr_ease);
+                // Over a cover there is no backdrop to dissolve into, so lines near its edges fade themselves.
+                let a = if full && fade.is_none() { a * (((top - area.min.y).min(area.max.y - top - rh) / (area.height() * 0.1)) + 0.5).clamp(0., 1.) } else { a };
+                if gap {
+                    let p = ((pl.pos - l.lines[i].0) / (until(i) - l.lines[i].0)).clamp(0., 1.);
+                    for k in 0..3 {
+                        let f = (p * 3. - k as f32).clamp(0., 1.);
+                        let at = pos2(x0 + (6.5 + k as f32 * 18.) * ls, top + rh / 2.);
+                        lp.circle_filled(at, 6.5 * ls * swell[i], it.tx.gamma_multiply(lerp(0.3..=1., f) * a * swell[i]));
+                    }
+                } else {
+                    let up = rs[i].as_ref().map_or(0., |rg| {
+                        blur_galley(&lp, rg, pos2(lx(rg), top + GLOW_ROOM), it.tx, a * 0.6, r);
+                        ex(i)
+                    });
+                    blur_galley(&lp, &g, pos2(lx(&g), top + GLOW_ROOM + up), it.tx, a, r);
+                }
+            }
+            if let Some((tex, c, anchor)) = fade {
+                        let depth = if full { area.height() * 0.18 } else { 28. };
+                let fp = p.with_clip_rect(below.intersect(p.clip_rect()));
+                fade_blur(&fp, tex, c, anchor, area.min.y + depth, area.min.y, 1.);
+                fade_blur(&fp, tex, c, anchor, area.max.y - depth, area.max.y, 1.);
+            }
+            if let Some(r) = btn {
+                let hit = press(ui, "lyr-sync", r);
+                bp.rect_filled(r, rad(15.), it.s3.gamma_multiply(if hit.hovered() { 1. } else { 0.9 }));
+                bp.text(r.center(), Align2::CENTER_CENTER, "Resync", font_w(12., Weight::Semi), it.tx);
+                if hit.clicked() {
+                    // Animate every row from where the user left it back to the playing line.
+                    let an = &mut pl.lyr_anim;
+                    let at = an.shown.first().copied().unwrap_or(follow);
+                    (an.from, an.t0, an.to, an.back, an.browse) = (vec![at; n], now, follow, follow < at, None);
+                }
+            }
+            if !full {
+                p.text(pos2(x0, body.max.y - foot_h / 2.), Align2::LEFT_CENTER, format!("Lyrics by {}", l.provider), font(12.), it.tm);
+            }
+        }
+        if let Some(s) = seek_to {
+            pl.seek(s);
         }
     }
 }
@@ -1956,5 +2273,17 @@ mod private_host_tests {
         for u in ["https://jf.example.com/Items/x?a=1", "http://8.8.8.8:8096/a", "https://u@media.example.org:443/a"] {
             assert!(!private_host(u), "{u}");
         }
+    }
+}
+
+#[cfg(test)]
+mod mix_tests {
+    #[test]
+    fn interleave_keeps_the_old_order_and_loses_nothing() {
+        let out = super::interleave((0..50).collect(), (100..200).collect());
+        assert_eq!(out.iter().copied().filter(|&v| v < 50).collect::<Vec<_>>(), (0..50).collect::<Vec<_>>());
+        let mut all = out;
+        all.sort();
+        assert_eq!(all, (0..50).chain(100..200).collect::<Vec<_>>());
     }
 }

@@ -140,6 +140,8 @@ pub struct App {
     pub lib_view: LibView,
     /// Playlist ids whose pin state was flipped from the default; read through `is_pinned`.
     pub pin_flipped: Vec<String>,
+    /// Library ids last played, newest first; the order behind "Recents".
+    pub lib_played: Vec<String>,
     /// Open width of the library and the view currently drawn (lags `lib_view` during the cross-fade).
     pub lib_w: f32,
     pub lib_shown: LibView,
@@ -162,6 +164,9 @@ pub struct App {
     pub song: Option<Track>,
     /// An album/playlist/artist whose hover-play was clicked before its page had loaded: (endpoint segment, browse id).
     pub want_play: Option<(&'static str, String)>,
+    /// The library being gathered to shuffle: `Player::starts` as of the click (or of our own start), whether it is
+    /// playing yet, and where the batches of songs arrive.
+    pub lib_shuffle: Option<(u32, bool, std::sync::mpsc::Receiver<Result<Vec<Track>, String>>)>,
     /// The card last opened, so its page can show the cover and title while it loads.
     pub peek: Option<Item>,
     /// Right-click menu: where it opened and what it is for. Drawn by `menu::context_menu`.
@@ -186,6 +191,7 @@ pub struct App {
     pub pl: Player,
     pub volume: f32,
     pub vol_open: bool,
+    pub im: crate::player::Immersive,
     mini_wheel: f32,
     vol_wheel_at: f64,
     pub opts: Opts,
@@ -257,6 +263,7 @@ struct Prefs {
     opts: Opts,
     recents: Vec<String>,
     pin_flipped: Vec<String>,
+    lib_played: Vec<String>,
     /// Player modes, kept only while `opts.remember_modes` is on.
     shuffle: bool,
     repeat: u8,
@@ -274,7 +281,7 @@ struct Prefs {
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { lib_open: true, player_open: true, lib_w: LIB_OPEN, player_w: PLAYER_W, lib_sort: LibSort::Recents, lib_view: LibView::List, view: PlayerView::Art, volume: 0.7, opts: Opts::default(), recents: Vec::new(), pin_flipped: Vec::new(), shuffle: false, repeat: 0, guest: String::new(), me: Default::default(), party: None, queue: Vec::new(), queue_cur: 0, queue_pos: 0. }
+        Prefs { lib_open: true, player_open: true, lib_w: LIB_OPEN, player_w: PLAYER_W, lib_sort: LibSort::Recents, lib_view: LibView::List, view: PlayerView::Art, volume: 0.7, opts: Opts::default(), recents: Vec::new(), pin_flipped: Vec::new(), lib_played: Vec::new(), shuffle: false, repeat: 0, guest: String::new(), me: Default::default(), party: None, queue: Vec::new(), queue_cur: 0, queue_pos: 0. }
     }
 }
 
@@ -373,6 +380,7 @@ impl App {
             lib_sort: prefs.lib_sort,
             lib_view: prefs.lib_view,
             pin_flipped: prefs.pin_flipped,
+            lib_played: prefs.lib_played,
             lib_w: prefs.lib_w,
             lib_shown: if prefs.lib_open { prefs.lib_view } else { LibView::List },
             lib_menu: false,
@@ -388,7 +396,7 @@ impl App {
             data: Arc::new(Data::new()),
             sel: None,
             song: None,
-            want_play: None,
+            want_play: None, lib_shuffle: None,
             peek: None,
             ctx_menu: None,
             ctx_keep: egui::Rect::NOTHING,
@@ -423,6 +431,7 @@ impl App {
             sp: Default::default(),
             party_open: None,
             party_btn: Rect::NOTHING,
+            im: Default::default(),
             party_code: String::new(),
             me: prefs.me.clone(),
             guest: Some(prefs.guest).filter(|g| !g.is_empty()).unwrap_or_else(|| format!("Guest {:04}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos()) % 10_000)),
@@ -478,7 +487,7 @@ impl App {
         // Left: the logo (over the library, tinted to the accent) with back and forward just right of it.
         let (scale, flash) = if self.opts.viz_logo {
             let lv = crate::viz::levels(&ctx, &self.pl.engine);
-            crate::viz::repaint(&ctx, &lv);
+            crate::viz::repaint_at_most(&ctx, &lv, 30.);
             crate::viz::pulse(&p, pos2(tb.min.x + 30., cy), t.ax, &lv)
         } else {
             (1., 0.)
@@ -536,7 +545,7 @@ impl App {
             p.circle_filled(c, 6.5, t.ax);
             icon(ui, icon!("lock"), c, 9., t.on_ax);
         }
-        let party_w = self.party_button(ui, me.min.x - 6., cy);
+        let party_w = self.party_button(ui, me.min.x - 6., cy, false);
         self.island(ui, me.min.x - 6. - party_w - 4., cy);
 
         // Middle: a search pill centred on the window whatever the clusters beside it do. It only opens the palette.
@@ -748,7 +757,6 @@ impl App {
             let buffering = i == 2 && self.pl.buffering();
             if buffering {
                 crate::page::spinner(&p, c, 10., ui.input(|i| i.time) as f32, t.tx);
-                ui.ctx().request_repaint();
             }
             if glass_button(ui, &t, ("mini", i), c, 36., ic, s, if buffering { Color32::TRANSPARENT } else if on { t.tx } else { t.tm }).clicked() {
                 match i {
@@ -922,6 +930,10 @@ impl App {
             self.reload_custom();
             self.data.settings.reset();
         }
+        // Back on Home after a while: backdate its stamp so `home_page` refreshes it behind the feed (recently played moves).
+        if l.route == Route::Home && self.route != Route::Home && self.data.home_age() > 30 {
+            self.data.home_at.store(1, std::sync::atomic::Ordering::Relaxed);
+        }
         (self.route, self.sel, self.song) = (l.route, l.sel, l.song);
         was
     }
@@ -968,8 +980,46 @@ impl App {
         }
     }
 
+    /// Starts shuffling on the first batch of library songs and mixes the later ones into what is still to come.
+    fn take_library_batches(&mut self, ctx: &egui::Context) {
+        use std::sync::mpsc::TryRecvError;
+        let Some((starts, started, rx)) = &mut self.lib_shuffle else { return };
+        let (mut songs, mut error) = (vec![], None);
+        let done = loop {
+            match rx.try_recv() {
+                Ok(Ok(batch)) => songs.extend(batch),
+                Ok(Err(e)) => error = Some(e),
+                Err(TryRecvError::Empty) => break false,
+                Err(TryRecvError::Disconnected) => break true,
+            }
+        };
+        // Something else was started (or the queue cleared) while gathering; leave it be and stop.
+        if *starts != self.pl.starts {
+            self.lib_shuffle = None;
+            return;
+        }
+        if !songs.is_empty() {
+            if *started {
+                self.pl.mix_in(&songs);
+            } else {
+                self.pl.play_tracks(ctx, &songs, 0, true);
+                (*starts, *started) = (self.pl.starts, true);
+            }
+        }
+        if done {
+            if !*started {
+                match error {
+                    Some(e) => crate::toast::error(format!("Couldn't load your library: {e}")),
+                    None => crate::toast::error("Nothing to play in your library"),
+                }
+            }
+            self.lib_shuffle = None;
+        }
+    }
+
     /// Plays what an album/playlist/artist plays as soon as its page has loaded (started by a card's play button).
     pub fn resolve_play(&mut self, ctx: &egui::Context) {
+        self.take_library_batches(ctx);
         let Some((kind, id)) = self.want_play.clone() else { return };
         let d = self.data.detail(ctx, kind, &id);
         let state = match &*d.lock() {
@@ -1120,6 +1170,11 @@ impl App {
     }
 
     pub fn headless(&mut self, ctx: &Context) {
+        let _ = self.sources.list(ctx);
+        let queued = self.pl.queued_sources();
+        if let Some(off) = self.sources.unavailable(ctx, &queued) {
+            self.pl.set_off(ctx, off);
+        }
         self.pl.tick(ctx);
         if self.pl.engine.lost() {
             self.opts.output.clear();
@@ -1294,6 +1349,13 @@ impl App {
             ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Text(s) if s == "/")));
             self.open_palette(ctx);
         }
+        if hit(Modifiers::NONE, Key::F) {
+            self.set_immersive(ctx, !self.im.on);
+        }
+        // Escape closes whatever floats on top first; only then does it leave fullscreen.
+        if self.im.on && self.ctx_menu.is_none() && self.palette.is_none() && self.party_open.is_none() && self.pl_pick.is_none() && self.name_ask.is_none() && self.delete_ask.is_none() && hit(Modifiers::NONE, Key::Escape) {
+            self.set_immersive(ctx, false);
+        }
         if hit(Modifiers::NONE, Key::Space) {
             self.pl.toggle(ctx);
         }
@@ -1367,7 +1429,7 @@ impl eframe::App for App {
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         let (queue, queue_cur) = if self.opts.restore_queue { self.pl.snapshot() } else { Default::default() };
-        let p = Prefs { lib_open: self.lib_open || self.narrow.auto[0], player_open: self.player_open || self.narrow.auto[1], lib_w: self.lib_pref, player_w: self.player_pref, lib_sort: self.lib_sort, lib_view: self.lib_view, view: self.view, volume: self.volume, opts: self.opts.clone(), recents: self.recents.clone(), pin_flipped: self.pin_flipped.clone(), shuffle: self.opts.remember_modes && self.pl.shuffle, repeat: if self.opts.remember_modes { self.pl.repeat } else { 0 }, guest: self.guest.clone(), me: self.me.clone(), party: self.party.saved(), queue, queue_cur, queue_pos: self.pl.pos };
+        let p = Prefs { lib_open: self.lib_open || self.narrow.auto[0], player_open: self.player_open || self.narrow.auto[1], lib_w: self.lib_pref, player_w: self.player_pref, lib_sort: self.lib_sort, lib_view: self.lib_view, view: self.view, volume: self.volume, opts: self.opts.clone(), recents: self.recents.clone(), pin_flipped: self.pin_flipped.clone(), lib_played: self.lib_played.clone(), shuffle: self.opts.remember_modes && self.pl.shuffle, repeat: if self.opts.remember_modes { self.pl.repeat } else { 0 }, guest: self.guest.clone(), me: self.me.clone(), party: self.party.saved(), queue, queue_cur, queue_pos: self.pl.pos };
         eframe::set_value(storage, PREFS, &p);
     }
 
@@ -1385,6 +1447,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let full = ui.max_rect();
+        crate::viz::pace(&ctx, self.im.on);
         if ctx.input(|i| i.viewport().close_requested()) && self.opts.close_tray && crate::tray::hide_on_close() {
             crate::tray::hide(&ctx);
         }
@@ -1415,6 +1478,11 @@ impl eframe::App for App {
         if b5 {
             self.forward();
         }
+        // Going somewhere from fullscreen (a menu's "Go to artist", say) shows it.
+        if self.im.on && self.back.len() != self.im.depth {
+            self.set_immersive(&ctx, false);
+        }
+        let im_t = crate::gfx::tween(&ctx, egui::Id::unique("immersive"), self.im.on as u8 as f32, if reduced_motion() { 0. } else { 0.3 }, ease_out);
         [self.lib_open, self.player_open] = self.narrow.fit(full.width(), [self.lib_open, self.player_open]);
         let lib_t = anim(&ctx, "lib", self.lib_open);
         let pl_t = anim(&ctx, "player", self.player_open);
@@ -1433,52 +1501,57 @@ impl eframe::App for App {
         let pl_r = Rect::from_min_size(pos2(body.max.x - self.player_w + (1. - pl_t) * (self.player_w - PEEK_W - 10.), body.min.y), vec2(self.player_w, body.height()));
         let page_r = Rect::from_min_max(pos2(lib_r.max.x, body.min.y), pos2(pl_r.min.x, body.max.y - 10.));
 
-        if pl_t < 1. {
-            // The floating player owns the wheel over itself (and its volume popup); keep it from scrolling the page underneath.
-            let (w, h) = ((full.width() - 32.).min(760.), 64.);
-            let bar = Rect::from_min_size(pos2(full.center().x - w / 2., full.max.y - 14. - h), vec2(w, h));
-            let zone = if self.vol_open { bar.union(Rect::from_min_max(pos2(bar.max.x - 80., bar.min.y - 160.), bar.max)) } else { bar };
-            if ctx.input(|i| i.pointer.hover_pos()).is_some_and(|h| zone.contains(h)) {
-                self.mini_wheel = ctx.input_mut(|i| std::mem::take(&mut i.smooth_scroll_delta).y);
+        if im_t < 1. {
+            if pl_t < 1. {
+                // The floating player owns the wheel over itself (and its volume popup); keep it from scrolling the page underneath.
+                let (w, h) = ((full.width() - 32.).min(760.), 64.);
+                let bar = Rect::from_min_size(pos2(full.center().x - w / 2., full.max.y - 14. - h), vec2(w, h));
+                let zone = if self.vol_open { bar.union(Rect::from_min_max(pos2(bar.max.x - 80., bar.min.y - 160.), bar.max)) } else { bar };
+                if ctx.input(|i| i.pointer.hover_pos()).is_some_and(|h| zone.contains(h)) {
+                    self.mini_wheel = ctx.input_mut(|i| std::mem::take(&mut i.smooth_scroll_delta).y);
+                }
+            }
+            self.library(ui, lib_r, lib_t);
+            self.page(ui, page_r);
+            if self.lib_open && lib_t > 0.99 {
+                // Grab zone straddling the library's right edge; double-click resets.
+                let grab = Rect::from_min_max(pos2(lib_r.max.x - 1., lib_r.min.y + 6.), pos2(lib_r.max.x + 6., lib_r.max.y - 10.));
+                let r = ui.interact(grab, ui.scope_id().with("lib-resize"), egui::Sense::click_and_drag());
+                if r.hovered() || r.dragged() {
+                    ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                }
+                if let (true, Some(p)) = (r.dragged(), r.interact_pointer_pos()) {
+                    self.lib_pref = (p.x - body.min.x).clamp(LIB_MIN, lib_max);
+                } else if r.double_clicked() {
+                    self.lib_pref = LIB_OPEN;
+                }
+            }
+            self.player(ui, pl_r, pl_t);
+            if self.player_open && pl_t > 0.99 {
+                // Grab zone straddling the card's left edge; double-click resets.
+                let grab = Rect::from_min_max(pos2(pl_r.min.x - 6., pl_r.min.y + 6.), pos2(pl_r.min.x + 8., pl_r.max.y - 10.));
+                let r = ui.interact(grab, ui.scope_id().with("player-resize"), egui::Sense::click_and_drag());
+                if r.hovered() || r.dragged() {
+                    ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                }
+                if let (true, Some(p)) = (r.dragged(), r.interact_pointer_pos()) {
+                    self.player_pref = (body.max.x - p.x).clamp(PLAYER_MIN, player_max);
+                } else if r.double_clicked() {
+                    self.player_pref = PLAYER_W;
+                }
+            }
+            self.titlebar(ui, tb);
+            if pl_t < 1. {
+                self.peek(ui, pl_r, 1. - pl_t);
+                self.mini(ui, full, 1. - pl_t);
             }
         }
-        self.library(ui, lib_r, lib_t);
-        self.page(ui, page_r);
-        if self.lib_open && lib_t > 0.99 {
-            // Grab zone straddling the library's right edge; double-click resets.
-            let grab = Rect::from_min_max(pos2(lib_r.max.x - 1., lib_r.min.y + 6.), pos2(lib_r.max.x + 6., lib_r.max.y - 10.));
-            let r = ui.interact(grab, ui.scope_id().with("lib-resize"), egui::Sense::click_and_drag());
-            if r.hovered() || r.dragged() {
-                ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
-            }
-            if let (true, Some(p)) = (r.dragged(), r.interact_pointer_pos()) {
-                self.lib_pref = (p.x - body.min.x).clamp(LIB_MIN, lib_max);
-            } else if r.double_clicked() {
-                self.lib_pref = LIB_OPEN;
-            }
-        }
-        self.player(ui, pl_r, pl_t);
-        if self.player_open && pl_t > 0.99 {
-            // Grab zone straddling the card's left edge; double-click resets.
-            let grab = Rect::from_min_max(pos2(pl_r.min.x - 6., pl_r.min.y + 6.), pos2(pl_r.min.x + 8., pl_r.max.y - 10.));
-            let r = ui.interact(grab, ui.scope_id().with("player-resize"), egui::Sense::click_and_drag());
-            if r.hovered() || r.dragged() {
-                ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
-            }
-            if let (true, Some(p)) = (r.dragged(), r.interact_pointer_pos()) {
-                self.player_pref = (body.max.x - p.x).clamp(PLAYER_MIN, player_max);
-            } else if r.double_clicked() {
-                self.player_pref = PLAYER_W;
-            }
+        if im_t > 0. {
+            self.immersive(ui, full, im_t);
         }
         self.island_tick(&ctx);
-        self.titlebar(ui, tb);
-        if pl_t < 1. {
-            self.peek(ui, pl_r, 1. - pl_t);
-            self.mini(ui, full, 1. - pl_t);
-        }
         // Mini player: 64 tall plus 14 margin; lift toasts clear of it while it's showing.
-        crate::toast::show(&ctx, &self.t, (1. - pl_t) * 82.);
+        crate::toast::show(&ctx, &self.t, if self.im.on { 0. } else { (1. - pl_t) * 82. });
         self.image_viewer(&ctx);
         self.context_menu(&ctx);
         self.me_dropdown(&ctx);

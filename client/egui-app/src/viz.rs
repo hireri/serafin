@@ -3,8 +3,9 @@
 use crate::audio::{self, TAP};
 use eframe::egui::{self, pos2, vec2, Color32, Context, Mesh, Painter, Rect, Shape, Stroke};
 use std::f32::consts::{PI, TAU};
-use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 /// Style names for the settings picker; `Opts::viz_style` indexes this (0 = off).
 pub const STYLES: [&str; 7] = ["Off", "Bars", "Mirror", "Wave", "Dots", "Ring", "MilkDrop"];
@@ -191,14 +192,35 @@ pub fn fps(ctx: &Context, unfocused: u32) -> u32 {
     if ctx.input(|i| i.focused) { cap } else { cap.min(unfocused) }
 }
 
+static FULLSCREEN: AtomicBool = AtomicBool::new(false);
+
+/// Called once at the top of every frame. An unfocused window with no pointer over it redraws at most 30 times a second,
+/// whatever asks for frames; the fullscreen player is made to be watched unfocused, so it gets 60.
+pub fn pace(ctx: &Context, fullscreen: bool) {
+    FULLSCREEN.store(fullscreen, Relaxed);
+    let id = egui::Id::unique("frame-pace");
+    if !ctx.input(|i| i.focused || i.pointer.has_pointer()) {
+        let gap = Duration::from_secs(1) / if fullscreen { 60 } else { 30 };
+        if let Some(last) = ctx.data(|d| d.get_temp::<Instant>(id)) {
+            std::thread::sleep(gap.saturating_sub(last.elapsed()));
+        }
+    }
+    ctx.data_mut(|d| d.insert_temp(id, Instant::now()));
+}
+
 fn interval(ctx: &Context) -> f32 {
-    1. / fps(ctx, 15) as f32
+    1. / fps(ctx, if FULLSCREEN.load(Relaxed) { 30 } else { 15 }) as f32
 }
 
 /// Frame pacing for anything animated by the levels: repaints at the capped rate while they move.
 pub fn repaint(ctx: &Context, lv: &Levels) {
+    repaint_at_most(ctx, lv, f32::INFINITY);
+}
+
+/// [`repaint`] for small things that look the same at a lower rate.
+pub fn repaint_at_most(ctx: &Context, lv: &Levels, fps: f32) {
     if lv.active() {
-        ctx.request_repaint_after(std::time::Duration::from_secs_f32(interval(ctx)));
+        ctx.request_repaint_after(Duration::from_secs_f32(interval(ctx).max(1. / fps)));
     }
 }
 

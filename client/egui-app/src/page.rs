@@ -13,6 +13,7 @@ const COVER_ROW_H: f32 = 60.;
 const COVER_ROW_COMPACT: f32 = 48.;
 /// Cover rows are 14px taller than their cover.
 const COVER_PAD: f32 = 14.;
+const PRELOAD_ROWS: usize = 8;
 /// Hero height at the top of the page and once collapsed into a single row by scrolling.
 pub const HERO_H: f32 = 249.;
 pub const HERO_MIN: f32 = 72.;
@@ -89,6 +90,7 @@ fn equaliser(p: &Painter, x: f32, cy: f32, time: f32, playing: bool, col: Color3
 
 /// Buffering indicator: a steady dot with two sonar ripples that swell and fade, half a cycle apart.
 pub fn spinner(p: &Painter, center: egui::Pos2, r: f32, time: f32, col: Color32) {
+    p.ctx().request_repaint_after(Duration::from_millis(33));
     let ease = |t: f32| 1. - (1. - t).powi(3);
     for k in 0..2 {
         let t = (time / 1.4 + k as f32 * 0.5).fract();
@@ -123,7 +125,7 @@ fn view(tracks: &[Track], query: &str, sort: Option<(usize, bool)>) -> Vec<usize
 }
 
 impl App {
-    /// Shared card shell for every route: shadow, rounded panel, routed content, bottom fade and corner fix.
+    /// Shared card shell for every route: shadow, rounded panel, routed content, bottom fade and corner fix (scrolled content is only clipped to a rect).
     pub fn page(&mut self, ui: &mut egui::Ui, card: Rect) {
         self.pl_ctx = None; // set again below by a playlist page the user can edit
         let t = self.t;
@@ -382,7 +384,8 @@ impl App {
         }
         let searchable = self.route == Route::Album && matches!(self.sel.as_ref().map(|s| s.0), Some("playlists" | "spotify"));
         let find_w = if !searchable { 0. } else if ui.ctx().data(|d| d.get_temp::<Find>(self.find_id())).is_some_and(|f| f.open) { FIND_W } else { 35. };
-        let acts_w = play_w + 43. + labels.iter().map(|l| text_w(&p, l, font(13.)) + 32.).sum::<f32>() + if page_item.is_some() { 43. } else { 0. } + if searchable { find_w + 8. } else { 0. };
+        let radio = page_item.as_ref().filter(|i| matches!(i.r#type.as_str(), "album" | "artist" | "playlist") && !self.sources.with_cap("radio").is_empty());
+        let acts_w = play_w + 43. + if radio.is_some() { 43. } else { 0. } + labels.iter().map(|l| text_w(&p, l, font(13.)) + 32.).sum::<f32>() + if page_item.is_some() { 43. } else { 0. } + if searchable { find_w + 8. } else { 0. };
         let ay = card.min.y + lerp(HERO_H - 43., (HERO_MIN - 35.) / 2.);
         let ax = lerp(card.min.x + 22., card.max.x - 22. - acts_w);
         let liked = page_item.as_ref().is_some_and(|i| i.r#type == "playlist" && crate::live::is_liked_list(&i.id));
@@ -460,13 +463,23 @@ impl App {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         if r.clicked() {
+            self.touch_page();
             self.pl.play_tracks(ui.ctx(), tracks, 0, false);
         }
         let mut x = play.max.x + 8.;
         if icon_button(ui, &t, "page-shuffle", pos2(x + 17.5, ay + 17.5), 35., icon!("shuf"), 18., t.tm).clicked() {
+            self.touch_page();
             self.pl.play_tracks(ui.ctx(), tracks, 0, true);
         }
         x += 43.;
+        if let Some(it) = radio {
+            let hit = icon_button(ui, &t, "page-radio", pos2(x + 17.5, ay + 17.5), 35., icon!("radio"), 18., t.tm);
+            if hit.on_hover_text("Start radio").clicked() {
+                self.touch_page();
+                self.pl.item_radio(ui.ctx(), &it.r#type, &it.id, it.source.as_deref().unwrap_or("yt"));
+            }
+            x += 43.;
+        }
         for label in labels {
             let w = text_w(&p, label, font(13.)) + 24.;
             let b = Rect::from_min_size(pos2(x, ay), vec2(w, 35.));
@@ -552,6 +565,14 @@ impl App {
                 let end = (last + pad).min(n);
                 // Matching works on the page's own order, not the searched or sorted one.
                 self.data.want_spotify(ui.ctx(), kind, id, (start..end).map(|i| order.as_ref().map_or(i, |o| o[i])));
+            }
+            // Load the covers just outside the viewport, so rows scroll in with them already there.
+            if look.cover_w > 0. {
+                for tk in tracks[first.saturating_sub(PRELOAD_ROWS)..first].iter().chain(&tracks[last..(last + PRELOAD_ROWS).min(n)]) {
+                    if let Some(u) = &tk.thumbnail {
+                        crate::gfx::preload_cover(ui.ctx(), u, vec2(look.cover_w, rh - COVER_PAD));
+                    }
+                }
             }
             ui.add_space(first as f32 * rh);
             let acts = self.track_rows(ui, "table", tracks, first..last, (tl, tr), rh, look);
@@ -693,7 +714,6 @@ impl App {
         let cols = columns(tl, tr - tl, look.num(), look.album);
         let time = ui.ctx().input(|i| i.time) as f32;
         let mut a = Acts::default();
-        let mut spinning = false;
         // A playlist or album from one source says so once, in its header; rows only say it when the list mixes sources.
         let mixed = crate::sources::mixed(tracks.iter().map(|t| t.source.as_str()));
         for ix in range {
@@ -713,7 +733,6 @@ impl App {
             let tk = &tracks[ix];
             let pending = tk.resolving;
             let dim = pending || tk.unavailable;
-            spinning |= pending;
             let cur = self.pl.is_current(tk);
             let playing = cur && self.pl.playing;
             // The equaliser is the only continuous animation, repainted at ~30fps.
@@ -796,9 +815,6 @@ impl App {
                 }
             }
         }
-        if spinning {
-            ui.ctx().request_repaint_after(Duration::from_millis(40));
-        }
         a
     }
 
@@ -808,6 +824,9 @@ impl App {
         }
         // Rows still resolving or with no YouTube counterpart have nothing to play yet.
         let usable = |ix: usize| !tracks[ix].resolving && !tracks[ix].unavailable;
+        if a.play.is_some_and(usable) || (!look.open && a.clicked.is_some_and(usable)) {
+            self.touch_page();
+        }
         match (a.clicked, a.play) {
             (_, Some(ix)) if usable(ix) => self.pl.play_tracks(ui.ctx(), tracks, ix, false),
             (Some(ix), _) if usable(ix) && look.open => self.open_song(tracks[ix].clone()),
@@ -825,7 +844,8 @@ impl App {
             }));
         }
         if a.playing {
-            ui.ctx().request_repaint_after(Duration::from_millis(33));
+            let ms = if ui.input(|i| i.focused) { 33 } else { 66 };
+            ui.ctx().request_repaint_after(Duration::from_millis(ms));
         }
     }
 

@@ -15,31 +15,41 @@ pub enum State<T> {
     Failed(String),
 }
 
-/// The value and a generation that `reset`/`replace` bump, so a fetch started before one cannot overwrite what came after.
-pub struct Remote<T>(Arc<Mutex<State<T>>>, Arc<std::sync::atomic::AtomicU64>);
+/// The value, a generation that `reset`/`replace` bump (so a fetch started before one cannot overwrite what came after),
+/// and when the last load or refresh failed (unix seconds, 0 = it didn't).
+pub struct Remote<T>(Arc<Mutex<State<T>>>, Arc<std::sync::atomic::AtomicU64>, Arc<AtomicU64>);
+
+/// Seconds before `ensure` retries a failed load, so pages recover once the network is back.
+const RETRY_SECS: u64 = 10;
 
 impl<T: Send + Sync + 'static> Remote<T> {
     pub fn new() -> Self {
-        Remote(Arc::new(Mutex::new(State::Idle)), Arc::default())
+        Remote(Arc::new(Mutex::new(State::Idle)), Arc::default(), Arc::default())
     }
 
     pub fn lock(&self) -> MutexGuard<'_, State<T>> {
         self.0.lock().unwrap()
     }
 
-    /// Starts `load` the first time it is called (and again after `reset`).
+    /// Starts `load` the first time it is called (and again after `reset`, or `RETRY_SECS` after it failed).
     pub fn ensure(&self, ctx: &Context, load: impl FnOnce() -> Result<T, String> + Send + 'static) {
         let mut s = self.lock();
-        if !matches!(*s, State::Idle) {
-            return;
+        match *s {
+            State::Idle => *s = State::Loading,
+            // The error stays on screen while the retry runs; the stamp keeps the next frames from starting another.
+            State::Failed(_) if now_secs() >= self.2.load(Ordering::Relaxed) + RETRY_SECS => self.2.store(now_secs(), Ordering::Relaxed),
+            _ => return,
         }
-        *s = State::Loading;
-        let (slot, gens, ctx) = (self.0.clone(), self.1.clone(), ctx.clone());
+        let (slot, gens, failed, ctx) = (self.0.clone(), self.1.clone(), self.2.clone(), ctx.clone());
         let gen = gens.load(Ordering::SeqCst);
         std::thread::spawn(move || {
             let r = load();
             let mut g = slot.lock().unwrap();
             if gens.load(Ordering::SeqCst) == gen {
+                failed.store(if r.is_err() { now_secs() } else { 0 }, Ordering::Relaxed);
+                if r.is_err() {
+                    ctx.request_repaint_after(Duration::from_secs(RETRY_SECS));
+                }
                 *g = r.map_or_else(State::Failed, |v| State::Ready(Arc::new(v)));
             }
             drop(g);
@@ -61,7 +71,8 @@ impl<T: Send + Sync + 'static> Remote<T> {
         *g = State::Idle;
     }
 
-    /// Reloads a loaded value behind the one on screen and swaps it in; a failure keeps the old one.
+    /// Reloads a loaded value behind the one on screen and swaps it in; a failure keeps the old one
+    /// and toasts, once until a load succeeds again (background refreshes while offline would repeat it).
     /// With nothing loaded this is `reset`, and the next `ensure` loads.
     pub fn refresh(&self, ctx: &Context, load: impl FnOnce() -> Result<T, String> + Send + 'static) {
         let s = self.lock();
@@ -69,7 +80,7 @@ impl<T: Send + Sync + 'static> Remote<T> {
             drop(s);
             return self.reset();
         }
-        let (slot, gens, ctx) = (self.0.clone(), self.1.clone(), ctx.clone());
+        let (slot, gens, failed, ctx) = (self.0.clone(), self.1.clone(), self.2.clone(), ctx.clone());
         let gen = gens.fetch_add(1, Ordering::SeqCst) + 1;
         drop(s);
         std::thread::spawn(move || {
@@ -79,8 +90,15 @@ impl<T: Send + Sync + 'static> Remote<T> {
                 return;
             }
             match r {
-                Ok(v) => *g = State::Ready(Arc::new(v)),
-                Err(e) => crate::toast::error(format!("Couldn't refresh: {e}")),
+                Ok(v) => {
+                    failed.store(0, Ordering::Relaxed);
+                    *g = State::Ready(Arc::new(v));
+                }
+                Err(e) => {
+                    if failed.swap(now_secs(), Ordering::Relaxed) == 0 {
+                        crate::toast::error(format!("Couldn't refresh: {e}"));
+                    }
+                }
             }
             drop(g);
             ctx.request_repaint();
@@ -95,7 +113,68 @@ impl<T: Send + Sync + 'static> Remote<T> {
     }
 }
 
-#[derive(Deserialize, Clone, Default)]
+impl<T: Send + Sync + serde::de::DeserializeOwned + 'static> Remote<T> {
+    /// `ensure`, but a page saved under `key` (see `saved`) shows at once and is refreshed behind.
+    pub fn ensure_cached(&self, ctx: &Context, key: &str, load: impl FnOnce() -> Result<T, String> + Send + 'static) {
+        if matches!(*self.lock(), State::Idle) {
+            if let Some(v) = read_page(&pages_dir(), key) {
+                self.replace(Arc::new(v));
+                return self.refresh(ctx, load);
+            }
+        }
+        self.ensure(ctx, load)
+    }
+}
+
+/// Bumped by `reset_content`, so a load that started before it cannot write the old account's page back.
+static PAGES_GEN: AtomicU64 = AtomicU64::new(0);
+/// Oldest pages beyond this are dropped as new ones are written.
+const MAX_PAGES: usize = 200;
+
+fn pages_dir() -> std::path::PathBuf {
+    backend::data_dir().join("cache").join("pages")
+}
+
+fn page_path(dir: &std::path::Path, key: &str) -> std::path::PathBuf {
+    dir.join(format!("{}.json", backend::enc(key)))
+}
+
+/// Wraps `load` so each successful result is also written under `key` for `ensure_cached` to show next time.
+pub fn saved<T: Serialize>(key: String, load: impl FnOnce() -> Result<T, String>) -> impl FnOnce() -> Result<T, String> {
+    let gen = PAGES_GEN.load(Ordering::SeqCst);
+    move || {
+        load().inspect(|v| {
+            if PAGES_GEN.load(Ordering::SeqCst) == gen {
+                save_page(&pages_dir(), &key, v);
+            }
+        })
+    }
+}
+
+fn save_page<T: Serialize>(dir: &std::path::Path, key: &str, v: &T) {
+    let Ok(json) = serde_json::to_vec(v) else { return };
+    if std::fs::create_dir_all(dir).and_then(|_| std::fs::write(page_path(dir, key), json)).is_err() {
+        return;
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let mut files: Vec<_> = rd.flatten().filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path()))).collect();
+    if files.len() > MAX_PAGES {
+        files.sort();
+        files.iter().take(files.len() - MAX_PAGES).for_each(|(_, p)| drop(std::fs::remove_file(p)));
+    }
+}
+
+/// A page saved under `key`; one that no longer parses is removed.
+fn read_page<T: serde::de::DeserializeOwned>(dir: &std::path::Path, key: &str) -> Option<T> {
+    let path = page_path(dir, key);
+    let v = serde_json::from_slice(&std::fs::read(&path).ok()?).ok();
+    if v.is_none() {
+        let _ = std::fs::remove_file(&path);
+    }
+    v
+}
+
+#[derive(Serialize, Deserialize, Clone, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Item {
     /// song | album | playlist | artist
@@ -120,6 +199,8 @@ pub struct Item {
     pub video: bool,
     /// Playlists only: owned by the user, so it can be deleted.
     pub editable: bool,
+    /// Playlists only: made by the user on a source that can't edit it from here.
+    pub mine: bool,
     /// Which source it came from: `yt` for YouTube Music, otherwise a configured source's id.
     pub source: Option<String>,
     /// From a source that is off or unreachable (library snapshot): shown greyed out, `reason` is the tooltip.
@@ -199,7 +280,7 @@ impl Item {
     }
 }
 
-#[derive(Deserialize, Clone, Default)]
+#[derive(Serialize, Deserialize, Clone, Default)]
 #[serde(default)]
 pub struct Section {
     pub title: String,
@@ -433,7 +514,7 @@ pub struct Suggest {
     pub items: Vec<Item>,
 }
 
-#[derive(Deserialize, Clone, Default)]
+#[derive(Serialize, Deserialize, Clone, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Detail {
     pub item: Item,
@@ -447,12 +528,72 @@ pub struct Detail {
 }
 
 fn fetch_library() -> Result<Vec<(usize, Item)>, String> {
+    let parts: Vec<Result<Vec<Item>, String>> = std::thread::scope(|s| {
+        let hs = ["playlists", "albums", "artists"].map(|kind| s.spawn(move || backend::get(&format!("/mix/library/{kind}"))));
+        hs.into_iter().map(|h| h.join().unwrap_or_else(|_| Err("library fetch panicked".into()))).collect()
+    });
     let mut all = vec![];
-    for (kind, n) in [("playlists", 1), ("albums", 2), ("artists", 3)] {
-        let items: Vec<Item> = backend::get(&format!("/mix/library/{kind}"))?;
-        all.extend(items.into_iter().map(|i| (n, i)));
+    for (n, items) in (1..).zip(parts) {
+        all.extend(items?.into_iter().map(|i| (n, i)));
     }
     Ok(all)
+}
+
+/// YouTube Music's liked songs. Its "library songs" also hold whatever saved albums brought along.
+const YT_LIKED: &str = "LM";
+
+fn from_youtube(i: &Item) -> bool {
+    i.source.as_deref().is_none_or(|s| s == "yt")
+}
+
+/// Whether shuffling the library reads this playlist: the user's own, or their YouTube likes.
+fn shuffled_playlist(i: &Item) -> bool {
+    !i.unavailable && (i.editable || i.mine || (i.id == YT_LIKED && from_youtube(i)))
+}
+
+/// Blocking: the user's liked songs, then the tracks of the playlists they made, once each, handed to `emit` in
+/// batches as they arrive so playback needn't wait for all of it. `emit` returning false stops the gathering.
+/// A playlist that fails to load is skipped; `Err` only when there is nothing at all.
+pub fn library_songs(emit: impl Fn(Vec<Track>) -> bool + Sync) -> Result<(), String> {
+    let (seen, stop) = (Mutex::new(std::collections::HashSet::new()), AtomicBool::new(false));
+    let send = |mut songs: Vec<Track>| {
+        {
+            let mut seen = seen.lock().unwrap();
+            songs.retain(|t| !t.unavailable && seen.insert(t.id.clone()));
+        }
+        if !songs.is_empty() && !emit(songs) {
+            stop.store(true, Ordering::Relaxed);
+        }
+    };
+    let (mut pages, mut error) = (vec![], None);
+    match backend::get::<Vec<Item>>("/mix/library/songs") {
+        Ok(v) => send(v.iter().filter(|i| !i.unavailable && !from_youtube(i) && !hidden(i.explicit, i.video)).map(|i| i.track()).collect()),
+        Err(e) => error = Some(e),
+    }
+    match backend::get::<Vec<Item>>("/mix/library/playlists") {
+        Ok(v) => pages.extend(v.iter().filter(|i| shuffled_playlist(i)).map(|i| format!("/music/playlist/{}", i.id))),
+        Err(e) => error = Some(e),
+    }
+    // YouTube's likes first: they are what starts playing when it is the only source.
+    pages.sort_by_key(|p| !p.ends_with("/LM"));
+    // Four at a time, so a big library doesn't flood the sources.
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|s| {
+        for _ in 0..4 {
+            s.spawn(|| {
+                while !stop.load(Ordering::Relaxed) {
+                    let Some(path) = pages.get(next.fetch_add(1, Ordering::Relaxed)) else { break };
+                    if let Ok(d) = backend::get::<Detail>(path) {
+                        send(d.clean().tracks);
+                    }
+                }
+            });
+        }
+    });
+    match error {
+        Some(e) if seen.lock().unwrap().is_empty() => Err(e),
+        _ => Ok(()),
+    }
 }
 
 impl Detail {
@@ -588,7 +729,8 @@ impl Data {
 
     /// `kind` is the endpoint segment: albums | artists | playlists, or `spotify` for an imported playlist.
     pub fn detail(&self, ctx: &Context, kind: &'static str, id: &str) -> Arc<Remote<Detail>> {
-        let r = self.details.lock().unwrap().entry(format!("{kind}/{id}")).or_insert_with(|| Arc::new(Remote::new())).clone();
+        let key = format!("{kind}/{id}");
+        let r = self.details.lock().unwrap().entry(key.clone()).or_insert_with(|| Arc::new(Remote::new())).clone();
         if kind == "spotify" {
             let path = format!("/spotify/playlists/{id}/tracks");
             let item = match &*self.spotify.lock() {
@@ -596,13 +738,13 @@ impl Data {
                 _ => None,
             };
             let item = item.unwrap_or(Item { title: "Spotify playlist".into(), ..Default::default() });
-            r.ensure(ctx, move || {
+            r.ensure_cached(ctx, &key, saved(key.clone(), move || {
                 let tracks: Vec<Track> = backend::get(&path)?;
                 Ok(Detail { item, tracks, ..Default::default() })
-            });
+            }));
         } else {
             let path = format!("/music/{}/{id}", kind.trim_end_matches('s'));
-            r.ensure(ctx, move || backend::get::<Detail>(&path).map(Detail::clean));
+            r.ensure_cached(ctx, &key, saved(key.clone(), move || backend::get::<Detail>(&path).map(Detail::clean)));
         }
         r
     }
@@ -678,9 +820,10 @@ impl Data {
 
     /// Refetches a loaded page and swaps it in place when it arrives (blocking: call from a worker thread).
     fn refresh_detail(&self, kind: &str, id: &str) {
-        let r = self.details.lock().unwrap().get(&format!("{kind}s/{id}")).cloned();
+        let key = format!("{kind}s/{id}");
+        let r = self.details.lock().unwrap().get(&key).cloned();
         if let Some(r) = r {
-            if let Ok(d) = backend::get::<Detail>(&format!("/music/{kind}/{id}")).map(Detail::clean) {
+            if let Ok(d) = saved(key, || backend::get::<Detail>(&format!("/music/{kind}/{id}")).map(Detail::clean))() {
                 r.replace(Arc::new(d));
             }
         }
@@ -811,7 +954,9 @@ impl Data {
             match backend::delete(&path) {
                 Ok(()) => {
                     crate::toast::info("Playlist deleted");
-                    me.details.lock().unwrap().remove(&format!("playlists/{}", item.id));
+                    let key = format!("playlists/{}", item.id);
+                    let _ = std::fs::remove_file(page_path(&pages_dir(), &key));
+                    me.details.lock().unwrap().remove(&key);
                     me.refresh_library();
                 }
                 Err(e) => {
@@ -912,12 +1057,12 @@ impl Data {
     }
 
     pub fn load_library(&self, ctx: &Context) {
-        self.library.ensure(ctx, fetch_library);
+        self.library.ensure_cached(ctx, "library", saved("library".into(), fetch_library));
     }
 
     /// Refetches the library and swaps it in place (blocking: call from a worker thread).
     fn refresh_library(&self) {
-        if let Ok(v) = fetch_library() {
+        if let Ok(v) = saved("library".into(), fetch_library)() {
             self.library.replace(Arc::new(v));
             self.lib_rev.fetch_add(1, Ordering::Relaxed);
         }
@@ -936,6 +1081,11 @@ impl Data {
         self.details.lock().unwrap().clear();
         self.matcher.clear();
         self.song_infos.lock().unwrap().clear();
+        PAGES_GEN.fetch_add(1, Ordering::SeqCst);
+        // Tests call this too; they must not wipe the real cache.
+        if !cfg!(test) {
+            let _ = std::fs::remove_dir_all(pages_dir());
+        }
     }
 
     /// Adds or removes a sidebar entry (`n`: 1 playlist, 2 album, 3 artist) right away, without waiting on YouTube's eventually-consistent library.
@@ -1100,6 +1250,24 @@ mod like_tests {
 }
 
 #[cfg(test)]
+mod page_cache_tests {
+    use super::*;
+
+    #[test]
+    fn saved_page_reads_back_and_a_corrupt_one_is_dropped() {
+        let dir = std::env::temp_dir().join(format!("serafin-pages-{}", std::process::id()));
+        let d = Detail { item: Item { r#type: "playlist".into(), id: "LM".into(), ..Default::default() }, tracks: vec![Track { id: "a".into(), liked: true, ..Default::default() }], ..Default::default() };
+        save_page(&dir, "playlists/spotify:favorites", &d);
+        let back: Detail = read_page(&dir, "playlists/spotify:favorites").unwrap();
+        assert_eq!((back.item.id.as_str(), back.tracks[0].id.as_str(), back.tracks[0].liked), ("LM", "a", true));
+        std::fs::write(page_path(&dir, "home-0"), "{not json").unwrap();
+        assert!(read_page::<Vec<Section>>(&dir, "home-0").is_none());
+        assert!(!page_path(&dir, "home-0").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
 mod placeholder_tests {
     use super::*;
 
@@ -1134,5 +1302,47 @@ mod refresh_tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         panic!("new value never arrived");
+    }
+
+    #[test]
+    fn ensure_retries_a_failed_load_after_backoff() {
+        let (r, ctx) = (Remote::<i32>::new(), Context::default());
+        let settle = |r: &Remote<i32>| {
+            for _ in 0..200 {
+                if !matches!(*r.lock(), State::Loading) {
+                    return true;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            false
+        };
+        r.ensure(&ctx, || Err("offline".into()));
+        assert!(settle(&r) && matches!(*r.lock(), State::Failed(_)));
+        r.ensure(&ctx, || Ok(1));
+        assert!(matches!(*r.lock(), State::Failed(_)), "retried before the backoff");
+        r.2.store(1, Ordering::Relaxed);
+        r.ensure(&ctx, || Ok(1));
+        for _ in 0..200 {
+            if r.ready().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(r.ready().as_deref(), Some(&1));
+    }
+}
+
+#[cfg(test)]
+mod shuffle_tests {
+    use super::{shuffled_playlist, Item};
+
+    #[test]
+    fn only_own_playlists_and_likes_are_shuffled() {
+        let p = |id: &str, source: &str| Item { id: id.into(), source: Some(source.into()), ..Default::default() };
+        assert!(shuffled_playlist(&p("LM", "yt")));
+        assert!(shuffled_playlist(&Item { editable: true, ..p("a", "yt") }));
+        assert!(shuffled_playlist(&Item { mine: true, ..p("b", "spotify") }));
+        assert!(!shuffled_playlist(&p("someone-elses", "yt")));
+        assert!(!shuffled_playlist(&Item { editable: true, unavailable: true, ..p("c", "yt") }));
     }
 }

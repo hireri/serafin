@@ -12,8 +12,18 @@ pub struct Lyrics {
     /// `(start seconds, text)`; starts are all 0 when `synced` is false.
     pub lines: Vec<(f32, String)>,
     pub synced: bool,
+    /// Who sings each line, parallel to `lines`.
+    pub voices: Vec<Voice>,
     /// Romaji per line (empty string where a line is not Japanese); empty when not requested.
     pub romaji: Vec<String>,
+}
+
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub struct Voice {
+    /// 0 untagged, 1 first singer (or everyone), 2 second singer.
+    pub agent: u8,
+    /// Background vocals; they carry the agent of the line they back.
+    pub bg: bool,
 }
 
 /// Same directory the daemon uses for its data (credentials, settings, webview profiles, daemon.log).
@@ -121,47 +131,86 @@ pub fn stop() {
     }
 }
 
-/// Blocking; call from a worker thread. `Ok(None)` means no provider has lyrics.
-pub fn lyrics(id: &str, title: &str, artist: &str, duration: u32, album: &str, romaji: bool) -> Result<Option<Lyrics>, String> {
+/// Blocking; call from a worker thread. `Ok(None)` means no provider has lyrics. `vid` is the YouTube match of another
+/// source's song (`id`), for YouTube's providers.
+pub fn lyrics(id: &str, vid: &str, title: &str, artist: &str, duration: u32, album: &str, romaji: bool) -> Result<Option<Lyrics>, String> {
     let (url, token) = conn()?;
     let r = ureq::get(&format!("{url}/lyrics")).set("X-Metrolist-Token", token)
-        .query("id", id).query("title", title).query("artist", artist).query("duration", &duration.to_string()).query("album", album).call();
+        .query("id", id).query("vid", vid).query("title", title).query("artist", artist).query("duration", &duration.to_string()).query("album", album).call();
     match r {
         Ok(r) => {
             let v: serde_json::Value = r.into_json().map_err(|e| e.to_string())?;
             let (provider, lrc) = (v["provider"].as_str().unwrap_or_default(), v["lrc"].as_str().unwrap_or_default());
-            let (lines, synced) = parse_lrc(lrc);
+            let (lines, voices, synced) = parse_lrc(lrc);
             let romaji = if romaji { post_json("/romanize", &lines.iter().map(|l| &l.1).collect::<Vec<_>>()).unwrap_or_default() } else { vec![] };
-            Ok(Some(Lyrics { provider: provider.into(), lines, synced, romaji }))
+            Ok(Some(Lyrics { provider: provider.into(), lines, synced, voices, romaji }))
         }
         Err(ureq::Error::Status(404, _)) => Ok(None),
         Err(e) => Err(e.to_string()),
     }
 }
 
-/// LRC (`[mm:ss.xx]text`, several stamps per line allowed, `<..>` word tags dropped) or plain text.
-fn parse_lrc(lrc: &str) -> (Vec<(f32, String)>, bool) {
+fn stamp(tag: &str) -> Option<f32> {
+    tag.split_once(':').and_then(|(m, s)| Some(m.parse::<f32>().ok()? * 60. + s.parse::<f32>().ok()?))
+}
+
+fn agent_id(id: &str) -> u8 {
+    if id == "v2" { 2 } else { 1 }
+}
+
+/// Strips the providers' voice markers (`{agent:v2}`, `{bg}`, `v2:`) off a line's text.
+fn voice_tags(mut rest: &str) -> (&str, Voice) {
+    let mut v = Voice::default();
+    loop {
+        rest = rest.trim_start();
+        if let Some(r) = rest.strip_prefix("{bg}") {
+            (v.bg, rest) = (true, r);
+        } else if let Some((id, r)) = rest.strip_prefix("{agent:").and_then(|r| r.split_once('}')) {
+            (v.agent, rest) = (agent_id(id), r);
+        } else if let Some((id, r)) = rest.split_once(':').filter(|(id, _)| id.strip_prefix('v').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))) {
+            (v.agent, rest) = (agent_id(id), r);
+        } else {
+            return (rest, v);
+        }
+    }
+}
+
+/// LRC (`[mm:ss.xx]text`, several stamps per line allowed, `<..>` word tags dropped) or plain text, with the voice of each line.
+fn parse_lrc(lrc: &str) -> (Vec<(f32, String)>, Vec<Voice>, bool) {
     let mut out = vec![];
     let mut synced = false;
     for raw in lrc.lines() {
         let (mut rest, mut stamps) = (raw.trim(), vec![]);
+        // Paxsenix's `[bg: <mm:ss.xx>word..]` line is timed by its first word tag.
+        let bg_line = rest.strip_prefix("[bg:").and_then(|r| r.strip_suffix(']'));
+        if let Some(r) = bg_line {
+            rest = r.trim();
+            stamps.extend(rest.strip_prefix('<').and_then(|r| r.split_once('>')).and_then(|(t, _)| stamp(t)));
+        }
         while let Some((tag, after)) = rest.strip_prefix('[').and_then(|r| r.split_once(']')) {
-            let stamp = tag.split_once(':').and_then(|(m, s)| Some(m.parse::<f32>().ok()? * 60. + s.parse::<f32>().ok()?));
+            let stamp = stamp(tag);
             // Metadata tags like [ar:..] carry no lyric text.
             rest = if stamp.is_some() { after } else { "" };
             stamps.extend(stamp);
         }
+        let (rest, mut voice) = if stamps.is_empty() { (rest, Voice::default()) } else { voice_tags(rest) };
+        voice.bg |= bg_line.is_some();
         let mut text = String::new();
         let mut in_tag = false;
         for ch in rest.chars() {
             match ch { '<' => in_tag = true, '>' => in_tag = false, c if !in_tag => text.push(c), _ => {} }
         }
-        let text = text.trim().to_string();
+        let mut text = text.trim();
+        if voice.bg {
+            text = text.strip_prefix('(').unwrap_or(text);
+            text = text.strip_suffix(')').unwrap_or(text);
+        }
+        let text = text.to_string();
         if stamps.is_empty() {
-            out.push((0., text));
+            out.push((0., text, voice));
         } else {
             synced = true;
-            out.extend(stamps.into_iter().map(|s| (s, text.clone())));
+            out.extend(stamps.into_iter().map(|s| (s, text.clone(), voice)));
         }
     }
     if synced {
@@ -169,17 +218,26 @@ fn parse_lrc(lrc: &str) -> (Vec<(f32, String)>, bool) {
         // A bare timestamp marks an instrumental break (BitChord's `withInstrumentalGaps`): breaks under 4s, repeated ones and
         // ones with no line after them are dropped, and a long run-up before the first line gets its own.
         let all = std::mem::take(&mut out);
-        for (i, (s, t)) in all.iter().enumerate() {
-            let gap = t.is_empty() && all.get(i + 1).is_some_and(|n| n.0 - s >= 4.) && out.last().is_some_and(|l: &(f32, String)| !l.1.is_empty());
+        for (i, (s, t, v)) in all.iter().enumerate() {
+            let gap = t.is_empty() && all.get(i + 1).is_some_and(|n| n.0 - s >= 4.) && out.last().is_some_and(|l: &(f32, String, Voice)| !l.1.is_empty());
             if !t.is_empty() || gap {
-                out.push((*s, t.clone()));
+                out.push((*s, t.clone(), *v));
             }
         }
         if out.first().is_some_and(|l| l.0 >= 4. && !l.1.is_empty()) {
-            out.insert(0, (0., String::new()));
+            out.insert(0, (0., String::new(), Voice::default()));
         }
     }
-    (out, synced)
+    let mut lead = 0;
+    for l in &mut out {
+        if !l.2.bg {
+            lead = l.2.agent;
+        } else if l.2.agent == 0 {
+            l.2.agent = lead;
+        }
+    }
+    let voices = out.iter().map(|l| l.2).collect();
+    (out.into_iter().map(|l| (l.0, l.1)).collect(), voices, synced)
 }
 
 /// Percent-encodes a query value.
@@ -316,6 +374,14 @@ pub fn sign_out(svc: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn voice_tags_become_voices_not_text() {
+        let (lines, voices, synced) = super::parse_lrc("[00:01.00]{agent:v1}one\n<one:1:2>\n[00:02.00]{bg}(ooh)\n[00:03.00]{agent:v2}two\n[bg: <00:04.00>yeah<00:05.00>]\n[00:06.00]v1000: <00:06.00>all");
+        assert!(synced);
+        let got: Vec<_> = lines.iter().zip(&voices).map(|(l, v)| (l.1.as_str(), v.agent, v.bg)).collect();
+        assert_eq!(got, [("one", 1, false), ("ooh", 1, true), ("two", 2, false), ("yeah", 2, true), ("all", 1, false)]);
+    }
+
     #[test]
     fn old_config_folder_moves_to_the_new_name_once() {
         let base = std::env::temp_dir().join(format!("serafin-cfg-test-{}", std::process::id()));

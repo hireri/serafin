@@ -104,9 +104,33 @@ impl App {
             return self.pl.play_tracks(ctx, &songs, start, false);
         }
         if let Some((kind, _)) = target(it) {
+            self.touch_lib(&it.id);
             self.data.detail(ctx, kind, &it.id);
             self.want_play = Some((kind, it.id.clone()));
         }
+    }
+
+    /// Gathers the library on a worker thread; `resolve_play` starts it once it is in.
+    pub(crate) fn shuffle_library(&mut self, ctx: &egui::Context) {
+        if self.lib_shuffle.is_some() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let result = crate::data::library_songs(|batch| {
+                let sent = tx.send(Ok(batch)).is_ok();
+                ctx.request_repaint();
+                sent
+            });
+            if let Err(e) = result {
+                let _ = tx.send(Err(e));
+            }
+            drop(tx);
+            ctx.request_repaint();
+        });
+        self.lib_shuffle = Some((self.pl.starts, false, rx));
+        crate::toast::info("Gathering your library…");
     }
 
     /// Round play button centred on `at` that eases in (fade + 6px rise) while the pointer is over `cell`; true when clicked.
@@ -287,6 +311,14 @@ impl App {
         let out = ScrollArea::vertical().id_salt(("wall", salt)).auto_shrink(false).show_viewport(&mut lui, |ui, vp| {
             ui.spacing_mut().item_spacing = vec2(0., 0.);
             let (first, last) = (((vp.min.y / rh) as usize).min(rows), (((vp.max.y / rh).ceil() as usize) + 1).min(rows));
+            // A row of covers either side is loaded ahead of being scrolled to.
+            for r in [first.checked_sub(1), (last < rows).then_some(last)].into_iter().flatten() {
+                for it in items.iter().skip(r * cols).take(cols) {
+                    if let Some(u) = &it.thumbnail {
+                        crate::gfx::preload_cover(ui.ctx(), u, vec2(cw - 16., cw - 16.));
+                    }
+                }
+            }
             ui.add_space(first as f32 * rh);
             for r in first..last {
                 let (_, row) = ui.allocate_space(vec2(area.width(), rh));
@@ -523,7 +555,8 @@ impl App {
     fn home_head(&mut self, ui: &mut egui::Ui, card: Rect, y: f32, user: Option<&backend::User>) -> f32 {
         let t = self.t;
         let x = card.min.x + 22.;
-        let (w, f) = (card.width() - 44., font_w(26., Weight::Bold));
+        // The right end is left for the feed's shuffle button.
+        let (w, f) = (card.width() - 44. - 40., font_w(26., Weight::Bold));
         match user {
             Some(u) => {
                 let hi = format!("{},", Self::greeting());
@@ -551,19 +584,19 @@ impl App {
     /// `source_mark`, drawn even with a single source enabled when `force` is set (items from a source that is off).
     pub fn source_mark_if(&self, ui: &egui::Ui, src: Option<&str>, force: bool, x: f32, cy: f32, col: Color32) -> f32 {
         let Some(src) = src.filter(|_| force || self.sources.multi()) else { return 0. };
-        source_mark_at(ui, &self.t, src, &self.sources.name(src), x, cy, col)
+        source_mark_at(ui, &self.t, src, &self.sources.name(src), x, cy, 12., col)
     }
 
     /// The blocking fetch behind Home.
     pub fn home_loader(&self) -> impl FnOnce() -> Result<Vec<Section>, String> + Send + 'static {
         let stamp = self.data.clone();
         let path = if self.opts.home_layout == 1 { "/mix/home?layout=separate" } else { "/mix/home?layout=mixed" };
-        move || backend::get::<Vec<Section>>(path).map(|mut v| {
+        crate::data::saved(format!("home-{}", self.opts.home_layout), move || backend::get::<Vec<Section>>(path).map(|mut v| {
             crate::data::clean_sections(&mut v);
             crate::data::clean_home(&mut v);
             stamp.home_at.store(crate::data::now_secs(), std::sync::atomic::Ordering::Relaxed);
             v
-        })
+        }))
     }
 
     pub fn home_page(&mut self, ui: &mut egui::Ui, card: Rect, top: f32) {
@@ -585,12 +618,18 @@ impl App {
                 _ => None,
             },
         };
-        // Home refetches when a source changes (see `library`), and whenever it is older than ten minutes when the page is drawn.
+        // Home refetches when a source changes (see `library`), and behind the shown feed whenever it is older than ten minutes
+        // (`App::restore` backdates it on returning here); stamping now keeps this from firing every frame until the fetch lands.
         if d.home_age() > 600 {
-            d.home.reset();
+            d.home_at.store(crate::data::now_secs(), std::sync::atomic::Ordering::Relaxed);
+            d.home.refresh(ui.ctx(), self.home_loader());
         }
         ui.ctx().request_repaint_after(std::time::Duration::from_secs(60));
-        d.home.ensure(ui.ctx(), self.home_loader());
+        d.home.ensure_cached(ui.ctx(), &format!("home-{}", self.opts.home_layout), self.home_loader());
+        // A feed from disk starts its own refresh; stamping it keeps the timers above working if that refresh fails.
+        if matches!(*d.home.lock(), State::Ready(_)) {
+            let _ = d.home_at.compare_exchange(0, crate::data::now_secs(), std::sync::atomic::Ordering::Relaxed, std::sync::atomic::Ordering::Relaxed);
+        }
         let g = d.home.lock();
         match &*g {
             State::Ready(s) => self.home_feed(ui, card, top, s, user.as_ref()),
@@ -705,6 +744,9 @@ impl App {
                 } else if id.starts_with("spotify:") {
                     // The whole list queues; songs are matched as they come up.
                     Cow::Owned(p.tracks.iter().filter(|t| !t.unavailable).cloned().collect())
+                } else if p.tracks.is_empty() {
+                    // Artist pages are shelves only; Play and Shuffle take their songs, like a card's play button.
+                    Cow::Owned(p.songs())
                 } else {
                     Cow::Borrowed(&p.tracks)
                 };
@@ -1205,6 +1247,7 @@ impl App {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                     }
                     if pr.clicked() {
+                        self.touch_page();
                         self.pl.play_tracks(ui.ctx(), &d.tracks, 0, false);
                     }
                     let (_, head) = ui.allocate_space(vec2(list.width(), HEAD));
@@ -1274,11 +1317,11 @@ pub fn source_icon(src: &str) -> Option<&'static str> {
 }
 
 /// Draws `src`'s logo at `x` (left edge) centred on `cy` with `name` as its tooltip; returns the width it takes.
-pub fn source_mark_at(ui: &egui::Ui, t: &crate::theme::Theme, src: &str, name: &str, x: f32, cy: f32, col: Color32) -> f32 {
+pub fn source_mark_at(ui: &egui::Ui, t: &crate::theme::Theme, src: &str, name: &str, x: f32, cy: f32, size: f32, col: Color32) -> f32 {
     let Some(uri) = source_icon(src) else { return 0. };
-    let c = pos2(x + 6., cy);
-    icon(ui, uri, c, 12., col);
-    let hit = ui.interact(Rect::from_center_size(c, vec2(16., 16.)), ui.scope_id().with(("src-mark", x as i32, cy as i32)), egui::Sense::hover());
+    let c = pos2(x + size / 2., cy);
+    icon(ui, uri, c, size, col);
+    let hit = ui.interact(Rect::from_center_size(c, vec2(size + 4., size + 4.)), ui.scope_id().with(("src-mark", x as i32, cy as i32)), egui::Sense::hover());
     crate::tip::tip(&hit, t, name, false);
-    18.
+    size * 1.5
 }

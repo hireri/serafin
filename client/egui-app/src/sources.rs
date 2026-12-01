@@ -4,7 +4,7 @@ use crate::backend;
 use eframe::egui::Context;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -64,8 +64,38 @@ struct Test {
     avatar: Option<String>,
 }
 
+/// Failed pings in a row before a server counts as unreachable.
+const DOWN_AFTER: u8 = 3;
+const PING_EVERY: Duration = Duration::from_secs(30);
+/// A server that just failed a ping is asked again sooner.
+const PING_RETRY: Duration = Duration::from_secs(3);
+
+/// Ping history of one of the user's servers.
+#[derive(Default)]
+struct Health {
+    fails: u8,
+    at: Option<Instant>,
+    busy: bool,
+}
+
+impl Health {
+    fn due(&self) -> bool {
+        let wait = if self.fails > 0 && !self.down() { PING_RETRY } else { PING_EVERY };
+        !self.busy && self.at.is_none_or(|t| t.elapsed() >= wait)
+    }
+
+    fn record(&mut self, ok: bool) {
+        self.fails = if ok { 0 } else { self.fails.saturating_add(1) };
+    }
+
+    fn down(&self) -> bool {
+        self.fails >= DOWN_AFTER
+    }
+}
+
 #[derive(Default)]
 struct Inner {
+    health: HashMap<String, Health>,
     list: Option<Result<Vec<Source>, String>>,
     loading: bool,
     checking: HashSet<String>,
@@ -381,12 +411,34 @@ impl Sources {
         self.lock().list.as_ref().and_then(|l| l.as_ref().ok()).and_then(|l| l.iter().find(|s| s.id == src)).map_or_else(|| src.to_string(), |s| s.name.clone())
     }
 
-    /// (id, reason) for each source that is turned off; its songs stay queued but cannot play.
-    /// An unreachable source is not listed: its test result can be stale, and a song that fails to load already reports itself.
-    pub fn off_list(&self) -> Vec<(String, String)> {
-        let g = self.lock();
-        let Some(Ok(l)) = &g.list else { return vec![] };
-        l.iter().filter(|s| !s.enabled).map(|s| (s.id.clone(), format!("{} is turned off", s.name))).collect()
+    /// (id, reason) for each source whose songs cannot play from it: turned off, or, for the sources of queued songs
+    /// (`queued`), removed or an unreachable server. Those servers are pinged from here. `None` while the list loads.
+    pub fn unavailable(&self, ctx: &Context, queued: &BTreeSet<String>) -> Option<Vec<(String, String)>> {
+        let mut g = self.lock();
+        let Inner { list, health, .. } = &mut *g;
+        let Some(Ok(l)) = list else { return None };
+        let reason = |what: &str| format!("{what} and no other source has this song");
+        let mut out: Vec<(String, String)> = l.iter().filter(|s| !s.enabled).map(|s| (s.id.clone(), reason(&format!("{} is turned off", s.name)))).collect();
+        for id in queued.iter().filter(|id| *id != "yt" && !id.is_empty()) {
+            let Some(s) = l.iter().find(|s| &s.id == id) else {
+                out.push((id.clone(), reason("This song's server was removed")));
+                continue;
+            };
+            if !s.enabled || !matches!(s.r#type.as_str(), "navidrome" | "jellyfin") {
+                continue;
+            }
+            let h = health.entry(id.clone()).or_default();
+            if h.due() {
+                h.busy = true;
+                let (inner, ctx, id, name) = (self.inner.clone(), ctx.clone(), id.clone(), s.name.clone());
+                std::thread::spawn(move || ping(&inner, &ctx, &id, &name));
+            }
+            if h.down() {
+                out.push((id.clone(), reason(&format!("{} is unreachable", s.name))));
+            }
+            ctx.request_repaint_after(PING_RETRY);
+        }
+        Some(out)
     }
 
     /// Whether the source can do `cap` (playlist_write, image, ...).
@@ -457,6 +509,26 @@ fn check(inner: &Mutex<Inner>, ctx: &Context, id: &str) {
     ctx.request_repaint();
 }
 
+/// Blocking: asks the daemon whether a server answers, and says so when that changes what plays.
+fn ping(inner: &Mutex<Inner>, ctx: &Context, id: &str, name: &str) {
+    let r = backend::post_json::<_, Test>(&format!("/sources/{id}/ping"), &json!({}));
+    let mut g = inner.lock().unwrap();
+    let h = g.health.entry(id.to_string()).or_default();
+    (h.busy, h.at) = (false, Some(Instant::now()));
+    // No answer from the daemon says nothing about the server.
+    if let Ok(t) = r {
+        let was = h.down();
+        h.record(t.ok);
+        match (was, h.down()) {
+            (false, true) => crate::toast::info(format!("{name} is unreachable; playing its songs from other sources")),
+            (true, false) => crate::toast::info(format!("{name} is back")),
+            _ => {}
+        }
+    }
+    drop(g);
+    ctx.request_repaint();
+}
+
 /// The ids (`youtube` counts as `yt`) name more than one source.
 pub fn mixed<'a>(ids: impl Iterator<Item = &'a str>) -> bool {
     let mut ids = ids.map(|s| if s == "youtube" { "yt" } else { s });
@@ -465,7 +537,7 @@ pub fn mixed<'a>(ids: impl Iterator<Item = &'a str>) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{home_only, mixed, Inner};
+    use super::{home_only, mixed, Health, Inner};
     use serde_json::json;
 
     #[test]
@@ -478,6 +550,18 @@ mod tests {
         g.mark(true);
         g.mark(false);
         assert!(g.changed.unwrap().1);
+    }
+
+    #[test]
+    fn a_few_failed_pings_take_a_server_down_and_one_answer_brings_it_back() {
+        let mut h = Health::default();
+        h.record(false);
+        h.record(false);
+        assert!(!h.down());
+        h.record(false);
+        assert!(h.down());
+        h.record(true);
+        assert!(!h.down());
     }
 
     #[test]

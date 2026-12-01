@@ -3,10 +3,12 @@
 //! video needs no sync of its own; while audio is paused nothing is pulled and backpressure stalls the stream.
 
 use crate::app::App;
-use eframe::egui::{ColorImage, Context, TextureHandle, TextureOptions};
+use eframe::egui::{self, Color32, ColorImage, Context, TextureHandle, TextureOptions};
 use std::io::{BufRead, BufReader, Read};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, sync_channel, Receiver, TryRecvError};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// How far behind the playhead a frame may be and still be shown; older ones are dropped.
@@ -18,18 +20,18 @@ const AHEAD: f32 = 10.;
 /// Seconds a forward seek may take to drain before the stream is reopened instead.
 const CATCH_UP: f64 = 0.4;
 
-/// A decoded RGBA frame and its presentation time.
+/// A decoded frame, ready to upload, and its presentation time. `glow` is its ambient copy, made every ~0.1s while asked for.
 struct Raw {
     pts: f32,
-    w: usize,
-    h: usize,
-    rgba: Vec<u8>,
+    img: ColorImage,
+    glow: Option<ColorImage>,
 }
 
 /// The ffmpeg process and its frame queue; the queue is bounded, so a full one stalls ffmpeg and with it the HTTP stream.
 struct Stream {
     child: Child,
     rx: Receiver<Raw>,
+    ambient: Arc<AtomicBool>,
 }
 
 impl Drop for Stream {
@@ -60,11 +62,14 @@ pub struct Video {
     seeks: u32,
     /// Drain deadline (`ctx` time) for a forward seek; past it the stream is reopened at the playhead.
     catch_up: Option<f64>,
+    /// The fullscreen player's ambient light: a tiny copy of the playing frame as shown, the newest copy it is easing towards,
+    /// and when it last eased.
+    glow: Option<(TextureHandle, ColorImage, ColorImage, f64)>,
 }
 
 impl Video {
     fn open(id: &str, at: f32, now: f64, height: u32, seeks: u32) -> Video {
-        let mut v = Video { id: id.to_string(), height, stream: None, error: None, fatal: false, opened: now, ended: false, next: None, shown: None, tex: None, aspect: None, seeks, catch_up: None };
+        let mut v = Video { id: id.to_string(), height, stream: None, error: None, fatal: false, opened: now, ended: false, next: None, shown: None, tex: None, aspect: None, seeks, catch_up: None, glow: None };
         match spawn(id, at, height) {
             Ok(st) => v.stream = Some(st),
             Err(e) => {
@@ -77,22 +82,32 @@ impl Video {
     }
 
     /// Pulls frames due at `pos` and uploads the latest; returns the texture (once one was shown) and seconds until the next frame.
-    fn frame(&mut self, ctx: &Context, pos: f32) -> (Option<TextureHandle>, Option<f32>) {
+    fn frame(&mut self, ctx: &Context, pos: f32, ambient: bool) -> (Option<TextureHandle>, Option<f32>) {
         let Some(st) = &self.stream else { return (self.tex.clone(), None) };
         if self.error.is_some() {
             self.stream = None;
             return (self.tex.clone(), None);
         }
-        let mut due = None;
+        st.ambient.store(ambient, Ordering::Relaxed);
+        if !ambient {
+            self.glow = None;
+        }
+        let mut due: Option<(f32, ColorImage)> = None;
+        let mut glow = None;
         let mut gone = false;
         // Bounded so catching up after a stall can't stall the UI.
         for _ in 0..256 {
             let (pts, img) = match self.next.take() {
                 Some(n) => n,
                 None => match st.rx.try_recv() {
-                    // Stale frames (a reopened stream decodes from the keyframe before the playhead) are skipped unconverted.
-                    Ok(r) if r.pts < pos - MAX_LATE => continue,
-                    Ok(r) => (r.pts, ColorImage::from_rgba_unmultiplied([r.w, r.h], &r.rgba)),
+                    Ok(r) => {
+                        glow = r.glow.or(glow);
+                        // Stale frames (a reopened stream decodes from the keyframe before the playhead) are skipped.
+                        if r.pts < pos - MAX_LATE {
+                            continue;
+                        }
+                        (r.pts, r.img)
+                    }
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => {
                         gone = true;
@@ -106,6 +121,28 @@ impl Video {
             }
             if pts >= pos - MAX_LATE {
                 due = Some((pts, img));
+            }
+        }
+        let now = ctx.input(|i| i.time);
+        if let Some(small) = glow.filter(|_| ambient) {
+            match &mut self.glow {
+                Some(g) if g.1.size == small.size => g.2 = small,
+                _ => self.glow = Some((ctx.load_texture("video-glow", small.clone(), TextureOptions::LINEAR), small.clone(), small, now)),
+            }
+        }
+        // Eased every frame towards the newest copy (made every ~0.1s), so the light crossfades continuously and cuts wash over.
+        if let Some((tex, shown, target, at)) = &mut self.glow {
+            let k = 1. - (-((now - *at) as f32) / 0.15).exp();
+            *at = now;
+            let mut changed = false;
+            for (o, n) in shown.pixels.iter_mut().zip(&target.pixels) {
+                let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * k).round() as u8;
+                let c = Color32::from_rgba_premultiplied(l(o.r(), n.r()), l(o.g(), n.g()), l(o.b(), n.b()), l(o.a(), n.a()));
+                changed |= c != *o;
+                *o = c;
+            }
+            if changed {
+                tex.set(shown.clone(), TextureOptions::LINEAR);
             }
         }
         if let Some((pts, img)) = due {
@@ -126,6 +163,11 @@ impl Video {
             }
         }
         (self.tex.clone(), self.next.as_ref().map(|(pts, _)| pts - pos))
+    }
+
+    /// The ambient copy of the playing frame, once one was made (see [`crate::gfx::ambient_image`]).
+    pub fn glow(&self) -> Option<egui::TextureId> {
+        self.glow.as_ref().map(|g| g.0.id())
     }
 
     /// Takes a seek just past the newest decoded frame by draining the stream, which is cheaper than reopening it.
@@ -198,21 +240,37 @@ fn spawn(id: &str, at: f32, height: u32) -> Result<Stream, String> {
         }
     });
     let (tx, rx) = sync_channel(3);
+    let ambient = Arc::new(AtomicBool::new(false));
+    let amb = ambient.clone();
     std::thread::spawn(move || {
+        let mut glow_at = f32::NEG_INFINITY;
         while let Ok((pts, w, h)) = info_rx.recv() {
-            let mut rgba = vec![0u8; w * h * 4];
-            if out.read_exact(&mut rgba).is_err() || (pts.is_finite() && tx.send(Raw { pts, w, h, rgba }).is_err()) {
+            // ffmpeg's RGBA is opaque, so its bytes are already premultiplied `Color32`s: read straight into them, no conversion.
+            let mut px = vec![Color32::TRANSPARENT; w * h];
+            if out.read_exact(bytemuck::cast_slice_mut(&mut px)).is_err() {
+                break;
+            }
+            if !pts.is_finite() {
+                continue;
+            }
+            let glow = (amb.load(Ordering::Relaxed) && (pts - glow_at).abs() >= 0.1)
+                .then(|| {
+                    glow_at = pts;
+                    crate::gfx::ambient_image(w as u32, h as u32, bytemuck::cast_slice(&px))
+                })
+                .flatten();
+            if tx.send(Raw { pts, img: ColorImage::new([w, h], px), glow }).is_err() {
                 break;
             }
         }
     });
-    Ok(Stream { child, rx })
+    Ok(Stream { child, rx, ambient })
 }
 
 impl App {
     /// The video frame for YouTube id `want` at the current playhead, with its aspect; `None` (and the pipeline torn down)
-    /// when no video is wanted, while the first frame decodes, or when the stream failed.
-    pub fn video_frame(&mut self, ctx: &Context, want: Option<&str>, height: u32) -> Option<(TextureHandle, f32)> {
+    /// when no video is wanted, while the first frame decodes, or when the stream failed. `ambient` keeps [`Video::glow`] made.
+    pub fn video_frame(&mut self, ctx: &Context, want: Option<&str>, height: u32, ambient: bool) -> Option<(TextureHandle, f32)> {
         let Some(id) = want else {
             self.video = None;
             return None;
@@ -230,7 +288,7 @@ impl App {
             self.video = Some(v);
         }
         let v = self.video.as_mut()?;
-        let (tex, wait) = v.frame(ctx, pos);
+        let (tex, wait) = v.frame(ctx, pos, ambient);
         if v.catch_up.is_some() {
             ctx.request_repaint();
         } else if self.pl.playing && v.error.is_none() {
@@ -253,6 +311,7 @@ mod tests {
         crate::backend::stop();
         // Streams start at the keyframe before the requested time, with absolute timestamps.
         assert!((20. ..=30.5).contains(&r.pts), "pts {}", r.pts);
-        assert!(r.w > r.h && r.h >= 240, "{}x{}", r.w, r.h);
+        let [w, h] = r.img.size;
+        assert!(w > h && h >= 240, "{w}x{h}");
     }
 }

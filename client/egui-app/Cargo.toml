@@ -27,6 +27,8 @@ flate2 = "1"
 libloading = "0.8"
 notify-rust = { version = "4.19.0", default-features = false, features = ["z"] }
 rfd = "0.18.0"
+# Already in the tree via egui; reads decoded video straight into texture pixels.
+bytemuck = "1"
 
 [features]
 default = ["video"]

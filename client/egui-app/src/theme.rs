@@ -165,6 +165,19 @@ impl Theme {
     }
 }
 
+/// sRGB channel to linear light.
+pub fn linear(v: u8) -> f32 {
+    let v = v as f32 / 255.;
+    if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+}
+
+/// Linear light to an sRGB channel, clamped.
+pub fn from_linear(v: f32) -> u8 {
+    let v = v.clamp(0., 1.);
+    let v = if v <= 0.0031308 { 12.92 * v } else { 1.055 * v.powf(1. / 2.4) - 0.055 };
+    (v * 255. + 0.5) as u8
+}
+
 /// OKLCH (hue in degrees) to sRGB, clamped to gamut.
 pub fn oklch(l: f32, c: f32, h: f32) -> Color32 {
     let (a, b) = (c * h.to_radians().cos(), c * h.to_radians().sin());
@@ -176,21 +189,12 @@ pub fn oklch(l: f32, c: f32, h: f32) -> Color32 {
         -1.2684380046 * l_ + 2.6097574011 * m_ - 0.3413193965 * s_,
         -0.0041960863 * l_ - 0.7034186147 * m_ + 1.7076147010 * s_,
     ];
-    let enc = |v: f32| {
-        let v = v.clamp(0., 1.);
-        let v = if v <= 0.0031308 { 12.92 * v } else { 1.055 * v.powf(1. / 2.4) - 0.055 };
-        (v * 255. + 0.5) as u8
-    };
-    Color32::from_rgb(enc(lin[0]), enc(lin[1]), enc(lin[2]))
+    Color32::from_rgb(from_linear(lin[0]), from_linear(lin[1]), from_linear(lin[2]))
 }
 
 /// sRGB to OKLab (L, a, b).
 pub fn oklab([r, g, b]: [u8; 3]) -> (f32, f32, f32) {
-    let lin = |v: u8| {
-        let v = v as f32 / 255.;
-        if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
-    };
-    let (r, g, b) = (lin(r), lin(g), lin(b));
+    let (r, g, b) = (linear(r), linear(g), linear(b));
     let l = (0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b).cbrt();
     let m = (0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b).cbrt();
     let s = (0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b).cbrt();

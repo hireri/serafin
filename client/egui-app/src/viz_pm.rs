@@ -219,7 +219,9 @@ fn run(st: &Arc<Mutex<Gpu>>, gl_shared: &viz_gl::Shared, pcm: &[f32], (radius, o
         return;
     }
     let vp = info.viewport_in_pixels();
-    let want = (vp.width_px.max(1), vp.height_px.max(1));
+    // Rendered at no more than 1080 lines and stretched by the blit: presets are soft enough that more pixels only cost GPU.
+    let k = (1080. / vp.height_px as f32).min(1.);
+    let want = (((vp.width_px as f32 * k) as i32).max(1), ((vp.height_px as f32 * k) as i32).max(1));
     let screen = (info.screen_size_px[0] as i32, info.screen_size_px[1] as i32);
     unsafe {
         // Resizing reallocates projectM's buffers, so it keeps rendering at the old size (the picture just stretches)

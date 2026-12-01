@@ -1,6 +1,6 @@
 //! Textures (placeholder art, header wash, blurred backdrop), icons, fonts and small paint helpers.
 
-use crate::theme::{mix, oklab, Theme};
+use crate::theme::{from_linear, linear, mix, oklab, Theme};
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -20,6 +20,7 @@ macro_rules! icon {
 }
 
 const ICONS: &[(&str, &[u8])] = &[
+    ("bytes://icons/qmark.svg", include_bytes!("../assets/icons/qmark.svg")),
     ("bytes://icons/mplay.svg", include_bytes!("../assets/icons/mplay.svg")),
     ("bytes://icons/mnext.svg", include_bytes!("../assets/icons/mnext.svg")),
     ("bytes://icons/mnote.svg", include_bytes!("../assets/icons/mnote.svg")),
@@ -56,6 +57,9 @@ const ICONS: &[(&str, &[u8])] = &[
     ("bytes://icons/gear.svg", include_bytes!("../assets/icons/gear.svg")),
     ("bytes://icons/col.svg", include_bytes!("../assets/icons/col.svg")),
     ("bytes://icons/colr.svg", include_bytes!("../assets/icons/colr.svg")),
+    ("bytes://icons/expand.svg", include_bytes!("../assets/icons/expand.svg")),
+    ("bytes://icons/shrink.svg", include_bytes!("../assets/icons/shrink.svg")),
+    ("bytes://icons/sliders.svg", include_bytes!("../assets/icons/sliders.svg")),
     ("bytes://icons/dir.svg", include_bytes!("../assets/icons/dir.svg")),
     ("bytes://icons/ff.svg", include_bytes!("../assets/icons/ff.svg")),
     ("bytes://icons/fwd.svg", include_bytes!("../assets/icons/fwd.svg")),
@@ -78,6 +82,7 @@ const ICONS: &[(&str, &[u8])] = &[
     ("bytes://icons/serafin.svg", include_bytes!("../assets/logo/serafin.svg")),
     ("bytes://icons/search.svg", include_bytes!("../assets/icons/search.svg")),
     ("bytes://icons/shuf.svg", include_bytes!("../assets/icons/shuf.svg")),
+    ("bytes://icons/radio.svg", include_bytes!("../assets/icons/radio.svg")),
     ("bytes://icons/viz.svg", include_bytes!("../assets/icons/viz.svg")),
     ("bytes://icons/song.svg", include_bytes!("../assets/icons/song.svg")),
     ("bytes://icons/star.svg", include_bytes!("../assets/icons/star.svg")),
@@ -460,22 +465,28 @@ pub fn crop_uv(src: f32, dst: f32) -> Rect {
 }
 
 /// egui's image loaders keep bytes, decoded pixels and a GPU texture per URI forever; track last use so `trim_covers` can bound that.
+/// Two tiers: the last `COVER_KEEP` drawn keep a texture; `BYTES_PER_TEXTURE` times that keep only their small downloaded file,
+/// so scrolling back re-decodes them without a download.
 static COVER_KEEP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(96);
+const BYTES_PER_TEXTURE: usize = 8;
+
+/// uri -> (pass it was last drawn in, whether it may hold a texture).
+type Covers = HashMap<String, (u64, bool)>;
 
 pub fn set_cover_limit(n: u16) {
     COVER_KEEP.store(n as usize, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// Covers held in memory and what the image loaders use in total (icons included, a few KB).
+/// Covers held as textures and what the image loaders use in total (icons included, a few KB).
 pub fn cover_usage(ctx: &Context) -> (usize, usize) {
     let l = ctx.loaders();
     let bytes = l.bytes.lock().iter().map(|x| x.byte_size()).sum::<usize>() + l.image.lock().iter().map(|x| x.byte_size()).sum::<usize>() + l.texture.lock().iter().map(|x| x.byte_size()).sum::<usize>();
-    (ctx.data_mut(|d| d.get_temp_mut_or_default::<HashMap<String, u64>>(egui::Id::NULL).len()), bytes)
+    (ctx.data_mut(|d| d.get_temp_mut_or_default::<Covers>(egui::Id::NULL).values().filter(|v| v.1).count()), bytes)
 }
 
 /// Forgets every cover (not the bundled icons); they reload when drawn again.
 pub fn clear_covers(ctx: &Context) {
-    let all: Vec<String> = ctx.data_mut(|d| d.get_temp_mut_or_default::<HashMap<String, u64>>(egui::Id::NULL).drain().map(|(k, _)| k).collect());
+    let all: Vec<String> = ctx.data_mut(|d| d.get_temp_mut_or_default::<Covers>(egui::Id::NULL).drain().map(|(k, _)| k).collect());
     for uri in all {
         ctx.forget_image(&uri);
     }
@@ -483,26 +494,47 @@ pub fn clear_covers(ctx: &Context) {
 
 pub fn touch_cover(ctx: &Context, uri: &str) {
     let frame = ctx.cumulative_pass_nr();
-    ctx.data_mut(|d| d.get_temp_mut_or_default::<HashMap<String, u64>>(egui::Id::NULL).insert(uri.to_owned(), frame));
+    ctx.data_mut(|d| d.get_temp_mut_or_default::<Covers>(egui::Id::NULL).insert(uri.to_owned(), (frame, true)));
 }
 
-/// Forgets the least recently drawn covers beyond `COVER_KEEP`; call once per frame.
+/// Frees textures and files beyond their limits; call once per frame.
 pub fn trim_covers(ctx: &Context) {
     let keep = COVER_KEEP.load(std::sync::atomic::Ordering::Relaxed);
-    let stale: Vec<String> = ctx.data_mut(|d| {
-        let m = d.get_temp_mut_or_default::<HashMap<String, u64>>(egui::Id::NULL);
-        if m.len() <= keep {
-            return vec![];
-        }
-        let mut by_age: Vec<_> = m.iter().map(|(k, v)| (*v, k.clone())).collect();
-        by_age.sort_unstable();
-        let drop: Vec<String> = by_age.into_iter().take(m.len() - keep).map(|(_, k)| k).collect();
-        for k in &drop { m.remove(k); }
-        drop
-    });
-    for uri in stale {
+    let now = ctx.cumulative_pass_nr();
+    let (untexture, forget) = ctx.data_mut(|d| evict_covers(d.get_temp_mut_or_default::<Covers>(egui::Id::NULL), keep, now));
+    let loaders = ctx.loaders();
+    for uri in untexture {
+        loaders.texture.lock().iter().for_each(|l| l.forget(&uri));
+        loaders.image.lock().iter().for_each(|l| l.forget(&uri));
+    }
+    for uri in forget {
         ctx.forget_image(&uri);
     }
+}
+
+/// The least recently drawn uris to take the texture from, and to forget altogether. Anything drawn in this pass or the last
+/// is on screen and stays, even over the limit.
+fn evict_covers(m: &mut Covers, keep: usize, now: u64) -> (Vec<String>, Vec<String>) {
+    let oldest = |m: &Covers, textured: bool, limit: usize| -> Vec<String> {
+        let mut tier: Vec<_> = m.iter().filter(|(_, v)| v.1 == textured).map(|(k, v)| (v.0, k)).collect();
+        let over = tier.len().saturating_sub(limit);
+        if over == 0 {
+            return vec![];
+        }
+        tier.sort_unstable();
+        tier.into_iter().take(over).filter(|(seen, _)| seen + 1 < now).map(|(_, k)| k.clone()).collect()
+    };
+    let untexture = oldest(m, true, keep);
+    for k in &untexture {
+        if let Some(v) = m.get_mut(k) {
+            v.1 = false;
+        }
+    }
+    let forget = oldest(m, false, keep * BYTES_PER_TEXTURE);
+    for k in &forget {
+        m.remove(k);
+    }
+    (untexture, forget)
 }
 
 /// The cover at `url` for a `size` slot, `None` until one has loaded. The CDN bucket is roughly the pixels drawn, in 64px steps,
@@ -520,7 +552,11 @@ fn cover_loaded(ctx: &Context, url: &str, size: egui::Vec2) -> Option<(SizedText
         let uri = sized_url(url, px);
         touch_cover(ctx, &uri);
         match Image::new(uri.clone()).texture_options(egui::TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..egui::TextureOptions::LINEAR }).load_for_size(ctx, size) {
-            Ok(TexturePoll::Ready { texture }) => Some((texture, uri)),
+            Ok(TexturePoll::Ready { texture }) => {
+                // The texture is all that's drawn; the loader's decoded copy would only double the memory.
+                ctx.loaders().image.lock().iter().for_each(|l| l.forget(&uri));
+                Some((texture, uri))
+            }
             _ => None,
         }
     };
@@ -551,7 +587,7 @@ pub fn paint_cover(ui: &Ui, url: &str, rect: Rect, corners: CornerRadius, tint: 
 /// A greyscale copy of the cover at `uri`, decoded once from the bytes the colour version already loaded; `None` until they are there.
 fn gray_texture(ctx: &Context, uri: &str) -> Option<egui::TextureHandle> {
     let cache = egui::Id::NULL.with("gray-covers");
-    if let Some(t) = ctx.data(|d| d.get_temp::<HashMap<String, egui::TextureHandle>>(cache)).and_then(|m| m.get(uri).cloned()) {
+    if let Some(t) = ctx.data_mut(|d| d.get_temp_mut_or_default::<HashMap<String, egui::TextureHandle>>(cache).get(uri).cloned()) {
         return Some(t);
     }
     let Ok(egui::load::BytesPoll::Ready { bytes, .. }) = ctx.try_load_bytes(uri) else { return None };
@@ -566,6 +602,181 @@ fn gray_texture(ctx: &Context, uri: &str) -> Option<egui::TextureHandle> {
         m.insert(uri.to_owned(), tex.clone());
     });
     Some(tex)
+}
+
+/// Fills the union of pills (stadiums) on one row as a single antialiased surface, so translucent pills that overlap or meet
+/// read as one shape bridging between them instead of stacking. Every rect must share the first one's height and centre line.
+pub fn pill_union(p: &Painter, pills: &[Rect], color: Color32) {
+    p.add(pill_union_mesh(pills, color, 1. / p.ctx().pixels_per_point()));
+}
+
+/// [`pill_union`]'s mesh, sampled every `px` points.
+fn pill_union_mesh(pills: &[Rect], color: Color32, px: f32) -> egui::Mesh {
+    let mut m = egui::Mesh::default();
+    let Some(first) = pills.first() else { return m };
+    let (c, r) = (first.center().y, first.height() / 2.);
+    // Half-height of the union at `x`, `None` outside every pill.
+    let half = |x: f32| {
+        pills.iter().filter(|q| (q.min.x..=q.max.x).contains(&x)).map(|q| {
+            let d = (x - x.clamp(q.min.x + r, (q.max.x - r).max(q.min.x + r))).abs();
+            (r * r - d * d).max(0.).sqrt()
+        }).reduce(f32::max)
+    };
+    let (lo, hi) = pills.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), q| (a.min(q.min.x), b.max(q.max.x)));
+    let mut xs: Vec<f32> = (0..=((hi - lo) / px) as usize).map(|i| lo + i as f32 * px).chain(pills.iter().flat_map(|q| [q.min.x, q.max.x])).collect();
+    xs.sort_by(f32::total_cmp);
+    xs.dedup_by(|a, b| (*a - *b).abs() < px * 0.25);
+    // Each run of covered x is one outline: the top edge left to right, then the bottom edge back.
+    let mut run: Vec<(f32, f32)> = vec![];
+    for x in xs.into_iter().chain([f32::NAN]) {
+        match half(x) {
+            Some(h) => run.push((x, h)),
+            None if run.len() > 1 => {
+                let n = run.len();
+                let ring: Vec<Pos2> = run.iter().map(|&(x, h)| egui::pos2(x, c - h)).chain(run[1..n - 1].iter().rev().map(|&(x, h)| egui::pos2(x, c + h))).collect();
+                let base = m.vertices.len() as u32;
+                let k = ring.len();
+                for (i, &at) in ring.iter().enumerate() {
+                    m.colored_vertex(at, color);
+                    // Clockwise on screen, so the outward normal is the tangent turned left.
+                    let t = (ring[(i + 1) % k] - ring[(i + k - 1) % k]).normalized();
+                    m.colored_vertex(at + egui::vec2(t.y, -t.x) * px, Color32::TRANSPARENT);
+                }
+                let v = |i: usize| base + 2 * (i % k) as u32;
+                // Fill: quads between the top edge and the bottom edge below it.
+                let bottom = |i: usize| if i == 0 || i == n - 1 { i } else { k - i };
+                for i in 0..n - 1 {
+                    m.indices.extend([v(i), v(i + 1), v(bottom(i + 1)), v(i), v(bottom(i + 1)), v(bottom(i))]);
+                }
+                // Feather: a one-pixel band fading out along the outline.
+                for i in 0..k {
+                    let (a, b) = (v(i), v(i + 1));
+                    m.indices.extend([a, b, b + 1, a, b + 1, a + 1]);
+                }
+                run.clear();
+            }
+            None => run.clear(),
+        }
+    }
+    m
+}
+
+/// Multiplies the alpha of everything painted on `layer` since shape index `start` by `alpha(y)` at each vertex: the gradient
+/// mask egui lacks. Those shapes are tessellated here, so their own fades and clips stay as drawn.
+// ponytail: tessellated with the font atlas size as it is now; a glyph rasterised later this frame that grows the atlas would
+// misplace this text for that one frame.
+pub fn fade_painted(ctx: &Context, layer: egui::LayerId, start: usize, bends: &[f32], alpha: impl Fn(f32) -> f32) {
+    let opts = ctx.tessellation_options(|o| *o);
+    let mut tess = egui::epaint::Tessellator::new(ctx.pixels_per_point(), opts, ctx.fonts(|f| f.font_image_size()), vec![]);
+    ctx.graphics_mut(|g| {
+        let list = g.entry(layer);
+        for i in start..list.next_idx().0 {
+            list.mutate_shape(egui::layers::ShapeIdx(i), |c| {
+                // A callback can't be tessellated, and a mixed group may hold several textures; neither is drawn in a list.
+                if matches!(c.shape, egui::Shape::Callback(_) | egui::Shape::Vec(_) | egui::Shape::Noop) {
+                    return;
+                }
+                let mut m = egui::Mesh::default();
+                tess.set_clip_rect(c.clip_rect);
+                tess.tessellate_shape(std::mem::replace(&mut c.shape, egui::Shape::Noop), &mut m);
+                // Alpha only changes at vertices, so a tall shape needs some wherever the gradient bends. Without them a row
+                // cut off by the list's edge stays visible there, ending in a hard line.
+                for &y in bends {
+                    split_at(&mut m, y);
+                }
+                for v in &mut m.vertices {
+                    v.color = v.color.gamma_multiply(alpha(v.pos.y));
+                }
+                c.shape = egui::Shape::mesh(m);
+            });
+        }
+    });
+}
+
+/// Cuts every triangle crossing height `y` along it, leaving the picture as it was but with vertices on that line.
+fn split_at(m: &mut egui::Mesh, y: f32) {
+    for t in std::mem::take(&mut m.indices).chunks_exact(3) {
+        let above = [0, 1, 2].map(|k| m.vertices[t[k] as usize].pos.y < y);
+        if above[0] == above[1] && above[1] == above[2] {
+            m.indices.extend_from_slice(t);
+            continue;
+        }
+        // `a` is the corner alone on its side of the line.
+        let k = (0..3).find(|&k| above[k] != above[(k + 1) % 3] && above[k] != above[(k + 2) % 3]).unwrap_or(0);
+        let [a, b, c] = [0, 1, 2].map(|i| t[(k + i) % 3]);
+        let mut cut = |to: u32| {
+            let (p, q) = (m.vertices[a as usize], m.vertices[to as usize]);
+            let f = (y - p.pos.y) / (q.pos.y - p.pos.y);
+            let mix = |i: usize| egui::lerp(p.color[i] as f32..=q.color[i] as f32, f).round() as u8;
+            m.vertices.push(egui::epaint::Vertex { pos: p.pos.lerp(q.pos, f), uv: p.uv.lerp(q.uv, f), color: Color32::from_rgba_premultiplied(mix(0), mix(1), mix(2), mix(3)) });
+            m.vertices.len() as u32 - 1
+        };
+        let (ab, ac) = (cut(b), cut(c));
+        m.indices.extend([a, ab, ac, ab, b, c, ab, c, ac]);
+    }
+}
+
+/// Texels of transparent margin around the media in an [`ambient_image`]; its blur spills into them.
+pub const GLOW_PAD: usize = 16;
+/// Texels across the media in an [`ambient_image`].
+pub const GLOW_W: usize = 48;
+
+/// A small, saturated, heavily blurred copy of an RGBA image for ambient light, inside a [`GLOW_PAD`] margin its light spills
+/// into, so drawn over the media grown by that margin it glows outwards like CSS `blur()` on a copy of the media. Premultiplied.
+/// Box-averaged from a sparse grid of samples, so a 1080p frame costs well under a millisecond.
+pub fn ambient_image(w: u32, h: u32, rgba: &[u8]) -> Option<ColorImage> {
+    let (w, h) = (w as usize, h as usize);
+    if w == 0 || h == 0 || rgba.len() < w * h * 4 {
+        return None;
+    }
+    let (cw, ch) = (GLOW_W, ((GLOW_W * h) as f32 / w as f32).round().clamp(8., 96.) as usize);
+    let (tw, th) = (cw + 2 * GLOW_PAD, ch + 2 * GLOW_PAD);
+    let mut buf = image::RgbaImage::new(tw as u32, th as u32);
+    for y in 0..ch {
+        let (y0, y1) = (y * h / ch, ((y + 1) * h / ch).max(y * h / ch + 1));
+        for x in 0..cw {
+            let (x0, x1) = (x * w / cw, ((x + 1) * w / cw).max(x * w / cw + 1));
+            let (mut sum, mut n) = ([0u32; 3], 0);
+            for sy in (y0..y1).step_by(((y1 - y0) / 4).max(1)) {
+                for sx in (x0..x1).step_by(((x1 - x0) / 4).max(1)) {
+                    let i = (sy * w + sx) * 4;
+                    for c in 0..3 {
+                        sum[c] += rgba[i + c] as u32;
+                    }
+                    n += 1;
+                }
+            }
+            let [r, g, b] = sum.map(|v| v as f32 / n as f32);
+            let grey = 0.3 * r + 0.59 * g + 0.11 * b;
+            // Saturated and lifted a little, so the light reads as coloured light rather than a dim smear.
+            let c = |v: f32| ((grey + (v - grey) * 1.8) * 1.15).clamp(0., 255.) as u8;
+            buf.put_pixel((x + GLOW_PAD) as u32, (y + GLOW_PAD) as u32, image::Rgba([c(r), c(g), c(b), 255]));
+        }
+    }
+    // Sigma ~4.5 texels: smooth enough that magnifying it ~20x with bilinear filtering shows no texel structure.
+    let soft = image::imageops::blur(&buf, 4.5);
+    Some(ColorImage::from_rgba_premultiplied([tw, th], soft.as_raw()))
+}
+
+/// [`ambient_image`] of the cover at `url`, decoded once from the bytes a loaded cover already fetched; `None` until they are there.
+pub fn ambient_cover(ctx: &Context, url: &str) -> Option<TextureId> {
+    let cache = egui::Id::NULL.with("ambient-covers");
+    if let Some(t) = ctx.data_mut(|d| d.get_temp_mut_or_default::<HashMap<String, egui::TextureHandle>>(cache).get(url).map(|t| t.id())) {
+        return Some(t);
+    }
+    let (_, uri) = cover_loaded(ctx, url, egui::vec2(64., 64.))?;
+    let Ok(egui::load::BytesPoll::Ready { bytes, .. }) = ctx.try_load_bytes(&uri) else { return None };
+    let img = image::load_from_memory(&bytes).ok()?.to_rgba8();
+    let tex = ctx.load_texture("ambient", ambient_image(img.width(), img.height(), img.as_raw())?, egui::TextureOptions::LINEAR);
+    let id = tex.id();
+    ctx.data_mut(|d| {
+        let m = d.get_temp_mut_or_default::<HashMap<String, egui::TextureHandle>>(cache);
+        if m.len() >= 16 {
+            m.clear(); // ponytail: wholesale reset; only the playing and previous covers are ever asked for
+        }
+        m.insert(url.to_owned(), tex);
+    });
+    Some(id)
 }
 
 /// [`paint_cover`] in greyscale (the colour cover shows for the frame or two until the grey copy is decoded).
@@ -702,8 +913,16 @@ pub fn fade_h(painter: &Painter, rect: Rect, to: Color32, solid_right: bool) {
     painter.add(m);
 }
 
-/// Backdrop dimming (0..255 grey multiplier) so text stays readable over the blurred cover.
-pub const DIM: u8 = 150;
+/// Backdrop dimming (0..255 grey multiplier), baked into the textures.
+const DIM: u8 = 150;
+/// Sidebar card, light ink: backdrop luminance is untouched below `KNEE` and compressed to stay under `CEIL`.
+const KNEE: f32 = 0.04;
+const CEIL: f32 = 0.078;
+/// Sidebar card, black ink: a cover whose mean lightness behind the controls tops `LIGHT_AT` is not dimmed; luminance below
+/// `HI_KNEE` is lifted to stay over `FLOOR`.
+const LIGHT_AT: f32 = 0.65;
+const HI_KNEE: f32 = 0.6;
+const FLOOR: f32 = 0.36;
 
 /// UVs of `r` when the backdrop is laid over `anchor`, the rect the sharp cover fills. The texture's top half is the cover
 /// and its bottom half the reflection, so below `anchor` (v past 0.5) the reflection shows; beyond the texture it clamps.
@@ -716,24 +935,26 @@ pub fn backdrop_uv(anchor: Rect, r: Rect) -> Rect {
 /// Paints the blurred backdrop texture over `y0..y1` of `card` with alpha rising 0 -> 1, so whatever is beneath dissolves into it.
 /// UVs match [`backdrop_uv`] for the same `anchor`.
 pub fn fade_blur(painter: &Painter, tex: TextureId, card: Rect, anchor: Rect, y0: f32, y1: f32, alpha: f32) {
-    fade_blur_under(painter, tex, card, anchor, y0, y1, alpha, 0.);
+    fade_blur_under(painter, tex, card, anchor, y0, y1, y1, alpha, 0.);
 }
 
 /// [`fade_blur`] for a layer that a second fade of share `over` is painted on top of: its alpha is cut so the two stacked fades
 /// cover the cover as strongly as one (`1 - (1 - a1)(1 - a2) = a`) instead of compounding.
-pub fn fade_blur_under(painter: &Painter, tex: TextureId, card: Rect, anchor: Rect, y0: f32, y1: f32, alpha: f32, over: f32) {
+/// From `y1` the layer holds its full alpha down to `hold` (pass `y1` for no hold).
+#[allow(clippy::too_many_arguments)]
+pub fn fade_blur_under(painter: &Painter, tex: TextureId, card: Rect, anchor: Rect, y0: f32, y1: f32, hold: f32, alpha: f32, over: f32) {
     const ROWS: usize = 6;
     let uv = backdrop_uv(anchor, Rect::from_x_y_ranges(card.x_range(), y0.min(y1)..=y0.max(y1)));
     let (vy0, vy1) = if y0 <= y1 { (uv.min.y, uv.max.y) } else { (uv.max.y, uv.min.y) };
     let mut m = egui::Mesh::with_texture(tex);
-    for i in 0..ROWS {
-        let f = i as f32 / (ROWS - 1) as f32;
+    for i in 0..ROWS + (hold != y1) as usize {
+        let held = i == ROWS;
+        let f = i.min(ROWS - 1) as f32 / (ROWS - 1) as f32;
         let a = f * f * (3. - 2. * f) * alpha;
         let a = a * (1. - over) / (1. - a * over);
-        let (y, al) = (y0 + (y1 - y0) * f, (a * 255.) as u8);
-        let g = (DIM as f32 * a) as u8;
-        let c = Color32::from_rgba_premultiplied(g, g, g, al);
-        let v = vy0 + (vy1 - vy0) * f;
+        let y = if held { hold } else { y0 + (y1 - y0) * f };
+        let c = Color32::WHITE.gamma_multiply(a);
+        let v = if held { backdrop_uv(anchor, Rect::from_min_max(egui::pos2(card.min.x, hold), card.max)).min.y } else { vy0 + (vy1 - vy0) * f };
         for (x, u) in [(card.min.x, uv.min.x), (card.max.x, uv.max.x)] {
             m.vertices.push(egui::epaint::Vertex { pos: egui::pos2(x, y), uv: egui::pos2(u, v), color: c });
         }
@@ -747,16 +968,25 @@ pub fn fade_blur_under(painter: &Painter, tex: TextureId, card: Rect, anchor: Re
 
 // ---------- textures ----------
 
-/// A cover fetched for the player: its blurred backdrop and dominant tone (hue degrees, chroma), `None` for a grey cover.
+/// A cover fetched for the player: its blurred, dimmed backdrop (`tex`, the fullscreen view), the sidebar card's
+/// tone-mapped copy (`card`) and whether that one takes black ink (`light`), and its dominant tone (hue degrees, chroma),
+/// `None` for a grey cover.
 struct Art {
     tex: TextureHandle,
+    card: TextureHandle,
+    light: bool,
     tone: Option<(f32, f32)>,
-    /// Mean OKLab lightness of each row of the backdrop as drawn (after `DIM`), so any band of it can be read off.
-    luma: Vec<f32>,
 }
 
-/// What a backdrop worker sends back: (url, (blurred image, tone, luma)), `None` when the cover could not be fetched.
-type Fetched = (String, Option<(ColorImage, Option<(f32, f32)>, Vec<f32>)>);
+struct Backdrop {
+    dim: ColorImage,
+    card: ColorImage,
+    light: bool,
+    tone: Option<(f32, f32)>,
+}
+
+/// What a backdrop worker sends back; `None` when the cover could not be fetched.
+type Fetched = (String, Option<Backdrop>);
 
 pub struct Gfx {
     /// Header wash and the (s1, accent) it was drawn for.
@@ -818,8 +1048,9 @@ impl Gfx {
         }
         while let Ok((k, r)) = self.rx.try_recv() {
             match r {
-                Some((img, tone, luma)) => {
-                    self.arts.insert(k, Art { tex: ctx.load_texture("backdrop", img, TextureOptions { wrap_mode: egui::TextureWrapMode::MirroredRepeat, ..TextureOptions::LINEAR }), tone, luma });
+                Some(b) => {
+                    let load = |name, img| ctx.load_texture(name, img, TextureOptions { wrap_mode: egui::TextureWrapMode::MirroredRepeat, ..TextureOptions::LINEAR });
+                    self.arts.insert(k, Art { tex: load("backdrop", b.dim), card: load("backdrop-card", b.card), light: b.light, tone: b.tone });
                 }
                 None => {
                     self.failed.insert(k);
@@ -842,20 +1073,21 @@ impl Gfx {
         self.arts.get(url).map(|a| a.tone)
     }
 
-    /// Lightness (OKLab L, 0..1) of the dimmed backdrop over texture rows `v0..v1` (0..1 of the whole texture, the cover being 0..0.5);
-    /// `None` until it arrives.
-    pub fn luma(&self, url: &str, v0: f32, v1: f32) -> Option<f32> {
-        let rows = &self.arts.get(url)?.luma;
-        let n = rows.len() as f32;
-        let (a, b) = (((v0.clamp(0., 1.) * n) as usize).min(rows.len() - 1), (v1.clamp(0., 1.) * n).ceil() as usize);
-        let band = &rows[a..b.clamp(a + 1, rows.len())];
-        Some(band.iter().sum::<f32>() / band.len() as f32)
+    /// The sidebar card's backdrop; `None` until it has loaded.
+    pub fn card_backdrop(&mut self, ctx: &Context, url: &str) -> Option<TextureId> {
+        self.fetch(ctx, url);
+        self.arts.get(url).map(|a| a.card.id())
+    }
+
+    /// Whether the card's backdrop at `url` is the bright kind that takes black ink.
+    pub fn light(&self, url: &str) -> bool {
+        self.arts.get(url).is_some_and(|a| a.light)
     }
 }
 
 /// Blocking: the cover at `url`, centre-cropped square, with its vertical flip below it, blurred as one 96x192 backdrop, plus its tone.
 /// Blurring across the seam hides the crease a mirrored wrap used to show.
-fn fetch_backdrop(url: &str) -> Option<(ColorImage, Option<(f32, f32)>, Vec<f32>)> {
+fn fetch_backdrop(url: &str) -> Option<Backdrop> {
     let mut bytes = vec![];
     ureq::get(&sized_url(url, 128)).call().ok()?.into_reader().read_to_end(&mut bytes).ok()?;
     let img = image::load_from_memory(&bytes).ok()?.to_rgba8();
@@ -867,14 +1099,47 @@ fn fetch_backdrop(url: &str) -> Option<(ColorImage, Option<(f32, f32)>, Vec<f32>
     both.extend(sq.as_raw().chunks_exact(row).rev().flatten());
     // 96px with a sigma of 4 keeps the cover's shapes readable; 48px at sigma 6 smeared it into grey clouds once scaled up 7x.
     let out = blur(&ColorImage::from_rgba_unmultiplied([side as usize, 2 * side as usize], &both), 96, 192, 4.);
-    let l = row_luma(&out);
-    Some((out, tone, l))
+    let light = is_light(&out);
+    Some(Backdrop { dim: map_pixels(&out, dim), card: map_pixels(&out, |p| card_pixel(p, light)), light, tone })
 }
 
-/// Mean OKLab lightness of every row of `img` once dimmed by `DIM`.
-fn row_luma(img: &ColorImage) -> Vec<f32> {
-    let dim = |v: u8| (v as u32 * DIM as u32 / 255) as u8;
-    img.pixels.chunks_exact(img.size[0]).map(|row| row.iter().map(|p| oklab([dim(p.r()), dim(p.g()), dim(p.b())]).0).sum::<f32>() / row.len() as f32).collect()
+fn map_pixels(img: &ColorImage, f: impl Fn([u8; 3]) -> [u8; 3]) -> ColorImage {
+    let px = img.pixels.iter().map(|p| {
+        let [r, g, b] = f([p.r(), p.g(), p.b()]);
+        Color32::from_rgb(r, g, b)
+    });
+    ColorImage::new(img.size, px.collect())
+}
+
+fn dim(p: [u8; 3]) -> [u8; 3] {
+    p.map(|v| (v as u32 * DIM as u32 / 255) as u8)
+}
+
+/// Whether the undimmed backdrop is bright where the card's text and controls sit (the middle of its height).
+fn is_light(img: &ColorImage) -> bool {
+    let [w, h] = img.size;
+    let band = &img.pixels[w * (h * 5 / 12)..w * (h * 11 / 12)];
+    band.iter().map(|p| oklab([p.r(), p.g(), p.b()]).0).sum::<f32>() / band.len() as f32 > LIGHT_AT
+}
+
+/// One backdrop pixel for the sidebar card, kept far enough from its ink for 4.5:1 whatever the cover: under a luminance
+/// ceiling for light ink, over a floor for black.
+fn card_pixel(p: [u8; 3], light: bool) -> [u8; 3] {
+    let p = if light { p } else { dim(p) };
+    let lin = p.map(linear);
+    let y = 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2];
+    // Approaches `limit` without crossing it, starting with slope 1 at `knee`, so detail survives.
+    let soft = |knee: f32, limit: f32| limit - (limit - knee) * (-(y - knee) / (limit - knee)).exp();
+    if light && y < HI_KNEE {
+        // Towards white rather than scaling up, which would clip saturated colours and cannot lift black.
+        let t = (soft(HI_KNEE, FLOOR) - y) / (1. - y);
+        lin.map(|v| from_linear(v + (1. - v) * t))
+    } else if !light && y > KNEE {
+        let k = soft(KNEE, CEIL) / y;
+        lin.map(|v| from_linear(v * k))
+    } else {
+        p
+    }
 }
 
 /// Dominant hue of the pixels in OKLab, weighted by chroma so vivid pixels win: a mostly grey cover with one red stripe reads red.
@@ -961,7 +1226,92 @@ fn blur(src: &ColorImage, w: u32, h: u32, sigma: f32) -> ColorImage {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn covers_lose_texture_then_file() {
+        let mut m: super::Covers = (0..20).map(|i| (i.to_string(), (i, true))).collect();
+        let (untexture, forget) = super::evict_covers(&mut m, 2, 100);
+        assert_eq!(untexture.len(), 18);
+        // 18 file-only entries, 16 allowed: the two oldest go.
+        assert_eq!(forget, ["0", "1"]);
+        assert!(m["19"].1 && m["18"].1 && !m["17"].1);
+        // Covers on screen are never evicted.
+        let mut m: super::Covers = (0..20).map(|i| (i.to_string(), (100, true))).collect();
+        assert!(super::evict_covers(&mut m, 2, 100).0.is_empty());
+    }
+
     use super::*;
+
+    #[test]
+    fn split_puts_vertices_on_the_line() {
+        let mut m = egui::Mesh::default();
+        m.add_colored_rect(Rect::from_min_size(egui::pos2(0., 0.), egui::vec2(10., 100.)), Color32::WHITE);
+        let area = |m: &egui::Mesh| m.indices.chunks_exact(3).map(|t| {
+            let [a, b, c] = [0, 1, 2].map(|k| m.vertices[t[k] as usize].pos);
+            ((b - a).x * (c - a).y - (b - a).y * (c - a).x).abs() / 2.
+        }).sum::<f32>();
+        split_at(&mut m, 25.);
+        assert!((area(&m) - 1000.).abs() < 0.01);
+        // No triangle straddles the line any more.
+        assert!(m.indices.chunks_exact(3).all(|t| {
+            let ys = [0, 1, 2].map(|k| m.vertices[t[k] as usize].pos.y);
+            ys.iter().all(|y| *y <= 25.) || ys.iter().all(|y| *y >= 25.)
+        }));
+    }
+
+    #[test]
+    fn pills_merge_into_one_surface() {
+        let a = Rect::from_min_size(egui::pos2(0., 0.), egui::vec2(100., 40.));
+        let solid = |m: &egui::Mesh| m.vertices.iter().filter(|v| v.color == Color32::WHITE).map(|v| v.pos).collect::<Vec<_>>();
+        // Overlapping: the outline runs flat across the seam, with no dip where the two caps meet.
+        let m = pill_union_mesh(&[a, a.translate(egui::vec2(60., 0.))], Color32::WHITE, 0.5);
+        let seam: Vec<_> = solid(&m).into_iter().filter(|p| (80. ..=100.).contains(&p.x) && p.y < 20.).collect();
+        assert!(!seam.is_empty() && seam.iter().all(|p| p.y.abs() < 1e-3), "{seam:?}");
+        // Apart: two outlines, nothing drawn in the gap, every vertex within the row.
+        let m = pill_union_mesh(&[a, a.translate(egui::vec2(140., 0.))], Color32::WHITE, 0.5);
+        assert!(solid(&m).iter().all(|p| !(100.5..139.5).contains(&p.x) && (0. ..=40.).contains(&p.y)));
+        assert!(m.indices.iter().all(|i| (*i as usize) < m.vertices.len()));
+    }
+
+    #[test]
+    fn ambient_light_spills_softly_past_the_media() {
+        let (w, h) = (1920usize, 1080usize);
+        let rgba: Vec<u8> = (0..w * h).flat_map(|_| [200, 40, 40, 255]).collect();
+        let t = std::time::Instant::now();
+        let img = ambient_image(w as u32, h as u32, &rgba).unwrap();
+        assert!(t.elapsed().as_millis() < 50, "{:?}", t.elapsed());
+        let [tw, th] = img.size;
+        assert_eq!((tw, th), (GLOW_W + 2 * GLOW_PAD, 27 + 2 * GLOW_PAD));
+        let a = |x: usize, y: usize| img.pixels[y * tw + x].a();
+        // Opaque in the middle, transparent in the far corners, and falling off smoothly between.
+        assert_eq!(a(tw / 2, th / 2), 255);
+        assert!(a(0, 0) < 4);
+        let row: Vec<u8> = (0..tw / 2).map(|x| a(x, th / 2)).collect();
+        assert!(row.windows(2).all(|p| p[0] <= p[1]), "{row:?}");
+    }
+
+    /// WCAG contrast between two colours.
+    fn contrast(a: [u8; 3], b: [u8; 3]) -> f32 {
+        let y = |p: [u8; 3]| 0.2126 * linear(p[0]) + 0.7152 * linear(p[1]) + 0.0722 * linear(p[2]) + 0.05;
+        (y(a) / y(b)).max(y(b) / y(a))
+    }
+
+    #[test]
+    fn card_backdrop_contrasts_with_its_ink_for_any_pixel() {
+        for hue in [0., 60., 120., 180., 240., 300.] {
+            // The faintest ink on each side (see `card_ink`).
+            let (on_dark, on_light) = (crate::theme::oklch(0.82, 0.02, hue), crate::theme::oklch(0.32, 0.02, hue));
+            for r in (0..=255).step_by(15) {
+                for g in (0..=255).step_by(15) {
+                    for b in (0..=255).step_by(15) {
+                        let p = [r as u8, g as u8, b as u8];
+                        let (d, l) = (card_pixel(p, false), card_pixel(p, true));
+                        assert!(contrast(d, [on_dark.r(), on_dark.g(), on_dark.b()]) >= 4.5, "{p:?} -> {d:?}");
+                        assert!(contrast(l, [on_light.r(), on_light.g(), on_light.b()]) >= 4.5, "{p:?} -> {l:?}");
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn tone_keeps_a_hue_when_opposite_hues_would_cancel() {

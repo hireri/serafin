@@ -20,6 +20,7 @@ enum Act {
     Next,
     Prev,
     Shuffle,
+    ShuffleLibrary,
     Repeat,
     Like,
     View(PlayerView),
@@ -51,6 +52,7 @@ const ENTRIES: &[Entry] = &[
     e(CMD, "Next song", "Ctrl →", icon!("ff"), Act::Next),
     e(CMD, "Previous song", "Ctrl ←", icon!("rw"), Act::Prev),
     e(CMD, "Shuffle", "Ctrl S", icon!("shuf"), Act::Shuffle),
+    e(CMD, "Shuffle your library", "", icon!("shuf"), Act::ShuffleLibrary),
     e(CMD, "Repeat", "Ctrl R", icon!("rep"), Act::Repeat),
     e(CMD, "Like current song", "Ctrl L", icon!("star"), Act::Like),
     e(CMD, "Show lyrics", "Ctrl 2", icon!("lyrf"), Act::View(PlayerView::Lyrics)),
@@ -533,6 +535,7 @@ impl App {
             Act::Next => self.pl.next(ctx),
             Act::Prev => self.pl.prev(ctx),
             Act::Shuffle => self.pl.toggle_shuffle(),
+            Act::ShuffleLibrary => self.shuffle_library(ctx),
             Act::Repeat => self.pl.toggle_repeat(),
             Act::Like => self.pl.set_like(ctx),
             Act::View(v) => self.set_player(Some(v)),
@@ -551,7 +554,7 @@ mod tests {
 
     #[test]
     fn filter_matches_words_in_any_order_and_ranks_prefix_first() {
-        assert_eq!(labels("").len(), 16);
+        assert_eq!(labels("").len(), 17);
         assert_eq!(labels("NEXT"), ["Next song"]);
         assert_eq!(labels("song next"), ["Next song"]);
         assert!(labels("zzz").is_empty());
@@ -575,7 +578,7 @@ mod tests {
         let recents: Vec<String> = ["a", "b", "c", "d"].map(String::from).into();
         let empty = rows(&build("", &recents, None));
         assert!(matches!(&empty[..4], [Kind::Recent(_), Kind::Recent(_), Kind::Recent(_), Kind::Entry(_)]));
-        assert_eq!(empty.len(), 3 + 16);
+        assert_eq!(empty.len(), 3 + 17);
         // Typing: "Search for" comes first, completions skip the typed text itself, entities cap at three.
         let sugg = Suggest {
             queries: ["night", "night bus", "night shift", "night drive", "night owl"].map(String::from).into(),

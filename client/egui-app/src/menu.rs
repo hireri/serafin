@@ -153,6 +153,7 @@ const REMOVE_PL: usize = 13;
 const RENAME: usize = 14;
 const COVER: usize = 15;
 const PIN: usize = 16;
+const RADIO: usize = 17;
 const NEW_PL: usize = 99;
 const PICK_BASE: usize = 100;
 
@@ -243,9 +244,12 @@ impl App {
         // Songs an album/playlist/artist item would play; `None` while its page is still loading.
         let mut songs: Option<Vec<Track>> = None;
         let mut saved = None;
+        // Any source with a radio can stand in for one without.
+        let radio = (!self.sources.with_cap("radio").is_empty()).then_some(Item::Action(RADIO, "Start radio", Some(icon!("radio"))));
         match &target {
             Target::Track(tr) | Target::PlTrack(tr, _) => {
                 items.extend([Item::Action(PLAY, "Play", Some(icon!("mplay"))), Item::Action(NEXT, "Play next", Some(icon!("mnext"))), Item::Action(QUEUE, "Add to queue", Some(icon!("que")))]);
+                items.extend(radio);
                 if self.sources.can(&tr.source, "playlist_write") {
                     items.push(Item::Action(ADD, "Add to playlist…", Some(icon!("pl"))));
                 }
@@ -268,6 +272,9 @@ impl App {
                     Some(v) if !v.is_empty() => items.extend([Item::Action(PLAY, "Play", Some(icon!("mplay"))), Item::Action(SHUFFLE, "Shuffle", Some(icon!("shuf"))), Item::Action(NEXT, "Play next", Some(icon!("mnext"))), Item::Action(QUEUE, "Add to queue", Some(icon!("que")))]),
                     Some(_) => {}
                     None => items.push(Item::Heading("Loading songs…")),
+                }
+                if matches!(it.r#type.as_str(), "album" | "artist" | "playlist") {
+                    items.extend(radio);
                 }
                 items.extend([Item::Divider, Item::Action(OPEN, match it.r#type.as_str() { "artist" => "Go to artist", "album" => "Go to album", _ => "Open playlist" }, Some(icon!("mopen")))]);
                 if matches!(it.r#type.as_str(), "album" | "playlist") {
@@ -294,6 +301,7 @@ impl App {
                 if !cur {
                     items.extend([Item::Action(PLAY, "Play now", Some(icon!("mplay"))), Item::Action(NEXT, "Play next", Some(icon!("mnext"))), Item::Action(REMOVE, "Remove from queue", Some(icon!("x")))]);
                 }
+                items.extend(radio);
                 if self.sources.can(&tr.source, "playlist_write") {
                     items.push(Item::Action(ADD, "Add to playlist…", Some(icon!("pl"))));
                 }
@@ -330,6 +338,7 @@ impl App {
             Target::PlTrack(tr, pid) if pick == REMOVE_PL => self.data.remove_from_playlist(ctx, &pid, &tr),
             Target::Track(tr) | Target::PlTrack(tr, _) => match pick {
                 ADD => self.pl_pick = Some((at, vec![tr])),
+                RADIO => self.pl.song_radio(ctx, &tr),
                 PLAY => self.pl.play_tracks(ctx, std::slice::from_ref(&tr), 0, false),
                 NEXT | QUEUE => {
                     self.pl.enqueue(ctx, std::slice::from_ref(&tr), pick == NEXT);
@@ -345,7 +354,11 @@ impl App {
             Target::Item(it) => {
                 let v = songs.unwrap_or_default();
                 match pick {
-                    PLAY | SHUFFLE => self.pl.play_tracks(ctx, &v, 0, pick == SHUFFLE),
+                    RADIO => self.pl.item_radio(ctx, &it.r#type, &it.id, it.source.as_deref().unwrap_or("yt")),
+                    PLAY | SHUFFLE => {
+                        self.touch_lib(&it.id);
+                        self.pl.play_tracks(ctx, &v, 0, pick == SHUFFLE);
+                    }
                     NEXT | QUEUE => {
                         self.pl.enqueue(ctx, &v, pick == NEXT);
                         crate::toast::info(if pick == NEXT { "Playing next" } else { "Added to queue" });
@@ -393,6 +406,7 @@ impl App {
                 match pick {
                     ADD => self.pl_pick = Some((at, vec![tr])),
                     PLAY => self.pl.play_index(ctx, i),
+                    RADIO => self.pl.song_radio(ctx, &tr),
                     NEXT => self.pl.move_next(i),
                     REMOVE => {
                         self.pl.remove_at(i);
