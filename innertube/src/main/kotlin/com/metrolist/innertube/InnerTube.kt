@@ -5,6 +5,7 @@ import com.metrolist.innertube.models.ReturnYouTubeDislikeResponse
 import com.metrolist.innertube.models.YouTubeClient
 import com.metrolist.innertube.models.YouTubeLocale
 import com.metrolist.innertube.models.response.NextResponse
+import com.metrolist.innertube.utils.dropDeadConnections
 import com.metrolist.innertubex.InnerTube as InnerTubeX
 import com.metrolist.innertubex.InnerTubeHttpException
 import com.metrolist.innertubex.models.response.PlayerResponse
@@ -162,7 +163,7 @@ class InnerTube(
 
             engine {
                 config {
-                    connectionPool(okhttp3.ConnectionPool(10, 5, TimeUnit.MINUTES))
+                    dropDeadConnections(okhttp3.ConnectionPool(10, 5, TimeUnit.MINUTES))
                     connectTimeout(30, TimeUnit.SECONDS)
                     readTimeout(60, TimeUnit.SECONDS)
                     writeTimeout(60, TimeUnit.SECONDS)

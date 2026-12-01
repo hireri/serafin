@@ -12,10 +12,11 @@ suspend fun Result<PlaylistPage>.completed(): Result<PlaylistPage> = runCatching
     var continuation = page.songsContinuation
     val seenContinuations = mutableSetOf<String>()
     var requestCount = 0
+    // Mixes ("RD…") can page forever, so running out of requests keeps what was fetched instead of failing.
+    // ponytail: fixed caps; page on demand if a long list is cut off.
+    val maxRequests = if (page.playlist.id.startsWith("RD")) 5 else 50
 
-    while (continuation != null) {
-        check(requestCount++ < 50) { "Playlist pagination exceeded 50 requests" }
-        check(seenContinuations.add(continuation)) { "Playlist pagination repeated a continuation" }
+    while (continuation != null && requestCount++ < maxRequests && seenContinuations.add(continuation)) {
 
         val continuationPage = YouTube.playlistContinuation(continuation).getOrThrow()
         songs += continuationPage.songs
