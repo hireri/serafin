@@ -3,6 +3,7 @@ package dev.metrolist.desktop
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonObject
 import java.io.File
+import java.io.IOException
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -36,8 +37,8 @@ class SpotifyAuthTest {
         SpotifyAuth.mint = { runs++; answer }
 
         SpotifyAuth.set(login)
-        assertFailsWith<IllegalStateException> { SpotifyAuth.tokens() } // offline: still signed in
-        assertFailsWith<IllegalStateException> { SpotifyAuth.tokens() }
+        assertFailsWith<IOException> { SpotifyAuth.tokens() } // offline: still signed in
+        assertFailsWith<IOException> { SpotifyAuth.tokens() }
         assertEquals(1, runs) // and the helper is not started again straight away
         assertEquals(true, SpotifyAuth.signedIn)
         SpotifyAuth.retryAfterMs = 0
@@ -53,17 +54,38 @@ class SpotifyAuthTest {
         assertEquals(3, runs) // a refused login is not retried
         assertEquals(false, SpotifyAuth.signedIn)
         SpotifyAuth.set(null)
-        SpotifyAuth.retryAfterMs = 30_000
+        SpotifyAuth.retryAfterMs = 5_000
     }
 
     @Test
-    fun rateLimitsBackOffAndKeepWhatWasAlreadyRead() = runBlocking {
+    fun rateLimitsFollowRetryAfterAndKeepWhatWasAlreadyRead() = runBlocking {
         SpotifyAuth.set(null)
         assertEquals("kept", SpotifyAuth.gated("k") { "kept" })
-        assertEquals(listOf(30L, 60L, 120L, 240L, 300L, 300L), List(6) { SpotifyAuth.rateLimited(null) })
-        assertEquals(7L, SpotifyAuth.rateLimited(7))
+        assertEquals(listOf(1L, 7L, 30L), listOf(SpotifyAuth.rateLimited(null), SpotifyAuth.rateLimited(7), SpotifyAuth.rateLimited(86_400)))
         assertEquals("kept", SpotifyAuth.gated<String>("k") { error("not called") })
         assertFailsWith<IllegalStateException> { SpotifyAuth.gated("new") { "sent while blocked" } }
         SpotifyAuth.set(null)
+    }
+
+    @Test
+    fun aStaleAnswerIsShownWhileItIsAskedAgain() = runBlocking {
+        SpotifyAuth.set(null)
+        assertEquals("old", SpotifyAuth.gated("s", keepMs = 0) { "old" })
+        val asked = kotlinx.coroutines.CompletableDeferred<Unit>()
+        assertEquals("old", SpotifyAuth.gated("s", keepMs = 0) { asked.complete(Unit); "new" })
+        kotlinx.coroutines.withTimeout(5_000) { asked.await() }
+        kotlinx.coroutines.delay(50)
+        assertEquals("new", SpotifyAuth.gated<String>("s") { error("fresh, not asked") })
+        SpotifyAuth.set(null)
+    }
+
+    @Test
+    fun spotifyLyricsBecomeLrc() {
+        fun parse(sync: String) = spotifyLrc(kotlinx.serialization.json.Json.parseToJsonElement(
+            """{"lyrics":{"syncType":"$sync","lines":[{"startTimeMs":"1500","words":"Hello"},{"startTimeMs":"62340","words":"\u266a"}]}}""",
+        ) as JsonObject)
+        assertEquals("[00:01.50]Hello\n[01:02.34]", parse("LINE_SYNCED"))
+        assertEquals("Hello\n", parse("UNSYNCED"))
+        assertEquals("", spotifyLrc(JsonObject(emptyMap())))
     }
 }

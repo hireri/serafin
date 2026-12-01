@@ -27,7 +27,7 @@ object Mix {
         srcs.map { s -> async { s to runCatching { withTimeout(12_000) { block(s) } } } }.awaitAll()
     }
 
-    private fun <T> interleave(lists: List<List<T>>): List<T> =
+    internal fun <T> interleave(lists: List<List<T>>): List<T> =
         (0 until (lists.maxOfOrNull { it.size } ?: 0)).flatMap { i -> lists.mapNotNull { it.getOrNull(i) } }
 
     private val shelfTitles = linkedMapOf("continue" to "Continue listening", "recent" to "Recently added", "mixes" to "Mixes for you", "discover" to "Discover", "played" to "Most played")

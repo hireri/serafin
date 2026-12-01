@@ -15,10 +15,6 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: Submodules (sparse)
-        run: |
-          git submodule update --init --depth 1 --filter=blob:none
-          ./sparse.sh
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: "21" }
       - uses: gradle/actions/setup-gradle@v4

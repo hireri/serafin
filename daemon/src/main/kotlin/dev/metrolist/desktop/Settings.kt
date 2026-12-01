@@ -14,6 +14,8 @@ import com.metrolist.music.constants.EnableBetterLyricsKey
 import com.metrolist.music.constants.EnableKugouKey
 import com.metrolist.music.constants.EnableLrcLibKey
 import com.metrolist.music.constants.EnableLyricsPlus
+import com.metrolist.music.constants.EnableNetEaseKey
+import com.metrolist.music.constants.EnableSpotifyLyricsKey
 import com.metrolist.music.constants.EnablePaxsenixKey
 import com.metrolist.music.constants.EnableZemerKey
 import com.metrolist.music.constants.LanguageCodeToName
@@ -60,6 +62,8 @@ object Settings {
 
     // YouTube and YouTubeSubtitle have no Enable*Key upstream: always on.
     private val enableKeys = mapOf(
+        "Spotify" to EnableSpotifyLyricsKey,
+        "NetEase" to EnableNetEaseKey,
         "BetterLyrics" to EnableBetterLyricsKey,
         "Paxsenix" to EnablePaxsenixKey,
         "LrcLib" to EnableLrcLibKey,

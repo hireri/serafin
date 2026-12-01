@@ -79,6 +79,8 @@ data class ItemDto(
     val authorAvatar: String? = null,
     /** Playlists only: owned by the signed-in user, so it can be deleted rather than just unsaved. */
     val editable: Boolean = false,
+    /** Playlists only: the user made it, on sources that can't edit it from here (`editable` covers the rest). */
+    val mine: Boolean = false,
     /** Id of the source it came from (`yt` for YouTube Music). Set by the registry, not by providers. */
     val source: String? = null,
     /** Library items whose source is turned off or unreachable are still listed (from the last snapshot) but cannot be opened; `reason` says why. */

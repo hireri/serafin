@@ -14,7 +14,6 @@ val ktor = libs.versions.ktor.get()
 
 dependencies {
     implementation(project(":upstream"))
-    implementation(project(":bitchord"))
     implementation("io.ktor:ktor-server-core:$ktor")
     implementation("io.ktor:ktor-server-cio:$ktor")
     implementation("io.ktor:ktor-server-content-negotiation:$ktor")

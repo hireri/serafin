@@ -1,5 +1,6 @@
 package dev.metrolist.desktop
 
+import com.metrolist.innertube.utils.dropDeadConnections
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.HttpTimeout
@@ -182,10 +183,11 @@ class NavidromeSource(override val config: SourceConfig) : MusicSource {
         )
     }
 
-    override suspend fun radio(id: String): List<TrackDto> {
-        val similar = runCatching { call("getSimilarSongs2", "id" to id, "count" to "50").obj("similarSongs2").list("song") }.getOrDefault(emptyList())
-        return (similar.ifEmpty { call("getRandomSongs", "size" to "50").obj("randomSongs").list("song") }).map(::track)
-    }
+    // `getSimilarSongs` takes any id: song, album, artist or playlist. Starred is not a playlist on the server.
+    override suspend fun radio(kind: Seed, id: String): List<TrackDto>? =
+        if (id == STARRED) null else call("getSimilarSongs", "id" to id, "count" to "50").obj("similarSongs").list("song").map(::track)
+
+    override suspend fun random(): List<TrackDto> = call("getRandomSongs", "size" to "50").obj("randomSongs").list("song").map(::track)
 
     override suspend fun like(id: String, on: Boolean) {
         call(if (on) "star" else "unstar", "id" to id)
@@ -252,7 +254,10 @@ class NavidromeSource(override val config: SourceConfig) : MusicSource {
         /** Subsonic has no starred playlist; this virtual one lists the starred songs. */
         const val STARRED = "starred"
         val STARRED_ITEM = ItemDto("playlist", STARRED, "Starred songs")
-        val http = HttpClient(OkHttp) { install(HttpTimeout) { requestTimeoutMillis = 20_000; connectTimeoutMillis = 8_000 } }
+        val http = HttpClient(OkHttp) {
+            install(HttpTimeout) { requestTimeoutMillis = 20_000; connectTimeoutMillis = 8_000 }
+            engine { config { dropDeadConnections() } }
+        }
         fun JsonObject.str(k: String) = (this[k] as? JsonPrimitive)?.contentOrNull
         fun JsonObject.int(k: String) = (this[k] as? JsonPrimitive)?.intOrNull
     }

@@ -1,5 +1,6 @@
 package dev.metrolist.desktop
 
+import com.metrolist.innertube.utils.dropDeadConnections
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.HttpTimeout
@@ -122,7 +123,7 @@ class SoundCloudSource(override val config: SourceConfig) : MusicSource {
         return when (kind) {
             "songs" -> page("track_likes")()
             "artists" -> page("followings")()
-            "playlists" -> listOf(FAVORITES_ITEM) + page("playlists_without_albums")() + page("playlist_likes")().filter { it.type == "playlist" }
+            "playlists" -> listOf(FAVORITES_ITEM) + page("playlists_without_albums")().map { it.copy(mine = true) } + page("playlist_likes")().filter { it.type == "playlist" }
             "albums" -> page("albums")() + page("playlist_likes")().filter { it.type == "album" }
             else -> emptyList()
         }.distinctBy { it.id }
@@ -185,7 +186,21 @@ class SoundCloudSource(override val config: SourceConfig) : MusicSource {
         return PageDto(i.copy(type = "album", id = SINGLE + id), tracks = listOfNotNull(track(i)))
     }
 
-    override suspend fun radio(id: String): List<TrackDto> = items(get("/tracks/$id/related", "limit" to "30")).mapNotNull(::track)
+    // Songs and artists have stations; albums and playlists have none.
+    override suspend fun radio(kind: Seed, id: String): List<TrackDto>? {
+        suspend fun station(of: String) = set("soundcloud:system-playlists:$of-stations:$id").tracks
+        return when (kind) {
+            Seed.SONG -> try {
+                station("track")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                items(get("/tracks/$id/related", "limit" to "30")).mapNotNull(::track)
+            }
+            Seed.ARTIST -> station("artist")
+            else -> null
+        }
+    }
 
     override suspend fun like(id: String, on: Boolean) {
         if (token == null) unsupported()
@@ -285,6 +300,7 @@ class SoundCloudSource(override val config: SourceConfig) : MusicSource {
         val FAVORITES_ITEM = ItemDto("playlist", FAVORITES, "Liked songs")
         val http = HttpClient(OkHttp) {
             install(HttpTimeout) { connectTimeoutMillis = 15_000; requestTimeoutMillis = 30_000; socketTimeoutMillis = 30_000 }
+            engine { config { dropDeadConnections() } }
             defaultRequest { header("User-Agent", "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0") }
         }
     }

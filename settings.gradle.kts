@@ -23,4 +23,4 @@ dependencyResolutionManagement {
     // gradle/libs.versions.toml is picked up as `libs` automatically. Copied from Metrolist v13.7.0; versions are ours to bump now.
 }
 
-include(":shims", ":innertube", ":upstream", ":bitchord", ":daemon")
+include(":shims", ":innertube", ":upstream", ":daemon")

@@ -12,6 +12,7 @@ import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.put
 import io.ktor.server.routing.RoutingContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
 
@@ -67,6 +68,11 @@ fun Route.sourceRoutes() {
         catch (e: IllegalArgumentException) { call.respond(HttpStatusCode.BadRequest, SourceError(e.message ?: "invalid")) }
     }
     post("/sources/{id}/test") { call.respond(Sources.test(call.parameters["id"]!!)) }
+    post("/sources/{id}/ping") {
+        val id = call.parameters["id"]!!
+        val src = Sources.use(id)
+        call.respond(TestResultDto(withTimeoutOrNull(8_000) { runCatching { src.ping() }.getOrDefault(false) } == true))
+    }
 
     get("/mix/home") { call.respond(Mix.home(call.request.queryParameters["layout"] ?: "mixed")) }
     get("/cover") {
@@ -78,8 +84,8 @@ fun Route.sourceRoutes() {
         val q = call.request.queryParameters
         val title = q["title"].orEmpty()
         val artist = q["artist"].orEmpty()
-        // YouTube is what failed; Spotify can only stand in when the client plays it directly.
-        val hits = Mix.songs("$title ${artist.substringBefore(",")}").filter { it.source != "yt" && it.source != "youtube" && (it.source != "spotify" || q["spotify"] == "true") }
+        // YouTube stands in unless it is what failed; Spotify can only when the client plays it directly.
+        val hits = Mix.songs("$title ${artist.substringBefore(",")}").filter { (q["youtube"] == "true" || it.source != "yt" && it.source != "youtube") && (it.source != "spotify" || q["spotify"] == "true") }
         call.respond(listOfNotNull(Services.pickCopy(hits, title, artist, q["duration"]?.toIntOrNull())))
     }
     get("/mix/search/items") { call.respond(Mix.search(call.request.queryParameters["q"] ?: "", call.request.queryParameters["type"] ?: "song")) }
@@ -157,7 +163,14 @@ fun Route.sourceRoutes() {
     get("/music/artist/{id}") { val (s, id) = Sources.parse(call.parameters["id"]!!); call.respond(Sources.use(s).artist(id).ns(s)) }
     get("/music/discography/{id}") { val (s, id) = Sources.parse(call.parameters["id"]!!); call.respond(Sources.use(s).discography(id).map { it.ns(s) }) }
     get("/music/playlist/{id}") { val (s, id) = Sources.parse(call.parameters["id"]!!); call.respond(Sources.use(s).playlist(id).ns(s)) }
-    get("/music/radio/{id}") { val (s, id) = Sources.parse(call.parameters["id"]!!); call.respond(Sources.use(s).radio(id).map { it.ns(s) }) }
+    get("/music/radio/{id}") {
+        val (s, id) = Sources.parse(call.parameters["id"]!!)
+        val q = call.request.queryParameters
+        val kind = Seed.valueOf((q["kind"] ?: "song").uppercase())
+        val endless = q["endless"] == "true"
+        val found = Radio.of(s, kind, id, q["title"], q["artist"])
+        call.respond(found.ifEmpty { if (endless) Sources.use(s).random().map { it.ns(s) } else emptyList() })
+    }
     post("/music/like/{id}") { val (s, id) = Sources.parse(call.parameters["id"]!!); Sources.use(s).like(id, call.request.queryParameters["on"] == "true"); call.respond(HttpStatusCode.NoContent) }
     post("/music/played/{id}") { val (s, id) = Sources.parse(call.parameters["id"]!!); val q = call.request.queryParameters; Sources.use(s).reportPlay(id, q["state"] ?: if (q["finished"] == "true") "finish" else "stop", q["pos"]?.toDoubleOrNull() ?: 0.0); call.respond(HttpStatusCode.NoContent) }
 }

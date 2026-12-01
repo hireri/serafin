@@ -5,9 +5,10 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
+import java.io.IOException
 import kotlin.random.Random
 
-/** Spaces request starts (the first [burst] after a quiet spell go at once) and backs the whole gate off after a failure. */
+/** Spaces request starts (the first [burst] after a quiet spell go at once) and backs the whole gate off after a failure other than a network error. */
 class RateGate(
     permits: Int,
     private val spacingMs: Long,
@@ -35,7 +36,8 @@ class RateGate(
         lock.withLock {
             if (result.isSuccess) {
                 failures = 0
-            } else {
+            } else if (result.exceptionOrNull() !is IOException) {
+                // A dropped network isn't the server asking us to slow down; backing off for it only delays recovery.
                 failures++
                 val base = (backoffBaseMs shl failures.coerceAtMost(5)).coerceAtMost(maxBackoffMs)
                 val jitter = (base * (Random.nextDouble(-0.2, 0.2))).toLong()

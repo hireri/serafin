@@ -75,6 +75,8 @@ fun main() {
         install(StatusPages) {
             exception<IllegalArgumentException> { call, e -> call.respond(HttpStatusCode.BadRequest, ErrorDto(e.message ?: "invalid request")) }
             exception<UnsupportedOperationException> { call, e -> call.respond(HttpStatusCode.NotImplemented, ErrorDto(e.message ?: "unsupported")) }
+            // The jar was replaced under a running daemon (a rebuild or update), so classes not loaded yet are gone.
+            exception<NoClassDefFoundError> { call, e -> e.printStackTrace(); call.respond(HttpStatusCode.BadGateway, ErrorDto("Serafin was updated while running. Restart it.")) }
             exception<Throwable> { call, e -> e.printStackTrace(); call.respond(HttpStatusCode.BadGateway, ErrorDto(e.message ?: e::class.simpleName ?: "error")) }
         }
         install(TokenGuard(token))
@@ -163,10 +165,10 @@ fun main() {
             get("/video/{videoId}") {
                 val b = Services.videoBootstrap(call.parameters["videoId"]!!, call.q("maxHeight")?.toIntOrNull() ?: 480)
                 val type = ContentType.parse(b.selectedVideoMimeType?.substringBefore(';') ?: "video/webm")
-                call.respondBytesWriter(type) { Services.videoBytes(b, call.q("startMs")?.toLongOrNull() ?: 0).collect { writeFully(it) } }
+                call.respondBytesWriter(type) { Services.videoBytes(b, call.q("startMs")?.toLongOrNull() ?: 0).collect { writeFully(it); flush() } }
             }
             get("/lyrics") {
-                val l = Services.lyrics(call.q("id") ?: "", call.q("title") ?: "", call.q("artist") ?: "", call.q("duration")?.toIntOrNull() ?: -1, call.q("album"))
+                val l = Services.lyrics(call.q("id") ?: "", call.q("title") ?: "", call.q("artist") ?: "", call.q("duration")?.toIntOrNull() ?: -1, call.q("album"), call.q("vid"))
                 if (l == null) call.respond(HttpStatusCode.NotFound, ErrorDto("no lyrics")) else call.respond(l)
             }
 

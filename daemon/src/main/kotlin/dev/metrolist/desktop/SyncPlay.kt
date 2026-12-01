@@ -31,6 +31,7 @@ import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.WebSocket
 import java.net.http.WebSocketHandshakeException
+import java.time.Duration
 import java.time.Instant
 import java.util.concurrent.CompletionStage
 import java.util.concurrent.CancellationException
@@ -231,7 +232,7 @@ class SyncPlay(
         private const val RING = 200
         private const val KEEPALIVE_MS = 30_000L
         private val json = Json { ignoreUnknownKeys = true }
-        private val client = HttpClient.newHttpClient()
+        private val client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build()
 
         fun msToTicks(ms: Long) = ms * 10_000
         fun ticksToMs(t: Long) = t / 10_000

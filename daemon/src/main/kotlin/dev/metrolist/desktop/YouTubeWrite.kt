@@ -1,5 +1,6 @@
 package dev.metrolist.desktop
 
+import com.metrolist.innertube.utils.dropDeadConnections
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.HttpTimeout
@@ -43,6 +44,7 @@ internal object YouTubeWrite {
             requestTimeoutMillis = 30_000
             socketTimeoutMillis = 30_000
         }
+        engine { config { dropDeadConnections() } }
     }
 
     @Volatile private var cachedVersion: String? = null

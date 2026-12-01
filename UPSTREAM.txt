@@ -16,8 +16,8 @@ Our own code
   upstream/src, daemon/   adapters and the Ktor HTTP API on 127.0.0.1 (random port + per-run token),
               credential store, YouTube/Spotify/Last.fm auth, services.
   client/     Rust: serafin-login (wry popup) and serafin (the app, egui).
-Still a submodule
-  vendor/bitchord   BitChord's Spotify library, compiled in place (see bitchord/build.gradle.kts); Dependabot bumps it.
+Ported from BitChord (kushagrasinghx/BitChord, GPL-3.0) at commit 7f45c768
+  daemon/.../PoTokenJs.kt   the PoToken page and its JavaScript helpers (PoTokenPage.kt, JavaScriptUtil.kt)
 
 Upstream moved on
   Metrolist v14 is a Kotlin Multiplatform rewrite (shared/, desktopApp/, androidApp/); the :innertube and :app modules we
@@ -33,7 +33,6 @@ Known gaps
   - Not ported yet: Room database + SyncUtils (library sync/history), listen-together. Music recognition is intentionally dropped.
   - PoToken: upstream mints it in an Android WebView; the stub returns none. Streams resolve through clients that do
     not need one; bridge to the login helper's webview if that stops working.
-  - Spotify: sign-in uses the web-player sp_dc/TOTP route (BitChord's). BitChord's constants (query hashes) drift; the daemon
-    reads fresh values from the live bundle for the token and profile, but SpotifyLibrary (vendored) uses its own hard-coded
-    hashes until the bitchord submodule is bumped.
+  - Spotify: sign-in uses the web-player sp_dc/TOTP route (BitChord's). Spotify's query hashes drift; the daemon reads fresh
+    values from the live bundle for the token and profile, but SpotifySource's other hashes are hard-coded.
   - Credentials are stored in ~/.config/serafin/credentials.json (mode 0600).

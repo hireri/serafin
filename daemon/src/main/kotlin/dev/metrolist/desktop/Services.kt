@@ -271,10 +271,12 @@ object Services {
         ).bytes()
     }
 
-    /** First provider (in the stored order) that has lyrics. Upstream's LyricsHelper is DB-bound, so this is the thin desktop equivalent. */
-    suspend fun lyrics(id: String, title: String, artist: String, durationSec: Int, album: String?): LyricsDto? {
+    /** The earliest provider (in the stored order) that has lyrics. Upstream's LyricsHelper is DB-bound, so this is the thin desktop equivalent. */
+    /** [vid] is the YouTube match of a song from another source, so YouTube's providers can still look it up. */
+    suspend fun lyrics(id: String, title: String, artist: String, durationSec: Int, album: String?, vid: String? = null): LyricsDto? {
         val (src, raw) = Sources.parse(id)
-        if (src != "yt") {
+        // A server's own lyrics come before any provider; Spotify's are a provider like the rest, for its songs only.
+        if (src != "yt" && src != "spotify") {
             try {
                 val server = Sources.use(src)
                 server.lyrics(raw)?.takeIf { it.isNotBlank() }?.let { return LyricsDto(server.config.name, LyricsUtils.filterLyricsCreditLines(it)) }
@@ -285,23 +287,20 @@ object Services {
             }
         }
         // YouTube-id providers must not see a namespaced id like "navidrome-x:123".
-        val ytId = if (id.contains(':')) "" else id
+        val ytId = vid?.takeIf { it.isNotEmpty() } ?: if (id.contains(':')) "" else id
         val cleaned = LyricsUtils.cleanTitleForSearch(title)
-        for (name in Settings.lyricsOrder()) {
+        val lookups = Settings.lyricsOrder().mapNotNull { name ->
             // YouTube's providers look songs up by video id; a server's song has none, and must not reach YouTube.
-            if (ytId.isEmpty() && name.startsWith("YouTube")) continue
-            val provider = LyricsProviderRegistry.getProviderByName(name)?.takeIf { it.isEnabled(context) } ?: continue
-            try {
-                provider.getLyrics(context, ytId, cleaned, artist, durationSec, album).getOrNull()
-                    ?.takeIf { it.isNotBlank() }
-                    ?.let { return LyricsDto(name, LyricsUtils.filterLyricsCreditLines(it)) }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                // next provider
+            if (ytId.isEmpty() && name.startsWith("YouTube")) return@mapNotNull null
+            if (name == "Spotify" && src != "spotify") return@mapNotNull null
+            val provider = LyricsProviderRegistry.getProviderByName(name)?.takeIf { it.isEnabled(context) } ?: return@mapNotNull null
+            suspend {
+                val text = if (name == "Spotify") Sources.use(src).lyrics(raw)
+                else provider.getLyrics(context, ytId, cleaned, artist, durationSec, album).getOrNull()
+                text?.takeIf { it.isNotBlank() }?.let { LyricsDto(name, LyricsUtils.filterLyricsCreditLines(it)) }
             }
         }
-        return null
+        return firstByPriority(lookups)
     }
 
     private fun YTItem.toItem(): ItemDto? = when (this) {
@@ -357,6 +356,17 @@ object Services {
     /** What YouTube Music would play after a song (its "RDAMVM" radio mix), without the seed itself: feeds endless mode. */
     suspend fun radio(videoId: String): List<TrackDto> =
         YouTube.next(WatchEndpoint(videoId = videoId, playlistId = "RDAMVM$videoId")).getOrThrow().items.filter { it.id != videoId }.map { it.toDto() }
+
+    /** Radio for any seed; null for an artist YouTube Music offers none for. */
+    suspend fun radio(kind: Seed, id: String): List<TrackDto>? {
+        suspend fun list(playlist: String) = YouTube.next(WatchEndpoint(playlistId = "RDAMPL$playlist", params = "wAEB8gECeAE%3D")).getOrThrow().items.map { it.toDto() }
+        return when (kind) {
+            Seed.SONG -> radio(id)
+            Seed.ALBUM -> list(YouTube.album(id, withSongs = false).getOrThrow().album.playlistId)
+            Seed.PLAYLIST -> list(id.removePrefix("VL"))
+            Seed.ARTIST -> YouTube.artist(id).getOrThrow().artist.radioEndpoint?.let { e -> YouTube.next(e).getOrThrow().items.map { it.toDto() } }
+        }
+    }
 
     /** Likes or unlikes a song on YouTube Music. */
     suspend fun like(videoId: String, on: Boolean) {

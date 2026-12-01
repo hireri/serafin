@@ -1,11 +1,16 @@
 package dev.metrolist.desktop
 
-import com.music.bitchord.data.Http
-import com.music.bitchord.data.spotify.SpotifyLibrary
+import com.metrolist.innertube.utils.dropDeadConnections
+import com.metrolist.music.utils.DesktopPaths
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -18,9 +23,11 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
@@ -39,31 +46,34 @@ object SpotifyAuth {
     private const val REJECTED = 2
     private const val UNREACHABLE = "Couldn't reach Spotify. Try again in a moment."
     private val json = Json { ignoreUnknownKeys = true }
+    private val http = OkHttpClient.Builder().connectTimeout(20, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS)
+        .dropDeadConnections().build()
 
-    private class Token(val login: SpotifyLogin, val tokens: SpotifyLibrary.Tokens, val expiresAt: Long)
+    class Tokens(val bearer: String, val clientToken: String?)
+    private class Token(val login: SpotifyLogin, val tokens: Tokens, val expiresAt: Long)
 
     @Volatile private var login: SpotifyLogin? = null
     @Volatile private var refused: SpotifyLogin? = null
     @Volatile private var cached: Token? = null
     private val lock = Mutex()
     private var mintFailedAt = 0L
-    internal var retryAfterMs = 30_000L
+    internal var retryAfterMs = 5_000L
 
-    // Browsing is unofficial, so it stays well under anything a person clicking around would do: one request a second
-    // on average (a page's few queries may go together), answers reused, and nothing sent while Spotify says to wait
-    // (older answers are shown meanwhile).
-    private val gate = RateGate(permits = 3, spacingMs = 1_000, backoffBaseMs = 3_000, maxBackoffMs = 300_000, burst = 5)
+    // Spotifast's policy for Pathfinder: up to six requests at once with no spacing, and after a 429 nothing is sent
+    // for Retry-After (1 s if absent, 30 s at most); older answers are shown meanwhile.
+    private val inFlight = Semaphore(6)
+    private const val MAX_RETRY_AFTER_S = 30L
     @Volatile private var blockedUntil = 0L
-    @Volatile private var strikes = 0
     private val answers = ConcurrentHashMap<String, Pair<Long, Any>>()
+    private val refreshing = ConcurrentHashMap.newKeySet<String>()
+    private val background = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private const val KEEP_MS = 5 * 60_000L
+    /** The account's own pages, kept on disk so a restart shows them at once (Spotifast's account snapshots). */
+    private val SNAPSHOT = setOf("profileAttributes", "libraryV3", "fetchLibraryTracks", "fetchPlaylist", "homeSection")
+    private val snapshotRoot = File(DesktopPaths.dataDir, "cache/spotify")
 
     /** Runs the helper with the login: its exit code and standard output. Replaced in tests. */
     internal var mint: suspend (SpotifyLogin) -> Pair<Int, String> = ::runHelper
-
-    init {
-        SpotifyLibrary.auth = SpotifyLibrary.Auth { tokens() }
-    }
 
     fun set(value: SpotifyLogin?) {
         login = value
@@ -71,19 +81,18 @@ object SpotifyAuth {
         cached = null
         mintFailedAt = 0
         blockedUntil = 0
-        strikes = 0
         answers.clear()
     }
 
     val signedIn: Boolean get() = login != null && refused !== login
 
     /** Null when signed out or the login was refused; throws when Spotify cannot be reached right now. */
-    suspend fun tokens(): SpotifyLibrary.Tokens? = lock.withLock {
+    suspend fun tokens(): Tokens? = lock.withLock {
         val current = login ?: return null
         if (refused === current) return null
         cached?.takeIf { it.login === current && System.currentTimeMillis() < it.expiresAt - 60_000 }?.let { return it.tokens }
         // Offline: don't start the helper again for every request that arrives meanwhile.
-        check(System.currentTimeMillis() - mintFailedAt >= retryAfterMs) { UNREACHABLE }
+        if (System.currentTimeMillis() - mintFailedAt < retryAfterMs) throw IOException(UNREACHABLE)
         val (code, out) = mint(current)
         // Signed out or in again while the helper ran: its answer belongs to the old login.
         if (login !== current) return null
@@ -93,10 +102,11 @@ object SpotifyAuth {
         }
         if (code != 0) {
             mintFailedAt = System.currentTimeMillis()
-            error(UNREACHABLE)
+            // An IOException so the gate treats it as the network being down, not as Spotify pushing back.
+            throw IOException(UNREACHABLE)
         }
         val body = json.parseToJsonElement(out).jsonObject
-        val tokens = SpotifyLibrary.Tokens(body.getValue("bearer").jsonPrimitive.content, body["clientToken"]?.jsonPrimitive?.contentOrNull)
+        val tokens = Tokens(body.getValue("bearer").jsonPrimitive.content, body["clientToken"]?.jsonPrimitive?.contentOrNull)
         cached = Token(current, tokens, System.currentTimeMillis() + (body["expiresIn"]?.jsonPrimitive?.longOrNull ?: 3600) * 1000)
         tokens
     }
@@ -113,43 +123,79 @@ object SpotifyAuth {
         process.exitValue() to process.inputStream.bufferedReader().readText()
     }
 
-    /** Every call to Spotify goes through here: spaced out, remembered for a while, and stopped while rate limited. */
+    /**
+     * Every call to Spotify goes through here. A fresh answer is reused; a stale one is returned at once and asked
+     * again behind it; nothing is sent while Spotify says to wait.
+     */
     @Suppress("UNCHECKED_CAST")
     suspend fun <T : Any> gated(key: String, keepMs: Long = KEEP_MS, block: suspend () -> T): T {
         val old = answers[key]
-        if (old != null && System.currentTimeMillis() - old.first < keepMs) return old.second as T
+        if (old != null) {
+            if (System.currentTimeMillis() - old.first >= keepMs && refreshing.add(key)) {
+                background.launch { try { fetch(key, block) } catch (_: Exception) {} finally { refreshing.remove(key) } }
+            }
+            return old.second as T
+        }
+        return fetch(key, block)
+    }
+
+    private suspend fun <T : Any> fetch(key: String, block: suspend () -> T): T {
         val wait = (blockedUntil - System.currentTimeMillis()) / 1000
-        if (wait > 0) return old?.second as T? ?: error("Spotify asked Serafin to slow down. Try again in ${wait + 1} s.")
-        val value = gate.run { runCatching { block() } }.getOrElse { if (it is CancellationException || old == null) throw it else return old.second as T }
-        strikes = 0
+        if (wait > 0) error("Spotify asked Serafin to slow down. Try again in ${wait + 1} s.")
+        val value = inFlight.withPermit { block() }
         if (answers.size > 200) answers.clear()
         answers[key] = System.currentTimeMillis() to value
         return value
     }
 
-    /** A 429: wait as long as Spotify says, else 30 s doubling to five minutes. Returns the seconds waited out. */
+    /** A 429: wait as long as Spotify says, 1 s if it doesn't, 30 s at most. Returns the seconds waited out. */
     internal fun rateLimited(retryAfter: Long?): Long {
-        val seconds = retryAfter ?: minOf(30L shl minOf(strikes, 4), 300L)
-        strikes++
-        blockedUntil = System.currentTimeMillis() + seconds * 1000
+        val seconds = (retryAfter ?: 1L).coerceIn(0, MAX_RETRY_AFTER_S)
+        blockedUntil = maxOf(blockedUntil, System.currentTimeMillis() + seconds * 1000)
         return seconds
     }
 
+    /** The signed-in account's id, as playlist owners are named. */
+    val username: String? get() = login?.credentials?.get("username")?.jsonPrimitive?.contentOrNull
+
+    private fun snapshotFile(key: String): File? {
+        val account = username ?: return null
+        val digest = java.security.MessageDigest.getInstance("SHA-1").digest(key.toByteArray()).joinToString("") { "%02x".format(it) }
+        return File(snapshotRoot, "${account.hashCode().toUInt()}/$digest.json")
+    }
+
     /** One pathfinder query with the current tokens; returns its `data`. */
-    suspend fun query(operation: String, hash: String, variables: JsonObject): JsonObject = gated("$operation $variables", keepFor(operation)) {
+    suspend fun query(operation: String, hash: String, variables: JsonObject): JsonObject {
+        val key = "$operation $variables"
+        val file = if (operation in SNAPSHOT) snapshotFile(key) else null
+        // A snapshot counts as an answer from when it was written, so a restart shows it and asks again behind it.
+        if (file != null && !answers.containsKey(key)) runCatching { answers.putIfAbsent(key, file.lastModified() to json.parseToJsonElement(file.readText()).jsonObject) }
+        return gated(key, keepFor(operation)) {
+            // Signed in to another account meanwhile: this answer isn't theirs to keep.
+            send(operation, hash, variables).also { data -> file?.takeIf { it == snapshotFile(key) }?.let { save(it, data) } }
+        }
+    }
+
+    private fun save(file: File, data: JsonObject) = runCatching {
+        file.parentFile.mkdirs()
+        val tmp = File(file.parentFile, file.name + ".tmp").apply { writeText(data.toString()) }
+        java.nio.file.Files.move(tmp.toPath(), file.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+    }
+
+    private suspend fun send(operation: String, hash: String, variables: JsonObject): JsonObject {
         val tokens = tokens() ?: error("Sign in to Spotify under Settings")
         val payload = buildJsonObject {
             put("variables", variables)
             put("operationName", operation)
             put("extensions", buildJsonObject { put("persistedQuery", buildJsonObject { put("version", 1); put("sha256Hash", hash) }) })
         }
-        withContext(Dispatchers.IO) {
+        return withContext(Dispatchers.IO) {
             val request = Request.Builder().url(GQL)
                 .header("Authorization", "Bearer ${tokens.bearer}").header("app-platform", "WebPlayer")
                 .header("Origin", "https://open.spotify.com").header("User-Agent", UA)
                 .apply { tokens.clientToken?.let { header("Client-Token", it) } }
                 .post(payload.toString().toRequestBody("application/json".toMediaType())).build()
-            Http.client.newCall(request).execute().use { response ->
+            http.newCall(request).execute().use { response ->
                 if (response.code == 429) rateLimited(response.header("Retry-After")?.toLongOrNull())
                 check(response.isSuccessful) { "Spotify $operation failed (${response.code})" }
                 val root = json.parseToJsonElement(response.body.string()).jsonObject
@@ -157,6 +203,38 @@ object SpotifyAuth {
             }
         }
     }
+
+    /** A song's lyrics from Spotify's own lyrics service, as LRC; empty when it has none. Lyrics don't change, so kept a day. */
+    suspend fun lyrics(trackId: String): String = gated("lyrics $trackId", 24 * 60 * 60_000L) {
+        val tokens = tokens() ?: error("Sign in to Spotify under Settings")
+        withContext(Dispatchers.IO) {
+            val request = Request.Builder().url("https://spclient.wg.spotify.com/color-lyrics/v2/track/$trackId?format=json&vocalRemoval=false&market=from_token")
+                .header("Authorization", "Bearer ${tokens.bearer}").header("app-platform", "WebPlayer").header("User-Agent", UA)
+                .apply { tokens.clientToken?.let { header("Client-Token", it) } }.build()
+            http.newCall(request).execute().use { response ->
+                if (response.code == 429) rateLimited(response.header("Retry-After")?.toLongOrNull())
+                if (response.code == 404) return@use ""
+                check(response.isSuccessful) { "Spotify lyrics failed (${response.code})" }
+                spotifyLrc(json.parseToJsonElement(response.body.string()).jsonObject)
+            }
+        }
+    }
+
+    /** The id of the radio playlist Spotify makes for a track, album or artist; null when it makes none. */
+    suspend fun radioPlaylist(uri: String): String? = gated("radio $uri", 60 * 60_000L) {
+        val tokens = tokens() ?: error("Sign in to Spotify under Settings")
+        withContext(Dispatchers.IO) {
+            val request = Request.Builder().url("https://spclient.wg.spotify.com/inspiredby-mix/v2/seed_to_playlist/$uri?response-format=json")
+                .header("Authorization", "Bearer ${tokens.bearer}").header("app-platform", "WebPlayer").header("User-Agent", UA)
+                .apply { tokens.clientToken?.let { header("Client-Token", it) } }.build()
+            http.newCall(request).execute().use { response ->
+                if (response.code == 429) rateLimited(response.header("Retry-After")?.toLongOrNull())
+                if (response.code == 404) return@use ""
+                check(response.isSuccessful) { "Spotify radio failed (${response.code})" }
+                spotifyRadioId(json.parseToJsonElement(response.body.string()).jsonObject)
+            }
+        }
+    }.ifEmpty { null }
 
     /** The catalogue barely changes; a person's own library and playlists do. */
     private fun keepFor(operation: String) = when (operation) {
@@ -182,4 +260,20 @@ object SpotifyAuth {
             ServiceStatus(true, error = e.message ?: e::class.simpleName)
         }
     }
+}
+
+/** The playlist id in a `seed_to_playlist` reply, or empty. */
+internal fun spotifyRadioId(root: JsonObject): String = (root["mediaItems"] as? kotlinx.serialization.json.JsonArray).orEmpty()
+    .firstNotNullOfOrNull { ((it as? JsonObject)?.get("uri") as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.takeIf { u -> u.startsWith("spotify:playlist:") } }
+    ?.substringAfterLast(':').orEmpty()
+
+/** Spotify's `color-lyrics` reply as LRC, timestamped when its lines are synced. */
+internal fun spotifyLrc(root: JsonObject): String {
+    val lyrics = root["lyrics"] as? JsonObject ?: return ""
+    val synced = lyrics["syncType"]?.jsonPrimitive?.contentOrNull == "LINE_SYNCED"
+    return (lyrics["lines"] as? kotlinx.serialization.json.JsonArray).orEmpty().mapNotNull { it as? JsonObject }.joinToString("\n") { l ->
+        val words = l["words"]?.jsonPrimitive?.contentOrNull.orEmpty().replace("\u266a", "")
+        val start = l["startTimeMs"]?.jsonPrimitive?.contentOrNull?.toLongOrNull()
+        (if (synced && start != null) "[${lrcTimestamp(start)}]" else "") + words
+    }.takeIf { it.isNotBlank() }.orEmpty()
 }

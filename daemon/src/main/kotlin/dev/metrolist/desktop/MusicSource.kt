@@ -11,6 +11,8 @@ enum class Kind { CATALOG, LIBRARY }
 
 enum class Cap { SEARCH, HOME, LIBRARY, LIKE, PLAYLIST_WRITE, RADIO, VIDEO, HISTORY, SCROBBLE, IMAGE, SYNCPLAY }
 
+enum class Seed { SONG, ALBUM, ARTIST, PLAYLIST }
+
 /** Persisted in credentials.json. `secret` is the password or token, never sent back to the client. */
 @Serializable
 data class SourceConfig(
@@ -95,6 +97,9 @@ interface MusicSource {
     /** Cheap connectivity and credentials check. Must not throw: report failure in the result. */
     suspend fun test(): TestResultDto
 
+    /** Whether the server answers; asked often, so it must not sign in again or change anything. */
+    suspend fun ping(): Boolean = test().ok
+
     /** type: song | album | artist | playlist | video */
     suspend fun search(q: String, type: String): List<ItemDto>
     suspend fun stream(id: String): StreamDto
@@ -118,7 +123,10 @@ interface MusicSource {
         releases.map { a -> async { gate.withPermit { runCatching { album(a.id).copy(sections = emptyList()) }.getOrNull() } } }.awaitAll().filterNotNull()
             .sortedByDescending { p -> p.item.subtitle?.substringAfterLast(" · ")?.takeIf { it.length == 4 }?.toIntOrNull() ?: 0 }
     }
-    suspend fun radio(id: String): List<TrackDto> = emptyList()
+    /** This source's own radio for a seed; null when it has none for that kind, so [Radio] makes one up. */
+    suspend fun radio(kind: Seed, id: String): List<TrackDto>? = null
+    /** Something to keep Endless going when there is nothing similar. */
+    suspend fun random(): List<TrackDto> = emptyList()
     suspend fun like(id: String, on: Boolean): Unit = unsupported()
     // Playlist and image writes, for sources with [Cap.PLAYLIST_WRITE] / [Cap.IMAGE]. Ids are the source's raw ids; a refusal
     // (permissions, an old server) throws with a message fit to show the user.

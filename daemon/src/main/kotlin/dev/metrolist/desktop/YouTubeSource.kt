@@ -18,7 +18,7 @@ object YouTubeSource : MusicSource {
     override suspend fun album(id: String) = Services.album(id)
     override suspend fun artist(id: String) = Services.artist(id)
     override suspend fun playlist(id: String) = Services.playlist(id)
-    override suspend fun radio(id: String) = Services.radio(id)
+    override suspend fun radio(kind: Seed, id: String) = Services.radio(kind, id)
     override suspend fun like(id: String, on: Boolean) = Services.like(id, on)
     override suspend fun createPlaylist(title: String, trackIds: List<String>) = Services.createPlaylist(title, trackIds).id
     override suspend fun renamePlaylist(id: String, title: String) = Services.renamePlaylist(id, title)

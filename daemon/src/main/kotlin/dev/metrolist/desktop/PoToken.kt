@@ -2,11 +2,6 @@ package dev.metrolist.desktop
 
 import com.metrolist.music.utils.potoken.PoTokenGenerator
 import com.metrolist.music.utils.potoken.PoTokenResult
-import com.music.bitchord.data.innertube.potoken.PO_TOKEN_HTML
-import com.music.bitchord.data.innertube.potoken.parseChallengeData
-import com.music.bitchord.data.innertube.potoken.parseIntegrityTokenData
-import com.music.bitchord.data.innertube.potoken.stringToU8
-import com.music.bitchord.data.innertube.potoken.u8ToBase64
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -30,6 +25,7 @@ import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
+import java.time.Duration
 import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
@@ -48,7 +44,7 @@ object PoToken {
     private const val USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) " +
         "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.3"
 
-    private val http = HttpClient.newHttpClient()
+    private val http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build()
     private val lock = Mutex()
     private var page: Page? = null
     private var idle: Job? = null
@@ -181,6 +177,7 @@ object PoToken {
 
             private suspend fun post(url: String, body: String): String = withContext(Dispatchers.IO) {
                 val req = HttpRequest.newBuilder(URI(url))
+                    .timeout(Duration.ofSeconds(20))
                     .header("User-Agent", USER_AGENT)
                     .header("Accept", "application/json")
                     .header("Content-Type", "application/json+protobuf")

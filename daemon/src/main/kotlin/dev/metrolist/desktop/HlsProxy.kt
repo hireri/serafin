@@ -21,6 +21,7 @@ import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
+import java.time.Duration
 
 /**
  * Serves an fMP4 HLS stream as one byte-rangeable file, because the player reads a single URL with Range requests.
@@ -41,7 +42,7 @@ object Hls {
 
     /** Insertion-ordered so the oldest stream is the one evicted. */
     private val entries = java.util.Collections.synchronizedMap(LinkedHashMap<String, Entry>())
-    private val http = HttpClient.newHttpClient()
+    private val http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build()
     private const val KEEP = 8
     private val dir get() = File(DesktopPaths.dataDir, "cache/hls")
 
@@ -109,7 +110,7 @@ object Hls {
         return init to lines.filterNot { it.startsWith("#") }.map { base.resolve(it).toString() }
     }
 
-    private fun fetchBytes(url: String): ByteArray = http.send(HttpRequest.newBuilder(URI(url)).header("User-Agent", "Mozilla/5.0").build(), HttpResponse.BodyHandlers.ofByteArray())
+    private fun fetchBytes(url: String): ByteArray = http.send(HttpRequest.newBuilder(URI(url)).timeout(Duration.ofSeconds(20)).header("User-Agent", "Mozilla/5.0").build(), HttpResponse.BodyHandlers.ofByteArray())
         .also { check(it.statusCode() in 200..299) { "HLS fetch failed (${it.statusCode()})" } }.body()
 
     private fun fetchText(url: String) = String(fetchBytes(url))

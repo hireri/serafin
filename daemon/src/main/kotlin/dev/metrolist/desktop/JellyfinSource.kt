@@ -1,5 +1,6 @@
 package dev.metrolist.desktop
 
+import com.metrolist.innertube.utils.dropDeadConnections
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.HttpTimeout
@@ -12,6 +13,8 @@ import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.http.isSuccess
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
@@ -130,6 +133,8 @@ class JellyfinSource(override val config: SourceConfig) : MusicSource {
 
     private suspend fun uid(): String { authenticate(false, null); return userId!! }
 
+    override suspend fun ping(): Boolean = send(HttpMethod.Get, "/System/Info/Public", emptyMap(), null, null).status.isSuccess()
+
     override suspend fun test(): TestResultDto = try {
         if (base.isEmpty()) throw Failure("No server URL set")
         val r = send(HttpMethod.Get, "/System/Info/Public", emptyMap(), null, null)
@@ -224,19 +229,20 @@ class JellyfinSource(override val config: SourceConfig) : MusicSource {
         }).let { if (kind == "playlists") listOf(FAVORITES_ITEM) + it else it }
     }
 
-    override suspend fun home(): List<SectionDto> {
+    override suspend fun home(): List<SectionDto> = coroutineScope {
         val u = uid()
         val songs = mapOf("userId" to u, "IncludeItemTypes" to "Audio", "Recursive" to "true", "Limit" to "20")
         // Same queries as jellyfin-web's music views. /UserItems/Resume is for half-heard long tracks, not recently played.
-        val cont = items(list("/Items", songs + mapOf("SortBy" to "DatePlayed", "SortOrder" to "Descending", "Filters" to "IsPlayed")))
-        val recent = items(recentlyAdded(u))
-        val playedRaw = list("/Items", songs + mapOf("SortBy" to "PlayCount", "SortOrder" to "Descending", "Filters" to "IsPlayed"))
-        val seed = list("/Items", songs + mapOf("Filters" to "IsFavorite", "Limit" to "1")).firstOrNull() ?: playedRaw.firstOrNull()
+        val cont = async { items(list("/Items", songs + mapOf("SortBy" to "DatePlayed", "SortOrder" to "Descending", "Filters" to "IsPlayed"))) }
+        val recent = async { items(recentlyAdded(u)) }
+        val playedRaw = async { list("/Items", songs + mapOf("SortBy" to "PlayCount", "SortOrder" to "Descending", "Filters" to "IsPlayed")) }
+        val fav = async { list("/Items", songs + mapOf("Filters" to "IsFavorite", "Limit" to "1")).firstOrNull() }
+        val seed = fav.await() ?: playedRaw.await().firstOrNull()
         val mixes = seed?.str("Id")?.let { id -> items(mix(id)) }.orEmpty()
-        return listOf(
-            SectionDto("Continue listening", cont, "continue"),
-            SectionDto("Recently added", recent, "recent"),
-            SectionDto("Most played", items(playedRaw), "played"),
+        listOf(
+            SectionDto("Continue listening", cont.await(), "continue"),
+            SectionDto("Recently added", recent.await(), "recent"),
+            SectionDto("Most played", items(playedRaw.await()), "played"),
             SectionDto("Mix from ${seed?.str("Name").orEmpty()}", mixes, "mixes"),
         ).filter { it.items.isNotEmpty() }
     }
@@ -265,7 +271,7 @@ class JellyfinSource(override val config: SourceConfig) : MusicSource {
 
     private suspend fun mix(id: String) = list("/Items/${enc(id)}/InstantMix", mapOf("userId" to uid(), "Limit" to "50"))
 
-    override suspend fun radio(id: String) = tracks(mix(id))
+    override suspend fun radio(kind: Seed, id: String) = if (id == FAVORITES) null else tracks(mix(id))
 
     private suspend fun detail(id: String): JsonObject =
         call(HttpMethod.Get, "/Items/${enc(id)}", mapOf("userId" to uid(), "Fields" to "CanDelete,Overview")) as? JsonObject ?: throw Failure("Item not found")
@@ -387,6 +393,7 @@ class JellyfinSource(override val config: SourceConfig) : MusicSource {
         val json = Json { ignoreUnknownKeys = true }
         val http = HttpClient(OkHttp) {
             install(HttpTimeout) { connectTimeoutMillis = 10_000; requestTimeoutMillis = 30_000; socketTimeoutMillis = 30_000 }
+            engine { config { dropDeadConnections() } }
             expectSuccess = false
         }
 

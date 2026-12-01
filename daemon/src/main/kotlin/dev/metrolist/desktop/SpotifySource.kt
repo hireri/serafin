@@ -1,6 +1,5 @@
 package dev.metrolist.desktop
 
-import com.music.bitchord.data.spotify.SpotifyLibrary
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -22,7 +21,14 @@ import kotlinx.serialization.json.putJsonArray
  */
 class SpotifySource(override val config: SourceConfig) : MusicSource {
     override val kind = Kind.CATALOG
-    override val caps = setOf(Cap.SEARCH, Cap.HOME, Cap.LIBRARY)
+    override val caps = setOf(Cap.SEARCH, Cap.HOME, Cap.LIBRARY, Cap.RADIO)
+
+    // An album gets its artist's radio, as in Spotify. Playlists give a station nothing here reads, so they are mixed.
+    override suspend fun radio(kind: Seed, id: String): List<TrackDto>? {
+        if (kind == Seed.PLAYLIST) return null
+        val type = if (kind == Seed.SONG) "track" else kind.name.lowercase()
+        return SpotifyAuth.radioPlaylist("spotify:$type:$id")?.let { tracks(it) }
+    }
 
     override suspend fun test(): TestResultDto {
         val s = SpotifyAuth.status()
@@ -32,6 +38,8 @@ class SpotifySource(override val config: SourceConfig) : MusicSource {
             else -> TestResultDto(true, detail = "Signed in as ${s.user?.name}", avatar = s.user?.avatarUrl)
         }
     }
+
+    override suspend fun lyrics(id: String): String? = if (SpotifyAuth.signedIn) SpotifyAuth.lyrics(id).ifEmpty { null } else null
 
     override suspend fun search(q: String, type: String): List<ItemDto> {
         val (field, parse) = when (type) {
@@ -52,7 +60,7 @@ class SpotifySource(override val config: SourceConfig) : MusicSource {
     override suspend fun library(kind: String): List<ItemDto> {
         if (!SpotifyAuth.signedIn) return emptyList()
         return when (kind) {
-            "songs" -> tracks(SpotifyLibrary.LIKED_ID).map(SpotifyParse::song)
+            "songs" -> tracks(LIKED_ID).map(SpotifyParse::song)
             "playlists" -> playlists()
             "albums" -> saved("Albums").mapNotNull { SpotifyParse.album(it.at("data")) }
             "artists" -> saved("Artists").mapNotNull { SpotifyParse.artist(it.at("data")) }
@@ -119,7 +127,7 @@ class SpotifySource(override val config: SourceConfig) : MusicSource {
     }
 
     override suspend fun playlist(id: String): PageDto {
-        val item = if (id == SpotifyLibrary.LIKED_ID) {
+        val item = if (id == LIKED_ID) {
             LIKED
         } else {
             val header = SpotifyAuth.query("fetchPlaylist", PLAYLIST_HASH, buildJsonObject {
@@ -135,11 +143,14 @@ class SpotifySource(override val config: SourceConfig) : MusicSource {
     override suspend fun stream(id: String): StreamDto = throw UnsupportedOperationException("Spotify songs play through their YouTube Music match")
 
     companion object {
-        private val LIKED by lazy { ItemDto("playlist", SpotifyLibrary.LIKED_ID, "Liked Songs", thumbnail = LIKED_COVER) }
+        /** Liked Songs' playlist id; stored and sent to the client, so it must not change. */
+        private const val LIKED_ID = "liked"
+        private val LIKED by lazy { ItemDto("playlist", LIKED_ID, "Liked Songs", thumbnail = LIKED_COVER) }
 
         /** Liked Songs, then every playlist. Not BitChord's reader, which fetches page after page with no pause. */
         suspend fun playlists(): List<ItemDto> = listOf(LIKED) + saved("Playlists").mapNotNull { row ->
             SpotifyParse.playlist(row.at("data"), (row.at("_uri") as? JsonPrimitive)?.contentOrNull?.takeIf { it.startsWith("spotify:playlist:") }?.substringAfterLast(':') ?: return@mapNotNull null)
+                ?.copy(mine = SpotifyAuth.username?.equals((row.at("data", "ownerV2", "data", "username") as? JsonPrimitive)?.contentOrNull, ignoreCase = true) == true)
         }
 
         private suspend fun saved(filter: String): List<JsonElement?> {
@@ -182,7 +193,7 @@ class SpotifySource(override val config: SourceConfig) : MusicSource {
          * `trackDuration`, and drops the artist and album ids.
          */
         suspend fun tracks(playlistId: String): List<TrackDto> {
-            val liked = playlistId == SpotifyLibrary.LIKED_ID
+            val liked = playlistId == LIKED_ID
             val out = mutableListOf<TrackDto>()
             var offset = 0
             // ponytail: 10,000 songs, a hundred a second; Spotify's own playlist limit.

@@ -1,5 +1,6 @@
 package dev.metrolist.desktop
 
+import com.metrolist.innertube.utils.dropDeadConnections
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.HttpTimeout
@@ -31,6 +32,7 @@ object CoverArt {
 
     private val http = HttpClient(OkHttp) {
         install(HttpTimeout) { connectTimeoutMillis = 8_000; requestTimeoutMillis = 8_000; socketTimeoutMillis = 8_000 }
+        engine { config { dropDeadConnections() } }
         defaultRequest { header("User-Agent", "Serafin/1.0 (https://github.com/hireri/serafin)") }
     }
     private val gate = RateGate(1, 1_100)
