@@ -292,10 +292,12 @@ pub fn round_bottom_corners(painter: &Painter, rect: Rect, r: f32, bg: Color32) 
     corner_wedges(painter, rect, r, bg, true, None);
 }
 
-/// Bottom corners again, for a card that casts `shadow(.., dy, blur, alpha)`: the wedges carry the shadow's falloff
+/// All four corners, for a card that casts `shadow(.., dy, blur, alpha)`: the wedges carry the shadow's falloff
 /// so they don't show up as flat squares of `bg` inside the shadow.
-pub fn round_bottom_corners_shadowed(painter: &Painter, rect: Rect, r: f32, bg: Color32, dy: i8, blur: u8, alpha: u8) {
-    corner_wedges(painter, rect, r, bg, true, Some((rect, r, dy as f32, blur as f32 / 2., shadow_alpha(painter, alpha) as f32 / 255.)));
+pub fn round_corners_shadowed(painter: &Painter, rect: Rect, r: f32, bg: Color32, dy: i8, blur: u8, alpha: u8) {
+    let lit = Some((rect, r, dy as f32, blur as f32 / 2., shadow_alpha(painter, alpha) as f32 / 255.));
+    corner_wedges(painter, rect, r, bg, true, lit);
+    corner_wedges(painter, rect, r, bg, false, lit);
 }
 
 /// Same for the top corners.

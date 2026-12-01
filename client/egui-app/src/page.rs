@@ -154,7 +154,7 @@ impl App {
             Route::History => self.stats_page(ui, card),
             r => self.plain(ui, card, r),
         }
-        round_bottom_corners_shadowed(&p, card, 18., t.s0, 10, 32, 61);
+        round_corners_shadowed(&p, card, 18., t.s0, 10, 32, 61);
     }
 
     /// Plain header (title + subtitle) over a track table, a card grid, or a placeholder.
