@@ -1,0 +1,333 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Serafin · sidebar player legibility, before and after</title>
+<style>
+  body { margin: 0; background: #0e0f12; color: #e8e8ec; font: 14px/1.5 system-ui, sans-serif; }
+  main { max-width: 1400px; margin: auto; padding: 32px 24px 64px; }
+  h1 { font-size: 24px; margin: 0 0 8px; } h2 { font-size: 18px; margin: 40px 0 12px; }
+  p, li { max-width: 75ch; color: #b8bac2; } li b { color: #e8e8ec; }
+  table { border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  td, th { padding: 4px 14px 4px 0; text-align: right; border-bottom: 1px solid #26282e; } td:first-child, th:first-child { text-align: left; }
+  .no { color: #ff8a80; } .ok { color: #8fd694; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(640px, 1fr)); gap: 24px; }
+  figure { margin: 0; } figcaption { margin-bottom: 8px; } figcaption span { color: #8b8e98; }
+  .pair { display: flex; gap: 12px; } .pair > div { width: 308px; }
+  canvas { width: 308px; height: 564px; border-radius: 18px; display: block; }
+  .m { font-size: 12px; margin-top: 6px; }
+  label { display: inline-flex; gap: 8px; align-items: center; margin-right: 20px; }
+  @media (max-width: 700px) { .grid { grid-template-columns: 1fr; } .pair { overflow-x: auto; } }
+</style>
+<main>
+<h1>Sidebar player legibility</h1>
+<p>Left of each pair is what <code>player.rs</code> does today, ported. Right is the proposed fix. The number under each card is the contrast of the <b>worst pixel</b> behind any text or icon, measured on the composited canvas before the ink is drawn.</p>
+<h2>The method</h2>
+<ol>
+  <li><b>List every ink-on-image pair</b> and give each a target: 4.5:1 for text, 3:1 for icons and controls (WCAG 1.4.3 and 1.4.11).</li>
+  <li><b>Pick the ink per cover, then force the background to its side.</b> Bright covers get black ink, others light ink. Switching ink alone always leaves a middle where neither works.</li>
+  <li><b>Guarantee it for the worst pixel, not the average.</b> The faintest ink sets a luminance limit, a ceiling under light ink or a floor under black, and every backdrop pixel is compressed within it.</li>
+  <li><b>Never put text on unprocessed art.</b> The cover's dissolve has to finish above the title; buttons on the cover need a disc that passes over pure white.</li>
+  <li><b>Measure on hostile and real covers.</b> Do not judge by eye on a few favourites.</li>
+</ol>
+<h2>Changes on the right</h2>
+<ol>
+  <li>Bright covers (mean lightness over 0.65 where the controls sit) are not dimmed at all: black ink, and only shadows are lifted, to luminance 0.36 at least.</li>
+  <li>Other covers: dimmed as today, highlights soft-compressed to luminance 0.078 at most, light ink.</li>
+  <li>The choice is made once per cover; the faint ink tier and the per-band luma table go away.</li>
+  <li>Dissolve ends 50 px above the cover's bottom edge, before the title starts.</li>
+  <li>Header button discs: black 55% under light ink, white 75% under black ink.</li>
+  <li>Slider tracks and the mode pill: translucent ink colour, no dark surface on bright covers.</li>
+</ol>
+<p><label>Try your own cover <input type="file" id="own" accept="image/*" multiple></label>
+<label><input type="checkbox" id="show"> Outline measured areas</label></p>
+<h2>Results</h2>
+<div id="sum">Measuring…</div>
+<h2>Your covers</h2><div class="grid" id="mine"><p>None added yet.</p></div>
+<h2>Benchmarks</h2><div class="grid" id="bench"></div>
+<h2>Popular releases</h2><p>Artwork loads from Apple's image CDN, so this section needs a network connection.</p><div class="grid" id="pop"></div>
+</main>
+<script>
+const W = 308, TOP = 308, H = 564, S = 2;
+const DIM = 150, KNEE = 0.04, CEIL = 0.078; // dark side: luminance ceiling
+const HI_KNEE = 0.6, FLOOR = 0.36, LIGHT_AT = 0.65; // bright side: luminance floor, and the mean lightness that picks it
+
+// ---------- colour ----------
+const lin = v => (v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+const enc = v => { v = Math.min(1, Math.max(0, v)); return Math.round(255 * (v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055)); };
+const lum = (r, g, b) => 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+const ratio = (a, b) => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+function oklab(r, g, b) {
+  [r, g, b] = [lin(r), lin(g), lin(b)];
+  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b), m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b), s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+  return [0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s, 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s, 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s];
+}
+function oklch(L, C, h) {
+  const a = C * Math.cos(h * Math.PI / 180), b = C * Math.sin(h * Math.PI / 180);
+  const l = (L + 0.3963377774 * a + 0.2158037573 * b) ** 3, m = (L - 0.1055613458 * a - 0.0638541728 * b) ** 3, s = (L - 0.0894841775 * a - 1.291485548 * b) ** 3;
+  return [enc(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s), enc(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s), enc(-0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s)];
+}
+const rgb = (c, a = 1) => `rgba(${c[0]},${c[1]},${c[2]},${a})`;
+const mix = (a, b, t) => a.map((v, i) => Math.round(v + (b[i] - v) * t));
+
+/** gfx.rs `tone`: the winning 90° hue sector, weighted by chroma. Null for a grey cover. */
+function tone(d) {
+  const w = Array(12).fill(0), s = [...Array(12)].map(() => [0, 0, 0]);
+  for (let i = 0; i < d.length; i += 4) {
+    const [, a, b] = oklab(d[i], d[i + 1], d[i + 2]), c = Math.hypot(a, b), k = Math.floor((Math.atan2(b, a) * 180 / Math.PI + 360) % 360 / 30) % 12;
+    w[k] += c; s[k][0] += a * c; s[k][1] += b * c; s[k][2] += c;
+  }
+  const sec = k => [0, 1, 2].map(j => (k + j) % 12), tot = k => sec(k).reduce((n, j) => n + w[j], 0);
+  const best = [...Array(12).keys()].reduce((x, y) => tot(y) > tot(x) ? y : x);
+  const [a, b, c] = sec(best).reduce((t, j) => t.map((v, i) => v + s[j][i]), [0, 0, 0]);
+  const chroma = c ? Math.hypot(a / c, b / c) : 0;
+  return chroma < 0.03 ? null : [(Math.atan2(b, a) * 180 / Math.PI + 360) % 360, chroma];
+}
+
+// ---------- backdrop ----------
+const cv = (w, h) => Object.assign(document.createElement('canvas'), { width: w, height: h });
+function gauss(img, sigma) {
+  const { width: w, height: h } = img, r = Math.ceil(sigma * 2), k = [];
+  for (let i = -r; i <= r; i++) k.push(Math.exp(-i * i / (2 * sigma * sigma)));
+  const sum = k.reduce((a, b) => a + b);
+  const pass = (src, dx, dy) => {
+    const out = new Uint8ClampedArray(src.length);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) for (let c = 0; c < 4; c++) {
+      let v = 0;
+      for (let i = -r; i <= r; i++) v += k[i + r] * src[(Math.min(h - 1, Math.max(0, y + i * dy)) * w + Math.min(w - 1, Math.max(0, x + i * dx))) * 4 + c];
+      out[(y * w + x) * 4 + c] = v / sum;
+    }
+    return out;
+  };
+  img.data.set(pass(pass(img.data, 1, 0), 0, 1));
+}
+/** Cover on top, its mirror below, 96x192, blurred: gfx.rs `fetch_backdrop`. */
+function backdrop(art) {
+  const c = cv(96, 192), x = c.getContext('2d', { willReadFrequently: true });
+  x.drawImage(art, 0, 0, 96, 96);
+  x.translate(0, 192); x.scale(1, -1); x.drawImage(art, 0, 0, 96, 96); x.setTransform(1, 0, 0, 1, 0, 0);
+  const img = x.getImageData(0, 0, 96, 192); gauss(img, 4); x.putImageData(img, 0, 0);
+  return c;
+}
+/** Before: the dim applied today. After: a bright cover is left bright with its shadows lifted to a floor (black ink); any
+ *  other is dimmed and its highlights held under a ceiling (light ink). Either way no pixel is left in the unreadable middle. */
+function grade(src, after) {
+  const c = cv(96, 192), x = c.getContext('2d', { willReadFrequently: true });
+  const img = src.getContext('2d').getImageData(0, 0, 96, 192), d = img.data;
+  if (after) {
+    // Mean lightness of the rows the text and controls sit on.
+    let l = 0, n = 0;
+    for (let i = 96 * 80 * 4; i < 96 * 176 * 4; i += 4, n++) l += oklab(d[i], d[i + 1], d[i + 2])[0];
+    c.light = l / n > LIGHT_AT;
+  }
+  for (let i = 0; i < d.length; i += 4) {
+    if (!c.light) for (let j = 0; j < 3; j++) d[i + j] = d[i + j] * DIM / 255;
+    if (!after) continue;
+    const y = lum(d[i], d[i + 1], d[i + 2]);
+    if (c.light && y < HI_KNEE) {
+      // Mixed towards white (scaling up would clip saturated colours and cannot lift black).
+      const to = HI_KNEE - (HI_KNEE - FLOOR) * (1 - Math.exp(-(HI_KNEE - y) / (HI_KNEE - FLOOR))), t = (to - y) / (1 - y);
+      for (let j = 0; j < 3; j++) { const v = lin(d[i + j]); d[i + j] = enc(v + (1 - v) * t); }
+    } else if (!c.light && y > KNEE) {
+      const k = (KNEE + (CEIL - KNEE) * (1 - Math.exp(-(y - KNEE) / (CEIL - KNEE)))) / y;
+      for (let j = 0; j < 3; j++) d[i + j] = enc(lin(d[i + j]) * k);
+    }
+  }
+  x.putImageData(img, 0, 0);
+  return c;
+}
+
+// ---------- ink ----------
+function inks(art, graded, after) {
+  const probe = cv(48, 48).getContext('2d', { willReadFrequently: true }); probe.drawImage(art, 0, 0, 48, 48);
+  const t = tone(probe.getImageData(0, 0, 48, 48).data);
+  const [h, ac, nc] = t ? [t[0], Math.min(0.16, Math.max(0.06, t[1] * 1.4)), Math.min(0.026, Math.max(0.006, t[1] * 0.2))] : [265, 0.12, 0.003];
+  const s0 = oklch(0.17, nc, h), s2 = oklch(0.25, nc, h), s3 = oklch(0.30, nc, h);
+  if (after) {
+    const light = graded.light;
+    const tx = light ? oklch(0.18, 0.02, h) : oklch(0.96, 0.008, h), sub = oklch(light ? 0.32 : 0.82, 0.02, h);
+    return { tx, tm: sub, tf: sub, s0, pill: light ? [[0, 0, 0], 0.07] : [s2, 0.6], track: [tx, 0.25], disc: light ? [[255, 255, 255], 0.75] : [[0, 0, 0], 0.55] };
+  }
+  // player.rs `tones`: mean lightness of the backdrop rows 0.3..0.5 picks white or dark ink.
+  const rows = graded.getContext('2d').getImageData(0, 57, 96, 39).data;
+  let l = 0; for (let i = 0; i < rows.length; i += 4) l += oklab(rows[i], rows[i + 1], rows[i + 2])[0];
+  l /= rows.length / 4;
+  const dark = l > 0.575;
+  const ink = (light, gap, d) => dark ? oklch(d, 0.02, h) : oklch(Math.max(light, Math.min(0.9, l + gap)), 0.02, h);
+  const shade = (c, a) => dark ? mix(c, [0, 0, 0], a) : c;
+  return {
+    tx: dark ? oklch(0.18, 0.02, h) : oklch(0.96, 0.008, h), tm: ink(0.72, 0.30, 0.28), tf: ink(0.56, 0.20, 0.36),
+    s0, pill: [shade(s2, 30 / 255), 0.6], track: [shade(s3, 46 / 255), 1],
+    disc: dark ? [[255, 255, 255], 70 / 255] : [[0, 0, 0], 90 / 255],
+  };
+}
+
+// ---------- card ----------
+function paint(art, graded, after, title, artist, outline) {
+  const it = inks(art, graded, after);
+  const c = cv(W * S, H * S), x = c.getContext('2d', { willReadFrequently: true });
+  x.scale(S, S);
+  const bd = () => x.drawImage(graded, 0, 0, W, W * 2);
+  bd();
+  x.drawImage(art, 0, 0, W, TOP);
+  // The dissolve: smoothstep from the cover's middle to `end`, solid backdrop below.
+  const end = after ? TOP - 50 : TOP, o = cv(W * S, TOP * S), ox = o.getContext('2d');
+  ox.scale(S, S); ox.drawImage(graded, 0, 0, W, W * 2);
+  ox.globalCompositeOperation = 'destination-in';
+  const g = ox.createLinearGradient(0, TOP / 2, 0, end);
+  for (let i = 0; i <= 5; i++) { const f = i / 5; g.addColorStop(f, `rgba(0,0,0,${f * f * (3 - 2 * f)})`); }
+  ox.fillStyle = g; ox.fillRect(0, 0, W, TOP);
+  x.drawImage(o, 0, 0, W, TOP);
+
+  const x0 = 18, x1 = W - 18, w = x1 - x0, trX = [0.15, 0.5, 0.85].map(f => x0 + w * f);
+  const base = TOP + 248, modesY = base - 61, volY = base - 104, qY = volY - 19, trY = base - 170, scrubY = base - 234, cy = TOP - 27;
+  const box = (bx, by, bw, bh, r, color, a = 1) => { x.beginPath(); x.roundRect(bx, by, bw, bh, r); x.fillStyle = rgb(color, a); x.fill(); };
+  const disc = (cx, y) => { x.beginPath(); x.arc(cx, y, 16, 0, 7); x.fillStyle = rgb(...it.disc); x.fill(); };
+
+  // Surfaces first, so each measurement sees exactly what its ink will sit on.
+  disc(W - 34, 28); disc(W - 72, 28);
+  box(trX[1] - 70, modesY - 21, 140, 42, 21, ...it.pill);
+
+  const marks = [];
+  const add = (name, bx, by, bw, bh, ink, need, draw) => marks.push({ name, r: [bx, by, bw, bh], ink, need, draw });
+  const text = (name, str, tx, ty, size, weight, ink, align = 'left', max = w - 80) => {
+    x.font = `${weight} ${size}px system-ui, sans-serif`;
+    let s = str; while (x.measureText(s).width > max && s.length > 2) s = s.slice(0, -2) + '…';
+    const tw = x.measureText(s).width, left = align === 'left' ? tx : align === 'right' ? tx - tw : tx - tw / 2;
+    add(name, left, ty - size / 2, tw, size, ink, 4.5, () => { x.font = `${weight} ${size}px system-ui, sans-serif`; x.textBaseline = 'middle'; x.textAlign = 'left'; x.fillStyle = rgb(ink); x.fillText(s, left, ty); });
+  };
+  const glyph = (name, cx, y, size, ink, path, fill = false) => add(name, cx - size / 2, y - size / 2, size, size, ink, 3, () => {
+    x.save(); x.translate(cx - size / 2, y - size / 2); x.scale(size / 16, size / 16);
+    const p = new Path2D(path); x.lineWidth = 1.6; x.lineJoin = x.lineCap = 'round';
+    x.fillStyle = x.strokeStyle = rgb(ink); fill ? x.fill(p) : x.stroke(p); x.restore();
+  });
+
+  glyph('Header buttons', W - 34, 28, 14, it.tx, 'M5 3l5 5-5 5');
+  glyph('Header buttons', W - 72, 28, 14, it.tx, 'M3 6V3h3M10 3h3v3M13 10v3h-3M6 13H3v-3');
+  text('Title', title, x0, cy - 9, 15, 700, it.tx);
+  text('Artist', artist, x0, cy + 10, 13, 400, it.tm);
+  glyph('Like / more', x1 - 52, cy, 16, it.tm, 'M8 2l1.8 3.8 4.2.5-3.1 2.9.8 4.1L8 11.3l-3.7 2 .8-4.1L2 6.3l4.2-.5z');
+  glyph('Like / more', x1 - 16, cy, 16, it.tm, 'M2 8h.1M8 8h.1M14 8h.1');
+  text('Time stamps', '1:12', x0, scrubY + 17, 11, 400, it.tf);
+  text('Time stamps', '−2:09', x1, scrubY + 17, 11, 400, it.tf, 'right');
+  glyph('Transport', trX[0], trY, 28, it.tx, 'M8 3L1 8l7 5zM15 3L8 8l7 5z', true);
+  glyph('Transport', trX[1], trY, 40, it.tx, 'M4 2h3v12H4zM9 2h3v12H9z', true);
+  glyph('Transport', trX[2], trY, 28, it.tx, 'M8 3l7 5-7 5zM1 3l7 5-7 5z', true);
+  text('Quality label', 'Opus · 160 kbps', W / 2, qY, 11, 400, it.tm, 'center');
+  glyph('Volume icons', x0 + 8, volY, 16, it.tm, 'M3 6h2l4-3v10l-4-3H3z');
+  glyph('Volume icons', x1 - 8, volY, 16, it.tm, 'M2 6h2l4-3v10l-4-3H2zM11 5q2 3 0 6M13 3q4 5 0 10');
+  glyph('Mode buttons', trX[0], modesY, 18, it.tm, 'M2 3h12v8H7l-4 3v-3H2z');
+  glyph('Mode buttons', trX[1] - 46, modesY, 18, it.tm, 'M2 4h3l6 8h3M2 12h3l6-8h3');
+  glyph('Mode buttons', trX[1], modesY, 18, it.tm, 'M3 8V5h10l-2-2M13 8v3H3l2 2');
+  glyph('Mode buttons', trX[1] + 46, modesY, 18, it.tm, 'M8 8c-3-4-6-3-6 0s3 4 6 0 6-3 6 0-3 4-6 0');
+  glyph('Mode buttons', trX[2], modesY, 18, it.tm, 'M2 4h12M2 8h12M2 12h7');
+
+  for (const m of marks) {
+    const d = x.getImageData(...m.r.map(v => Math.max(0, Math.round(v * S)))).data, ink = lum(...m.ink);
+    m.worst = 21;
+    for (let i = 0; i < d.length; i += 4) m.worst = Math.min(m.worst, ratio(ink, lum(d[i], d[i + 1], d[i + 2])));
+  }
+
+  box(x0, scrubY + 2, w, 4, 2, ...it.track); box(x0, scrubY + 2, w * 0.36, 4, 2, it.tx);
+  box(x0 + 26, volY - 2, w - 52, 4, 2, ...it.track); box(x0 + 26, volY - 2, (w - 52) * 0.7, 4, 2, it.tm);
+  marks.forEach(m => m.draw());
+  if (outline) { x.lineWidth = 1; for (const m of marks) { x.strokeStyle = m.worst < m.need ? '#ff4d4d' : '#4dff88'; x.strokeRect(...m.r); } }
+  return { c, marks };
+}
+
+// ---------- benchmarks ----------
+const make = draw => { const c = cv(600, 600); draw(c.getContext('2d')); return c; };
+const flat = col => make(g => { g.fillStyle = col; g.fillRect(0, 0, 600, 600); });
+const rect = (g, col, ...r) => { g.fillStyle = col; g.fillRect(...r); };
+let seed = 7; const rnd = () => (seed = (seed * 48271) % 2147483647) / 2147483647;
+const BENCH = [
+  ['Pure white', 'brightest possible backdrop', flat('#fff')],
+  ['Pure black', 'control: should barely change', flat('#000')],
+  ['Flip threshold grey', 'mean sits where neither ink works', flat('#e2e2e2')],
+  ['Saturated yellow', 'brightest hue', flat('#ffee00')],
+  ['Pale pastel', 'light and low chroma', make(g => { const l = g.createLinearGradient(0, 0, 600, 600); l.addColorStop(0, '#ffd6e8'); l.addColorStop(1, '#d6f0ff'); rect(g, l, 0, 0, 600, 600); })],
+  ['Left / right split', 'average is mid, halves are extremes', make(g => { rect(g, '#000', 0, 0, 300, 600); rect(g, '#fff', 300, 0, 300, 600); })],
+  ['Bright bottom edge', 'dark cover, white where the title is', make(g => { rect(g, '#101014', 0, 0, 600, 600); rect(g, '#fff', 0, 470, 600, 130); })],
+  ['Dark bottom edge', 'bright cover, black where the title is', make(g => { rect(g, '#fafafa', 0, 0, 600, 600); rect(g, '#08080a', 0, 470, 600, 130); })],
+  ['Cover lettering', 'big type behind the track title', make(g => { rect(g, '#182030', 0, 0, 600, 600); g.fillStyle = '#fff'; g.font = '900 150px system-ui'; g.fillText('LOUDER', 6, 500); g.fillText('THAN U', 6, 590); })],
+  ['Checkerboard', 'maximum local variance', make(g => { for (let y = 0; y < 12; y++) for (let x = 0; x < 12; x++) rect(g, (x + y) % 2 ? '#fff' : '#000', x * 50, y * 50, 50, 50); })],
+  ['Confetti noise', 'busy, many hues', make(g => { for (let y = 0; y < 600; y += 20) for (let x = 0; x < 600; x += 20) rect(g, `hsl(${rnd() * 360} 90% ${30 + rnd() * 60}%)`, x, y, 20, 20); })],
+  ['White spotlight', 'one hot spot on a dark cover', make(g => { const l = g.createRadialGradient(150, 520, 0, 150, 520, 260); l.addColorStop(0, '#fff'); l.addColorStop(0.5, '#fff'); l.addColorStop(1, '#000'); rect(g, l, 0, 0, 600, 600); })],
+];
+const A = 'https://is1-ssl.mzstatic.com/image/thumb/';
+const POP = [
+  ['After Hours', 'The Weeknd', 'Music125/v4/2b/b9/fe/2bb9fef5-d7f3-8345-25a9-db0e79fde4e4/20UMGIM11048.rgb.jpg'],
+  ['1989 (Taylor’s Version)', 'Taylor Swift', 'Music116/v4/8e/35/6c/8e356cc2-0be4-b83b-d29e-b578623df2ac/23UM1IM34052.rgb.jpg'],
+  ['Happier Than Ever', 'Billie Eilish', 'Music125/v4/02/b7/6d/02b76dd3-4006-bc65-9f33-33b70a95222a/21UMGIM36684.rgb.jpg'],
+  ['The White Album', 'The Beatles', 'Music115/v4/fa/5b/89/fa5b898d-bad6-e053-4195-260e5c74f2bb/00602567725466.rgb.jpg'],
+  ['Abbey Road', 'The Beatles', 'Music211/v4/48/53/43/485343e3-dd6a-0034-faec-f4b6403f8108/13UMGIM63890.rgb.jpg'],
+  ['DAMN.', 'Kendrick Lamar', 'Music112/v4/ab/16/ef/ab16efe9-e7f1-66ec-021c-5592a23f0f9e/17UMGIM88793.rgb.jpg'],
+  ['SOUR', 'Olivia Rodrigo', 'Music115/v4/02/ed/8c/02ed8cab-c089-2fdd-7ce6-ab334a9a4e19/21UMGIM26093.rgb.jpg'],
+  ['Random Access Memories', 'Daft Punk', 'Music115/v4/e8/43/5f/e8435ffa-b6b9-b171-40ab-4ff3959ab661/886443919266.jpg'],
+  ['SOS', 'SZA', 'Music122/v4/62/93/13/6293132e-20ff-67ab-3d1f-96bb6797a6ba/196589564955.jpg'],
+  ['Short n’ Sweet', 'Sabrina Carpenter', 'Music221/v4/a1/1c/ca/a11ccab6-7d4c-e041-d028-998bcebeb709/24UMGIM61704.rgb.jpg'],
+  ['Midwest Princess', 'Chappell Roan', 'Music126/v4/42/a0/c5/42a0c5e6-6b98-f1f9-7d6b-6d6c61aba562/23UMGIM84225.rgb.jpg'],
+  ['Demon Days', 'Gorillaz', 'Music125/v4/1c/0f/81/1c0f818a-e458-dd84-6f1b-ccbdf5fe14d6/825646291045.jpg'],
+];
+
+// ---------- page ----------
+const load = src => new Promise((ok, no) => { const i = new Image(); i.crossOrigin = 'anonymous'; i.onload = () => ok(i); i.onerror = no; i.src = src; });
+const square = img => { const s = Math.min(img.width, img.height); return make(g => g.drawImage(img, (img.width - s) / 2, (img.height - s) / 2, s, s, 0, 0, 600, 600)); };
+const cases = [];
+
+function add(grid, title, note, art) {
+  const fig = document.createElement('figure');
+  const k = { fig, title, note, art, set: grid, raw: backdrop(art) };
+  k.graded = [grade(k.raw, false), grade(k.raw, true)];
+  document.getElementById(grid).append(fig);
+  cases.push(k); render(k);
+}
+function render(k) {
+  const outline = document.getElementById('show').checked;
+  k.res = [false, true].map((after, i) => paint(k.art, k.graded[i], after, k.title, k.note, outline));
+  const cap = document.createElement('figcaption');
+  cap.append(Object.assign(document.createElement('b'), { textContent: k.title }), Object.assign(document.createElement('span'), { textContent: ' · ' + k.note }));
+  const pair = document.createElement('div'); pair.className = 'pair';
+  k.res.forEach((r, i) => {
+    const col = document.createElement('div'), bad = r.marks.filter(m => m.worst < m.need);
+    const worst = r.marks.reduce((a, m) => m.worst / m.need < a.worst / a.need ? m : a);
+    const m = document.createElement('div'); m.className = 'm ' + (bad.length ? 'no' : 'ok');
+    m.textContent = `${i ? 'After' : 'Before'}: ${bad.length ? bad.length + ' of ' + r.marks.length + ' fail' : 'all pass'} · weakest ${worst.name.toLowerCase()} ${worst.worst.toFixed(1)}:1`;
+    col.append(r.c, m); pair.append(col);
+  });
+  k.fig.replaceChildren(cap, pair);
+}
+function summary() {
+  const rows = new Map();
+  for (const k of cases) k.res.forEach((r, i) => r.marks.forEach(m => {
+    const row = rows.get(m.name) ?? rows.set(m.name, { need: m.need, worst: [21, 21], fail: [new Set(), new Set()] }).get(m.name);
+    row.worst[i] = Math.min(row.worst[i], m.worst);
+    if (m.worst < m.need) row.fail[i].add(k);
+  }));
+  const cell = (row, i) => `<td class="${row.worst[i] < row.need ? 'no' : 'ok'}">${row.worst[i].toFixed(2)}:1</td><td>${row.fail[i].size}</td>`;
+  document.getElementById('sum').innerHTML = `<table><tr><th>Element</th><th>Target</th><th>Before, worst</th><th>Covers failing</th><th>After, worst</th><th>Covers failing</th></tr>${
+    [...rows].map(([n, r]) => `<tr><td>${n}</td><td>${r.need}:1</td>${cell(r, 0)}${cell(r, 1)}</tr>`).join('')}</table><p>${cases.length} covers measured.</p>`;
+  window.results = { covers: cases.length, afterFailures: [...rows].filter(([, r]) => r.fail[1].size).map(([n]) => n), rows: [...rows].map(([n, r]) => [n, r.need, +r.worst[0].toFixed(2), r.fail[0].size, +r.worst[1].toFixed(2), r.fail[1].size]) };
+  console.assert(!window.results.afterFailures.length, 'contrast target missed after the fix:', window.results.afterFailures);
+}
+
+document.getElementById('show').onchange = () => cases.forEach(render);
+document.getElementById('own').onchange = async e => {
+  const grid = document.getElementById('mine');
+  grid.querySelector('p')?.remove();
+  for (const f of e.target.files) {
+    const url = URL.createObjectURL(f);
+    add('mine', f.name, 'your cover', square(await load(url)));
+    URL.revokeObjectURL(url);
+  }
+  summary();
+};
+BENCH.forEach(([t, n, art]) => add('bench', t, n, art));
+Promise.allSettled(POP.map(([t, a, p]) => load(A + p + '/600x600bb.jpg').then(img => [t, a, square(img)]))).then(r => {
+  r.filter(v => v.status === 'fulfilled').forEach(v => add('pop', ...v.value));
+  const lost = r.filter(v => v.status === 'rejected').length;
+  if (lost) document.getElementById('pop').append(`${lost} covers did not load.`);
+  summary();
+});
+</script>
+</html>

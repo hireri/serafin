@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "low-contrast",
+        "value": "*",
+        "files": [
+          "design/party-bubbles-prototype.html"
+        ],
+        "createdAt": "2026-11-28T22:24:41.534Z",
+        "reason": "agent: false positive, muted text sits on the dark #0d0e11 body, not white"
+      }
+    ]
+  }
+}
