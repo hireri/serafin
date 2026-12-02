@@ -12,6 +12,7 @@ A *magical* music player for everyone and everything!
     <td><img src="assets/3.png" width="100%"></td>
   <tr>
     <td><img src="assets/fs.png" width="100%"></td>
+    <td><img src="assets/fs2.png" width="100%"></td>
   </tr>
 </table>
 
