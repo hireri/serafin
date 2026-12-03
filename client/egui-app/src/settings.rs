@@ -2011,8 +2011,22 @@ impl App {
         drop(state);
         if let Some(cy) = self.row(ui, pg, "Check for updates", &desc) {
             match release.as_ref().filter(|r| crate::update::newer(&r.tag_name)) {
-                Some(r) if button(ui, &self.t, "update-open", right - 124., cy, "Download") => ctx.open_url(egui::OpenUrl::new_tab(&r.html_url)),
-                _ => {}
+                Some(r) => match r.setup().filter(|_| crate::update::installed()) {
+                    Some(_) if crate::update::installing() => {
+                        button(ui, &self.t, "update-install", right - 124., cy, "Updating…");
+                    }
+                    Some(a) => {
+                        if button(ui, &self.t, "update-install", right - 124., cy, "Update now") {
+                            crate::update::install(&ctx, a.clone());
+                        }
+                    }
+                    None => {
+                        if button(ui, &self.t, "update-open", right - 124., cy, "Download") {
+                            ctx.open_url(egui::OpenUrl::new_tab(&r.html_url));
+                        }
+                    }
+                },
+                None => {}
             }
             if button(ui, &self.t, "update-check", right, cy, "Check now") {
                 crate::update::check(&ctx, true);

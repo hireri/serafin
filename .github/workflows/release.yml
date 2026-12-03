@@ -129,12 +129,18 @@ jobs:
           # serafin.exe and projectM need the VC++ runtime next to them; jre\bin isn't on their search path.
           if [ "$RUNNER_OS" = Windows ]; then cp dist/jre/bin/{vcruntime140,vcruntime140_1,msvcp140}.dll dist/; fi
           mv dist "$pkg"
+          if [ "$RUNNER_OS" = Windows ]; then
+            # Per-user installer; the in-app updater downloads this asset (update.rs). Inno Setup is preinstalled on the runner.
+            ver=${GITHUB_REF_NAME#v}; [[ "$ver" =~ ^[0-9] ]] || ver=0.0.0
+            "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" "/DAppVersion=$ver" "/DSourceDir=$(cygpath -w "$PWD/$pkg")" "/DOutDir=$(cygpath -w "$PWD")" client/egui-app/packaging/serafin.iss
+          fi
           if [ "$RUNNER_OS" = Windows ]; then 7z a "$pkg.zip" "$pkg" >/dev/null; else tar czf "$pkg.tar.gz" "$pkg"; fi
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.name }}
           path: |
             serafin-desktop-*.zip
+            Serafin-Setup-*.exe
             serafin-desktop-*.tar.gz
             Serafin-*.AppImage
             Serafin-*.AppImage.zsync

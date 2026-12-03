@@ -24,6 +24,8 @@ discord-rich-presence = "1.1.0"
 tungstenite = { version = "0.30", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }
 prost = "0.14"
 flate2 = "1"
+# Checks the update installer against the digest GitHub publishes for the asset.
+sha2 = "0.10"
 libloading = "0.8"
 notify-rust = { version = "4.19.0", default-features = false, features = ["z"] }
 rfd = "0.18.0"
