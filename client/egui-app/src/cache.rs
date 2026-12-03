@@ -102,9 +102,57 @@ pub fn usage() -> u64 {
     n
 }
 
+/// Drops every cached chunk of one stream, whatever chunk size it was read with.
+pub fn forget(url: &str) {
+    let Some(prefix) = dir(url, 0).and_then(|d| Some(d.file_name()?.to_str()?.strip_suffix('0')?.to_string())) else { return };
+    for e in fs::read_dir(root()).into_iter().flatten().flatten() {
+        if e.file_name().to_str().is_some_and(|n| n.strip_prefix(&prefix).is_some_and(|c| c.bytes().all(|b| b.is_ascii_digit()))) {
+            let _ = fs::remove_dir_all(e.path());
+        }
+    }
+    *USAGE.lock().unwrap() = None;
+}
+
+pub fn limit_mb() -> u64 {
+    LIMIT.load(Relaxed) >> 20
+}
+
 pub fn clear() {
     let _ = fs::remove_dir_all(root());
     *USAGE.lock().unwrap() = None;
+}
+
+/// Bytes of: music cache, cover cache, local music, downloads, and free space on the data folder's drive.
+pub type Breakdown = [u64; 5];
+
+static BREAKDOWN: Mutex<(Option<Breakdown>, Option<Instant>)> = Mutex::new((None, None));
+
+fn dir_size(dir: &Path) -> u64 {
+    let mut all = vec![];
+    files(dir, &mut all);
+    all.iter().map(|f| f.2).sum()
+}
+
+/// The last measured breakdown; remeasured on a worker at most every five seconds while asked for, then `ctx` repaints.
+pub fn breakdown(ctx: &eframe::egui::Context) -> Option<Breakdown> {
+    let mut g = BREAKDOWN.lock().unwrap();
+    ctx.request_repaint_after(Duration::from_secs(5));
+    if g.1.is_none_or(|at| at.elapsed() > Duration::from_secs(5)) {
+        g.1 = Some(Instant::now());
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let data = crate::backend::data_dir();
+            let cache = data.join("cache");
+            let music = ["audio", "spotify", "hls"].iter().map(|d| dir_size(&cache.join(d))).sum();
+            let local = crate::local::list().iter().filter_map(|t| fs::metadata(&t.id).ok()).map(|m| m.len()).sum();
+            let disks = sysinfo::Disks::new_with_refreshed_list();
+            // The drive is the one mounted deepest along the data folder's path.
+            let free = disks.iter().filter(|d| data.starts_with(d.mount_point())).max_by_key(|d| d.mount_point().as_os_str().len()).map_or(0, |d| d.available_space());
+            BREAKDOWN.lock().unwrap().0 = Some([music, dir_size(&cache.join("covers")), local, dir_size(&data.join("downloads")), free]);
+            ctx.request_repaint();
+        });
+    }
+    g.0
 }
 
 #[cfg(test)]
@@ -123,6 +171,10 @@ mod tests {
         assert_eq!(super::read(url, 1000, 2).unwrap().0.len(), 500);
         assert!(super::read(url, 1000, 1).is_none());
         assert!(super::dir("https://x/y?nope=1", 1).is_none());
+        super::write("https://x.googlevideo.com/videoplayback?id=o-CD&itag=251&clen=10", 1000, 0, Some(10), &[4; 10]);
+        super::forget("https://x.googlevideo.com/videoplayback?id=o-CD&itag=251&clen=10&other=1");
+        assert!(super::read("https://x.googlevideo.com/videoplayback?id=o-CD&itag=251&clen=10", 1000, 0).is_none());
+        assert!(super::read(url, 1000, 0).is_some());
         super::trim(1100); // drops the least recently read
         assert!(super::usage() <= 1100 + 8);
         super::clear();

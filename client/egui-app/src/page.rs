@@ -18,6 +18,10 @@ const PRELOAD_ROWS: usize = 8;
 pub const HERO_H: f32 = 249.;
 pub const HERO_MIN: f32 = 72.;
 pub const HEAD: f32 = 32.;
+/// Offline listening: the storage strip between the header and the table.
+const STRIP_H: f32 = 104.;
+/// The source chips under it, when there is more than one source.
+const CHIPS_H: f32 = 44.;
 /// Width of a playlist's search field once opened from its header icon.
 const FIND_W: f32 = 220.;
 
@@ -56,6 +60,8 @@ pub struct Acts {
     artist: Option<String>,
     playing: bool,
     like: Option<usize>,
+    /// Rows of the page's own song table, the only ones that can be picked.
+    table: bool,
 }
 
 /// Centre of the number slot from the column's left edge; the number, play icon and equaliser all sit on it.
@@ -154,6 +160,8 @@ impl App {
                 self.library_tracks_page(ui, card, &id);
             }
             Route::History => self.stats_page(ui, card),
+            Route::Downloads => self.offline_page(ui, card),
+            Route::Local => self.local_page(ui, card),
             r => self.plain(ui, card, r),
         }
         round_corners_shadowed(&p, card, 18., t.s0, 10, 32, 61);
@@ -170,7 +178,6 @@ impl App {
         let (title, sub) = match r {
             Route::Home => ("Home", ""),
             Route::Shelf => (shelf.as_str(), self.shelf.as_ref().filter(|s| s.0 == shelf).map_or("", |s| s.1.as_str())),
-            Route::Downloads => ("Downloads", "Songs saved on this device"),
             Route::Local => ("Local Music", ""),
             Route::Album => ("Album", ""),
             Route::Artist => ("Artist", ""),
@@ -186,8 +193,7 @@ impl App {
         let top = if home { card.min.y } else { card.min.y + 90. };
         match r {
             Route::Import => self.import_page(ui, card, top),
-            Route::Downloads => self.note(ui, card, top, "No downloads yet."),
-            Route::Local => self.note(ui, card, top, "No local music folders yet."),
+            Route::Local => {}
             Route::Album => self.note(ui, card, top, "Pick an album from Home, Search or your library."),
             Route::Artist => self.note(ui, card, top, "Pick an artist from Home, Search or your library."),
             Route::Home => self.home_page(ui, card, top),
@@ -270,15 +276,8 @@ impl App {
 
     /// The totals tiles, then placeholder rows.
     pub fn stats_skeleton(&self, ui: &egui::Ui, card: Rect, top: f32) {
-        let (l, w) = (card.min.x + 22., card.width() - 44.);
-        let g = crate::stats::GAP;
-        let cols = if w >= 560. { 4 } else { 2 };
-        let tw = (w - g * (cols - 1) as f32) / cols as f32;
-        for i in 0..4 {
-            let cell = Rect::from_min_size(pos2(l + (i % cols) as f32 * (tw + g), top + 8. + (i / cols) as f32 * (84. + g)), vec2(tw, 84.));
-            ui.painter().rect_filled(cell, rad(14.), self.t.s2);
-        }
-        self.row_bones(ui, card, top + 8. + (4 / cols) as f32 * (84. + g) + 16.);
+        self.bone(ui, card.min.x + 22., top + 50., 280., 36.);
+        self.row_bones(ui, card, top + 110.);
     }
 
     /// Wash header with cover (round for artists), title block and action buttons.
@@ -379,22 +378,31 @@ impl App {
         if matches!(self.sel.as_ref().map(|s| s.0), Some("spotify")) {
             labels.push("Export");
         }
+        // ponytail: checks every song against the downloads each frame; cache if a huge playlist's header lags.
+        let saveable: Vec<&Track> = tracks.iter().filter(|t| crate::downloads::can(t)).collect();
+        if page_item.as_ref().is_some_and(|i| matches!(i.r#type.as_str(), "album" | "playlist" | "spotify")) && !saveable.is_empty() {
+            labels.push(if saveable.iter().all(|t| crate::downloads::has(t)) { "Remove downloads" } else { "Download" });
+        }
         if self.route == Route::Artist {
             labels.push("Discography");
         }
-        let searchable = self.route == Route::Album && matches!(self.sel.as_ref().map(|s| s.0), Some("playlists" | "spotify"));
+        let searchable = self.route == Route::Downloads || self.route == Route::Album && matches!(self.sel.as_ref().map(|s| s.0), Some("playlists" | "spotify"));
         let find_w = if !searchable { 0. } else if ui.ctx().data(|d| d.get_temp::<Find>(self.find_id())).is_some_and(|f| f.open) { FIND_W } else { 35. };
         let radio = page_item.as_ref().filter(|i| matches!(i.r#type.as_str(), "album" | "artist" | "playlist") && !self.sources.with_cap("radio").is_empty());
         let acts_w = play_w + 43. + if radio.is_some() { 43. } else { 0. } + labels.iter().map(|l| text_w(&p, l, font(13.)) + 32.).sum::<f32>() + if page_item.is_some() { 43. } else { 0. } + if searchable { find_w + 8. } else { 0. };
         let ay = card.min.y + lerp(HERO_H - 43., (HERO_MIN - 35.) / 2.);
         let ax = lerp(card.min.x + 22., card.max.x - 22. - acts_w);
-        let liked = page_item.as_ref().is_some_and(|i| i.r#type == "playlist" && crate::live::is_liked_list(&i.id));
+        let badge = match page_item.as_ref() {
+            Some(i) if i.r#type == "playlist" => crate::live::list_badge(&i.id),
+            None if self.route == Route::Downloads => crate::live::list_badge(crate::library::OFFLINE),
+            _ => None,
+        };
         // While the picture is enlarged it has left its slot; the viewer flies back to wherever the slot is now.
         match self.viewer.as_mut().filter(|v| Some(v.url.as_str()) == cover_url) {
             Some(v) => (v.from, v.radius) = (art, ar),
             None => {
                 shadow(&p, art, ar, 6, 22, 71);
-                self.thumb_l(ui, cover_url, art, ar, false, liked);
+                self.thumb_l(ui, cover_url, art, ar, false, badge);
             }
         }
         if let Some(url) = cover_url.filter(|u| matches!(self.route, Route::Album | Route::Artist) && cover_aspect(ui.ctx(), u, art.size()).is_some()) {
@@ -489,6 +497,8 @@ impl App {
             if hot.clicked() {
                 if label == "Export" {
                     self.data.export_spotify(ui.ctx(), title, tracks);
+                } else if label == "Download" || label == "Remove downloads" {
+                    crate::downloads::toggle_all(tracks);
                 } else if label == "Discography" {
                     if let Some((_, id)) = self.sel.clone() {
                         self.open(Route::Discography, Some(("discography", id)));
@@ -522,8 +532,10 @@ impl App {
     /// Returns the scroll offset, which collapses the hero.
     pub fn tracks_table(&mut self, ui: &mut egui::Ui, card: Rect, tracks: &[Track], footer: Option<(&str, &[Section], &str)>) -> f32 {
         // Songs with their own covers (playlists) get a cover column in place of the number column.
-        let covers = self.route == Route::Album && matches!(self.sel.as_ref().map(|s| s.0), Some("playlists" | "spotify"));
-        let look = if covers { Look { cover_w: self.cover_px(), open: true, album: true } } else { Look { cover_w: 0., open: false, album: false } };
+        let offline = self.route == Route::Downloads;
+        let local_artist = self.route == Route::Local && matches!(self.sel.as_ref().map(|s| s.0), Some("local-artist"));
+        let covers = offline || local_artist || self.route == Route::Album && matches!(self.sel.as_ref().map(|s| s.0), Some("playlists" | "spotify"));
+        let look = if covers { Look { cover_w: self.cover_px(), open: !(offline || local_artist), album: true } } else { Look { cover_w: 0., open: false, album: false } };
         let rh = if covers { self.cover_row_h() } else if self.opts.compact { 34. } else { ROW_H };
         let (tl, tr) = (card.min.x + 6., card.max.x - 6.);
         let list = Rect::from_min_max(pos2(card.min.x, card.min.y + HERO_MIN), card.max);
@@ -532,6 +544,10 @@ impl App {
         // Header clicks sort the list: (column, ascending); kept per page so it survives a visit elsewhere.
         let sort_id = ui.scope_id().with(("sort", self.route, &self.sel));
         let mut sort: Option<(usize, bool)> = ui.ctx().data(|d| d.get_temp(sort_id)).flatten();
+        if self.pick_scope != Some(sort_id) {
+            self.picked.clear();
+            self.pick_scope = Some(sort_id);
+        }
         let find_id = self.find_id();
         let find: Find = ui.ctx().data(|d| d.get_temp(find_id)).unwrap_or_default();
         let query = find.query.as_str();
@@ -547,7 +563,12 @@ impl App {
         };
         let shown_sort = sort;
         let n = tracks.len();
-        let base = HERO_H - HERO_MIN + HEAD;
+        // Offline listening: one chip per source (with "All" first) once the downloads come from more than one.
+        let chips_id = egui::Id::unique("offline-chips");
+        let (labels, cur_chip): (Vec<String>, usize) = if offline { ui.ctx().data(|d| d.get_temp(chips_id)).unwrap_or_default() } else { Default::default() };
+        let chips_h = if labels.len() > 2 { CHIPS_H } else { 0. };
+        let strip = if offline { STRIP_H + chips_h } else { 0. };
+        let base = HERO_H - HERO_MIN + strip + HEAD;
         let sa = ScrollArea::vertical().id_salt(("tracks", self.route, &self.sel)).auto_shrink(false).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
         let sa = match crate::gfx::page_bar_set(&lui) {
             Some(o) => sa.vertical_scroll_offset(o),
@@ -555,6 +576,19 @@ impl App {
         };
         let out = sa.show_viewport(&mut lui, |ui, vp| {
             ui.add_space(HERO_H - HERO_MIN);
+            if offline {
+                let (_, r) = ui.allocate_space(vec2(list.width(), STRIP_H));
+                self.storage_strip(ui, Rect::from_min_max(pos2(tl + 16., r.min.y + 6.), pos2(tr - 16., r.max.y - 12.)));
+                if chips_h > 0. {
+                    let (_, r) = ui.allocate_space(vec2(list.width(), chips_h));
+                    let names: Vec<&str> = labels.iter().map(String::as_str).collect();
+                    let sel = self.chips(ui, "offline-src", tl + 16., r.min.y, &names, cur_chip);
+                    if sel != cur_chip {
+                        ui.ctx().data_mut(|d| d.insert_temp(chips_id, (labels.clone(), sel)));
+                        ui.ctx().request_repaint();
+                    }
+                }
+            }
             let (_, head) = ui.allocate_space(vec2(list.width(), HEAD));
             self.table_head(ui, head.min.y + 14., tl, tr, look, Some(&mut sort));
             // Rows are virtualized by hand (not `show_rows`) so the footer can follow the last one.
@@ -589,6 +623,7 @@ impl App {
         scroll_fades(&lui, &out, self.t.s1);
         crate::gfx::page_bar(&lui, out.id, &out, card.min.y + HERO_H - out.state.clamped_offset().y.min(HERO_H - HERO_MIN), self.t.tf);
         self.apply_acts(ui, tracks, out.inner, look);
+        self.table_keys(ui, tracks);
         // A new query starts from the first match, not from wherever the full list was scrolled to.
         if find.query != find.seen {
             if out.state.clamped_offset().y > HERO_H - HERO_MIN {
@@ -645,6 +680,112 @@ impl App {
             ui.ctx().request_repaint();
         }
         ui.ctx().data_mut(|d| d.insert_temp(key, f));
+    }
+
+    /// Offline listening: the downloaded songs as one playlist, with the downloads that are running first.
+    fn offline_page(&mut self, ui: &mut egui::Ui, card: Rect) {
+        let all = crate::downloads::rows();
+        // The source chips (drawn in the table's scroll area) and the one picked; a pick whose source is gone falls back to All.
+        let norm = |s: &str| if s == "youtube" { "yt".to_string() } else { s.to_string() };
+        let mut sources: Vec<String> = vec![];
+        for t in &all {
+            if !sources.contains(&norm(&t.source)) {
+                sources.push(norm(&t.source));
+            }
+        }
+        let chips_id = egui::Id::unique("offline-chips");
+        let picked = ui.ctx().data(|d| d.get_temp::<(Vec<String>, usize)>(chips_id)).map_or(0, |(_, i)| i);
+        let picked = if picked <= sources.len() { picked } else { 0 };
+        let labels: Vec<String> = ["All".to_string()].into_iter().chain(sources.iter().map(|s| self.sources.name(s))).collect();
+        ui.ctx().data_mut(|d| d.insert_temp(chips_id, (labels, picked)));
+        let songs: Vec<Track> = match picked {
+            0 => all,
+            n => all.into_iter().filter(|t| norm(&t.source) == sources[n - 1]).collect(),
+        };
+        let (_, _, by) = crate::downloads::stats();
+        let bytes: u64 = by.iter().map(|(_, b)| b).sum();
+        let mut sub = crate::live::summary(&songs);
+        if bytes > 0 {
+            sub += &format!(" · {}", if bytes >= 1 << 30 { format!("{:.1} GB", bytes as f64 / (1u64 << 30) as f64) } else { format!("{} MB", (bytes + (1 << 19)) >> 20) });
+        }
+        let off = if songs.is_empty() {
+            self.note(ui, card, card.min.y + HERO_H - 30., "Nothing saved yet. Right-click a song and pick Download.");
+            0.
+        } else {
+            self.tracks_table(ui, card, &songs, None)
+        };
+        let ready: Vec<Track> = songs.iter().filter(|t| crate::downloads::live(t).is_none_or(|d| d.done.is_some())).cloned().collect();
+        self.hero(ui, card, false, "Offline", "Offline listening", None, &sub, None, &ready, None, off);
+    }
+
+    /// A cover whose song is downloading: grey, with the colour wiping in from the bottom as it fills, all under a scrim
+    /// with the percentage. When the song has finished, the scrim and the percentage fade out.
+    fn download_cover(&self, ui: &mut egui::Ui, url: Option<&str>, r: Rect, d: crate::downloads::Live) {
+        let p = ui.painter().clone();
+        p.rect_filled(r, rad(6.), self.t.s3);
+        let frac = d.p.unwrap_or(0.).clamp(0., 1.);
+        if let Some(u) = url {
+            paint_cover_gray(ui, u, r, rad(6.), Color32::WHITE);
+            let mut lit = ui.new_child(egui::UiBuilder::new().max_rect(r));
+            lit.set_clip_rect(Rect::from_min_max(pos2(r.min.x, r.max.y - r.height() * frac), r.max).intersect(ui.clip_rect()));
+            paint_cover(&lit, u, r, rad(6.), Color32::WHITE);
+        }
+        let k = d.done.map_or(1., |s| 1. - ((s - 0.1) / 0.6).clamp(0., 1.));
+        p.rect_filled(r, rad(6.), Color32::from_black_alpha((130. * k) as u8));
+        if k > 0. {
+            let text = if d.p.is_some() { format!("{}%", (frac * 100.) as u32) } else { "…".into() };
+            p.text(r.center(), Align2::CENTER_CENTER, text, font_w(11., Weight::Semi), Color32::WHITE.gamma_multiply(k));
+        }
+        if d.done.is_some_and(|s| s < crate::downloads::FADE) {
+            ui.ctx().request_repaint();
+        }
+    }
+
+    /// Offline listening: what the downloads take on disk, split by source. `r` is the whole panel; its content keeps an
+    /// even 18px from every edge.
+    fn storage_strip(&self, ui: &egui::Ui, r: Rect) {
+        const PAD: f32 = 18.;
+        let (t, p) = (self.t, ui.painter());
+        let (songs, running, by) = crate::downloads::stats();
+        p.rect_filled(r, rad(14.), t.s2);
+        let total: u64 = by.iter().map(|(_, b)| b).sum();
+        let size = |b: u64| if b >= 1 << 30 { format!("{:.1} GB", b as f64 / (1u64 << 30) as f64) } else { format!("{} MB", (b + (1 << 19)) >> 20) };
+        let (l, rt) = (r.min.x + PAD, r.max.x - PAD);
+        let head_y = r.min.y + PAD + 2.;
+        p.text(pos2(l, head_y), Align2::LEFT_CENTER, "On this device", font_w(13., Weight::Semi), t.tm);
+        let used = if total > 0 { size(total) } else { format!("{songs} song{}", if songs == 1 { "" } else { "s" }) };
+        let used_w = text_w(p, &used, font_w(13., Weight::Bold));
+        p.text(pos2(rt, head_y), Align2::RIGHT_CENTER, &used, font_w(13., Weight::Bold), t.tx);
+        if running > 0 {
+            p.text(pos2(rt - used_w - 12., head_y), Align2::RIGHT_CENTER, format!("{running} downloading"), font_w(13., Weight::Semi), t.ax);
+        }
+        let bar = Rect::from_min_size(pos2(l, head_y + 14.), vec2(rt - l, 8.));
+        if total == 0 {
+            p.rect_filled(bar, rad(4.), t.s3);
+            return;
+        }
+        // Segments share the bar with a 2px gap; only its two ends are rounded.
+        let gap = 2.;
+        let usable = bar.width() - gap * (by.len() - 1) as f32;
+        let mut x = bar.min.x;
+        for (i, (src, b)) in by.iter().enumerate() {
+            let w = (usable * *b as f32 / total as f32).max(4.);
+            let (first, last) = (i == 0, i + 1 == by.len());
+            let c = |on: bool| if on { 4 } else { 1 };
+            let rounding = egui::CornerRadius { nw: c(first), sw: c(first), ne: c(last), se: c(last) };
+            p.rect_filled(Rect::from_min_size(pos2(x, bar.min.y), vec2(w, 8.)), rounding, source_colour(src, i, &t));
+            x += w + gap;
+        }
+        let ly = bar.max.y + 18.;
+        let mut lx = l;
+        for (i, (src, b)) in by.iter().enumerate() {
+            p.circle_filled(pos2(lx + 4., ly), 4., source_colour(src, i, &t));
+            let name = self.sources.name(src);
+            let label = format!("{name}  {}", size(*b));
+            let w = text_w(p, &label, font(12.5));
+            p.text(pos2(lx + 15., ly), Align2::LEFT_CENTER, label, font(12.5), t.tm);
+            lx += 15. + w + 20.;
+        }
     }
 
     /// "# TITLE ARTIST TIME" with its rule, centred on `hy`. With `sort`, the labels are buttons: a click on a column
@@ -723,21 +864,37 @@ impl App {
             // row's own response, so the row stays lit while the pointer is over a button or link inside it.
             let hot = ui.rect_contains_pointer(row);
             let band = if hot { t.s2 } else { t.s1.lerp_to_gamma(t.s2, 0.5) };
-            let hit = tonal(ui, &t, (sid, "row", ix), row, 8., (hot || ix % 2 == 1).then_some(band));
+            let table = sid == "table";
+            a.table = table;
+            let chosen = table && self.picked.contains(&tracks[ix].id);
+            let band = if chosen { t.s1.lerp_to_gamma(t.ax, if hot { 0.34 } else { 0.26 }) } else { band };
+            let hit = tonal(ui, &t, (sid, "row", ix), row, 8., (hot || chosen || ix % 2 == 1).then_some(band));
             if hit.clicked() {
-                a.clicked = Some(ix);
+                let m = ui.input(|i| i.modifiers);
+                if table && (m.command || m.shift) {
+                    self.pick(tracks, ix, m);
+                } else {
+                    a.clicked = Some(ix);
+                    if table {
+                        self.picked.clear();
+                        self.pick_anchor = ix;
+                    }
+                }
             }
             if let (true, Some(pos)) = (hit.secondary_clicked(), hit.interact_pointer_pos()) {
                 a.menu = Some((pos, ix));
             }
             let tk = &tracks[ix];
             let pending = tk.resolving;
-            let dim = pending || tk.unavailable;
+            // Offline listening: a song still downloading shows its progress on the cover and can't be played yet.
+            let dl = if self.route == Route::Downloads { crate::downloads::live(tk) } else { None };
+            let dim = pending || tk.unavailable || dl.is_some_and(|d| d.done.is_none());
             let cur = self.pl.is_current(tk);
             let playing = cur && self.pl.playing;
             // The equaliser is the only continuous animation, repainted at ~30fps.
             a.playing |= playing;
-            let (cy, p) = (row.center().y, ui.painter());
+            let cy = row.center().y;
+            let p = &ui.painter().clone();
             if look.cover_w > 0. {
                 let mut cover = Rect::from_min_size(pos2(cols[0].0 + 26., cy - (rh - COVER_PAD) / 2.), vec2(look.cover_w, rh - COVER_PAD));
                 p.text(pos2(cols[0].0 + NUM_X, cy), Align2::CENTER_CENTER, ix + 1, font(13.), if dim { t.tf } else { t.tm });
@@ -746,18 +903,22 @@ impl App {
                 if let Some(a) = wide {
                     cover = Rect::from_center_size(cover.center(), vec2(cover.width(), cover.width() / a));
                 }
-                self.thumb(ui, tk.thumbnail.as_deref(), cover, 6.);
-                if dim {
-                    p.rect_filled(cover, rad(6.), Color32::from_black_alpha(150));
-                    if pending {
-                        spinner(p, cover.center(), (rh - COVER_PAD) * 0.22, time, Color32::WHITE);
+                if let Some(d) = dl {
+                    self.download_cover(ui, tk.thumbnail.as_deref(), cover, d);
+                } else {
+                    self.thumb(ui, tk.thumbnail.as_deref(), cover, 6.);
+                    if dim {
+                        p.rect_filled(cover, rad(6.), Color32::from_black_alpha(150));
+                        if pending {
+                            spinner(p, cover.center(), (rh - COVER_PAD) * 0.22, time, Color32::WHITE);
+                        }
+                    } else if cur {
+                        p.rect_filled(cover, rad(6.), Color32::from_black_alpha(120));
+                        equaliser(p, cover.center().x - 5., cy, time, playing, Color32::WHITE);
+                    } else if hot {
+                        p.rect_filled(cover, rad(6.), Color32::from_black_alpha(120));
+                        icon(ui, icon!("play"), cover.center(), 18., Color32::WHITE);
                     }
-                } else if cur {
-                    p.rect_filled(cover, rad(6.), Color32::from_black_alpha(120));
-                    equaliser(p, cover.center().x - 5., cy, time, playing, Color32::WHITE);
-                } else if hot {
-                    p.rect_filled(cover, rad(6.), Color32::from_black_alpha(120));
-                    icon(ui, icon!("play"), cover.center(), 18., Color32::WHITE);
                 }
                 // Rows with their own cover open the song's album; the cover plays it.
                 if hot && !dim && press(ui, (sid, "row-play", ix), cover).clicked() {
@@ -778,7 +939,10 @@ impl App {
             let known = tk.artists.first().filter(|a| !a.is_empty());
             let first_artist = known.map_or(crate::data::UNKNOWN_ARTIST, String::as_str);
             let rest = if tk.artists.len() > 1 { format!(", {}", tk.artists[1..].join(", ")) } else { String::new() };
-            let sdx = self.source_mark(ui, mixed.then_some(tk.source.as_str()), cols[2].0, cy, if dim { t.tf } else { t.tm });
+            // Saved for offline listening (from this or another source); the list that is the downloads says so already.
+            let saved = self.route != Route::Downloads && tk.source != crate::local::SOURCE && crate::downloads::has(tk);
+            let bw = if saved { downloaded_badge(ui, &t, pos2(cols[2].0 + 7., cy)) } else { 0. };
+            let sdx = bw + self.source_mark(ui, mixed.then_some(tk.source.as_str()), cols[2].0 + bw, cy, if dim { t.tf } else { t.tm });
             let (ax0, aw) = (cols[2].0 + sdx, cols[2].1 - sdx);
             let fw = text_w(p, first_artist, font(13.)).min(aw);
             let ar = Rect::from_min_size(pos2(ax0, cy - 9.), vec2(fw, 18.));
@@ -818,6 +982,70 @@ impl App {
         a
     }
 
+    /// Ctrl click toggles a row, Shift click picks everything from the last clicked row (Ctrl Shift adds it to the rest).
+    fn pick(&mut self, tracks: &[Track], ix: usize, m: egui::Modifiers) {
+        if m.shift {
+            if !m.command {
+                self.picked.clear();
+            }
+            let (a, b) = (self.pick_anchor.min(ix), self.pick_anchor.max(ix).min(tracks.len() - 1));
+            self.picked.extend(tracks[a..=b].iter().map(|t| t.id.clone()));
+        } else {
+            let id = &tracks[ix].id;
+            if !self.picked.remove(id) {
+                self.picked.insert(id.clone());
+            }
+            self.pick_anchor = ix;
+        }
+    }
+
+    /// The picked songs, in the order the table shows them.
+    fn chosen(&self, tracks: &[Track]) -> Vec<Track> {
+        tracks.iter().filter(|t| self.picked.contains(&t.id)).cloned().collect()
+    }
+
+    /// Ctrl A picks every song, Esc lets go, Ctrl C copies the picked songs and Ctrl V adds the copied ones to the playlist on the page.
+    fn table_keys(&mut self, ui: &egui::Ui, tracks: &[Track]) {
+        let ctx = ui.ctx();
+        if ctx.memory(|m| m.focused().is_some()) || self.ctx_menu.is_some() || self.pl_pick.is_some() || self.name_ask.is_some() {
+            return;
+        }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::A)) {
+            self.picked.extend(tracks.iter().map(|t| t.id.clone()));
+        }
+        if !self.picked.is_empty() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            self.picked.clear();
+        }
+        // Copy and paste arrive as events of their own, not as key presses.
+        for e in ctx.input(|i| i.events.clone()) {
+            match e {
+                egui::Event::Copy if !self.picked.is_empty() => self.copy_tracks(ctx, self.chosen(tracks)),
+                egui::Event::Paste(text) if !self.clip.0.is_empty() && text == self.clip.1 => self.paste_tracks(ctx),
+                _ => {}
+            }
+        }
+    }
+
+    /// Remembers `ts` for a paste, and puts their links on the system clipboard (which is also how a paste knows the copy is still current).
+    pub fn copy_tracks(&mut self, ctx: &egui::Context, ts: Vec<Track>) {
+        let text = ts.iter().map(|t| if t.source == crate::local::SOURCE { t.title.clone() } else { crate::menu::track_link(t) }).collect::<Vec<_>>().join("\n");
+        ctx.copy_text(text.clone());
+        crate::toast::info(format!("Copied {} {}", ts.len(), if ts.len() == 1 { "song" } else { "songs" }));
+        self.clip = (ts, text);
+    }
+
+    fn paste_tracks(&mut self, ctx: &egui::Context) {
+        let Some(item) = self.pl_ctx.as_deref().and_then(|id| self.data.library_item(id)) else {
+            return crate::toast::info("Open one of your playlists to paste songs into it");
+        };
+        let src = item.source.as_deref().unwrap_or("yt");
+        let plan = self.sources.plan(src, &self.clip.0);
+        if plan.is_empty() {
+            return crate::toast::error(format!("These songs can't go on a {} playlist", self.sources.name(src)));
+        }
+        self.data.put_songs(ctx, src, Some(&item.id), item.title, plan);
+    }
+
     pub fn apply_acts(&mut self, ui: &egui::Ui, tracks: &[Track], a: Acts, look: Look) {
         if let Some(id) = a.artist {
             return self.open_artist(&id);
@@ -838,10 +1066,17 @@ impl App {
             self.data.like(ui.ctx(), tracks[ix].clone(), on);
         }
         if let Some((pos, ix)) = a.menu {
-            self.ctx_menu = Some((pos, match &self.pl_ctx {
-                Some(id) => Target::PlTrack(tracks[ix].clone(), id.clone()),
-                None => Target::Track(tracks[ix].clone()),
-            }));
+            if a.table && self.picked.contains(&tracks[ix].id) {
+                self.ctx_menu = Some((pos, Target::Tracks(self.chosen(tracks), self.pl_ctx.clone())));
+            } else {
+                if a.table {
+                    self.picked.clear();
+                }
+                self.ctx_menu = Some((pos, match &self.pl_ctx {
+                    Some(id) => Target::PlTrack(tracks[ix].clone(), id.clone()),
+                    None => Target::Track(tracks[ix].clone()),
+                }));
+            }
         }
         if a.playing {
             let ms = if ui.input(|i| i.focused) { 33 } else { 66 };
@@ -935,19 +1170,20 @@ impl App {
         }
     }
 
-    /// "In your recent history: N plays" for the page's tracks, from the YouTube Music history (loaded on first use).
+    /// "You've played this N times" for the page's tracks, from the play log (loaded on first use).
     fn play_count(&mut self, ui: &mut egui::Ui, (l, w, full): (f32, f32, f32), tracks: &[Track]) {
         let d = self.data.clone();
-        d.history.ensure(ui.ctx(), || Ok(crate::data::Stats::new(crate::backend::get("/youtube/history")?)));
+        d.history.ensure(ui.ctx(), || Ok(crate::data::Log::load(crate::backend::get("/history/plays")?)));
         let g = d.history.lock();
-        let State::Ready(st) = &*g else { return };
-        let n = st.sections.iter().flat_map(|s| &s.items).filter(|i| i.r#type == "song" && tracks.iter().any(|t| t.id == i.id)).count();
+        let State::Ready(log) = &*g else { return };
+        let ids: std::collections::HashSet<&str> = tracks.iter().map(|t| t.id.as_str()).collect();
+        let n = log.0.iter().filter(|p| ids.contains(p.track.id.as_str())).count();
         if n == 0 {
             return;
         }
         let (_, r) = ui.allocate_space(vec2(full, 40.));
         let what = if tracks.len() == 1 { "this song" } else { "songs from this album" };
-        let text = format!("You've played {what} {n} time{} recently", if n == 1 { "" } else { "s" });
+        let text = format!("You've played {what} {n} time{}", if n == 1 { "" } else { "s" });
         trunc(ui.painter(), pos2(l + 8., r.center().y + 8.), w - 16., &text, font(13.), self.t.tm);
     }
 }
@@ -965,4 +1201,25 @@ mod tests {
         assert_eq!(view(&t, "zed bra", None), [0]);
         assert!(view(&t, "nope", None).is_empty());
     }
+}
+
+/// The colour a source's slice of the storage bar and its legend dot wear.
+fn source_colour(src: &str, i: usize, t: &crate::theme::Theme) -> Color32 {
+    match src {
+        "youtube" | "yt" => Color32::from_rgb(255, 59, 59),
+        "spotify" => Color32::from_rgb(30, 215, 96),
+        "soundcloud" => Color32::from_rgb(255, 122, 26),
+        "jellyfin" | "navidrome" => Color32::from_rgb(74, 168, 255),
+        _ => [t.ax, t.tm][i % 2],
+    }
+}
+
+/// The small "downloaded" mark beside a song's artist: an accent disc with a down arrow. Returns the width it took.
+fn downloaded_badge(ui: &egui::Ui, t: &crate::theme::Theme, c: egui::Pos2) -> f32 {
+    let p = ui.painter();
+    p.circle_filled(c, 7., t.ax);
+    let s = egui::Stroke::new(1.6, t.on_ax);
+    p.line_segment([c + vec2(0., -3.), c + vec2(0., 2.8)], s);
+    p.add(egui::Shape::line(vec![c + vec2(-2.6, 0.2), c + vec2(0., 3.), c + vec2(2.6, 0.2)], s));
+    20.
 }

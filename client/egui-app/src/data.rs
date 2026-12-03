@@ -321,8 +321,42 @@ pub struct Track {
 }
 
 impl Track {
+    /// As a song row, for the places that draw items.
+    pub fn item(&self) -> Item {
+        Item {
+            r#type: "song".into(),
+            id: self.id.clone(),
+            title: self.title.clone(),
+            subtitle: (!self.artists.is_empty()).then(|| self.artists.join(", ")),
+            thumbnail: self.thumbnail.clone(),
+            duration_sec: self.duration_sec,
+            artist_id: self.artist_id.clone(),
+            album: self.album.clone(),
+            album_id: self.album_id.clone(),
+            explicit: self.explicit,
+            video: self.video,
+            source: Some(self.source.clone()),
+            ..Default::default()
+        }
+    }
+
     pub fn dur(&self) -> String {
         self.duration_sec.map_or(String::new(), |s| format!("{}:{:02}", s / 60, s % 60))
+    }
+}
+
+/// What a playlist can take from some songs: those of its own source as they are, those of other providers by their YouTube Music
+/// match (`convert`, only for YouTube Music playlists), and how many cannot go on it at all (`refused`).
+#[derive(Default)]
+pub struct Plan {
+    pub direct: Vec<Track>,
+    pub convert: Vec<Track>,
+    pub refused: usize,
+}
+
+impl Plan {
+    pub fn is_empty(&self) -> bool {
+        self.direct.is_empty() && self.convert.is_empty()
     }
 }
 
@@ -612,10 +646,100 @@ impl Detail {
     }
 }
 
-/// YouTube Music history plus aggregates, computed once on load.
+/// One counted play, as the daemon logged it.
+#[derive(Deserialize, Clone, Default)]
+#[serde(default)]
+pub struct Play {
+    /// Epoch milliseconds.
+    pub at: i64,
+    pub track: Track,
+}
+
+/// Every logged play, oldest first.
+#[derive(Default)]
+pub struct Log(pub Vec<Play>);
+
+/// How far back the History & stats page looks.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Range {
+    Week,
+    Month,
+    Year,
+    #[default]
+    All,
+}
+
+impl Range {
+    pub const ALL: [Range; 4] = [Range::Week, Range::Month, Range::Year, Range::All];
+
+    pub fn label(self) -> &'static str {
+        ["Week", "Month", "Year", "All time"][self as usize]
+    }
+
+    /// First local day of the range, matching the activity bars: the last 7 or 30 days including today, or the last 12 months
+    /// including this one. Also the start of the period before it, for the change in the header.
+    fn start(self, today: chrono::NaiveDate) -> Option<(chrono::NaiveDate, chrono::NaiveDate)> {
+        use chrono::{Datelike, Days, Months};
+        let back = |n: u64| today.checked_sub_days(Days::new(n - 1)).unwrap_or(today);
+        match self {
+            Range::Week => Some((back(7), back(14))),
+            Range::Month => Some((back(30), back(60))),
+            Range::Year => {
+                let m = today.with_day(1).unwrap_or(today);
+                Some((m.checked_sub_months(Months::new(11)).unwrap_or(m), m.checked_sub_months(Months::new(23)).unwrap_or(m)))
+            }
+            Range::All => None,
+        }
+    }
+}
+
+/// A source's share of the plays in range: id, plays, seconds.
+pub type SourceShare = (String, usize, u32);
+
+/// One step of the activity chart: its axis label (empty for unlabelled steps), a second line under it, and the name a tooltip uses.
+#[derive(Default, Clone)]
+pub struct Bar {
+    pub label: String,
+    pub sub: String,
+    pub name: String,
+    pub plays: usize,
+}
+
+/// Lowercased letters and digits of `s`, without credits and edition tags in brackets or after a dash, so the same song
+/// matches across sources ("Song (feat. X)" on YouTube, "Song - Remastered 2011" on Spotify).
+fn plain(s: &str) -> String {
+    const TAGS: [&str; 12] = ["feat", "ft.", "with ", "prod", "remaster", "version", "edit", "official", "video", "audio", "lyric", "mv"];
+    let lower = s.to_lowercase();
+    let mut out = String::new();
+    let mut rest = lower.as_str();
+    while let Some(i) = rest.find(['(', '[', '（', '【']) {
+        out.push_str(&rest[..i]);
+        let close = rest[i..].find([')', ']', '）', '】']).map_or(rest.len(), |j| i + j + rest[i + j..].chars().next().map_or(1, char::len_utf8));
+        let inner = &rest[i..close];
+        if !TAGS.iter().any(|t| inner.contains(t)) {
+            out.push_str(inner);
+        }
+        rest = &rest[close..];
+    }
+    out.push_str(rest);
+    if let Some(i) = out.find(" - ").filter(|&i| TAGS.iter().any(|t| out[i..].contains(t))) {
+        out.truncate(i);
+    }
+    out.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
+/// The same song from any source: first artist and title, made plain. Falls back to the id when the title is empty.
+pub fn song_key(t: &Track) -> String {
+    let title = plain(&t.title);
+    if title.is_empty() {
+        return t.id.clone();
+    }
+    format!("{}\u{0}{title}", t.artists.first().map_or(String::new(), |a| plain(a)))
+}
+
+/// What the History & stats page shows for one range and source filter.
 #[derive(Default)]
 pub struct Stats {
-    pub sections: Vec<Section>,
     pub plays: usize,
     pub songs: usize,
     pub artists: usize,
@@ -623,33 +747,139 @@ pub struct Stats {
     /// Name, browse id (known when they were a song's first artist) and plays.
     pub top_artists: Vec<(String, Option<String>, usize)>,
     pub top_songs: Vec<(Item, usize)>,
+    /// Every source with plays in range (ignoring the source filter), most played first.
+    pub sources: Vec<SourceShare>,
+    /// Plays per day (week, month) or month (year, all time), oldest first.
+    pub bars: Vec<Bar>,
+    /// Listening time in the period just before this one (none for all time), for the change shown in the header.
+    pub prev_secs: Option<u32>,
+    /// Local days with at least one play.
+    pub days_active: usize,
+    /// Plays by local hour of day.
+    pub hours: [usize; 24],
+    /// Newest first, grouped by local day: label and the plays.
+    pub days: Vec<(String, Vec<Play>)>,
 }
 
-impl Stats {
-    pub fn new(sections: Vec<Section>) -> Self {
-        let mut songs: HashMap<&str, (&Item, usize)> = HashMap::new();
-        let mut artists: HashMap<&str, (Option<&str>, usize)> = HashMap::new();
-        let (mut plays, mut secs) = (0, 0);
-        for it in sections.iter().flat_map(|s| &s.items).filter(|i| i.r#type == "song") {
-            plays += 1;
-            secs += it.duration_sec.unwrap_or(0);
-            songs.entry(&it.id).or_insert((it, 0)).1 += 1;
-            for (i, a) in it.subtitle.as_deref().unwrap_or("").split(", ").filter(|a| !a.is_empty()).enumerate() {
-                let e = artists.entry(a).or_default();
-                e.1 += 1;
-                if i == 0 && e.0.is_none() {
-                    e.0 = it.artist_id.as_deref();
+fn day_label(at: i64, now: chrono::DateTime<chrono::Local>) -> String {
+    use chrono::{Datelike, TimeZone};
+    let d = chrono::Local.timestamp_millis_opt(at).single().unwrap_or(now).date_naive();
+    match (now.date_naive() - d).num_days() {
+        0 => "Today".into(),
+        1 => "Yesterday".into(),
+        2..=6 => d.format("%A").to_string(),
+        _ if d.year() == now.year() => d.format("%-d %B").to_string(),
+        _ => d.format("%-d %B %Y").to_string(),
+    }
+}
+
+/// `plays` oldest first.
+fn bars(plays: &[&Play], range: Range, now: chrono::DateTime<chrono::Local>) -> Vec<Bar> {
+    use chrono::{Datelike, Days, Months, TimeZone};
+    let today = now.date_naive();
+    let monthly = matches!(range, Range::Year | Range::All);
+    let ago = |at: i64| -> usize {
+        let d = chrono::Local.timestamp_millis_opt(at).single().map_or(today, |t| t.date_naive());
+        let n = if monthly { (today.year() - d.year()) as i64 * 12 + today.month() as i64 - d.month() as i64 } else { (today - d).num_days() };
+        n.max(0) as usize
+    };
+    let n = match range {
+        Range::Week => 7,
+        Range::Month => 30,
+        Range::Year => 12,
+        Range::All => plays.first().map_or(1, |p| ago(p.at) + 1).clamp(1, 24),
+    };
+    let mut v = vec![0; n];
+    for p in plays {
+        if let Some(i) = n.checked_sub(1 + ago(p.at)) {
+            v[i] += 1;
+        }
+    }
+    (0..n)
+        .map(|i| {
+            let a = n - 1 - i;
+            let d = if monthly { today.checked_sub_months(Months::new(a as u32)) } else { today.checked_sub_days(Days::new(a as u64)) }.unwrap_or(today);
+            let (label, sub, name) = match range {
+                Range::Week => (d.format("%a").to_string(), d.format("%-d").to_string(), d.format("%a %-d").to_string()),
+                Range::Month => (if a % 5 == 0 { d.format("%-d").to_string() } else { String::new() }, if a % 5 == 0 { d.format("%b").to_string() } else { String::new() }, d.format("%-d %b").to_string()),
+                _ => (if n <= 12 || a % 3 == 0 { d.format("%b").to_string() } else { String::new() }, String::new(), d.format("%B %Y").to_string()),
+            };
+            Bar { label, sub, name, plays: v[i] }
+        })
+        .collect()
+}
+
+impl Log {
+    /// Oldest first, whatever order the daemon sent.
+    pub fn load(mut v: Vec<Play>) -> Self {
+        v.sort_by_key(|p| p.at);
+        Log(v)
+    }
+
+    pub fn stats(&self, range: Range, source: Option<&str>) -> Stats {
+        let now = chrono::Local::now();
+        let midnight = |d: chrono::NaiveDate| {
+            use chrono::TimeZone;
+            chrono::Local.from_local_datetime(&d.and_hms_opt(0, 0, 0).unwrap_or_default()).earliest().map_or(i64::MIN, |t| t.timestamp_millis())
+        };
+        let bounds = range.start(now.date_naive()).map(|(a, b)| (midnight(a), midnight(b)));
+        let from = bounds.map_or(i64::MIN, |b| b.0);
+        let in_range: Vec<&Play> = self.0.iter().filter(|p| p.at >= from).collect();
+        let mut by_source: HashMap<&str, (usize, u32)> = HashMap::new();
+        for p in &in_range {
+            let e = by_source.entry(p.track.source.as_str()).or_default();
+            e.0 += 1;
+            e.1 += p.track.duration_sec.unwrap_or(0);
+        }
+        let mut sources: Vec<SourceShare> = by_source.into_iter().map(|(s, (n, t))| (s.into(), n, t)).collect();
+        sources.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+
+        let shown: Vec<&Play> = in_range.into_iter().filter(|p| source.is_none_or(|s| p.track.source == s)).collect();
+        // The same song or artist on two sources counts once; the first play with a cover names and pictures it.
+        let mut songs: HashMap<String, (&Track, usize)> = HashMap::new();
+        let mut artists: HashMap<String, (&str, Option<&str>, usize)> = HashMap::new();
+        let (mut secs, mut hours, mut active) = (0, [0; 24], std::collections::HashSet::new());
+        for p in &shown {
+            use chrono::{TimeZone, Timelike};
+            secs += p.track.duration_sec.unwrap_or(0);
+            if let Some(t) = chrono::Local.timestamp_millis_opt(p.at).single() {
+                hours[t.hour() as usize] += 1;
+                active.insert(t.date_naive());
+            }
+            let e = songs.entry(song_key(&p.track)).or_insert((&p.track, 0));
+            e.1 += 1;
+            if e.0.thumbnail.is_none() {
+                e.0 = &p.track;
+            }
+            for (i, a) in p.track.artists.iter().enumerate() {
+                let e = artists.entry(plain(a)).or_insert((a, None, 0));
+                e.2 += 1;
+                if i == 0 && e.1.is_none() {
+                    e.1 = p.track.artist_id.as_deref();
                 }
             }
         }
-        let mut top_artists: Vec<_> = artists.iter().map(|(k, (id, n))| (k.to_string(), id.map(String::from), *n)).collect();
+        let mut top_artists: Vec<_> = artists.values().map(|(name, id, n)| (name.to_string(), id.map(String::from), *n)).collect();
         top_artists.sort_by(|a, b| b.2.cmp(&a.2).then(a.0.cmp(&b.0)));
-        top_artists.truncate(5);
+        top_artists.truncate(10);
         let (n_songs, n_artists) = (songs.len(), artists.len());
         let mut by_song: Vec<_> = songs.into_values().collect();
         by_song.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.title.cmp(&b.0.title)));
-        let top_songs = by_song.into_iter().take(5).map(|(i, n)| (i.clone(), n)).collect();
-        Stats { plays, songs: n_songs, artists: n_artists, secs, top_artists, top_songs, sections }
+        let top_songs = by_song.into_iter().take(10).map(|(t, n)| (t.item(), n)).collect();
+        let prev_secs = bounds.map(|(_, start)| {
+            self.0.iter().filter(|p| (start..from).contains(&p.at) && source.is_none_or(|s| p.track.source == s)).map(|p| p.track.duration_sec.unwrap_or(0)).sum()
+        });
+
+        let mut days: Vec<(String, Vec<Play>)> = vec![];
+        for p in shown.iter().rev() {
+            let label = day_label(p.at, now);
+            match days.last_mut() {
+                Some((l, v)) if *l == label => v.push((*p).clone()),
+                _ => days.push((label, vec![(*p).clone()])),
+            }
+        }
+        let bars = bars(&shown, range, now);
+        Stats { plays: shown.len(), songs: n_songs, artists: n_artists, secs, top_artists, top_songs, sources, bars, prev_secs, days_active: active.len(), hours, days }
     }
 }
 
@@ -657,7 +887,7 @@ pub struct Data {
     pub status: Remote<backend::Status>,
     pub settings: Remote<crate::settings::Daemon>,
     pub home: Remote<Vec<Section>>,
-    pub history: Remote<Stats>,
+    pub history: Remote<Log>,
     /// Number of Spotify playlists (its listening history is not exposed).
     pub spotify: Remote<Vec<Item>>,
     /// Saved playlists, albums and artists for the sidebar, tagged with their filter index (1 playlist, 2 album, 3 artist).
@@ -840,7 +1070,43 @@ impl Data {
     }
 
     /// Creates a playlist on `source` holding `tracks` (which must come from that source).
-    pub fn create_playlist(self: &Arc<Self>, ctx: &Context, source: &str, title: String, tracks: Vec<Track>) {
+    /// Puts `plan`'s songs on a playlist: `Some(id)` is an existing one, `None` makes a new one called `title`.
+    /// Songs from other providers are first matched on YouTube Music, in the background; one toast says how it went.
+    pub fn put_songs(self: &Arc<Self>, ctx: &Context, source: &str, existing: Option<&str>, title: String, plan: Plan) {
+        let (me, ctx, source, existing) = (self.clone(), ctx.clone(), source.to_string(), existing.map(String::from));
+        if !plan.convert.is_empty() {
+            crate::toast::info(format!("Matching {} songs on YouTube Music…", plan.convert.len()));
+        }
+        std::thread::spawn(move || {
+            let mut tracks = plan.direct;
+            let mut missing = 0;
+            for t in &plan.convert {
+                match backend::get::<Match>(&match_path(t)) {
+                    Ok(Match { track: Some(m), .. }) => tracks.push(m),
+                    _ => missing += 1,
+                }
+            }
+            let mut seen = HashSet::new();
+            tracks.retain(|t| seen.insert(t.id.clone()));
+            let mut note = String::new();
+            if missing > 0 {
+                note += &format!(" · {missing} not found on YouTube Music");
+            }
+            if plan.refused > 0 {
+                note += &format!(" · {} can't go on a playlist here", plan.refused);
+            }
+            if tracks.is_empty() && existing.is_some() {
+                crate::toast::error(format!("Nothing was added{note}"));
+                return ctx.request_repaint();
+            }
+            match existing {
+                Some(id) => me.edit_playlist(&ctx, &id, "add", tracks.clone(), format!("Added {} to “{title}”{note}", tracks.len()), "add to the playlist"),
+                None => me.create_playlist(&ctx, &source, title, tracks, note),
+            }
+        });
+    }
+
+    fn create_playlist(self: &Arc<Self>, ctx: &Context, source: &str, title: String, tracks: Vec<Track>, note: String) {
         #[derive(Deserialize)]
         struct Created {
             #[allow(dead_code)]
@@ -851,7 +1117,7 @@ impl Data {
             let body = serde_json::json!({ "source": source, "title": title, "trackIds": tracks.iter().map(|t| t.id.clone()).collect::<Vec<_>>() });
             match backend::post_json::<_, Created>("/music/playlist", &body) {
                 Ok(_) => {
-                    crate::toast::info(format!("Created “{title}”"));
+                    crate::toast::info(format!("Created “{title}”{note}"));
                     me.refresh_library();
                 }
                 Err(e) => crate::toast::error(format!("Couldn't create the playlist: {e}")),
@@ -860,12 +1126,8 @@ impl Data {
         });
     }
 
-    pub fn add_to_playlist(self: &Arc<Self>, ctx: &Context, id: &str, title: &str, tracks: Vec<Track>) {
-        self.edit_playlist(ctx, id, "add", tracks, format!("Added to “{title}”"), "add to the playlist");
-    }
-
-    pub fn remove_from_playlist(self: &Arc<Self>, ctx: &Context, id: &str, track: &Track) {
-        self.edit_playlist(ctx, id, "remove", vec![track.clone()], "Removed from the playlist".into(), "remove it from the playlist");
+    pub fn remove_from_playlist(self: &Arc<Self>, ctx: &Context, id: &str, tracks: &[Track]) {
+        self.edit_playlist(ctx, id, "remove", tracks.to_vec(), "Removed from the playlist".into(), "remove it from the playlist");
     }
 
     /// The page changes at once; a refusal puts it back, success swaps in the daemon's version silently.
@@ -1012,10 +1274,10 @@ impl Data {
         self.matcher.done.swap(0, Ordering::Relaxed)
     }
 
-    /// Albums or artists (`kind` is the search filter: album | artist) matching `q`.
-    pub fn search_items(&self, ctx: &Context, q: &str, kind: &'static str) -> Arc<Remote<Vec<Item>>> {
-        let r = self.item_searches.lock().unwrap().entry(format!("{kind}/{q}")).or_insert_with(|| Arc::new(Remote::new())).clone();
-        let path = format!("/mix/search/items?q={}&type={kind}", backend::enc(q));
+    /// Page `page` of the results of one type (`kind`: song | video | album | artist | top) matching `q`.
+    pub fn search_items(&self, ctx: &Context, q: &str, kind: &'static str, page: usize) -> Arc<Remote<Vec<Item>>> {
+        let r = self.item_searches.lock().unwrap().entry(format!("{kind}/{page}/{q}")).or_insert_with(|| Arc::new(Remote::new())).clone();
+        let path = format!("/mix/search/items?q={}&type={kind}&page={page}", backend::enc(q));
         r.ensure(ctx, move || backend::get::<Vec<Item>>(&path).map(|mut v| {
             v.retain(|i| !hidden(i.explicit, i.video));
             v
@@ -1344,5 +1606,41 @@ mod shuffle_tests {
         assert!(shuffled_playlist(&Item { mine: true, ..p("b", "spotify") }));
         assert!(!shuffled_playlist(&p("someone-elses", "yt")));
         assert!(!shuffled_playlist(&Item { editable: true, unavailable: true, ..p("c", "yt") }));
+    }
+}
+
+#[cfg(test)]
+mod log_tests {
+    use super::*;
+
+    #[test]
+    fn stats_scope_by_range_and_source() {
+        let day = 86_400_000;
+        let now = chrono::Local::now().timestamp_millis();
+        let play = |id: &str, src: &str, ago: i64| Play { at: now - ago * day, track: Track { id: id.into(), title: id.into(), artists: vec!["A".into()], duration_sec: Some(60), source: src.into(), ..Default::default() } };
+        let log = Log(vec![play("old", "yt", 400), play("a", "yt", 3), play("a", "jf", 2), play("b", "jf", 0)]);
+        let all = log.stats(Range::All, None);
+        assert_eq!((all.plays, all.songs, all.secs), (4, 3, 240));
+        let week = log.stats(Range::Week, None);
+        assert_eq!((week.plays, week.sources.len()), (3, 2));
+        let jf = log.stats(Range::Week, Some("jf"));
+        assert_eq!((jf.plays, jf.sources.len(), jf.days[0].0.as_str()), (2, 2, "Today"));
+    }
+
+    #[test]
+    fn same_song_on_two_sources_counts_once() {
+        let now = chrono::Local::now().timestamp_millis();
+        let play = |id: &str, title: &str, artist: &str, src: &str| Play { at: now - 3_600_000, track: Track { id: id.into(), title: title.into(), artists: vec![artist.into()], source: src.into(), ..Default::default() } };
+        let log = Log(vec![
+            play("yt1", "Dash of Miku (feat. Hatsune Miku)", "ilyeucli", "yt"),
+            play("sp1", "Dash of Miku", "Ilyeucli", "spotify"),
+            play("jf1", "Dash Of Miku - Remastered 2024", "ilyeucli", "jf"),
+            play("yt2", "スープを盗む（うた：琴葉茜）", "電ǂ鯨", "yt"),
+            play("yt3", "Dash of Miku 2", "ilyeucli", "yt"),
+        ]);
+        let st = log.stats(Range::Week, None);
+        assert_eq!((st.plays, st.songs, st.artists), (5, 3, 2));
+        assert_eq!((st.top_songs[0].1, st.top_artists[0].2), (3, 4));
+        assert_eq!(plain("スープを盗む（うた：琴葉茜）"), "スープを盗む うた 琴葉茜");
     }
 }

@@ -85,6 +85,8 @@ pub struct Opts {
     pub notify_background: bool,
     /// Audio cache limit in MB; 0 turns the cache off.
     pub cache_mb: u16,
+    /// Folders Local Music reads.
+    pub local_dirs: Vec<String>,
     /// Hide explicit songs / music-video versions from lists and search (daemon flags, filtered on arrival).
     pub hide_explicit: bool,
     pub hide_video: bool,
@@ -112,6 +114,8 @@ pub struct Opts {
     pub lyrics_tap_seek: bool,
     /// Skips blur and fades on the cover and lyrics, for weak GPUs or less movement.
     pub reduce_motion: bool,
+    /// Serafin draws its own window title bar and controls instead of the system's.
+    pub custom_titlebar: bool,
     /// Closing the window hides it to the tray (when there is one) instead of quitting.
     pub close_tray: bool,
     /// Start hidden in the tray (only when there is one).
@@ -127,6 +131,8 @@ pub struct Opts {
     pub keep_search: bool,
     /// Interface scale in percent, one of `SCALES`.
     pub ui_scale: u8,
+    /// Window opacity in percent; below 100 the window is see-through (needs a compositor).
+    pub opacity: u8,
     /// Points one mouse-wheel notch scrolls, one of `SCROLL`.
     pub scroll_speed: u8,
     /// Loudness target in LUFS, one of `LOUD`.
@@ -172,11 +178,13 @@ pub struct Opts {
     pub cover_style: u8,
     /// Fullscreen player layout: 0 Apple Music, 1 YouTube Music.
     pub immersive_style: u8,
+    /// Fullscreen player fills the app window instead of switching the system window to fullscreen.
+    pub immersive_window: bool,
 }
 
 impl Default for Opts {
     fn default() -> Self {
-        Opts { compact: false, hide_off: false, home_layout: 0, tint: true, mode: 0, colours: Colours::Artwork, custom: false, auto_theme: true, accent: 0, spotify_direct: false, spotify_connect: false, crossfade: 0, gapless: true, endless: false, video: true, video_h: VIDEO_HEIGHTS[0], discord: true, discord_paused: false, discord_party: true, discord_listen: false, discord_get: false, discord_cover: true, discord_link: 0, party_auto_accept: false, party_auto_sync: true, party_fallback: true, notify_requests: true, notify_people: false, notify_ended: true, notify_background: true, cache_mb: 512, hide_explicit: false, hide_video: false, show_bio: true, show_subs: true, show_monthly: true, artist_banner: true, pure_black: false, normalize: true, font: String::new(), romaji: false, lyrics_size: 100, lyrics_center: false, lyrics_follow: true, lyrics_tap_seek: true, reduce_motion: false, close_tray: true, start_minimized: false, autostart: false, seek_step: 5, vol_step: 5, no_dupes: false, keep_search: true, ui_scale: 100, scroll_speed: 100, target_lufs: -14, remember_modes: false, sleep_fade: false, progressive_seek: false, image_cache: 96, hide_recents: false, hide_moods: false, hide_top_picks: false, hide_shorts: false, music_only: false, auto_playlists: true, auto_update: true, restore_queue: true, skip_on_error: false, output: String::new(), viz_style: 1, viz_logo: true, logo: 1, viz_ambient: false, viz_wave: false, viz_fps: 60, cover_style: 0, immersive_style: 0 }
+        Opts { compact: false, hide_off: false, home_layout: 0, tint: true, mode: 0, colours: Colours::Artwork, custom: false, auto_theme: true, accent: 0, spotify_direct: false, spotify_connect: false, crossfade: 0, gapless: true, endless: false, video: true, video_h: VIDEO_HEIGHTS[0], discord: true, discord_paused: false, discord_party: true, discord_listen: false, discord_get: false, discord_cover: true, discord_link: 0, party_auto_accept: false, party_auto_sync: true, party_fallback: true, notify_requests: true, notify_people: false, notify_ended: true, notify_background: true, cache_mb: 512, local_dirs: Vec::new(), hide_explicit: false, hide_video: false, show_bio: true, show_subs: true, show_monthly: true, artist_banner: true, pure_black: false, normalize: true, font: String::new(), romaji: false, lyrics_size: 100, lyrics_center: false, lyrics_follow: true, lyrics_tap_seek: true, reduce_motion: false, close_tray: true, start_minimized: false, autostart: false, seek_step: 5, vol_step: 5, no_dupes: false, keep_search: true, ui_scale: 100, opacity: 100, scroll_speed: 100, target_lufs: -14, remember_modes: false, sleep_fade: false, progressive_seek: false, image_cache: 96, hide_recents: false, hide_moods: false, hide_top_picks: false, hide_shorts: false, music_only: false, auto_playlists: true, auto_update: true, restore_queue: true, skip_on_error: false, output: String::new(), viz_style: 1, viz_logo: true, logo: 1, viz_ambient: false, viz_wave: false, viz_fps: 60, cover_style: 0, immersive_style: 0, immersive_window: false, custom_titlebar: true }
     }
 }
 
@@ -236,6 +244,7 @@ const LIBRARY: usize = 2;
 /// Tabs made of plain rows, which the search looks through (Accounts and System are custom layouts).
 const SEARCHABLE: usize = 6;
 pub const SCALES: [u8; 6] = [80, 90, 100, 110, 125, 150];
+pub const OPACITIES: [u8; 6] = [100, 95, 90, 80, 70, 60];
 const SCROLL: [u8; 3] = [60, 100, 150];
 const LYR_SIZES: [u8; 3] = [85, 100, 125];
 
@@ -272,6 +281,8 @@ struct Rank<'a> {
     /// Logo and its tint.
     icon: Option<(&'static str, egui::Color32)>,
     on: bool,
+    /// Always on: no switch.
+    fixed: bool,
 }
 
 /// What happened in `App::ranked` this frame; indices are into its items.
@@ -663,7 +674,7 @@ impl App {
             trunc(p, pos2(x, rect.min.y + 43.), w, &r.desc, font(12.), t.tm);
         }
         let mut on = r.on;
-        if toggle(ui, &t, &format!("{key}-on-{}", r.id), pg.right(), cy, &mut on) {
+        if !r.fixed && toggle(ui, &t, &format!("{key}-on-{}", r.id), pg.right(), cy, &mut on) {
             out.toggled = Some((i, on));
         }
     }
@@ -824,6 +835,10 @@ impl App {
             self.revert(ui, pg, |o, d| o.immersive_style = d.immersive_style);
             self.opts.immersive_style = segmented(ui, &self.t, "immersive-style", right, cy, &["Apple Music", "YouTube Music"], (self.opts.immersive_style as usize).min(1)) as u8;
         }
+        if let Some(cy) = self.row(ui, pg, "Fullscreen inside the window", "Keep the window as it is instead of using system fullscreen") {
+            self.revert(ui, pg, |o, d| o.immersive_window = d.immersive_window);
+            toggle(ui, &self.t, "immersive-window", right, cy, &mut self.opts.immersive_window);
+        }
         if let Some(cy) = self.row(ui, pg, "Row density", "Height of track rows") {
             self.revert(ui, pg, |o, d| o.compact = d.compact);
             let sel = segmented(ui, &self.t, "density", right, cy, &["Comfortable", "Compact"], self.opts.compact as usize);
@@ -851,6 +866,19 @@ impl App {
             ui.data_mut(|d| d.insert_temp(id, buf));
         }
         self.sec(ui, pg, "Window");
+        if let Some(cy) = self.row(ui, pg, "Window opacity", "Let the desktop show through the window; needs a compositor") {
+            self.revert(ui, pg, |o, d| o.opacity = d.opacity);
+            let labels = OPACITIES.map(|v| format!("{v}%"));
+            let cur = OPACITIES.iter().position(|v| *v == self.opts.opacity).unwrap_or(0);
+            let sel = dropdown(ui, &self.t, "opacity", right, cy, &labels.each_ref().map(String::as_str), cur);
+            self.opts.opacity = OPACITIES[sel];
+        }
+        if let Some(cy) = self.row(ui, pg, "Custom title bar", "Draw the window controls inside Serafin instead of the system title bar") {
+            self.revert(ui, pg, |o, d| o.custom_titlebar = d.custom_titlebar);
+            if toggle(ui, &self.t, "custom-titlebar", right, cy, &mut self.opts.custom_titlebar) {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Decorations(!self.opts.custom_titlebar));
+            }
+        }
         if let Some(cy) = self.row(ui, pg, "Keep playing in the tray", "Closing the window keeps music playing") {
             self.revert(ui, pg, |o, d| o.close_tray = d.close_tray);
             toggle(ui, &self.t, "close-tray", right, cy, &mut self.opts.close_tray);
@@ -1203,7 +1231,7 @@ impl App {
         if let Some(cy) = self.row(ui, pg, "Your servers", &desc) {
             self.gate(ui, pg, cy, "lyr-servers", servers.is_empty().then_some("No server is connected"));
         }
-        let items: Vec<Rank> = d.lyrics.order.iter().map(|name| Rank { id: name, title: name, desc: if name == "Spotify" { "Spotify songs only".into() } else { String::new() }, icon: None, on: d.lyrics.enabled.get(name).copied().unwrap_or(true) }).collect();
+        let items: Vec<Rank> = d.lyrics.order.iter().map(|name| Rank { id: name, title: name, desc: if name == "Spotify" { "Spotify songs only".into() } else { String::new() }, icon: None, on: d.lyrics.enabled.get(name).copied().unwrap_or(true), fixed: name.starts_with("YouTube") || name == "Spotify" }).collect();
         let act = self.ranked(ui, pg, "lyr", &items, |_, _, _, _| {});
         if let Some((i, on)) = act.toggled {
             let name = &d.lyrics.order[i];
@@ -1255,15 +1283,11 @@ impl App {
     /// Audio cache and the files the app keeps on disk.
     fn storage_tab(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
         let right = pg.right();
-        self.sec(ui, pg, "Cache");
+        self.space(ui, pg);
+        self.sec(ui, pg, "Audio cache");
         let used = crate::cache::usage() as f64 / (1 << 20) as f64;
-        let desc = if self.opts.cache_mb == 0 { format!("Off · {used:.0} MB still on disk") } else { format!("{used:.0} MB of {} MB used", self.opts.cache_mb) };
-        if let Some((card, body)) = self.block(ui, pg, "Audio cache", &desc, 20.) {
-            let frac = if self.opts.cache_mb == 0 { 0. } else { (used / self.opts.cache_mb as f64) as f32 };
-            pill(ui.painter(), &self.t, card.max.x - 20., card.min.y + 33., &format!("{:.0}%", frac.min(1.) * 100.), self.opts.cache_mb > 0);
-            meter(ui.painter(), &self.t, Rect::from_min_size(pos2(body.min.x, body.min.y + 4.), vec2(body.width(), 10.)), frac);
-        }
-        if let Some(cy) = self.row(ui, pg, "Cache limit", "How big the cache can get") {
+        let limit_desc = if self.opts.cache_mb == 0 { format!("Off · {used:.0} MB still on disk") } else { format!("{used:.0} MB of {} MB used", self.opts.cache_mb) };
+        if let Some(cy) = self.row(ui, pg, "Cache limit", &limit_desc) {
             self.revert(ui, pg, |o, d| o.cache_mb = d.cache_mb);
             const CACHE: [u16; 5] = [0, 256, 512, 1024, 2048];
             let labels = ["Off", "256 MB", "512 MB", "1 GB", "2 GB"];
@@ -1273,14 +1297,49 @@ impl App {
                 crate::cache::set_limit_mb(self.opts.cache_mb);
             }
         }
-        if let Some(cy) = self.row(ui, pg, "Clear audio cache", "Deletes all cached songs") {
+        if let Some(cy) = self.row(ui, pg, "Clear audio cache", "Songs stream again when played") {
             if button(ui, &self.t, "cache-clear", right, cy, "Clear") {
                 crate::cache::clear();
                 crate::toast::info("Audio cache cleared");
             }
         }
+        self.sec(ui, pg, "Local music");
+        let mut gone = None;
+        let songs = crate::local::list();
+        for (i, d) in self.opts.local_dirs.iter().enumerate() {
+            let name = std::path::Path::new(d).file_name().and_then(|n| n.to_str()).unwrap_or(d);
+            let n = songs.iter().filter(|t| std::path::Path::new(&t.id).starts_with(d)).count();
+            if let Some(cy) = self.row(ui, pg, name, &format!("{d} · {n} songs · read only")) {
+                if button(ui, &self.t, &format!("local-remove-{i}"), right, cy, "Remove") {
+                    gone = Some(i);
+                }
+            }
+        }
+        if let Some(i) = gone {
+            self.opts.local_dirs.remove(i);
+            crate::local::set_dirs(&self.opts.local_dirs);
+        }
+        let sub = if crate::local::scanning() { "Looking for music…".to_string() } else { "Songs in it show up under Local Music".to_string() };
+        if let Some(cy) = self.row(ui, pg, "Add a folder", &sub) {
+            if button(ui, &self.t, "local-add", right, cy, "Add…") {
+                if let Some(dir) = rfd::FileDialog::new().set_title("Choose a music folder").pick_folder().and_then(|d| d.to_str().map(String::from)) {
+                    if !self.opts.local_dirs.contains(&dir) {
+                        self.opts.local_dirs.push(dir);
+                        crate::local::set_dirs(&self.opts.local_dirs);
+                    }
+                }
+            }
+        }
+        if !self.opts.local_dirs.is_empty() {
+            if let Some(cy) = self.row(ui, pg, "Rescan", "Picks up songs added, changed or removed") {
+                if button(ui, &self.t, "local-rescan", right, cy, "Rescan") {
+                    crate::local::rescan();
+                }
+            }
+        }
+        self.sec(ui, pg, "Cover memory");
         let (n, bytes) = crate::gfx::cover_usage(ui.ctx());
-        if let Some(cy) = self.row(ui, pg, "Image cache", &format!("{n} covers, {:.0} MB in memory", bytes as f64 / (1 << 20) as f64)) {
+        if let Some(cy) = self.row(ui, pg, "Covers to keep", &format!("{n} loaded now, {:.0} MB of memory", bytes as f64 / (1 << 20) as f64)) {
             self.revert(ui, pg, |o, d| o.image_cache = d.image_cache);
             let labels = ["48", "96", "192", "384"];
             let sel = segmented(ui, &self.t, "image-cache", right, cy, &labels, IMAGE_CACHE.iter().position(|m| *m == self.opts.image_cache).unwrap_or(usize::MAX));
@@ -1289,7 +1348,7 @@ impl App {
                 crate::gfx::set_cover_limit(*v);
             }
         }
-        if let Some(cy) = self.row(ui, pg, "Clear image cache", "Covers reload when needed") {
+        if let Some(cy) = self.row(ui, pg, "Clear covers from memory", "They load again when shown") {
             if button(ui, &self.t, "image-clear", right, cy, "Clear") {
                 crate::gfx::clear_covers(ui.ctx());
                 crate::toast::info("Image cache cleared");
@@ -1306,6 +1365,60 @@ impl App {
         self.backup(ui, pg);
     }
 
+    /// Storage at a glance: the total Serafin keeps, one segmented bar (iOS style) splitting it into its parts, then each part
+    /// with its size and the drive's free space. The bar spans Serafin's own total: against a whole drive every part is a sliver.
+    fn space(&self, ui: &egui::Ui, pg: &mut Page) {
+        const NAMES: [&str; 4] = ["Music cache", "Album covers", "Local music", "Downloads"];
+        const ROW: f32 = 30.;
+        if !Self::visible(pg, "Storage overview", "space used available free music cache album covers local music downloads") {
+            return;
+        }
+        let b = crate::cache::breakdown(ui.ctx());
+        let sizes = b.unwrap_or_default();
+        let used: u64 = sizes[..4].iter().sum();
+        self.sec(ui, pg, "Overview");
+        self.close(ui, pg);
+        self.head(ui, pg);
+        let (p, t) = (ui.painter(), self.t);
+        let card = Rect::from_min_size(pos2(pg.x0, pg.y), vec2(pg.x1 - pg.x0, 20. + 34. + 18. + 12. + 16. + ROW * 5. + 14.));
+        pg.rows += 1;
+        pg.y = card.max.y + 22.;
+        p.rect_filled(card, rad(16.), t.s2);
+        let (x0, x1) = (card.min.x + 20., card.max.x - 20.);
+        let top = card.min.y + 20.;
+        let big = p.text(pos2(x0, top), Align2::LEFT_TOP, if b.is_some() { bytes(used) } else { "…".into() }, font_w(28., Weight::Semi), t.tx);
+        p.text(pos2(big.max.x + 8., big.max.y - 5.), Align2::LEFT_BOTTOM, "used by Serafin", font(13.), t.tm);
+        let cols: [egui::Color32; 4] = std::array::from_fn(|i| crate::theme::oklch(if t.dark { 0.74 } else { 0.62 }, 0.14, t.hue + 75. * i as f32));
+        let bar = Rect::from_min_max(pos2(x0, top + 34. + 18.), pos2(x1, top + 34. + 18. + 12.));
+        p.rect_filled(bar, rad(6.), t.s3);
+        let parts: Vec<usize> = (0..4).filter(|i| sizes[*i] > 0).collect();
+        let mut x = bar.min.x;
+        for (k, &i) in parts.iter().enumerate() {
+            let last = k + 1 == parts.len();
+            let w = if last { bar.max.x - x } else { (bar.width() * sizes[i] as f32 / used.max(1) as f32).max(6.) };
+            let (l, r) = (6 * (k == 0) as u8, 6 * last as u8);
+            p.rect_filled(Rect::from_min_size(pos2(x, bar.min.y), vec2(w, bar.height())), egui::CornerRadius { nw: l, sw: l, ne: r, se: r }, cols[i]);
+            x += w;
+            if !last {
+                p.rect_filled(Rect::from_min_size(pos2(x - 1., bar.min.y), vec2(2., bar.height())), 0., t.s2);
+            }
+        }
+        let size = |n: u64| if b.is_some() { bytes(n) } else { "–".into() };
+        let mut cy = bar.max.y + 16. + ROW / 2.;
+        for (i, name) in NAMES.iter().enumerate() {
+            p.circle_filled(pos2(x0 + 5., cy), 5., cols[i]);
+            p.text(pos2(x0 + 20., cy), Align2::LEFT_CENTER, *name, font(13.), t.tx);
+            let share = if used > 0 && sizes[i] > 0 { format!("{:.0}%", 100. * sizes[i] as f32 / used as f32) } else { String::new() };
+            let sr = p.text(pos2(x1, cy), Align2::RIGHT_CENTER, size(sizes[i]), font_w(13., Weight::Semi), t.tx);
+            p.text(pos2(sr.min.x - 12., cy), Align2::RIGHT_CENTER, share, font(12.), t.tf);
+            cy += ROW;
+        }
+        p.hline(x0..=x1, cy - ROW / 2. + 2., egui::Stroke::new(1., t.s3.gamma_multiply(0.6)));
+        cy += 4.;
+        p.text(pos2(x0, cy), Align2::LEFT_CENTER, "Free on this drive", font(13.), t.tm);
+        p.text(pos2(x1, cy), Align2::RIGHT_CENTER, size(sizes[4]), font_w(13., Weight::Semi), t.tm);
+    }
+
     fn backup_path() -> std::path::PathBuf {
         crate::backend::data_dir().join("serafin-preferences.json")
     }
@@ -1314,8 +1427,7 @@ impl App {
     fn backup(&mut self, ui: &egui::Ui, pg: &mut Page) {
         let right = pg.right();
         let path = Self::backup_path();
-        self.sec(ui, pg, "Backup");
-        if let Some(cy) = self.row(ui, pg, "Export preferences", &path.display().to_string()) {
+        if let Some(cy) = self.row(ui, pg, "Export preferences", "Saves serafin-preferences.json in the data folder") {
             if button(ui, &self.t, "export-opts", right, cy, "Export") {
                 match serde_json::to_string_pretty(&self.opts).map_err(|e| e.to_string()).and_then(|j| std::fs::write(&path, j).map_err(|e| e.to_string())) {
                     Ok(()) => crate::toast::info(format!("Preferences saved to {}", path.display())),
@@ -1417,7 +1529,7 @@ impl App {
                 (true, None) => (mono, t.tx),
                 (false, _) => (mono, t.tm),
             };
-            Rank { id: &s.id, title: &s.name, desc, icon: Some(icon), on: s.enabled }
+            Rank { id: &s.id, title: &s.name, desc, icon: Some(icon), on: s.enabled, fixed: false }
         }).collect();
         let act = self.ranked(ui, pg, "src", &items, |app, ui, pg, i| {
             let open = app.sources.open.as_deref() == Some(list[i].id.as_str());
@@ -1647,6 +1759,7 @@ impl App {
         let wide = Rect::from_min_max(pos2(pg.x0 - 16., pg.y), pos2(pg.x1 + 16., pg.y + 300.));
         pg.y += self.accounts_panel(ui, wide, pg.y - 16.);
         self.lastfm(ui, pg);
+        self.listenbrainz(ui, pg);
         self.sec(ui, pg, "Discord");
         if let Some(cy) = self.row(ui, pg, "Discord activity", "Current song on your Discord profile") {
             self.revert(ui, pg, |o, d| o.discord = d.discord);
@@ -1668,7 +1781,7 @@ impl App {
             self.revert(ui, pg, |o, d| o.discord_get = d.discord_get);
             toggle(ui, &self.t, "discord-get", pg.right(), cy, &mut self.opts.discord_get);
         }
-        if let Some(cy) = self.row(ui, pg, "Cover art for server songs", "Uses a public cover from MusicBrainz, never your server's") {
+        if let Some(cy) = self.row(ui, pg, "Cover art for server songs", "For Navidrome and LAN servers, a public cover from MusicBrainz. Never your server's link") {
             self.revert(ui, pg, |o, d| o.discord_cover = d.discord_cover);
             toggle(ui, &self.t, "discord-cover", pg.right(), cy, &mut self.opts.discord_cover);
         }
@@ -1729,6 +1842,15 @@ impl App {
                     }
                 }
             } else {
+                if let Some(cy) = self.row(ui, pg, "Sign in", "Opens Last.fm in your browser") {
+                    if button(ui, &t, "lfm-sign-in", right, cy, "Sign in") {
+                        if c.configured {
+                            self.scrobbler.start_login(&ctx);
+                        } else {
+                            crate::toast::info("Add a Last.fm API key below first");
+                        }
+                    }
+                }
                 let mut buf = self.lfm_buf.take().unwrap_or_default();
                 for (i, (key, title, pw)) in [("lfm-key", "API key", false), ("lfm-secret", "API secret", true)].into_iter().enumerate() {
                     if let Some(cy) = self.row(ui, pg, title, if i == 0 { "Use your own Last.fm API account" } else { "" }) {
@@ -1750,6 +1872,17 @@ impl App {
                 self.lfm_buf = Some(buf);
             }
             return;
+        }
+        let (pad, who) = (pg.pad, c.username.as_deref());
+        pg.pad += 36.;
+        let row = self.row(ui, pg, who.unwrap_or("Signed in"), "");
+        pg.pad = pad;
+        if let Some(cy) = row {
+            let pic = crate::backend::avatar_for("lastfm", c.avatar_url.as_deref());
+            self.avatar(ui, pic.as_deref(), pos2(pg.x0 + 20. + pad + 14., cy), 14., who);
+            if button(ui, &t, "lfm-sign-out", right, cy, "Sign out") {
+                self.scrobbler.logout(&ctx);
+            }
         }
         let toggles: [(&str, &str, &str, bool); 3] = [
             ("enabled", "Scrobble songs", "Adds plays to your Last.fm profile", c.enabled),
@@ -1789,6 +1922,46 @@ impl App {
             let sel = segmented(ui, &t, "lfm-min", right, cy, &["Any", "30 s", "1 min", "2 min"], cur);
             if sel != cur && sel < MIN.len() {
                 self.scrobbler.set(&ctx, json!({ "minDuration": MIN[sel] }), |c| c.min_duration = MIN[sel]);
+            }
+        }
+    }
+
+    /// ListenBrainz: MetaBrainz OAuth sign-in in the browser; the play timer is the Last.fm one.
+    fn listenbrainz(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
+        let (t, right) = (self.t, pg.right());
+        let Some(c) = self.scrobbler.lb() else { return };
+        let ctx = ui.ctx().clone();
+        self.sec(ui, pg, "ListenBrainz");
+        if !c.logged_in {
+            if self.scrobbler.lb_waiting() {
+                self.scrobbler.poll_lb_login(&ctx);
+                if let Some(cy) = self.row(ui, pg, "Waiting for approval", "Approve Serafin on the MetaBrainz page") {
+                    if button(ui, &t, "lb-cancel", right, cy, "Cancel") {
+                        self.scrobbler.cancel_lb_login(&ctx);
+                    }
+                }
+            } else if let Some(cy) = self.row(ui, pg, "Sign in", "Opens MetaBrainz in your browser") {
+                if button(ui, &t, "lb-sign-in", right, cy, "Sign in") {
+                    if c.configured {
+                        self.scrobbler.start_lb_login(&ctx);
+                    } else {
+                        crate::toast::info("No ListenBrainz client id: see listenbrainz.properties in the data folder");
+                    }
+                }
+            }
+            return;
+        }
+        if let Some(cy) = self.row(ui, pg, c.username.as_deref().unwrap_or("Signed in"), "") {
+            if button(ui, &t, "lb-sign-out", right, cy, "Sign out") {
+                self.scrobbler.lb_call(&ctx, "DELETE", "/listenbrainz/login", json!({}));
+            }
+        }
+        let toggles = [("enabled", "lb-enabled", "Scrobble songs", "Adds plays to your ListenBrainz profile", c.enabled), ("nowPlaying", "lb-now", "Send now playing", "Current song on your ListenBrainz profile", c.now_playing)];
+        for (key, id, title, d, on) in toggles {
+            let Some(cy) = self.row(ui, pg, title, d) else { continue };
+            let mut v = on;
+            if toggle(ui, &t, id, right, cy, &mut v) {
+                self.scrobbler.lb_call(&ctx, "PUT", "/listenbrainz", json!({ key: v }));
             }
         }
     }
@@ -1949,6 +2122,7 @@ impl Opts {
 
     pub fn sanitize(&mut self) {
         self.ui_scale = nearest(self.ui_scale, &SCALES);
+        self.opacity = nearest(self.opacity, &OPACITIES);
         self.scroll_speed = nearest(self.scroll_speed, &SCROLL);
         self.lyrics_size = nearest(self.lyrics_size, &LYR_SIZES);
         self.target_lufs = nearest(self.target_lufs, &LOUD);
@@ -2127,11 +2301,10 @@ fn pill(p: &egui::Painter, t: &crate::theme::Theme, right: f32, cy: f32, text: &
     p.text(r.center(), Align2::CENTER_CENTER, text, font_w(12., Weight::Semi), if on { t.tx } else { t.tm });
 }
 
-/// Horizontal usage bar filled to `frac` (0..=1).
-fn meter(p: &egui::Painter, t: &crate::theme::Theme, r: Rect, frac: f32) {
-    p.rect_filled(r, rad(r.height() / 2.), t.s3);
-    let w = (r.width() * frac.clamp(0., 1.)).max(if frac > 0. { r.height() } else { 0. });
-    p.rect_filled(Rect::from_min_size(r.min, vec2(w, r.height())), rad(r.height() / 2.), if frac > 0.9 { t.tx } else { t.ax });
+/// A byte count for people: GB with one decimal, else whole MB.
+fn bytes(n: u64) -> String {
+    let mb = n as f64 / (1u64 << 20) as f64;
+    if mb >= 1024. { format!("{:.1} GB", mb / 1024.) } else if n > 0 && mb < 1. { "<1 MB".into() } else { format!("{mb:.0} MB") }
 }
 
 /// Single-line text box, 220px wide; true when it just lost focus (Enter or click away), i.e. the edit is done.

@@ -8,7 +8,7 @@ edition = "2021"
 eframe = { version = "0.37", default-features = false, features = ["persistence", "glow", "default_fonts", "system_fonts", "clipboard", "links", "wayland", "x11"] }
 # Same build as egui_system_font_provider uses, to look a font up by its family name.
 fontique = { version = "0.11", default-features = false, features = ["system", "fontconfig-dlopen"] }
-egui_extras = { version = "0.37", features = ["svg", "http", "image"] }
+egui_extras = { version = "0.37", features = ["svg", "http", "image", "file"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 serde_json.workspace = true
@@ -29,6 +29,10 @@ notify-rust = { version = "4.19.0", default-features = false, features = ["z"] }
 rfd = "0.18.0"
 # Already in the tree via egui; reads decoded video straight into texture pixels.
 bytemuck = "1"
+lofty = "0.25.5"
+ogg = "0.9.2"
+# Free space on the drive holding the data folder, for the storage bar.
+sysinfo = { version = "0.36", default-features = false, features = ["disk"] }
 
 [features]
 default = ["video"]

@@ -13,6 +13,10 @@ mod scrobble;
 mod sleep;
 mod backend;
 mod data;
+mod downloads;
+mod local;
+mod local_page;
+mod remux;
 mod discord;
 mod notify;
 mod live;
@@ -85,6 +89,7 @@ fn main() -> eframe::Result {
             viewport: egui::ViewportBuilder::default()
                 .with_icon(icon.clone())
                 .with_title("Serafin")
+                .with_transparent(true) // fixed at window creation; stays opaque unless the opacity setting lowers the surfaces' alpha
                 .with_app_id("serafin")
                 .with_inner_size([1280., 800.])
                 .with_min_inner_size([800., 560.]), // grown with the interface scale by `settings::set_scale`
@@ -99,6 +104,8 @@ fn main() -> eframe::Result {
                 None => *slot = Some(app::App::new(cc)),
             }
             drop(slot);
+            // eframe restores the last window state, fullscreen included; never start that way.
+            cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
             toast::init(&cc.egui_ctx);
             tray::set_ctx(Some(cc.egui_ctx.clone()));
             Ok(Box::new(Carry(shared.clone())))

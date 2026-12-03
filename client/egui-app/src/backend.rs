@@ -14,9 +14,23 @@ pub struct Lyrics {
     pub synced: bool,
     /// Who sings each line, parallel to `lines`.
     pub voices: Vec<Voice>,
+    /// Per-word timing of each line, parallel to `lines`; empty for a line timed as a whole.
+    pub words: Vec<Vec<Word>>,
     /// Romaji per line (empty string where a line is not Japanese); empty when not requested.
     pub romaji: Vec<String>,
 }
+
+/// One sung word (or syllable): when it starts and ends, and which chars of its line's text it covers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Word {
+    pub s: f32,
+    pub e: f32,
+    pub from: usize,
+    pub to: usize,
+}
+
+type Raw = Vec<(String, f32, f32)>;
+type Entry = (f32, String, Voice, Raw);
 
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub struct Voice {
@@ -133,21 +147,25 @@ pub fn stop() {
 
 /// Blocking; call from a worker thread. `Ok(None)` means no provider has lyrics. `vid` is the YouTube match of another
 /// source's song (`id`), for YouTube's providers.
-pub fn lyrics(id: &str, vid: &str, title: &str, artist: &str, duration: u32, album: &str, romaji: bool) -> Result<Option<Lyrics>, String> {
+pub fn lyrics(id: &str, vid: &str, title: &str, artist: &str, duration: u32, album: &str, cover: &str, romaji: bool) -> Result<Option<Lyrics>, String> {
     let (url, token) = conn()?;
     let r = ureq::get(&format!("{url}/lyrics")).set("X-Metrolist-Token", token)
-        .query("id", id).query("vid", vid).query("title", title).query("artist", artist).query("duration", &duration.to_string()).query("album", album).call();
+        .query("id", id).query("vid", vid).query("title", title).query("artist", artist).query("duration", &duration.to_string()).query("album", album).query("cover", cover).call();
     match r {
         Ok(r) => {
             let v: serde_json::Value = r.into_json().map_err(|e| e.to_string())?;
             let (provider, lrc) = (v["provider"].as_str().unwrap_or_default(), v["lrc"].as_str().unwrap_or_default());
-            let (lines, voices, synced) = parse_lrc(lrc);
-            let romaji = if romaji { post_json("/romanize", &lines.iter().map(|l| &l.1).collect::<Vec<_>>()).unwrap_or_default() } else { vec![] };
-            Ok(Some(Lyrics { provider: provider.into(), lines, synced, voices, romaji }))
+            Ok(Some(lyrics_from_lrc(provider, lrc, romaji)))
         }
         Err(ureq::Error::Status(404, _)) => Ok(None),
         Err(e) => Err(e.to_string()),
     }
+}
+
+pub fn lyrics_from_lrc(provider: &str, lrc: &str, romaji: bool) -> Lyrics {
+    let (lines, voices, words, synced) = parse_lrc(lrc);
+    let romaji = if romaji { post_json("/romanize", &lines.iter().map(|l| &l.1).collect::<Vec<_>>()).unwrap_or_default() } else { vec![] };
+    Lyrics { provider: provider.into(), lines, synced, voices, words, romaji }
 }
 
 fn stamp(tag: &str) -> Option<f32> {
@@ -176,11 +194,25 @@ fn voice_tags(mut rest: &str) -> (&str, Voice) {
 }
 
 /// LRC (`[mm:ss.xx]text`, several stamps per line allowed, `<..>` word tags dropped) or plain text, with the voice of each line.
-fn parse_lrc(lrc: &str) -> (Vec<(f32, String)>, Vec<Voice>, bool) {
-    let mut out = vec![];
+fn parse_lrc(lrc: &str) -> (Vec<(f32, String)>, Vec<Voice>, Vec<Vec<Word>>, bool) {
+    let mut out: Vec<Entry> = vec![];
     let mut synced = false;
     for raw in lrc.lines() {
         let (mut rest, mut stamps) = (raw.trim(), vec![]);
+        // A word-timed line (`<word:start:end|..>`) ends where its last word does: a bare stamp there, so a long silence
+        // before the next line becomes a break like an LRC one.
+        if let Some(words) = rest.strip_prefix('<').and_then(|r| r.strip_suffix('>')) {
+            let raw: Raw = words.split('|').filter_map(|w| {
+                let mut p = w.rsplitn(3, ':');
+                let (e, s) = (p.next()?.parse().ok()?, p.next()?.parse().ok()?);
+                Some((p.next()?.to_string(), s, e))
+            }).collect();
+            if let Some(l) = out.last_mut().filter(|l| !l.1.is_empty() && l.3.is_empty()) {
+                l.3 = raw;
+            }
+            out.extend(words.rsplit(':').next().and_then(|e| e.parse::<f32>().ok()).map(|end| (end, String::new(), Voice::default(), vec![])));
+            continue;
+        }
         // Paxsenix's `[bg: <mm:ss.xx>word..]` line is timed by its first word tag.
         let bg_line = rest.strip_prefix("[bg:").and_then(|r| r.strip_suffix(']'));
         if let Some(r) = bg_line {
@@ -195,10 +227,26 @@ fn parse_lrc(lrc: &str) -> (Vec<(f32, String)>, Vec<Voice>, bool) {
         }
         let (rest, mut voice) = if stamps.is_empty() { (rest, Voice::default()) } else { voice_tags(rest) };
         voice.bg |= bg_line.is_some();
+        // `<mm:ss.xx>word` tags time the words of the line inline; each word ends where the next begins.
         let mut text = String::new();
-        let mut in_tag = false;
+        let mut inline: Raw = vec![];
+        let mut tag: Option<String> = None;
         for ch in rest.chars() {
-            match ch { '<' => in_tag = true, '>' => in_tag = false, c if !in_tag => text.push(c), _ => {} }
+            match (ch, &mut tag) {
+                ('<', None) => tag = Some(String::new()),
+                ('>', Some(t)) => {
+                    if let Some(s) = stamp(t) {
+                        if let Some(w) = inline.last_mut() { w.2 = s; }
+                        inline.push((String::new(), s, f32::NAN));
+                    }
+                    tag = None;
+                }
+                (c, Some(t)) => t.push(c),
+                (c, None) => {
+                    text.push(c);
+                    if let Some(w) = inline.last_mut() { w.0.push(c); }
+                }
+            }
         }
         let mut text = text.trim();
         if voice.bg {
@@ -207,10 +255,10 @@ fn parse_lrc(lrc: &str) -> (Vec<(f32, String)>, Vec<Voice>, bool) {
         }
         let text = text.to_string();
         if stamps.is_empty() {
-            out.push((0., text, voice));
+            out.push((0., text, voice, vec![]));
         } else {
             synced = true;
-            out.extend(stamps.into_iter().map(|s| (s, text.clone(), voice)));
+            out.extend(stamps.into_iter().map(|s| (s, text.clone(), voice, inline.clone())));
         }
     }
     if synced {
@@ -218,14 +266,16 @@ fn parse_lrc(lrc: &str) -> (Vec<(f32, String)>, Vec<Voice>, bool) {
         // A bare timestamp marks an instrumental break (BitChord's `withInstrumentalGaps`): breaks under 4s, repeated ones and
         // ones with no line after them are dropped, and a long run-up before the first line gets its own.
         let all = std::mem::take(&mut out);
-        for (i, (s, t, v)) in all.iter().enumerate() {
-            let gap = t.is_empty() && all.get(i + 1).is_some_and(|n| n.0 - s >= 4.) && out.last().is_some_and(|l: &(f32, String, Voice)| !l.1.is_empty());
+        for (i, (s, t, v, w)) in all.iter().enumerate() {
+            let gap = t.is_empty() && all.get(i + 1).is_some_and(|n| n.0 - s >= 4.) && out.last().is_some_and(|l: &Entry| !l.1.is_empty());
             if !t.is_empty() || gap {
-                out.push((*s, t.clone(), *v));
+                // The last inline word has no tag after it: it ends with the line.
+                let end = all.get(i + 1).map_or(s + 1., |n| n.0);
+                out.push((*s, t.clone(), *v, w.iter().map(|(x, a, b)| (x.clone(), *a, if b.is_nan() { end } else { *b })).collect()));
             }
         }
         if out.first().is_some_and(|l| l.0 >= 4. && !l.1.is_empty()) {
-            out.insert(0, (0., String::new(), Voice::default()));
+            out.insert(0, (0., String::new(), Voice::default(), vec![]));
         }
     }
     let mut lead = 0;
@@ -237,7 +287,29 @@ fn parse_lrc(lrc: &str) -> (Vec<(f32, String)>, Vec<Voice>, bool) {
         }
     }
     let voices = out.iter().map(|l| l.2).collect();
-    (out.into_iter().map(|l| (l.0, l.1)).collect(), voices, synced)
+    let words = out.iter().map(|l| align_words(&l.1, &l.3, l.2.bg)).collect();
+    (out.into_iter().map(|l| (l.0, l.1)).collect(), voices, words, synced)
+}
+
+/// Maps each timed word onto the chars of the line's text, so the line is laid out (and wrapped) as one piece. A word runs up
+/// to the next one, so punctuation stays with its word. Empty when the words do not spell the text: the line is timed whole.
+fn align_words(text: &str, raw: &Raw, bg: bool) -> Vec<Word> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut found = vec![];
+    let mut at = 0;
+    for (w, s, e) in raw {
+        let w: Vec<char> = w.trim().trim_matches(|c| bg && (c == '(' || c == ')')).chars().collect();
+        if w.is_empty() || e < s { continue }
+        let Some(i) = (at..(chars.len() + 1).saturating_sub(w.len())).find(|&i| chars[i..i + w.len()] == w[..]) else { return vec![] };
+        found.push((*s, *e, i));
+        at = i + w.len();
+    }
+    (0..found.len()).map(|k| {
+        let (s, e, i) = found[k];
+        let next = found.get(k + 1).map_or(chars.len(), |n| n.2);
+        let to = (i..next).rfind(|&j| !chars[j].is_whitespace()).map_or(i, |j| j + 1);
+        Word { s, e, from: if k == 0 { 0 } else { i }, to }
+    }).collect()
 }
 
 /// Percent-encodes a query value.
@@ -361,8 +433,36 @@ pub fn sign_in(svc: &str) -> Result<(), String> {
     }
 }
 
+static AVATARS: Mutex<Option<std::collections::HashMap<String, String>>> = Mutex::new(None);
+
+/// The account picture for `key`: a fresh `url` is remembered (in `avatars.json`) and returned; without one, the last remembered
+/// picture, so a service that is slow, down or has dropped the picture's source doesn't blank it. Sign-out forgets it.
+pub fn avatar_for(key: &str, url: Option<&str>) -> Option<String> {
+    let mut g = AVATARS.lock().unwrap();
+    let path = data_dir().join("avatars.json");
+    let map = g.get_or_insert_with(|| std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default());
+    match url {
+        Some(u) if map.get(key).map(String::as_str) != Some(u) => {
+            map.insert(key.into(), u.into());
+            let _ = std::fs::write(&path, serde_json::to_vec(map).unwrap_or_default());
+            Some(u.into())
+        }
+        Some(u) => Some(u.into()),
+        None => map.get(key).cloned(),
+    }
+}
+
+pub fn forget_avatar(key: &str) {
+    let mut g = AVATARS.lock().unwrap();
+    if let Some(map) = g.as_mut().filter(|m| m.contains_key(key)) {
+        map.remove(key);
+        let _ = std::fs::write(data_dir().join("avatars.json"), serde_json::to_vec(map).unwrap_or_default());
+    }
+}
+
 /// Blocking: drops the stored credentials and the webview profile.
 pub fn sign_out(svc: &str) -> Result<(), String> {
+    forget_avatar(svc);
     let (url, token) = conn()?;
     if svc == "spotify" {
         crate::spotify::stop();
@@ -376,10 +476,25 @@ pub fn sign_out(svc: &str) -> Result<(), String> {
 mod tests {
     #[test]
     fn voice_tags_become_voices_not_text() {
-        let (lines, voices, synced) = super::parse_lrc("[00:01.00]{agent:v1}one\n<one:1:2>\n[00:02.00]{bg}(ooh)\n[00:03.00]{agent:v2}two\n[bg: <00:04.00>yeah<00:05.00>]\n[00:06.00]v1000: <00:06.00>all");
+        let (lines, voices, _, synced) = super::parse_lrc("[00:01.00]{agent:v1}one\n<one:1:2>\n[00:02.00]{bg}(ooh)\n[00:03.00]{agent:v2}two\n[bg: <00:04.00>yeah<00:05.00>]\n[00:06.00]v1000: <00:06.00>all");
         assert!(synced);
         let got: Vec<_> = lines.iter().zip(&voices).map(|(l, v)| (l.1.as_str(), v.agent, v.bg)).collect();
         assert_eq!(got, [("one", 1, false), ("ooh", 1, true), ("two", 2, false), ("yeah", 2, true), ("all", 1, false)]);
+    }
+
+    #[test]
+    fn words_map_onto_the_line_text() {
+        let (lines, _, words, _) = super::parse_lrc("[00:01.00]Hello, big world\n<Hel:1:1.2|lo,:1.2:1.5|big:1.6:2|world:2:3>\n[00:05.00]<00:05.00>one <00:05.50>two");
+        let span = |i: usize| words[i].iter().map(|w| (w.s, lines[i].1.chars().skip(w.from).take(w.to - w.from).collect::<String>())).collect::<Vec<_>>();
+        assert_eq!(span(0), [(1., "Hel".into()), (1.2, "lo,".into()), (1.6, "big".into()), (2., "world".into())]);
+        assert_eq!(span(1), [(5., "one".into()), (5.5, "two".into())]);
+    }
+
+    #[test]
+    fn word_timed_silences_become_breaks() {
+        let (lines, _, _, _) = super::parse_lrc("[00:01.00]one\n<one:1.0:2.5>\n[00:04.00]two\n<two:4.0:5.0>\n[00:20.00]three\n<three:20.0:21.0>");
+        let got: Vec<_> = lines.iter().map(|l| (l.0, l.1.as_str())).collect();
+        assert_eq!(got, [(1., "one"), (4., "two"), (5., ""), (20., "three")]);
     }
 
     #[test]

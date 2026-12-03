@@ -74,7 +74,7 @@ void main() {
         emit(falloff(length((p - u_px * 0.5) / (u_px * 0.5))));
         return;
     }
-    int n = int(clamp(floor(u_px.x / (9.0 * k)), 18.0, 40.0));
+    int n = int(clamp(floor(u_px.x / (9.0 * k)), 18.0, 64.0));
     float a = 0.0;
     if (u_mode == 1 || u_mode == 2) {
         float cell = u_px.x / float(n), bw = cell * 0.78;
@@ -104,15 +104,15 @@ void main() {
         float fill = p.y < y ? 0.34 * pow(clamp(p.y / max(y, 1.0), 0.0, 1.0), 1.6) : 0.0;
         a = max(max(fill, cov(dist - 1.6 * k)), 0.28 * exp(-dist / (7.0 * k)));
     } else if (u_mode == 4) {
-        int cols = n / 2;
+        int cols = int(clamp(floor(u_px.x / (12.0 * k)), 16.0, 96.0));
         float cw = u_px.x / float(cols);
-        float rows = clamp(floor(u_px.y / cw + 0.5), 5.0, 14.0);
+        float rows = clamp(floor(u_px.y / cw + 0.5), 5.0, 48.0);
         float d = min(cw, u_px.y / rows);
         float i = clamp(floor(p.x / cw), 0.0, float(cols - 1));
         float j = floor(p.y / d);
         vec2 c = vec2((i + 0.5) * cw, (j + 0.5) * d);
         float lit = floor(band(i / float(cols - 1)) * rows + 0.5);
-        float al = j < lit ? 0.55 + 0.45 * j / rows : 0.13;
+        float al = j < lit ? 0.55 + 0.45 * j / rows : 0.13 * (1.0 - j / rows);
         a = cov(length(p - c) - d * 0.31) * al * step(j, rows - 1.0);
     } else if (u_mode == 5) {
         float m = min(u_px.x, u_px.y);
@@ -124,7 +124,7 @@ void main() {
         float f = abs((j + 0.5) / 90.0 * 2.0 - 1.0);
         float l = (0.07 + band(f)) * len;
         float tang = abs(r * sin((t - j - 0.5) / 90.0 * 2.0 * PI));
-        float d = max(tang - 1.3 * k, max(r0 - r, r - (r0 + l)));
+        float d = max(tang - max(1.3 * k, r0 * 0.0155), max(r0 - r, r - (r0 + l)));
         a = max(cov(d), falloff(r / (r0 * 1.2)) * (0.12 + 0.25 * u_p.x));
     }
     emit(a);
@@ -221,18 +221,23 @@ pub fn run(sh: &Shared, p: &Params, info: &egui::PaintCallbackInfo, gp: &egui_gl
         }
     }
     let pr = st.prog.as_ref().unwrap();
-    let vp = info.viewport_in_pixels();
     let ppp = info.pixels_per_point;
+    // Not `viewport_in_pixels`, which is clamped to the window: a rect running past an edge would be squeezed into what is
+    // left of it. GL takes the whole rect and the scissor clips it.
+    let px = |v: f32| (v * ppp).round() as i32;
+    let (area, screen_h) = (info.viewport, info.screen_size_px[1] as i32);
+    let (left, bottom, width, height) = (px(area.min.x), screen_h - px(area.max.y), px(area.max.x) - px(area.min.x), px(area.max.y) - px(area.min.y));
     let [r, g, b, a] = p.col.to_array().map(|c| c as f32 / 255.);
     let un = if a > 0. { 1. / a } else { 0. };
     unsafe {
+        gl.viewport(left, bottom, width, height);
         gl.use_program(Some(pr.prog));
         gl.bind_vertex_array(Some(pr.vao));
         gl.enable(glow::BLEND);
         gl.blend_func_separate(glow::ONE, glow::ONE_MINUS_SRC_ALPHA, glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
         let loc = |n: &str| gl.get_uniform_location(pr.prog, n);
         gl.uniform_1_i32(loc("u_mode").as_ref(), p.mode);
-        gl.uniform_2_f32(loc("u_px").as_ref(), vp.width_px as f32, vp.height_px as f32);
+        gl.uniform_2_f32(loc("u_px").as_ref(), width as f32, height as f32);
         gl.uniform_1_f32(loc("u_ppp").as_ref(), ppp);
         gl.uniform_1_f32_slice(loc("u_b").as_ref(), &p.bands);
         gl.uniform_1_f32_slice(loc("u_pk").as_ref(), &p.peaks);

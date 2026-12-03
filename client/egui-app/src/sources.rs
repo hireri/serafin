@@ -447,6 +447,30 @@ impl Sources {
         self.lock().list.as_ref().and_then(|l| l.as_ref().ok()).is_some_and(|l| l.iter().any(|s| s.id == id && s.enabled && s.caps.iter().any(|c| c == cap)))
     }
 
+    /// A self-hosted server (Jellyfin, Navidrome): its songs and playlists stay on it, and nothing is converted to or from them.
+    pub fn hosted(&self, src: &str) -> bool {
+        self.lock().list.as_ref().and_then(|l| l.as_ref().ok()).is_some_and(|l| l.iter().any(|s| s.id == src && matches!(s.r#type.as_str(), "jellyfin" | "navidrome")))
+    }
+
+    /// What a playlist on `target` can take from `tracks`.
+    pub fn plan(&self, target: &str, tracks: &[crate::data::Track]) -> crate::data::Plan {
+        fn yt(s: &str) -> &str {
+            if s == "youtube" { "yt" } else { s }
+        }
+        let mut plan = crate::data::Plan::default();
+        for t in tracks {
+            let src = yt(&t.source);
+            if src == yt(target) {
+                plan.direct.push(t.clone());
+            } else if yt(target) == "yt" && src != crate::local::SOURCE && !self.hosted(src) {
+                plan.convert.push(t.clone());
+            } else {
+                plan.refused += 1;
+            }
+        }
+        plan
+    }
+
     /// Ids of the enabled sources that can do `cap`.
     pub fn with_cap(&self, cap: &str) -> Vec<String> {
         self.lock().list.as_ref().and_then(|l| l.as_ref().ok()).map(|l| l.iter().filter(|s| s.enabled && s.caps.iter().any(|c| c == cap)).map(|s| s.id.clone()).collect()).unwrap_or_default()

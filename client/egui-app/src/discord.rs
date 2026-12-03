@@ -14,6 +14,8 @@ const APP_ID: &str = "1572980024091345097";
 const RETRY: Duration = Duration::from_secs(15);
 /// Drift beyond this (vs. extrapolated position) counts as a seek.
 const JUMP_SECS: f32 = 1.5;
+/// Discord applies at most 5 activity updates per 20 s and silently drops the rest, so a burst of skips could leave a stale song up.
+const GAP: Duration = Duration::from_secs(4);
 
 #[derive(PartialEq)]
 struct Shown {
@@ -38,6 +40,8 @@ pub struct Discord {
     lookup: Option<(String, Receiver<Option<Option<String>>>)>,
     /// No new lookup before this (after a failed request).
     lookup_after: Instant,
+    /// When the last update or clear was sent.
+    sent: Instant,
 }
 
 #[derive(serde::Deserialize)]
@@ -82,6 +86,7 @@ impl Discord {
             covers: HashMap::new(),
             lookup: None,
             lookup_after: Instant::now(),
+            sent: Instant::now().checked_sub(GAP).unwrap_or_else(Instant::now),
         }
     }
 
@@ -150,12 +155,12 @@ impl Discord {
 
     /// `song` is (title, artist, cover url); `party` the code and listener count to show instead of the progress bar.
     /// Pushes only when something Discord displays changed. Paused drops the presence unless `keep_paused`.
-    pub fn update(&mut self, song: Option<(&str, &str, Option<&str>)>, playing: bool, pos: f32, dur: f32, keep_paused: bool, party: Option<(&str, i32)>, links: Vec<(&'static str, String)>) {
+    pub fn update(&mut self, ctx: &eframe::egui::Context, song: Option<(&str, &str, Option<&str>)>, playing: bool, pos: f32, dur: f32, keep_paused: bool, party: Option<(&str, i32)>, links: Vec<(&'static str, String)>) {
         let Some((title, artist, cover)) = song else {
-            return self.clear();
+            return self.clear(ctx);
         };
         if !playing && !keep_paused {
-            return self.clear();
+            return self.clear(ctx);
         }
         let now = Instant::now();
         let expected = self.last.0 + (now - self.last.1).as_secs_f32();
@@ -165,7 +170,7 @@ impl Discord {
         if self.shown.as_ref() == Some(&want) && !jumped {
             return;
         }
-        if !self.ensure() {
+        if self.wait(ctx) || !self.ensure() {
             return;
         }
         let mut act = Activity::new()
@@ -209,6 +214,7 @@ impl Discord {
             Ok(()) => {
                 self.shown = Some(want);
                 self.last = (pos, now);
+                self.sent = now;
             }
             Err(e) => {
                 eprintln!("discord: set_activity failed: {e}");
@@ -217,8 +223,22 @@ impl Discord {
         }
     }
 
-    pub fn clear(&mut self) {
-        if self.shown.take().is_some() && self.client.clear_activity().is_err() {
+    /// True (with a repaint booked for when it ends) while the last send is too recent to send again.
+    fn wait(&mut self, ctx: &eframe::egui::Context) -> bool {
+        let left = GAP.saturating_sub(self.sent.elapsed());
+        if !left.is_zero() {
+            ctx.request_repaint_after(left);
+        }
+        !left.is_zero()
+    }
+
+    pub fn clear(&mut self, ctx: &eframe::egui::Context) {
+        if self.shown.is_none() || self.wait(ctx) {
+            return;
+        }
+        self.shown = None;
+        self.sent = Instant::now();
+        if self.client.clear_activity().is_err() {
             self.drop_conn();
         }
     }

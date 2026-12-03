@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 /// Style names for the settings picker; `Opts::viz_style` indexes this (0 = off).
 pub const STYLES: [&str; 7] = ["Off", "Bars", "Mirror", "Wave", "Dots", "Ring", "MilkDrop"];
 
+pub const WAVE: u8 = 3;
+
 /// Index of the MilkDrop style, drawn by projectM instead of `draw`.
 pub const MILKDROP: u8 = 6;
 
@@ -302,7 +304,7 @@ pub fn draw(p: &Painter, style: u8, area: Rect, lv: &Levels, col: Color32) {
         return;
     }
     let (x0, w, base, sh) = (area.min.x, area.width(), area.max.y, area.height());
-    let n = ((w / 9.) as usize).clamp(18, 40);
+    let n = ((w / 9.) as usize).clamp(18, 64);
     if !lv.active() {
         return;
     }
@@ -343,13 +345,13 @@ pub fn draw(p: &Painter, style: u8, area: Rect, lv: &Levels, col: Color32) {
             p.add(Shape::line(pts, Stroke::new(2.2, col)));
         }
         4 => {
-            let cols = n / 2;
-            let rows = ((sh / (w / cols as f32)).round() as usize).clamp(5, 14);
+            let cols = ((w / 12.) as usize).clamp(16, 96);
+            let rows = ((sh / (w / cols as f32)).round() as usize).clamp(5, 48);
             let d = (w / cols as f32).min(sh / rows as f32);
             for i in 0..cols {
                 let lit = (lv.at(i as f32 / (cols - 1) as f32) * rows as f32).round() as usize;
                 for j in 0..rows {
-                    let c = if j < lit { col.gamma_multiply(0.55 + 0.45 * j as f32 / rows as f32) } else { col.gamma_multiply(0.13) };
+                    let c = if j < lit { col.gamma_multiply(0.55 + 0.45 * j as f32 / rows as f32) } else { col.gamma_multiply(0.13 * (1. - j as f32 / rows as f32)) };
                     p.circle_filled(pos2(x0 + (i as f32 + 0.5) * w / cols as f32, base - (j as f32 + 0.5) * d), d * 0.31, c);
                 }
             }
@@ -362,7 +364,7 @@ pub fn draw(p: &Painter, style: u8, area: Rect, lv: &Levels, col: Color32) {
                 let a = i as f32 / 90. * TAU - PI / 2.;
                 let l = (0.07 + lv.at((i as f32 / 90. * 2. - 1.).abs())) * len;
                 let d = vec2(a.cos(), a.sin());
-                p.line_segment([c + d * r0, c + d * (r0 + l)], Stroke::new(2.6, col));
+                p.line_segment([c + d * r0, c + d * (r0 + l)], Stroke::new((r0 * 0.031).max(2.6), col));
             }
         }
         _ => {}

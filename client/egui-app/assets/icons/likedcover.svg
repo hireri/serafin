@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+<!-- Template: gfx::list_cover fills in {hi}/{lo} (the theme accent lit and shaded, for the radial background). The star is drawn over it by thumb_l. -->
+<defs>
+<radialGradient id="bg" gradientUnits="userSpaceOnUse" cx="128" cy="256" r="260"><stop offset="0" stop-color="{hi}"/><stop offset="1" stop-color="{lo}"/></radialGradient>
+</defs>
+<rect width="256" height="256" fill="url(#bg)"/>
+</svg>

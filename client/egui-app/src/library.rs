@@ -41,9 +41,11 @@ const SORTS: [(LibSort, &str); 3] = [(LibSort::Recents, "Recents"), (LibSort::Al
 const VIEWS: [(LibView, &str, &str); 4] =
     [(LibView::Compact, icon!("vc"), "Compact list"), (LibView::List, icon!("vl"), "List"), (LibView::Grid, icon!("vg"), "Grid of covers"), (LibView::Grid2, icon!("grid"), "Grid with titles")];
 
-const NAV: [(&str, &str, &str, Route); 4] = [
+/// The id of the built-in "Offline listening" playlist in the library list: the downloads, which can't be edited or deleted.
+pub const OFFLINE: &str = "offline";
+
+const NAV: [(&str, &str, &str, Route); 3] = [
     ("Home", icon!("home"), icon!("homef"), Route::Home),
-    ("Downloads", icon!("imp"), icon!("impf"), Route::Downloads),
     ("Local Music", icon!("dir"), icon!("dirf"), Route::Local),
     ("History & stats", icon!("hist"), icon!("histf"), Route::History),
 ];
@@ -108,7 +110,7 @@ impl App {
 
     /// Liked/favorites lists start pinned, everything else unpinned.
     pub fn is_pinned(&self, id: &str) -> bool {
-        crate::live::is_liked_list(id) != self.pin_flipped.iter().any(|p| p == id)
+        (crate::live::is_liked_list(id) || id == OFFLINE) != self.pin_flipped.iter().any(|p| p == id)
     }
 
     /// `open_t` is the 0..1 expansion progress; text fades with it and the filter row grows with it.
@@ -137,13 +139,25 @@ impl App {
             State::Loading | State::Idle => self.lib_loaded = false,
             _ => {}
         }
+        // Offline listening is there once something is saved, even with no connection to load the rest of the library.
+        let (songs, running, _) = crate::downloads::stats();
+        if songs + running == 0 {
+            // Nothing saved: the playlist is not worth a row.
+            self.lib_items.retain(|i| i.id != OFFLINE);
+        } else {
+            let sub = format!("Playlist · {songs} song{}", if songs == 1 { "" } else { "s" });
+                        match self.lib_items.iter_mut().find(|i| i.id == OFFLINE) {
+                Some(i) => i.sub = sub,
+                None => self.lib_items.push(LibItem { id: OFFLINE.into(), thumb: None, title: "Offline listening".into(), sub, by: String::new(), kind: 1, editable: false, off: None, source: None }),
+            }
+        }
         let ta = ((open_t - 0.35) / 0.65).clamp(0., 1.); // text opacity
         let (x0, x1) = (rect.min.x + 8., rect.max.x - 8.);
         let mut y = rect.min.y + 12.;
 
         // Page nav: 4 rows, icon slot fixed 26px from the row's left edge.
         let auto = self.opts.auto_playlists;
-        for (i, (label, ic, icf, route)) in NAV.iter().enumerate().filter(|(_, n)| auto || !matches!(n.3, Route::Downloads | Route::History)) {
+        for (i, (label, ic, icf, route)) in NAV.iter().enumerate().filter(|(_, n)| auto || !matches!(n.3, Route::History)) {
             let row = Rect::from_min_size(pos2(x0, y), vec2(x1 - x0, 38.));
             let on = self.route == *route;
             let col = if on { t.tx } else { t.tm };
@@ -161,8 +175,15 @@ impl App {
         if icon_button(ui, &t, "lib-toggle", hdr_c, 32., icon!("col"), 16., t.tm).clicked() {
             self.lib_open = !self.lib_open;
         }
-        trunc(&p, pos2(x0 + 58., y + 16.), (x1 - x0 - 58. - 40.).clamp(0., 180.), "Your library", font_w(14., Weight::Semi), t.tx.gamma_multiply(ta));
+        trunc(&p, pos2(x0 + 58., y + 16.), (x1 - x0 - 58. - 76.).clamp(0., 180.), "Your library", font_w(14., Weight::Semi), t.tx.gamma_multiply(ta));
         if self.lib_open && open_t > 0.5 {
+            if !self.sources.with_cap("playlist_write").is_empty() {
+                let r = icon_button(ui, &t, "lib-new", pos2(x1 - 52., y + 16.), 32., icon!("plus"), 16., t.tm.gamma_multiply(ta));
+                crate::tip::tip(&r, &t, "New playlist", false);
+                if r.clicked() {
+                    self.new_playlist(pos2(x1 - 52., y + 36.), vec![]);
+                }
+            }
             let busy = self.lib_shuffle.is_some();
             let c = pos2(x1 - 16., y + 16.);
             let r = icon_button(ui, &t, "lib-shuffle", c, 32., icon!("shuf"), 16., if busy { t.tf } else { t.tm }.gamma_multiply(ta));
@@ -252,7 +273,7 @@ impl App {
         let mut order: Vec<usize> = (0..self.lib_items.len())
             .filter(|&i| {
                 let it = &self.lib_items[i];
-                (self.opts.auto_playlists || it.id != "LM") && !(self.opts.hide_off && it.off.is_some()) && (self.lib_filter == 0 || it.kind == self.lib_filter) && (q.is_empty() || it.title.to_lowercase().contains(&q))
+                (self.opts.auto_playlists || (it.id != "LM" && it.id != OFFLINE)) && !(self.opts.hide_off && it.off.is_some()) && (self.lib_filter == 0 || it.kind == self.lib_filter) && (q.is_empty() || it.title.to_lowercase().contains(&q))
             })
             .collect();
         let items = &self.lib_items;
@@ -265,7 +286,7 @@ impl App {
         order.sort_by_key(|&i| !self.is_pinned(&items[i].id));
 
         // Only a list that mixes sources badges each row (items from a source that is off always do); a single-source list needs no repeating.
-        let lib_mixed = crate::sources::mixed(order.iter().map(|&i| self.lib_items[i].source.as_deref().unwrap_or("yt")));
+        let lib_mixed = crate::sources::mixed(order.iter().filter(|&&i| self.lib_items[i].id != OFFLINE).map(|&i| self.lib_items[i].source.as_deref().unwrap_or("yt")));
 
         // List: virtualized by row; grids pack several items per row. Collapsed always shows the icon list.
         // View switches fade the list out, swap, then fade it in; reversing mid-fade just reverses the fade.
@@ -309,13 +330,14 @@ impl App {
                         let it = &self.lib_items[ix];
                         let off = it.off.is_some();
                         ui.set_opacity(if off { base * 0.55 } else { base });
-                        let on = ix == cur && on_item;
+                        let offline = it.id == OFFLINE;
+                        let on = if offline { self.route == Route::Downloads } else { ix == cur && on_item };
                         let ax = x0 + if view == LibView::Grid { 3. } else { 0. } + c as f32 * (cw + gap);
                         let cell = Rect::from_min_size(pos2(ax, row.min.y), vec2(cw, if view == LibView::Grid { cw } else { row_h }));
                         let hit = tonal(ui, &t, ("li", ix), cell, if view == LibView::Grid { 6. } else { 10. }, (on && view != LibView::Grid).then_some(t.axc));
                         if let Some(why) = &it.off {
                             crate::tip::tip(&hit, &t, why, false);
-                        } else if hit.hovered() {
+                        } else if hit.hovered() && !offline {
                             self.data.detail(ui.ctx(), it.endpoint(), &it.id);
                         }
                         if hit.clicked() {
@@ -323,10 +345,10 @@ impl App {
                                 crate::toast::info(why.clone());
                             } else {
                                 self.lib_current = ix;
-                                open_item = Some((it.route(), it.endpoint(), it.id.clone()));
+                                open_item = Some(if offline { (Route::Downloads, "", String::new()) } else { (it.route(), it.endpoint(), it.id.clone()) });
                             }
                         }
-                        if let (true, Some(pos)) = (hit.secondary_clicked(), hit.interact_pointer_pos()) {
+                        if let (true, false, Some(pos)) = (hit.secondary_clicked(), offline, hit.interact_pointer_pos()) {
                             menu_at = Some((pos, Target::Item(it.item())));
                         }
                         let tp = ui.painter().clone();
@@ -340,11 +362,11 @@ impl App {
                             LibView::Compact => (cell.min.x + 10., cell.center().y, cell.width() - 20.),
                             LibView::List => {
                                 let art = Rect::from_center_size(pos2(cell.min.x + 26., cell.center().y), vec2(40., 40.));
-                                self.thumb_l(ui, it.thumb.as_deref(), art, if it.round() { 20. } else { 6. }, off, crate::live::is_liked_list(&it.id));
+                                self.thumb_l(ui, it.thumb.as_deref(), art, if it.round() { 20. } else { 6. }, off, crate::live::list_badge(&it.id));
                                 (cell.min.x + 56., cell.center().y, cell.max.x - cell.min.x - 62.)
                             }
                             LibView::Grid => {
-                                self.thumb_l(ui, it.thumb.as_deref(), cell, if it.round() { cw / 2. } else { 6. }, off, crate::live::is_liked_list(&it.id));
+                                self.thumb_l(ui, it.thumb.as_deref(), cell, if it.round() { cw / 2. } else { 6. }, off, crate::live::list_badge(&it.id));
                                 if on {
                                     tp.rect_stroke(cell.expand(2.), rad(8.), egui::Stroke::new(2., t.tx), egui::StrokeKind::Outside);
                                 }
@@ -357,7 +379,7 @@ impl App {
                             }
                             LibView::Grid2 => {
                                 let art = Rect::from_min_size(cell.min + vec2(8., 8.), vec2(cw - 16., cw - 16.));
-                                self.thumb_l(ui, it.thumb.as_deref(), art, if it.round() { (cw - 16.) / 2. } else { 6. }, off, crate::live::is_liked_list(&it.id));
+                                self.thumb_l(ui, it.thumb.as_deref(), art, if it.round() { (cw - 16.) / 2. } else { 6. }, off, crate::live::list_badge(&it.id));
                                 (art.min.x, art.max.y + 8. + 8., cw - 16.)
                             }
                         };
@@ -378,7 +400,7 @@ impl App {
                             let tr = trunc(&tp, pos2(tx, ty), tw, &it.title, font_w(13., Weight::Medium), t.tx);
                             let sx = tr.max.x + 6.;
                             let sx = sx + pin_mark(sx, ty, t.ax);
-                            let dx = self.source_mark_if(ui, (lib_mixed || off).then_some(it.source.as_deref().unwrap_or("yt")), off, sx, ty, t.tm);
+                            let dx = self.source_mark_if(ui, ((lib_mixed || off) && !offline).then_some(it.source.as_deref().unwrap_or("yt")), off, sx, ty, t.tm);
                             trunc(&tp, pos2(sx + dx, ty), (tx + tw - sx - dx).max(0.), &format!("· {}", it.sub), font(12.), t.tm);
                         } else {
                             let dy = if view == LibView::List { 8. } else { 9. };
@@ -386,7 +408,7 @@ impl App {
                             trunc(&tp, pos2(tx, ty - if view == LibView::List { dy } else { 0. }), tw, &it.title, font_w(13., Weight::Medium), t.tx.gamma_multiply(fade));
                             let sy = ty + if view == LibView::List { 9. } else { 17. };
                             let pw = pin_mark(tx, sy, t.ax.gamma_multiply(fade));
-                            let dx = pw + if fade > 0.5 { self.source_mark_if(ui, (lib_mixed || off).then_some(it.source.as_deref().unwrap_or("yt")), off, tx + pw, sy, t.tm) } else { 0. };
+                            let dx = pw + if fade > 0.5 { self.source_mark_if(ui, ((lib_mixed || off) && !offline).then_some(it.source.as_deref().unwrap_or("yt")), off, tx + pw, sy, t.tm) } else { 0. };
                             trunc(&tp, pos2(tx + dx, sy), (tw - dx).max(0.), &it.sub, font(12.), t.tm.gamma_multiply(fade));
                         }
                     }
@@ -394,10 +416,19 @@ impl App {
             });
         scroll_fades(&lui, &out, t.s0);
         if let Some((r, kind, id)) = open_item {
-            self.open(r, Some((kind, id)));
+            if r == Route::Downloads {
+                self.go(r);
+            } else {
+                self.open(r, Some((kind, id)));
+            }
         }
         if let Some(it) = play_req {
-            self.play_item(ui.ctx(), &it, &[]);
+            if it.id == OFFLINE {
+                let songs = crate::downloads::list();
+                self.pl.play_tracks(ui.ctx(), &songs, 0, false);
+            } else {
+                self.play_item(ui.ctx(), &it, &[]);
+            }
         }
         if let Some(m) = menu_at {
             self.ctx_menu = Some(m);

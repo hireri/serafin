@@ -117,7 +117,7 @@ pub enum PlayerView {
 pub struct App {
     pub t: Theme,
     /// Theme blend in flight: from, to, start time. `t` is drawn from it every frame.
-    theme_anim: (Theme, Theme, f64),
+    pub theme_anim: (Theme, Theme, f64),
     /// Tone of the last cover that resolved (inner `None`: grey or unreadable); `None` while the queue has no cover.
     art_tone: Option<Option<(f32, f32)>>,
     /// `theme.toml`, loaded while custom colours are on.
@@ -215,6 +215,7 @@ pub struct App {
     pub scrobbler: crate::scrobble::Scrobbler,
     pub sources: crate::sources::Sources,
     history: crate::history::History,
+    pub(crate) stats_ui: crate::stats::StatsUi,
     pub party: crate::party::Party,
     pub sp: crate::syncplay::SyncPlay,
     /// Listening party popover: when it opened, the titlebar button it hangs from, and the code typed to join.
@@ -237,10 +238,18 @@ pub struct App {
     delete_ask: Option<(String, String, String)>,
     /// Songs waiting for a playlist to be picked from the "Add to playlist" menu, and where it opened.
     pub pl_pick: Option<(egui::Pos2, Vec<Track>)>,
+    /// The picker offers only "New playlist…" (from the Library's + or a selection).
+    pub pl_new_only: bool,
     /// The name prompt for a new or renamed playlist.
     pub name_ask: Option<NameAsk>,
     /// The playlist (if the user can edit it) whose songs the page is listing, for "Remove from this playlist".
     pub pl_ctx: Option<String>,
+    /// Songs picked in the table with Ctrl/Shift click (by track id), the row the next Shift click extends from, and the page they belong to.
+    pub picked: std::collections::HashSet<String>,
+    pub pick_anchor: usize,
+    pub pick_scope: Option<egui::Id>,
+    /// Songs copied with Ctrl C, and the text that went to the system clipboard with them (a pasted copy of that text means "paste these").
+    pub clip: (Vec<Track>, String),
     pub lfm_buf: Option<[String; 2]>,
 }
 
@@ -345,6 +354,9 @@ impl App {
         cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
         crate::settings::set_scale(&cc.egui_ctx, prefs.opts.ui_scale);
         crate::settings::set_scroll_speed(&cc.egui_ctx, prefs.opts.scroll_speed);
+        if prefs.opts.custom_titlebar {
+            cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(false));
+        }
         crate::gfx::set_reduced_motion(prefs.opts.reduce_motion);
         if prefs.opts.start_minimized && crate::tray::hide_on_close() {
             crate::tray::hide(&cc.egui_ctx);
@@ -352,6 +364,7 @@ impl App {
         pl.engine.set_crossfade(prefs.opts.crossfade as f32);
         pl.engine.set_gapless(prefs.opts.gapless);
         crate::cache::set_limit_mb(prefs.opts.cache_mb);
+        crate::local::set_dirs(&prefs.opts.local_dirs);
         prefs.opts.apply_globals();
         pl.engine.set_normalize(prefs.opts.normalize);
         pl.engine.set_target(prefs.opts.target_lufs);
@@ -427,6 +440,7 @@ impl App {
             scrobbler: Default::default(),
             sources: Default::default(),
             history: Default::default(),
+            stats_ui: Default::default(),
             party: Default::default(),
             sp: Default::default(),
             party_open: None,
@@ -443,8 +457,13 @@ impl App {
             started: false,
             delete_ask: None,
             pl_pick: None,
+            pl_new_only: false,
             name_ask: None,
             pl_ctx: None,
+            picked: Default::default(),
+            pick_anchor: 0,
+            pick_scope: None,
+            clip: Default::default(),
             lfm_buf: None,
         };
         if let Some(saved) = saved {
@@ -464,7 +483,7 @@ impl App {
     /// The signed-in YouTube Music profile as (avatar, name).
     pub(crate) fn youtube_user(&self) -> Option<(Option<String>, String)> {
         match &*self.data.status.lock() {
-            State::Ready(s) if s.youtube.logged_in => s.youtube.user.as_ref().map(|u| (u.avatar_url.clone(), u.name.clone())),
+            State::Ready(s) if s.youtube.logged_in => s.youtube.user.as_ref().map(|u| (crate::backend::avatar_for("youtube", u.avatar_url.as_deref()), u.name.clone())),
             _ => None,
         }
     }
@@ -476,6 +495,49 @@ impl App {
         }
     }
 
+    /// Drag area, minimize/maximize/close and the edge resize grips for the borderless window. Returns the width the buttons take.
+    pub(crate) fn window_controls(&self, ui: &mut Ui, tb: Rect) -> f32 {
+        use egui::{Stroke, StrokeKind, ViewportCommand as Cmd};
+        let (t, ctx, p) = (self.t, ui.ctx().clone(), ui.painter().clone());
+        let max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        let drag = ui.interact(tb, ui.scope_id().with("tb-drag"), egui::Sense::click_and_drag());
+        if drag.double_clicked() {
+            ctx.send_viewport_cmd(Cmd::Maximized(!max));
+        } else if drag.drag_started_by(PointerButton::Primary) {
+            ctx.send_viewport_cmd(Cmd::StartDrag);
+        }
+        let cy = tb.center().y;
+        for (i, key) in ["close", "max", "min"].into_iter().enumerate() {
+            let r = Rect::from_center_size(pos2(tb.max.x - 10. - 17. - 34. * i as f32, cy), vec2(34., 32.));
+            let resp = ui.interact(r, ui.scope_id().with(("wc", key)), egui::Sense::click());
+            let red = key == "close" && resp.hovered();
+            if resp.hovered() {
+                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                p.rect_filled(r, rad(8.), if red { Color32::from_rgb(0xD9, 0x45, 0x45) } else if resp.is_pointer_button_down_on() { t.s3 } else { t.s2 });
+            }
+            let c = r.center();
+            let col = if red { Color32::WHITE } else if resp.hovered() { t.tx } else { t.tm };
+            let st = Stroke::new(1.3, col);
+            match key {
+                "close" => icon(ui, icon!("x"), c, 14., col),
+                "min" => { p.hline(c.x - 5.5..=c.x + 5.5, c.y + 0.5, st); }
+                _ if max => {
+                    p.rect_stroke(Rect::from_center_size(c + vec2(-1.5, 1.5), vec2(8., 8.)), rad(1.5), st, StrokeKind::Middle);
+                    p.line(vec![pos2(c.x - 0.5, c.y - 4.5), pos2(c.x + 4.5, c.y - 4.5), pos2(c.x + 4.5, c.y + 0.5)], st);
+                }
+                _ => { p.rect_stroke(Rect::from_center_size(c, vec2(10., 10.)), rad(2.), st, StrokeKind::Middle); }
+            }
+            if resp.clicked() {
+                ctx.send_viewport_cmd(match key {
+                    "close" => Cmd::Close,
+                    "max" => Cmd::Maximized(!max),
+                    _ => Cmd::Minimized(true),
+                });
+            }
+        }
+        3. * 34. + 10.
+    }
+
     fn titlebar(&mut self, ui: &mut Ui, tb: Rect) {
         let t = self.t;
         let mut owned = App::region(ui, tb);
@@ -483,6 +545,10 @@ impl App {
         let ctx = ui.ctx().clone();
         let p = ui.painter().clone();
         let cy = tb.center().y;
+
+        // Own title bar: the bar drags the window, double-click maximizes, and the buttons sit at the right edge.
+        let csd = self.opts.custom_titlebar;
+        let off = if csd { self.window_controls(ui, tb) } else { 0. };
 
         // Left: the logo (over the library, tinted to the accent) with back and forward just right of it.
         let (scale, flash) = if self.opts.viz_logo {
@@ -521,7 +587,7 @@ impl App {
                 self.me = me;
             }
         }
-        let me = Rect::from_center_size(pos2(tb.max.x - 12. - 16., cy), vec2(32., 32.));
+        let me = Rect::from_center_size(pos2(tb.max.x - 12. - 16. - off, cy), vec2(32., 32.));
         self.me_btn = me;
         let r = tonal(ui, &t, "me", me, 16., None);
         if r.double_clicked() {
@@ -549,7 +615,7 @@ impl App {
         self.island(ui, me.min.x - 6. - party_w - 4., cy);
 
         // Middle: a search pill centred on the window whatever the clusters beside it do. It only opens the palette.
-        let w = (tb.width() - 640.).clamp(140., 300.);
+        let w = (tb.width() - 640. - 2. * off).clamp(140., 300.);
         let pill = Rect::from_center_size(pos2(tb.center().x, cy), vec2(w, 32.));
         let r = ui.interact(pill, ui.scope_id().with("pill"), egui::Sense::click());
         if r.hovered() {
@@ -1071,6 +1137,7 @@ impl App {
             self.video = None;
         }
         self.started = false;
+        self.im.on = false;
         // Open popups carry times from the old window's clock, so they would be "open" yet never drawn.
         (self.me_menu, self.party_open, self.ctx_menu, self.palette, self.lib_menu, self.vol_open) = (None, None, None, None, false, false);
         self.viewer = None;
@@ -1126,7 +1193,10 @@ impl App {
         if go && !ask.text.trim().is_empty() {
             match &ask.rename {
                 Some(id) => self.data.rename_playlist(ctx, id, ask.text.trim().into()),
-                None => self.data.create_playlist(ctx, &ask.source, ask.text.trim().into(), ask.tracks),
+                None => {
+                    let plan = self.sources.plan(&ask.source, &ask.tracks);
+                    self.data.put_songs(ctx, &ask.source, None, ask.text.trim().into(), plan);
+                }
             }
         }
         if go || cancel || closed {
@@ -1211,7 +1281,10 @@ impl App {
         let shared = now.filter(|_| !private);
         let scrobbled = shared.filter(|s| !self.sources.server_scrobbles(s.source()));
         self.scrobbler.update(ctx, scrobbled.map(|s| (s.title.as_str(), s.artist.as_str(), s.album.as_str())), self.pl.playing, self.pl.pos, dur);
-        self.history.update(shared.map(|s| (s.vid(), s.source() != "yt")), self.pl.playing, self.pl.pos, dur);
+        if crate::history::take_logged() {
+            self.data.history.reset();
+        }
+        self.history.update(shared, self.pl.playing, self.pl.pos, dur);
         if self.sleep.due(now.map(|s| (s.title.as_str(), s.artist.as_str()))) && self.pl.playing {
             self.pl.toggle(ctx);
         }
@@ -1221,7 +1294,12 @@ impl App {
             self.faded = fade < 1.;
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
-        let mut cover = self.pl.song().filter(|s| s.public_cover()).and_then(|s| s.thumbnail.as_deref().map(|u| sized_url(u, 544)));
+        let mut cover = self.pl.song().filter(|s| s.public_cover()).and_then(|s| match s.thumbnail.as_deref() {
+            // A downloaded song's cover is a local file: Discord needs the original URL.
+            Some(u) if u.starts_with("file://") => crate::downloads::remote_cover(&s.track()).map(|u| sized_url(&u, 544)),
+            Some(u) => Some(sized_url(u, 544)),
+            None => None,
+        });
         if cover.is_none() && self.opts.discord && !private && self.opts.discord_cover {
             if let Some(s) = self.pl.song().filter(|s| !s.public_cover()) {
                 cover = self.discord.lookup_cover(ctx, &s.artist, &s.album, &s.title);
@@ -1239,9 +1317,9 @@ impl App {
             if self.opts.discord_get {
                 links.push(("Get Serafin", "https://github.com/hireri/serafin".to_string()));
             }
-            self.discord.update(song, self.pl.playing, self.pl.pos, self.pl.dur(), self.opts.discord_paused, party, links);
+            self.discord.update(ctx, song, self.pl.playing, self.pl.pos, self.pl.dur(), self.opts.discord_paused, party, links);
         } else {
-            self.discord.clear();
+            self.discord.clear(ctx);
         }
         if let Some(m) = self.media.as_mut() {
             match self.pl.song() {
@@ -1326,7 +1404,7 @@ impl App {
         }
         let (from, to, at) = self.theme_anim;
         let k = ((now - at) / 0.5).clamp(0., 1.) as f32;
-        let t = from.lerp(&to, k * k * (3. - 2. * k));
+        let t = from.lerp(&to, k * k * (3. - 2. * k)).translucent(self.opts.opacity);
         if t != self.t {
             self.t = t;
             visuals(ctx, &t);
@@ -1424,7 +1502,8 @@ impl App {
 
 impl eframe::App for App {
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
-        self.t.s0.to_normalized_gamma_f32()
+        // Fully transparent so the surfaces' own alpha is all that shows; opaque otherwise, as before.
+        if self.opts.opacity < 100 { [0.; 4] } else { self.t.s0.to_normalized_gamma_f32() }
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
@@ -1561,6 +1640,37 @@ impl eframe::App for App {
         self.playlist_picker(&ctx);
         self.name_modal(&ctx);
         self.dropped_cover(&ctx);
+        // Last, so nothing drawn above can cover the edges.
+        if self.opts.custom_titlebar && !ctx.input(|i| i.viewport().maximized.unwrap_or(false) || i.viewport().fullscreen.unwrap_or(false)) {
+            window_grips(ui);
+        }
+    }
+}
+
+/// Thin hit zones around the window edge that start a compositor-driven resize (a borderless window has no system frame).
+fn window_grips(ui: &Ui) {
+    use egui::{CursorIcon as C, ResizeDirection as D};
+    const E: f32 = 5.;
+    let r = ui.ctx().content_rect();
+    let (l, rt, t, b) = (r.min.x, r.max.x, r.min.y, r.max.y);
+    let zones = [
+        (D::NorthWest, Rect::from_min_max(pos2(l, t), pos2(l + 2. * E, t + 2. * E)), C::ResizeNorthWest),
+        (D::NorthEast, Rect::from_min_max(pos2(rt - 2. * E, t), pos2(rt, t + 2. * E)), C::ResizeNorthEast),
+        (D::SouthWest, Rect::from_min_max(pos2(l, b - 2. * E), pos2(l + 2. * E, b)), C::ResizeSouthWest),
+        (D::SouthEast, Rect::from_min_max(pos2(rt - 2. * E, b - 2. * E), pos2(rt, b)), C::ResizeSouthEast),
+        (D::North, Rect::from_min_max(pos2(l, t), pos2(rt, t + E)), C::ResizeNorth),
+        (D::South, Rect::from_min_max(pos2(l, b - E), pos2(rt, b)), C::ResizeSouth),
+        (D::West, Rect::from_min_max(pos2(l, t), pos2(l + E, b)), C::ResizeWest),
+        (D::East, Rect::from_min_max(pos2(rt - E, t), pos2(rt, b)), C::ResizeEast),
+    ];
+    for (dir, rect, cursor) in zones {
+        let resp = ui.interact(rect, ui.scope_id().with(("grip", dir as u8)), egui::Sense::click_and_drag());
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(cursor);
+        }
+        if resp.drag_started_by(PointerButton::Primary) {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::BeginResize(dir));
+        }
     }
 }
 
@@ -1593,4 +1703,12 @@ mod tests {
         assert_eq!(n.fit(800., [false, false]), [false, true]);
         assert_eq!(n.fit(1200., [false, true]), [false, true]);
     }
+}
+
+/// Music videos need a system `ffmpeg`; without the feature there is no video UI to explain.
+pub fn ffmpeg_missing() -> bool {
+    #[cfg(feature = "video")]
+    return !crate::video::available();
+    #[cfg(not(feature = "video"))]
+    false
 }

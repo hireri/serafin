@@ -27,8 +27,23 @@ pub struct Cfg {
     pub delay_seconds: u32,
 }
 
+#[derive(Deserialize, Clone, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LbCfg {
+    pub configured: bool,
+    pub error: Option<String>,
+    pub logged_in: bool,
+    pub username: Option<String>,
+    pub enabled: bool,
+    pub now_playing: bool,
+}
+
 #[derive(Default)]
 pub struct Scrobbler {
+    /// ListenBrainz shares the play timer and its thresholds with Last.fm.
+    pub lb: Arc<Mutex<Option<LbCfg>>>,
+    /// Set while the user is approving the ListenBrainz sign-in in the browser.
+    lb_pending: Arc<Mutex<Option<Instant>>>,
     /// `None` until the daemon has answered.
     pub cfg: Arc<Mutex<Option<Cfg>>>,
     /// Set while the user is approving the sign-in in the browser.
@@ -48,11 +63,17 @@ fn unix() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
+/// Seconds actually listened between two ticks `dt` apart: the playhead's advance, so a seek adds nothing and ticks
+/// that stall while the window is minimized lose nothing.
+pub fn heard(dt: f32, from: f32, to: f32) -> f32 {
+    (to - from).clamp(0., dt)
+}
+
 fn spawn(ctx: &Context, path: &'static str, body: Value) {
     let ctx = ctx.clone();
     std::thread::spawn(move || {
         if let Err(e) = backend::post_json::<_, Value>(path, &body) {
-            eprintln!("last.fm {path}: {e}");
+            eprintln!("scrobble {path}: {e}");
         }
         ctx.request_repaint();
     });
@@ -63,11 +84,88 @@ impl Scrobbler {
         self.cfg.lock().unwrap().clone()
     }
 
+    pub fn lb(&self) -> Option<LbCfg> {
+        self.lb.lock().unwrap().clone()
+    }
+
+    /// `body` is a `PUT /listenbrainz` (toggles) or, with `login`, the token for `POST /listenbrainz/login`.
+    pub fn lb_call(&self, ctx: &Context, method: &'static str, path: &'static str, body: Value) {
+        let (lb, ctx) = (self.lb.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let r = match method {
+                "PUT" => backend::put_json::<_, LbCfg>(path, &body),
+                "DELETE" => backend::delete_json::<LbCfg>(path),
+                _ => backend::post_json::<_, LbCfg>(path, &body),
+            };
+            match r {
+                Ok(c) => *lb.lock().unwrap() = Some(c),
+                Err(e) => crate::toast::error(format!("ListenBrainz: {e}")),
+            }
+            ctx.request_repaint();
+        });
+    }
+
+    /// Browser sign-in: the daemon listens for the reply on loopback; `poll_lb_login` watches for it.
+    pub fn start_lb_login(&self, ctx: &Context) {
+        let (pending, ctx) = (self.lb_pending.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            match backend::post_json::<_, Value>("/listenbrainz/auth/start", &json!({})) {
+                Ok(v) => {
+                    if let Some(u) = v["url"].as_str() {
+                        ctx.open_url(eframe::egui::OpenUrl::new_tab(u));
+                        *pending.lock().unwrap() = Some(Instant::now());
+                    }
+                }
+                Err(e) => crate::toast::error(format!("ListenBrainz: {e}")),
+            }
+            ctx.request_repaint();
+        });
+    }
+
+    pub fn lb_waiting(&self) -> bool {
+        self.lb_pending.lock().unwrap().is_some()
+    }
+
+    pub fn cancel_lb_login(&self, ctx: &Context) {
+        *self.lb_pending.lock().unwrap() = None;
+        self.lb_call(ctx, "DELETE", "/listenbrainz/login", json!({}));
+    }
+
+    /// While waiting, re-reads the settings every 3 s for up to 5 min until the daemon reports the sign-in or its error.
+    pub fn poll_lb_login(&mut self, ctx: &Context) {
+        let Some(since) = *self.lb_pending.lock().unwrap() else { return };
+        if since.elapsed().as_secs() > 300 {
+            *self.lb_pending.lock().unwrap() = None;
+            return;
+        }
+        ctx.request_repaint_after(std::time::Duration::from_secs(3));
+        if self.polled.is_some_and(|t| t.elapsed().as_secs() < 3) {
+            return;
+        }
+        self.polled = Some(Instant::now());
+        let (lb, pending, ctx) = (self.lb.clone(), self.lb_pending.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            if let Ok(c) = backend::get::<LbCfg>("/listenbrainz") {
+                if let Some(e) = &c.error {
+                    crate::toast::error(format!("ListenBrainz: {e}"));
+                }
+                if c.logged_in || c.error.is_some() {
+                    *pending.lock().unwrap() = None;
+                }
+                *lb.lock().unwrap() = Some(c);
+            }
+            ctx.request_repaint();
+        });
+    }
+
     pub fn refresh(&self, ctx: &Context) {
-        let (cfg, ctx) = (self.cfg.clone(), ctx.clone());
+        let (cfg, lb, ctx) = (self.cfg.clone(), self.lb.clone(), ctx.clone());
         std::thread::spawn(move || {
             if let Ok(c) = backend::get::<Cfg>("/lastfm") {
                 *cfg.lock().unwrap() = Some(c);
+            }
+            if let Ok(c) = backend::get::<LbCfg>("/listenbrainz") {
+                *lb.lock().unwrap() = Some(c);
             }
             ctx.request_repaint();
         });
@@ -139,6 +237,7 @@ impl Scrobbler {
     pub fn logout(&self, ctx: &Context) {
         let (cfg, ctx) = (self.cfg.clone(), ctx.clone());
         std::thread::spawn(move || {
+            backend::forget_avatar("lastfm");
             match backend::delete_json::<Cfg>("/lastfm/login") {
                 Ok(c) => *cfg.lock().unwrap() = Some(c),
                 Err(e) => crate::toast::error(format!("Couldn't sign out of Last.fm: {e}")),
@@ -179,26 +278,33 @@ impl Scrobbler {
             self.refresh(ctx);
         }
         let now = Instant::now();
-        let dt = self.last.replace(now).map_or(0., |l| (now - l).as_secs_f32().min(2.));
+        let dt = self.last.replace(now).map_or(0., |l| (now - l).as_secs_f32());
         // Last.fm rejects an empty artist, so a song without one is neither announced nor scrobbled.
         let Some((title, artist, album)) = song.filter(|s| crate::data::real_artist(s.1)) else {
             self.key = Default::default();
             return;
         };
-        let Some(cfg) = self.cfg().filter(|c| c.logged_in && c.enabled) else { return };
+        let lf = self.cfg().filter(|c| c.logged_in && c.enabled);
+        let lb = self.lb().filter(|c| c.logged_in && c.enabled);
+        // The thresholds are Last.fm's settings; they apply to ListenBrainz alone too.
+        let Some(cfg) = self.cfg().filter(|_| lf.is_some() || lb.is_some()) else { return };
         // A new song, or the same one started over after it was counted (repeat).
         if self.key.0 != title || self.key.1 != artist || (self.sent && pos < 2. && self.last_pos > 5.) {
             self.key = (title.into(), artist.into());
-            (self.started, self.played, self.announced, self.sent) = (unix(), 0., false, false);
+            (self.started, self.played, self.announced, self.sent, self.last_pos) = (unix(), 0., false, false, pos);
         }
+        let heard = heard(dt, self.last_pos, pos);
         self.last_pos = pos;
         let info = json!({ "artist": artist, "track": title, "album": (!album.is_empty()).then_some(album), "duration": (dur > 0.).then_some(dur as u32) });
         if playing {
-            self.played += dt;
+            self.played += heard;
             if !self.announced {
                 self.announced = true;
-                if cfg.now_playing {
+                if lf.as_ref().is_some_and(|c| c.now_playing) {
                     spawn(ctx, "/lastfm/now-playing", info.clone());
+                }
+                if lb.as_ref().is_some_and(|c| c.now_playing) {
+                    spawn(ctx, "/listenbrainz/now-playing", info.clone());
                 }
             }
         }
@@ -207,7 +313,24 @@ impl Scrobbler {
             self.sent = true;
             let mut body = info;
             body["timestamp"] = self.started.into();
-            spawn(ctx, "/lastfm/scrobble", body);
+            if lf.is_some() {
+                spawn(ctx, "/lastfm/scrobble", body.clone());
+            }
+            if lb.is_some() {
+                spawn(ctx, "/listenbrainz/scrobble", body);
+            }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn heard() {
+        use super::heard;
+        assert_eq!(heard(0.25, 10., 10.25), 0.25);
+        assert_eq!(heard(300., 10., 310.), 300.); // stalled ticks
+        assert_eq!(heard(0.25, 10., 90.), 0.25); // seek forward
+        assert_eq!(heard(0.25, 90., 10.), 0.); // seek back
     }
 }

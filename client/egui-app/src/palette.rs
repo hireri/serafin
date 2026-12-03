@@ -42,7 +42,7 @@ const GO: &str = "Go to";
 const CMD: &str = "Commands";
 const ENTRIES: &[Entry] = &[
     e(GO, "Home", "", icon!("homef"), Act::Go(Route::Home)),
-    e(GO, "Downloads", "", icon!("impf"), Act::Go(Route::Downloads)),
+    e(GO, "Offline listening", "", icon!("impf"), Act::Go(Route::Downloads)),
     e(GO, "Local Music", "", icon!("dirf"), Act::Go(Route::Local)),
     e(GO, "History & stats", "", icon!("histf"), Act::Go(Route::History)),
     e(GO, "Settings", "", icon!("gear"), Act::Settings),
@@ -135,7 +135,7 @@ fn build(query: &str, recents: &[String], sugg: Option<&Suggest>) -> Vec<Line> {
         push_entries(&mut lines, ENTRIES.iter().collect());
         return lines;
     }
-    if let Some(items) = sugg.map(|s| s.items.iter().take(3).collect::<Vec<_>>()).filter(|v| !v.is_empty()) {
+    if let Some(items) = sugg.map(|s| s.items.iter().take(5).collect::<Vec<_>>()).filter(|v| !v.is_empty()) {
         lines.push(Line::Head("Songs, albums and artists"));
         lines.extend(items.into_iter().map(|i| Line::Row(Kind::Entity(i.clone()))));
     }
@@ -405,7 +405,7 @@ impl App {
                             let vr = Rect::from_min_size(r.min, vec2(r.width(), height(line)));
                             let on = this == st.sel;
                             if live && !gone && resp.hovered() && ctx.input(|i| i.pointer.delta() != egui::Vec2::ZERO) {
-                                st.sel = this;
+                                (st.sel, st.moved) = (this, true); // moved keeps the default-selection reset above from undoing it next frame
                             }
                             if resp.hovered() && live {
                                 ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -579,16 +579,16 @@ mod tests {
         let empty = rows(&build("", &recents, None));
         assert!(matches!(&empty[..4], [Kind::Recent(_), Kind::Recent(_), Kind::Recent(_), Kind::Entry(_)]));
         assert_eq!(empty.len(), 3 + 17);
-        // Typing: "Search for" comes first, completions skip the typed text itself, entities cap at three.
+        // Typing: "Search for" comes first, completions skip the typed text itself, entities cap at five.
         let sugg = Suggest {
             queries: ["night", "night bus", "night shift", "night drive", "night owl"].map(String::from).into(),
             items: (0..5).map(|i| Item { r#type: "song".into(), title: format!("Night {i}"), ..Default::default() }).collect(),
         };
         let typed = rows(&build(" night ", &recents, Some(&sugg)));
         // Results come first, then "Search for", then the completions.
-        assert!(matches!(&typed[..5], [Kind::Entity(_), Kind::Entity(_), Kind::Entity(_), Kind::Search(q), Kind::Complete(_)] if q == "night"));
+        assert!(matches!(&typed[..7], [Kind::Entity(_), Kind::Entity(_), Kind::Entity(_), Kind::Entity(_), Kind::Entity(_), Kind::Search(q), Kind::Complete(_)] if q == "night"));
         assert_eq!(typed.iter().filter(|k| matches!(k, Kind::Complete(_))).count(), 3);
         assert!(!typed.iter().any(|k| matches!(k, Kind::Complete(c) if c == "night")));
-        assert_eq!(typed.iter().filter(|k| matches!(k, Kind::Entity(_))).count(), 3);
+        assert_eq!(typed.iter().filter(|k| matches!(k, Kind::Entity(_))).count(), 5);
     }
 }

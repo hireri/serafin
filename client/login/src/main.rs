@@ -3,11 +3,13 @@
 //! Usage: serafin-login <youtube|spotify|soundcloud>   env: METROLIST_URL, METROLIST_TOKEN, METROLIST_DATA
 //! Also, for the daemon: serafin-login spotify-token   env: SPOTIFY_LOGIN
 //! Also, for the app: serafin-login spotify-play   env: METROLIST_DATA (see `spotify_play.rs`)
+//! Also, for the daemon: serafin-login lastfm-avatar <user>   env: METROLIST_DATA (prints the profile picture URL)
 //! Also, for the daemon: serafin-login soundcloud-like <on|off> <user id> <track id>   env: SC_TOKEN, SC_CLIENT_ID, METROLIST_DATA
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod spotify;
 mod spotify_connect;
+mod spotify_offline;
 mod spotify_play;
 
 use std::path::PathBuf;
@@ -133,7 +135,8 @@ fn soundcloud_like(args: &[String]) -> ! {
             }
             Event::UserEvent(Ev::Tick) => {
                 waited += 1;
-                if captcha && waited % 3 == 0 {
+                // Every retry while the captcha is open is another flagged request; DataDome escalates to an IP block.
+                if captcha && waited % 15 == 0 {
                     let _ = webview.evaluate_script(&send(0));
                 }
                 if waited > if captcha { 180 } else { 30 } {
@@ -148,8 +151,58 @@ fn soundcloud_like(args: &[String]) -> ! {
     });
 }
 
+/// Reads a Last.fm user's profile picture from their public page in a hidden webview: the page answers plain HTTP clients with a
+/// browser challenge that a real webview passes by itself. Prints the URL and exits 0, or exits 1 after 30 s.
+fn lastfm_avatar(user: &str) -> ! {
+    let url = format!("https://www.last.fm/user/{}", user.replace(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'), ""));
+    let event_loop = EventLoopBuilder::<Ev>::with_user_event().build();
+    let proxy = event_loop.create_proxy();
+    let window = WindowBuilder::new().with_title("Last.fm").with_visible(false).build(&event_loop).unwrap();
+    let mut ctx = WebContext::new(Some(data_dir("lastfm")));
+    let p = proxy.clone();
+    let builder = WebViewBuilder::new_with_web_context(&mut ctx).with_url(&url).with_ipc_handler(move |req| {
+        let _ = p.send_event(Ev::Reply(req.body().clone()));
+    });
+    #[cfg(windows)]
+    let webview = builder.build(&window);
+    #[cfg(unix)]
+    let webview = builder.build_gtk(window.default_vbox().unwrap());
+    let webview = webview.unwrap();
+    std::thread::spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        if proxy.send_event(Ev::Tick).is_err() {
+            break;
+        }
+    });
+    let (mut code, mut ticks) = (1, 0u32);
+    event_loop.run(move |event, _, flow| {
+        *flow = ControlFlow::Wait;
+        match event {
+            // The challenge page reloads into the profile, so ask every second until the picture's meta tag exists.
+            Event::UserEvent(Ev::Tick) => {
+                ticks += 1;
+                let _ = webview.evaluate_script("(()=>{const m=document.querySelector('meta[property=\"og:image\"]');if(m&&m.content)window.ipc.postMessage(m.content)})()");
+                if ticks > 30 {
+                    *flow = ControlFlow::Exit;
+                }
+            }
+            Event::UserEvent(Ev::Reply(u)) if u.starts_with("https://") => {
+                println!("{u}");
+                code = 0;
+                *flow = ControlFlow::Exit;
+            }
+            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => *flow = ControlFlow::Exit,
+            Event::LoopDestroyed => std::process::exit(code),
+            _ => {}
+        }
+    });
+}
+
 fn main() {
     let service = std::env::args().nth(1).unwrap_or_default();
+    if service == "lastfm-avatar" {
+        lastfm_avatar(&std::env::args().nth(2).unwrap_or_default());
+    }
     if service == "soundcloud-like" {
         let args: Vec<String> = std::env::args().skip(2).collect();
         if args.len() == 3 {

@@ -14,12 +14,23 @@ use std::borrow::Cow;
 const CAR_SLIDE: f64 = 0.45;
 pub const CHIPS: [(&str, &str); 5] = [("All", ""), ("Songs", "song"), ("Albums", "album"), ("Playlists", "playlist"), ("Artists", "artist")];
 const SEARCH_CHIPS: [&str; 5] = ["All", "Songs", "Videos", "Albums", "Artists"];
+
+/// Adds the later pages' rows to the first page's, skipping repeats.
+fn append<T, K: std::hash::Hash + Eq>(list: &mut Result<Vec<T>, String>, extra: impl Iterator<Item = T>, key: impl Fn(&T) -> K) {
+    let Ok(v) = list else { return };
+    let mut seen: std::collections::HashSet<K> = v.iter().map(&key).collect();
+    v.extend(extra.filter(|x| seen.insert(key(x))));
+}
 const TOP_W: f32 = 340.;
 const TOP_H: f32 = 196.;
 const STRIP_H: f32 = 72.;
 
 /// Detail endpoint and route an item opens; `None` for songs.
 pub fn target(it: &Item) -> Option<(&'static str, Route)> {
+    // Local artists and albums have no daemon page; `open_item` and `play_item` handle them.
+    if it.source.as_deref() == Some(crate::local::SOURCE) {
+        return None;
+    }
     Some(match it.r#type.as_str() {
         "album" => ("albums", Route::Album),
         "playlist" => ("playlists", Route::Album),
@@ -32,6 +43,15 @@ pub fn target(it: &Item) -> Option<(&'static str, Route)> {
 /// The Liked songs playlist (`LM`) or a source's favourites (`<source>:favorites`).
 pub fn is_liked_list(id: &str) -> bool {
     id == "LM" || id.ends_with(":favorites")
+}
+
+/// The icon on the cover of the Liked songs / favourites and Offline listening playlists, which have no picture of their own.
+pub fn list_badge(id: &str) -> Option<&'static str> {
+    if is_liked_list(id) {
+        Some(LIKED_COVER)
+    } else {
+        (id == crate::library::OFFLINE).then_some(OFFLINE_COVER)
+    }
 }
 
 /// Columns and card width for a grid across `w` pixels whose cards are at least `min` wide, `gap` apart.
@@ -52,16 +72,37 @@ impl App {
 
     /// [`thumb`](Self::thumb), in greyscale when `gray` (an item whose source is off).
     pub fn thumb_g(&self, ui: &egui::Ui, url: Option<&str>, rect: Rect, r: f32, gray: bool) {
-        self.thumb_l(ui, url, rect, r, gray, false);
+        self.thumb_l(ui, url, rect, r, gray, None);
     }
 
-    /// [`thumb_g`](Self::thumb_g); `liked` marks the Liked songs playlist, whose placeholder is a filled star.
-    pub fn thumb_l(&self, ui: &egui::Ui, url: Option<&str>, rect: Rect, r: f32, gray: bool, liked: bool) {
+    /// [`thumb_g`](Self::thumb_g); `badge` marks a playlist with a cover of its own (see [`list_badge`]): a gradient with that icon.
+    pub fn thumb_l(&self, ui: &egui::Ui, url: Option<&str>, rect: Rect, r: f32, gray: bool, badge: Option<&'static str>) {
         let side = rect.width().min(rect.height());
-        if liked {
-            // The source's own cover paints over this once it has loaded; without one this is the cover.
-            Image::new(liked_cover(ui.ctx(), self.t.on_ax)).fit_to_exact_size(rect.size()).corner_radius(rad(r)).paint_at(ui, rect);
-            icon(ui, "bytes://icons/starf.svg", rect.center(), side * 0.5, self.t.ax);
+        if let Some(cover) = badge {
+            let (from, to, at) = self.theme_anim;
+            let k = ((ui.ctx().input(|i| i.time) - at) / 0.5).clamp(0., 1.) as f32;
+            let img = |uri| Image::new(uri).fit_to_exact_size(rect.size()).corner_radius(rad(r));
+            // Fades from the colours it left to the ones it is going to, in step with the rest of the theme blend.
+            if k < 1. && from.ax != to.ax {
+                img(list_cover(ui.ctx(), &from, 0, cover)).paint_at(ui, rect);
+                img(list_cover(ui.ctx(), &to, 1, cover)).tint(Color32::WHITE.gamma_multiply(k * k * (3. - 2. * k))).paint_at(ui, rect);
+            } else {
+                img(list_cover(ui.ctx(), &to, 1, cover)).paint_at(ui, rect);
+            }
+            let fg = self.t.on_ax;
+            let s = side / 256.;
+            if cover == LIKED_COVER {
+                icon(ui, icon!("starf"), rect.center(), side * 0.5, fg);
+            } else if side >= 96. {
+                // The title only where it can be read; small slots keep just the broken link.
+                let o = rect.min;
+                icon(ui, icon!("linkbrk"), o + vec2(45., 58.) * s, 50. * s, fg);
+                for (y, line) in [(39., "Offline"), (77., "Music")] {
+                    ui.painter().text(o + vec2(80., y) * s, Align2::LEFT_CENTER, line, font_w(34. * s, Weight::Bold), fg);
+                }
+            } else {
+                icon(ui, icon!("linkbrk"), rect.min + vec2(0.27, 0.28) * side, side * 0.36, fg);
+            }
         } else {
             ui.painter().rect_filled(rect, rad(r), self.t.s3);
             // Round slots are artists, square ones tracks.
@@ -88,6 +129,10 @@ impl App {
         if it.r#type == "song" {
             return self.open_song(it.track());
         }
+        if it.source.as_deref() == Some(crate::local::SOURCE) {
+            let kind = if it.r#type == "artist" { "local-artist" } else { "local-album" };
+            return self.open(Route::Local, Some((kind, it.id.clone())));
+        }
         let Some((kind, route)) = target(it) else { return };
         self.peek = Some(it.clone());
         self.open(route, Some((kind, it.id.clone())));
@@ -102,6 +147,9 @@ impl App {
             }
             let start = songs.iter().position(|t| t.id == it.id).unwrap_or(0);
             return self.pl.play_tracks(ctx, &songs, start, false);
+        }
+        if it.source.as_deref() == Some(crate::local::SOURCE) {
+            return crate::local::index().play_all(ctx, &mut self.pl, it);
         }
         if let Some((kind, _)) = target(it) {
             self.touch_lib(&it.id);
@@ -161,7 +209,7 @@ impl App {
 
     /// Right-click on a card opens its context menu; a song card's menu acts on the song.
     fn card_menu(&mut self, r: &egui::Response, cell: Rect, it: &Item) {
-        if r.secondary_clicked() {
+        if r.secondary_clicked() && it.source.as_deref() != Some(crate::local::SOURCE) {
             let target = if it.r#type == "song" { Target::Track(it.track()) } else { Target::Item(it.clone()) };
             self.ctx_menu = Some((r.interact_pointer_pos().unwrap_or(cell.center()), target));
         }
@@ -197,15 +245,17 @@ impl App {
     }
 
     /// One titled, horizontally scrolling row of cards; arrows and edge fades show when more cards are off-screen.
-    /// `more` adds a "Show all" button that opens the shelf as a wrapped page.
-    pub(crate) fn carousel<'a>(&mut self, ui: &mut egui::Ui, dims: (f32, f32, f32), title: &str, items: impl Iterator<Item = &'a Item>, si: usize, more: bool) {
+    /// `more` adds a "Show all" button that opens the shelf as a wrapped page. On the Search page it only returns true,
+    /// since the type's own chip is the full list there.
+    pub(crate) fn carousel<'a>(&mut self, ui: &mut egui::Ui, dims: (f32, f32, f32), title: &str, items: impl Iterator<Item = &'a Item>, si: usize, more: bool) -> bool {
         self.carousel_from(ui, dims, title, None, items, si, more)
     }
 
     /// `carousel` whose title is preceded by the logo of the shelf's `src` (when 2+ sources are enabled).
     #[allow(clippy::too_many_arguments)]
-    fn carousel_from<'a>(&mut self, ui: &mut egui::Ui, (l, w, full): (f32, f32, f32), title: &str, src: Option<&str>, items: impl Iterator<Item = &'a Item>, si: usize, more: bool) {
+    fn carousel_from<'a>(&mut self, ui: &mut egui::Ui, (l, w, full): (f32, f32, f32), title: &str, src: Option<&str>, items: impl Iterator<Item = &'a Item>, si: usize, more: bool) -> bool {
         let t = self.t;
+        let mut chip_asked = false;
         let all: Vec<&Item> = items.collect();
         // A mixed shelf badges its cards; otherwise the shelf names its source once, on its title (detail pages say it in their hero).
         let badge = src.is_none() && crate::sources::mixed(all.iter().map(|i| i.src()));
@@ -249,7 +299,9 @@ impl App {
             let b = Rect::from_center_size(pos2(rx - bw / 2., cy), vec2(bw, 28.));
             let r = press(ui, ("show-all", title), b);
             p.text(b.center(), Align2::CENTER_CENTER, "Show all", f, if r.hovered() { t.tx } else { t.tm });
-            if r.clicked() {
+            if r.clicked() && self.route == Route::Search {
+                chip_asked = true;
+            } else if r.clicked() {
                 let sub = match src.or_else(|| all.first().map(|i| i.src())).filter(|_| !badge && self.route == Route::Home) {
                     Some(id) => format!("From {}", self.sources.name(id)),
                     None => String::new(),
@@ -297,6 +349,7 @@ impl App {
         if right > 0. {
             fade_h(&p, Rect::from_min_max(pos2(view.max.x - 48., view.min.y), view.max + vec2(1., 0.)), t.s1.gamma_multiply(right), true);
         }
+        chip_asked
     }
 
     /// Every item of a shelf in a wrapped grid, virtualised by row.
@@ -422,6 +475,34 @@ impl App {
     }
 
     /// The user's liked songs by one artist, as a cover track list.
+    /// A header, then every song in one table (rows virtualized, as on playlist pages); the full list of Local Music.
+    pub fn songs_page(&mut self, ui: &mut egui::Ui, card: Rect, salt: &'static str, title: &str, sub: &str, tracks: &[Track], empty: &str) {
+        let t = self.t;
+        let p = ui.painter().clone();
+        trunc(&p, pos2(card.min.x + 22., card.min.y + 38.), card.width() - 44., title, font_w(26., Weight::Bold), t.tx);
+        trunc(&p, pos2(card.min.x + 22., card.min.y + 66.), card.width() - 44., sub, font(13.), t.tm);
+        if tracks.is_empty() {
+            return self.note(ui, card, card.min.y + 90., empty);
+        }
+        let list = Rect::from_min_max(pos2(card.min.x, card.min.y + 90.), card.max);
+        let mut lui = App::region(ui, list);
+        let (tl, tr) = (card.min.x + 16., card.max.x - 16.);
+        let look = Look { cover_w: self.cover_px(), open: false, album: false };
+        let (rh, n) = (self.cover_row_h(), tracks.len());
+        let out = ScrollArea::vertical().id_salt(("songs-page", salt)).auto_shrink(false).show_viewport(&mut lui, |ui, vp| {
+            ui.spacing_mut().item_spacing = vec2(0., 0.);
+            let (_, head) = ui.allocate_space(vec2(list.width(), HEAD));
+            self.table_head(ui, head.min.y + 14., tl, tr, look, None);
+            let (first, last) = ((((vp.min.y - HEAD).max(0.) / rh) as usize).min(n), ((((vp.max.y - HEAD).max(0.) / rh).ceil() as usize) + 1).min(n));
+            ui.add_space(first as f32 * rh);
+            let acts = self.track_rows(ui, salt, tracks, first..last, (tl, tr), rh, look);
+            ui.add_space((n - last) as f32 * rh + 70.);
+            acts
+        });
+        scroll_fades(&lui, &out, t.s1);
+        self.apply_acts(ui, tracks, out.inner, look);
+    }
+
     pub fn library_tracks_page(&mut self, ui: &mut egui::Ui, card: Rect, artist_id: &str) {
         let t = self.t;
         let name = self.data.detail(ui.ctx(), "artists", artist_id).ready().map(|d| d.item.title.clone()).unwrap_or_default();
@@ -510,15 +591,15 @@ impl App {
         self.card_menu(&r, cell, it);
     }
 
-    /// Pill chips from `x0`; returns the selected index, which a click changes.
-    fn chips(&self, ui: &mut egui::Ui, x0: f32, top: f32, labels: &[&str], current: usize) -> usize {
+    /// Pill chips from `x0`; returns the selected index, which a click changes. `key` keeps two rows on one page apart.
+    pub(crate) fn chips(&self, ui: &mut egui::Ui, key: &str, x0: f32, top: f32, labels: &[&str], current: usize) -> usize {
         let t = self.t;
         let (mut sel, mut x) = (current, x0);
         for (i, label) in labels.iter().enumerate() {
             let w = text_w(ui.painter(), label, font(13.)) + 28.;
             let b = Rect::from_min_size(pos2(x, top), vec2(w, 32.));
             let on = current == i;
-            let r = press(ui, ("chip", i), b);
+            let r = press(ui, (key, i), b);
             let fill = if on { t.tx } else if r.is_pointer_button_down_on() { t.s2 } else if r.hovered() { t.s3 } else { t.s2 };
             ui.painter().rect_filled(b, rad(16.), fill);
             if r.clicked() {
@@ -572,7 +653,7 @@ impl App {
         let from = if names.is_empty() { String::new() } else { format!("From {}", names.join(", ")) };
         trunc(ui.painter(), pos2(x, y + 70.), (card.width() - 44.).max(0.), &from, font(13.), t.tm);
         let labels: Vec<&str> = CHIPS.iter().map(|c| c.0).collect();
-        self.home_chip = self.chips(ui, x, y + 100., &labels, self.home_chip);
+        self.home_chip = self.chips(ui, "chip", x, y + 100., &labels, self.home_chip);
         y + self.home_head_h()
     }
 
@@ -766,7 +847,8 @@ impl App {
         let t = self.t;
         let (d, q) = (self.data.clone(), self.submitted.clone());
         let (l, full) = (card.min.x + 22., card.width());
-        let (songs_r, albums_r, artists_r, videos_r) = (d.search(ui.ctx(), &q), d.search_items(ui.ctx(), &q, "album"), d.search_items(ui.ctx(), &q, "artist"), d.search_items(ui.ctx(), &q, "video"));
+        let (songs_r, albums_r, artists_r, videos_r) = (d.search(ui.ctx(), &q), d.search_items(ui.ctx(), &q, "album", 0), d.search_items(ui.ctx(), &q, "artist", 0), d.search_items(ui.ctx(), &q, "video", 0));
+        let top_r = d.search_items(ui.ctx(), &q, "top", 0);
         // `None` while loading or failed, with the message to show instead.
         fn ready<T: Clone + Send + Sync + 'static>(r: &crate::data::Remote<Vec<T>>, what: &str) -> Result<Vec<T>, String> {
             match &*r.lock() {
@@ -776,13 +858,31 @@ impl App {
                 _ => Err("Searching…".into()),
             }
         }
-        let songs = ready(&songs_r, "songs");
-        let (albums, artists, videos) = (ready(&albums_r, "albums"), ready(&artists_r, "artists"), ready(&videos_r, "videos"));
+        let mut songs = ready(&songs_r, "songs");
+        let (mut albums, mut artists, mut videos) = (ready(&albums_r, "albums"), ready(&artists_r, "artists"), ready(&videos_r, "videos"));
+        let top = top_r.ready().and_then(|v| v.first().cloned());
 
         let chip_id = ui.scope_id().with(("search-chip", &q));
         let cur = ui.ctx().data(|m| m.get_temp::<usize>(chip_id)).unwrap_or(0);
+        // A single-type chip pages on: every page asked for so far is appended, and reaching the end asks for the next.
+        let pages_id = chip_id.with(("pages", cur));
+        let pages = ui.ctx().data(|m| m.get_temp::<usize>(pages_id)).unwrap_or(1);
+        let mut more = false;
+        if cur > 0 && !q.is_empty() {
+            let kind = ["song", "video", "album", "artist"][cur - 1];
+            let extra: Vec<_> = (1..pages).map(|n| d.search_items(ui.ctx(), &q, kind, n)).map(|r| r.ready()).collect();
+            // Stop at a page that is loading, failed or empty.
+            more = extra.last().is_none_or(|p| p.as_ref().is_some_and(|v| !v.is_empty()));
+            let extra = extra.iter().flatten().flat_map(|v| v.iter());
+            match cur {
+                1 => append(&mut songs, extra.map(Item::track), |t| (t.source.clone(), t.id.clone())),
+                n => append(match n { 2 => &mut videos, 3 => &mut albums, _ => &mut artists }, extra.cloned(), |i| (i.src().to_string(), i.id.clone())),
+            }
+            // Not before the first page is in: later pages continue from it.
+            more &= [songs.is_ok(), videos.is_ok(), albums.is_ok(), artists.is_ok()][cur - 1];
+        }
         let mut area = App::region(ui, card);
-        let out = ScrollArea::vertical().id_salt(("search", &q)).auto_shrink(false).show(&mut area, |ui| {
+        let out = ScrollArea::vertical().id_salt(("search", &q, cur)).auto_shrink(false).show(&mut area, |ui| {
             ui.spacing_mut().item_spacing = vec2(0., 0.);
             let (_, hr) = ui.allocate_space(vec2(full, 90.));
             let p = ui.painter().clone();
@@ -799,7 +899,7 @@ impl App {
             }
 
             let (_, cr) = ui.allocate_space(vec2(full, 44.));
-            let chip = self.chips(ui, l, cr.min.y, &SEARCH_CHIPS, cur);
+            let chip = self.chips(ui, "chip", l, cr.min.y, &SEARCH_CHIPS, cur);
             if chip != cur {
                 ui.ctx().data_mut(|m| m.insert_temp(chip_id, chip));
             }
@@ -812,14 +912,18 @@ impl App {
 
             // Songs, with the top result beside them when the card is wide enough and stacked above otherwise.
             if chip <= 1 {
-                let (top_album, top_artist) = if all { (albums.as_ref().ok().and_then(|v| v.first()), artists.as_ref().ok().and_then(|v| v.first())) } else { (None, None) };
-                let col_h = top_album.map_or(0., |_| TOP_H) + top_album.and(top_artist).map_or(0., |_| 8.) + top_artist.map_or(0., |_| STRIP_H);
+                let first = |r: &Result<Vec<Item>, String>| r.as_ref().ok().and_then(|v| v.first().cloned());
+                // The card is the source's own top result when it names one, else the first album.
+                let (top_main, top_artist) = if all { (top.clone().or_else(|| first(&albums)), first(&artists)) } else { (None, None) };
+                let top_artist = top_artist.filter(|_| top_main.as_ref().is_none_or(|i| i.r#type != "artist"));
+                let (top_main, top_artist) = (top_main.as_ref(), top_artist.as_ref());
+                let col_h = top_main.map_or(0., |_| TOP_H) + top_main.and(top_artist).map_or(0., |_| 8.) + top_artist.map_or(0., |_| STRIP_H);
                 let side = col_h > 0. && full >= 640.;
                 if col_h > 0. && !side {
                     let (_, hd) = ui.allocate_space(vec2(full, 44.));
                     heading(ui, l, "Top result", hd);
                     let (_, r) = ui.allocate_space(vec2(full, col_h + 16.));
-                    self.top_column(ui, r.min + vec2(22., 0.), full - 44., top_album, top_artist);
+                    self.top_column(ui, r.min + vec2(22., 0.), full - 44., top_main, top_artist);
                 }
                 let (_, hd) = ui.allocate_space(vec2(full, 44.));
                 let hx = if side { l + TOP_W + 20. } else { l };
@@ -835,7 +939,7 @@ impl App {
                         let (_, br) = ui.allocate_space(vec2(full, if side { block.max(col_h) } else { block }));
                         let (tl, tr) = if side { (l + TOP_W + 20. - 6., card.max.x - 16.) } else { (card.min.x + 16., card.max.x - 16.) };
                         if side {
-                            self.top_column(ui, pos2(l, br.min.y), TOP_W, top_album, top_artist);
+                            self.top_column(ui, pos2(l, br.min.y), TOP_W, top_main, top_artist);
                         }
                         let mut tui = App::region(ui, Rect::from_min_max(pos2(tl - 6., br.min.y), pos2(tr + 6., br.max.y)));
                         tui.spacing_mut().item_spacing = vec2(0., 0.);
@@ -876,7 +980,12 @@ impl App {
                     continue;
                 }
                 match v {
-                    Ok(v) if all => self.carousel(ui, (card.min.x + 14., card.width() - 28., full), title, v.iter(), si, false),
+                    Ok(v) if all => {
+                        if self.carousel(ui, (card.min.x + 14., card.width() - 28., full), title, v.iter(), si, true) {
+                            ui.ctx().data_mut(|m| m.insert_temp(chip_id, kind));
+                            ui.ctx().request_repaint();
+                        }
+                    }
                     Ok(v) => {
                         let items: Vec<&Item> = v.iter().collect();
                         let (_, hd) = ui.allocate_space(vec2(full, 44.));
@@ -888,7 +997,12 @@ impl App {
                     Err(_) => {}
                 }
             }
-            ui.add_space(70.);
+            // Laid out below everything: once it is nearly in view, ask for the next page.
+            let (_, end) = ui.allocate_space(vec2(full, 70.));
+            if !all && more && ui.clip_rect().expand(300.).intersects(end) {
+                ui.ctx().data_mut(|m| m.insert_temp(pages_id, pages + 1));
+                ui.ctx().request_repaint();
+            }
         });
         scroll_fades(&area, &out, self.t.s1);
     }
@@ -937,7 +1051,7 @@ impl App {
         self.thumb(ui, it.thumbnail.as_deref(), art, 6.);
         let tw = rect.width() - 36. - 56.;
         trunc(&p, pos2(rect.min.x + 18., art.max.y + 26.), tw, &it.title, font_w(24., Weight::Bold), t.tx);
-        let kind = match it.r#type.as_str() { "album" => "Album", "playlist" => "Playlist", _ => "Song" };
+        let kind = match it.r#type.as_str() { "album" => "Album", "playlist" => "Playlist", "artist" => "Artist", _ => "Song" };
         let dx = self.source_mark(ui, Some(it.src()), rect.min.x + 18., art.max.y + 50., t.tm);
         trunc(&p, pos2(rect.min.x + 18. + dx, art.max.y + 50.), tw - dx, &kind_line(kind, it.sub()), font(13.), t.tm);
         if self.play_badge(ui, rect, pos2(rect.max.x - 18. - 22., rect.max.y - 18. - 22.), 44., "top-play") {
@@ -1009,7 +1123,8 @@ impl App {
             p.rect_filled(row, rad(14.), t.s1);
             let cy = row.center().y;
             let who = s.user.as_ref().map(|u| u.name.as_str());
-            self.avatar(ui, s.user.as_ref().and_then(|u| u.avatar_url.as_deref()).filter(|_| s.logged_in), pos2(row.min.x + 36., cy), 20., who);
+            let pic = s.logged_in.then(|| backend::avatar_for(svc, s.user.as_ref().and_then(|u| u.avatar_url.as_deref()))).flatten();
+            self.avatar(ui, pic.as_deref(), pos2(row.min.x + 36., cy), 20., who);
             let import = svc == "spotify" && s.logged_in;
             let tx = row.min.x + 68.;
             let tw = row.width() - if import { 380. } else { 220. };
@@ -1049,11 +1164,10 @@ impl App {
             }
         }
         self.soundcloud_card(ui, Rect::from_min_size(pos2(card.min.x + 16., top + 16. + 2. * 84.), vec2(card.width() - 32., 72.)));
-        self.lastfm_card(ui, Rect::from_min_size(pos2(card.min.x + 16., top + 16. + 3. * 84.), vec2(card.width() - 32., 72.)));
         if let Some(e) = err {
-            self.note(ui, card, top + 16. + 4. * 84. - 20., &e);
+            self.note(ui, card, top + 16. + 3. * 84. - 20., &e);
         }
-        4. * 84. + 12.
+        3. * 84. + 12.
     }
 
     /// `note` for an offline panel; returns the height used.
@@ -1076,7 +1190,7 @@ impl App {
             self.sources.test(&ctx, &s.id);
         }
         let who = src.as_ref().filter(|_| signed).and_then(|s| s.detail.as_deref()?.strip_prefix("Signed in as ")).map(str::to_string);
-        let pic = src.as_ref().filter(|_| signed).and_then(|s| s.avatar_url.clone());
+        let pic = if signed { backend::avatar_for("soundcloud", src.as_ref().and_then(|s| s.avatar_url.as_deref())) } else { None };
         if signed {
             self.avatar(ui, pic.as_deref(), pos2(row.min.x + 36., cy), 20., who.as_deref());
         } else {
@@ -1104,46 +1218,6 @@ impl App {
         }
         if r.clicked() && !working && src.is_some() {
             self.sources.soundcloud_auth(&ctx, !signed);
-        }
-    }
-
-    /// Last.fm as a third connection beside YouTube Music and Spotify; its scrobbling options sit under the cards.
-    fn lastfm_card(&mut self, ui: &mut egui::Ui, row: Rect) {
-        let t = self.t;
-        let p = ui.painter().clone();
-        p.rect_filled(row, rad(14.), t.s1);
-        let cy = row.center().y;
-        let c = self.scrobbler.cfg().unwrap_or_default();
-        let who = c.username.as_deref().filter(|_| c.logged_in);
-        self.avatar(ui, c.avatar_url.as_deref().filter(|_| c.logged_in), pos2(row.min.x + 36., cy), 20., who);
-        let (tx, tw) = (row.min.x + 68., row.width() - 220.);
-        trunc(&p, pos2(tx, cy - 9.), tw, "Last.fm", font_w(14., Weight::Semi), t.tx);
-        let line = match who {
-            Some(n) => format!("Signed in as {n}"),
-            None if !c.configured => "Add an API key below to connect".into(),
-            None => "Not signed in".into(),
-        };
-        trunc(&p, pos2(tx, cy + 10.), tw, &line, font(12.), t.tm);
-        let waiting = self.scrobbler.waiting();
-        let text = if waiting { "Waiting…" } else if c.logged_in { "Sign out" } else { "Sign in" };
-        let bw = text_w(&p, text, font_w(13., Weight::Semi)) + 32.;
-        let b = Rect::from_center_size(pos2(row.max.x - 16. - bw / 2., cy), vec2(bw, 36.));
-        let r = ui.interact(b, ui.scope_id().with("acct-lastfm"), egui::Sense::click());
-        let primary = !c.logged_in;
-        p.rect_filled(b, rad(18.), if primary { if r.hovered() { t.ax.gamma_multiply(0.9) } else { t.ax } } else if r.hovered() { t.s3.lerp_to_gamma(t.tx, 0.1) } else { t.s3 });
-        p.text(b.center(), Align2::CENTER_CENTER, text, font_w(13., Weight::Semi), if primary { t.on_ax } else { t.tx });
-        if r.hovered() && !waiting {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
-        if r.clicked() && !waiting {
-            let ctx = ui.ctx().clone();
-            if c.logged_in {
-                self.scrobbler.logout(&ctx);
-            } else if c.configured {
-                self.scrobbler.start_login(&ctx);
-            } else {
-                crate::toast::info("Add a Last.fm API key below first");
-            }
         }
     }
 }
@@ -1192,7 +1266,7 @@ impl App {
         };
         let chip_id = ui.scope_id().with(("disco-chip", artist_id));
         let cur = ui.ctx().data(|m| m.get_temp::<usize>(chip_id)).unwrap_or(0);
-        let chip = self.chips(ui, card.min.x + 22., top, &DISCO_CHIPS, cur);
+        let chip = self.chips(ui, "chip", card.min.x + 22., top, &DISCO_CHIPS, cur);
         if chip != cur {
             ui.ctx().data_mut(|m| m.insert_temp(chip_id, chip));
         }
@@ -1264,7 +1338,7 @@ impl App {
 }
 
 /// "12 songs, 41 min 5 sec" over the tracks' durations.
-fn summary(tracks: &[Track]) -> String {
+pub(crate) fn summary(tracks: &[Track]) -> String {
     let secs: u32 = tracks.iter().filter_map(|t| t.duration_sec).sum();
     let n = tracks.len();
     let songs = format!("{n} song{}", if n == 1 { "" } else { "s" });

@@ -269,6 +269,45 @@ impl MediaSource for HttpSource {
     }
 }
 
+/// Seconds of audio the engine decodes from `info`.
+#[cfg(test)]
+pub fn probe_for_test(info: &StreamInfo) -> f32 {
+    let mut s = Session::open(info).unwrap();
+    let Source::Demux { reader, track_id, codec, .. } = &mut s.source else { panic!() };
+    let (mut samples, mut rate, mut tmp) = (0usize, 0u32, vec![]);
+    while let Ok(Some(p)) = reader.next_packet() {
+        if p.track_id == *track_id {
+            let (r, ch) = codec.decode(&p, &mut tmp).unwrap();
+            (samples, rate) = (samples + tmp.len() / ch, r);
+        }
+    }
+    samples as f32 / rate as f32
+}
+
+/// Blocking: the whole stream into `out`, through the audio cache. The cached copy is dropped afterwards, since the
+/// caller keeps the file. `on` hears the fraction done (0..1) as it goes, when the stream's length is known.
+pub fn download(info: &StreamInfo, out: &mut impl io::Write, on: impl Fn(f32)) -> io::Result<u64> {
+    let mut src = HttpSource::open(info)?;
+    let total = src.total();
+    let (mut n, mut buf) = (0u64, vec![0u8; 64 << 10]);
+    loop {
+        let k = src.read(&mut buf)?;
+        if k == 0 {
+            break;
+        }
+        out.write_all(&buf[..k])?;
+        n += k as u64;
+        if let Some(t) = total.filter(|t| *t > 0) {
+            on((n as f32 / t as f32).min(1.));
+        }
+    }
+    if total.is_some_and(|t| t != n) {
+        return Err(io::Error::other("the download stopped early"));
+    }
+    crate::cache::forget(&info.url);
+    Ok(n)
+}
+
 /// Linear interpolation resampler that also maps the channel count.
 /// ponytail: linear resample, swap for rubato if quality complaints.
 struct Resample {
@@ -343,6 +382,22 @@ impl Codec {
 }
 
 impl StreamInfo {
+    /// A file on disk: a download or local music.
+    pub fn file(path: &std::path::Path, duration_sec: Option<u32>) -> StreamInfo {
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
+        let mime_type = match ext.as_str() {
+            "opus" => "audio/ogg; codecs=opus",
+            "ogg" | "oga" => "audio/ogg",
+            "m4a" | "mp4" | "aac" => "audio/mp4",
+            "mp3" => "audio/mpeg",
+            "flac" => "audio/flac",
+            "wav" => "audio/wav",
+            "webm" => "audio/webm",
+            _ => "",
+        };
+        StreamInfo { url: format!("file://{}", path.display()), headers: HashMap::new(), mime_type: mime_type.into(), expires_in_seconds: 0, client: "file".into(), require_bounded_range: false, range_chunk_size_bytes: 0, use_range_chunks: false, duration_sec, bitrate: None, loudness_lufs: None }
+    }
+
     /// A track the Spotify helper decodes (see `spotify.rs`); there is no URL to fetch.
     pub fn spotify(id: &str, duration_sec: Option<u32>) -> StreamInfo {
         StreamInfo { url: format!("spotify:{}", id.trim_start_matches("spotify:")), headers: HashMap::new(), mime_type: "audio/vorbis".into(), expires_in_seconds: 0, client: "spotify".into(), require_bounded_range: false, range_chunk_size_bytes: 0, use_range_chunks: false, duration_sec, bitrate: Some(320_000), loudness_lufs: None }
@@ -373,10 +428,18 @@ impl Session {
             let duration = info.duration_sec.map(|s| s as f32);
             return Ok(Session { source, tmp: Vec::new(), resample: None, duration, cache: (Arc::default(), 1), lufs: None });
         }
-        let src = HttpSource::open(info).map_err(|e| e.to_string())?;
-        let cache = (src.f.cache.clone(), src.f.chunk);
-        let mss = MediaSourceStream::new(Box::new(src), MediaSourceStreamOptions::default());
         let mut hint = Hint::new();
+        let (mss, cache) = if let Some(path) = info.url.strip_prefix("file://") {
+            let f = std::fs::File::open(path).map_err(|e| format!("{path}: {e}"))?;
+            if let Some(ext) = std::path::Path::new(path).extension().and_then(|e| e.to_str()) {
+                hint.with_extension(ext);
+            }
+            (MediaSourceStream::new(Box::new(f), MediaSourceStreamOptions::default()), (Arc::default(), 1))
+        } else {
+            let src = HttpSource::open(info).map_err(|e| e.to_string())?;
+            let cache = (src.f.cache.clone(), src.f.chunk);
+            (MediaSourceStream::new(Box::new(src), MediaSourceStreamOptions::default()), cache)
+        };
         hint.mime_type(info.mime_type.split(';').next().unwrap_or_default().trim());
         let reader = get_probe()
             .probe(&hint, mss, FormatOptions::default(), MetadataOptions::default())

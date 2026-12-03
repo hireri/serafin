@@ -36,6 +36,7 @@ const ICONS: &[(&str, &[u8])] = &[
     ("bytes://icons/mspot.svg", include_bytes!("../assets/icons/mspot.svg")),
     ("bytes://icons/mpriv.svg", include_bytes!("../assets/icons/mpriv.svg")),
     ("bytes://icons/homef.svg", include_bytes!("../assets/icons/homef.svg")),
+    ("bytes://icons/linkbrk.svg", include_bytes!("../assets/icons/linkbrk.svg")),
     ("bytes://icons/impf.svg", include_bytes!("../assets/icons/impf.svg")),
     ("bytes://icons/dirf.svg", include_bytes!("../assets/icons/dirf.svg")),
     ("bytes://icons/histf.svg", include_bytes!("../assets/icons/histf.svg")),
@@ -105,6 +106,7 @@ const ICONS: &[(&str, &[u8])] = &[
     ("bytes://icons/src-bandcamp-color.svg", include_bytes!("../assets/sources/bandcamp-color.svg")),
     ("bytes://icons/src-spotify-color.svg", include_bytes!("../assets/sources/spotify-color.svg")),
     ("bytes://icons/x.svg", include_bytes!("../assets/icons/x.svg")),
+    ("bytes://icons/plus.svg", include_bytes!("../assets/icons/plus.svg")),
     ("bytes://icons/vid.svg", include_bytes!("../assets/icons/vid.svg")),
     ("bytes://icons/vidoff.svg", include_bytes!("../assets/icons/vidoff.svg"))
 ];
@@ -253,33 +255,171 @@ pub fn slide(ctx: &Context, id: egui::Id, target: f32, held: bool) -> f32 {
     tween(ctx, id, target, if held || reduced_motion() { 0. } else { 0.16 }, ease_out)
 }
 
-/// Gaussian blur of a galley (`sigma` in points) as copies at whole physical-pixel offsets: egui snaps text to the pixel grid, so
-/// sub-pixel taps would collapse onto each other. Each tap's alpha is `1-(1-a)^w`, so a stroke's interior composites to exactly `a`.
-pub fn blur_galley(p: &Painter, g: &std::sync::Arc<egui::Galley>, pos: Pos2, rgb: Color32, a: f32, sigma: f32) {
-    let ppp = p.ctx().pixels_per_point();
-    let s = sigma * ppp;
-    let a = a.min(0.98);
-    if s < 0.35 {
-        p.galley_with_override_text_color(pos, g.clone(), rgb.gamma_multiply(a));
-        return;
+/// Blur strengths (sigma in points) that get a texture; anything between two of them crossfades. 0 is the plain text.
+const BLUR_LEVELS: [f32; 4] = [0., 1., 1.7, 2.4];
+
+/// A blurred galley: its texture, and where that sits (physical pixels) relative to the text's position.
+#[derive(Clone)]
+struct Blurred {
+    tex: egui::TextureHandle,
+    at: egui::Vec2,
+    size: egui::Vec2,
+    used: u64,
+}
+
+type BlurCache = std::sync::Arc<std::sync::Mutex<std::collections::HashMap<u64, Blurred>>>;
+
+/// Separable Gaussian blur of a `w`-wide coverage image, treating everything outside it as empty.
+fn gaussian(src: &[f32], w: usize, sigma: f32) -> Vec<f32> {
+    let h = src.len() / w;
+    let r = (3. * sigma).ceil() as usize;
+    let mut k: Vec<f32> = (0..=2 * r).map(|i| (-(i as f32 - r as f32).powi(2) / (2. * sigma * sigma)).exp()).collect();
+    let sum: f32 = k.iter().sum();
+    k.iter_mut().for_each(|v| *v /= sum);
+    // `len` samples `step` apart, in `lines` runs `stride` apart: rows, then columns.
+    let pass = |src: &[f32], len: usize, lines: usize, step: usize, stride: usize| {
+        let mut out = vec![0.; src.len()];
+        for l in 0..lines {
+            for i in 0..len {
+                let v = src[l * stride + i * step];
+                // Spreading from set pixels skips the empty space around text.
+                if v > 0. {
+                    for t in i.saturating_sub(r)..(i + r + 1).min(len) {
+                        out[l * stride + t * step] += v * k[t + r - i];
+                    }
+                }
+            }
+        }
+        out
+    };
+    let across = pass(src, w, h, 1, w);
+    pass(&across, h, w, w, 1)
+}
+
+/// The galley's glyphs from the font atlas as blurred white coverage; `sigma` is in physical pixels. Stronger blurs are built
+/// at half size, which the sampler stretches back. Returns the image, its offset and its size in physical pixels.
+fn blur_image(g: &egui::Galley, atlas: &egui::ColorImage, ppp: f32, sigma: f32) -> Option<(ColorImage, egui::Vec2, egui::Vec2)> {
+    if !g.mesh_bounds.is_positive() {
+        return None;
     }
-    let step = (s / 1.2).ceil().max(1.);
-    let n = (2. * s / step).ceil() as i32;
-    let mut taps = vec![];
-    let mut sum = 0.;
-    for j in -n..=n {
-        for i in -n..=n {
-            let (dx, dy) = (i as f32 * step, j as f32 * step);
-            let w = (-(dx * dx + dy * dy) / (2. * s * s)).exp();
-            if w > 0.1 {
-                taps.push((dx / ppp, dy / ppp, w));
-                sum += w;
+    let d: usize = if sigma >= 2. { 2 } else { 1 };
+    let pad = (3. * sigma).ceil();
+    let min = (g.mesh_bounds.min.to_vec2() * ppp).floor() - egui::Vec2::splat(pad);
+    let max = (g.mesh_bounds.max.to_vec2() * ppp).ceil() + egui::Vec2::splat(pad);
+    let (w, h) = (((max.x - min.x) as usize).div_ceil(d), ((max.y - min.y) as usize).div_ceil(d));
+    let (fw, fh) = (w * d, h * d);
+    let mut cov = vec![0f32; fw * fh];
+    let [aw, ah] = atlas.size;
+    for row in &g.rows {
+        // Four corners per glyph: left top, right top, left bottom, right bottom. Italics shear the top edge.
+        for q in row.visuals.mesh.vertices[row.visuals.glyph_vertex_range.clone()].chunks_exact(4) {
+            let at = |i: usize| (row.pos.to_vec2() + q[i].pos.to_vec2()) * ppp - min;
+            let (tl, tr, bl) = (at(0), at(1), at(2));
+            let (qw, qh) = (tr.x - tl.x, bl.y - tl.y);
+            if qw <= 0. || qh <= 0. {
+                continue;
+            }
+            let (uv0, uv1) = (q[0].uv, q[3].uv);
+            for y in tl.y.round().max(0.) as usize..(bl.y.round().max(0.) as usize).min(fh) {
+                let ty = (y as f32 + 0.5 - tl.y) / qh;
+                let left = tl.x + (bl.x - tl.x) * ty;
+                for x in left.round().max(0.) as usize..((left + qw).round().max(0.) as usize).min(fw) {
+                    let tx = (x as f32 + 0.5 - left) / qw;
+                    let u = ((uv0.x + (uv1.x - uv0.x) * tx) as usize).min(aw - 1);
+                    let v = ((uv0.y + (uv1.y - uv0.y) * ty) as usize).min(ah - 1);
+                    let c = &mut cov[y * fw + x];
+                    *c += atlas.pixels[v * aw + u].a() as f32 / 255. * (1. - *c);
+                }
             }
         }
     }
-    for (dx, dy, w) in taps {
-        p.galley_with_override_text_color(pos + egui::vec2(dx, dy), g.clone(), rgb.gamma_multiply(1. - (1. - a).powf(w / sum)));
+    if d > 1 {
+        cov = (0..w * h).map(|i| {
+            let (x, y) = (i % w * d, i / w * d);
+            (0..d * d).map(|k| cov[(y + k / d) * fw + x + k % d]).sum::<f32>() / (d * d) as f32
+        }).collect();
     }
+    let px = gaussian(&cov, w, sigma / d as f32).into_iter().map(|v| Color32::from_white_alpha((v * 255.).round() as u8)).collect();
+    Some((ColorImage::new([w, h], px), min, egui::vec2(fw as f32, fh as f32)))
+}
+
+/// Paints a galley blurred by `sigma` points. Each galley is blurred once per strength into a cached texture, so a frame
+/// costs a quad (two while crossfading between strengths).
+pub fn blur_galley(p: &Painter, g: &std::sync::Arc<egui::Galley>, pos: Pos2, rgb: Color32, a: f32, sigma: f32) {
+    let top = BLUR_LEVELS.len() - 1;
+    let sigma = sigma.clamp(0., BLUR_LEVELS[top]);
+    let hi = BLUR_LEVELS.iter().position(|l| *l >= sigma).unwrap_or(top).max(1);
+    let k = (sigma - BLUR_LEVELS[hi - 1]) / (BLUR_LEVELS[hi] - BLUR_LEVELS[hi - 1]);
+    let a = a.min(0.98);
+    for (level, share) in [(hi - 1, 1. - k), (hi, k)] {
+        if share <= 0.01 {
+            continue;
+        }
+        // The two layers together composite to `a`.
+        let color = rgb.gamma_multiply(1. - (1. - a).powf(share));
+        if level == 0 {
+            p.galley_with_override_text_color(pos, g.clone(), color);
+        } else {
+            blurred(p, g, pos, color, level);
+        }
+    }
+}
+
+/// The cached blurred texture of a galley at a strength level, with its offset and size in physical pixels.
+fn blur_texture(p: &Painter, g: &egui::Galley, level: usize) -> Option<(egui::TextureId, egui::Vec2, egui::Vec2)> {
+    use std::hash::{Hash, Hasher};
+    let ctx = p.ctx();
+    let (ppp, now) = (ctx.pixels_per_point(), ctx.cumulative_pass_nr());
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    // The bounds tell apart the same text set in a different font.
+    let b = g.mesh_bounds;
+    (&*g.job, level, [ppp, b.min.x, b.min.y, b.max.x, b.max.y].map(f32::to_bits)).hash(&mut h);
+    let key = h.finish();
+    let cache = ctx.data_mut(|d| d.get_temp_mut_or_default::<BlurCache>(egui::Id::unique("blur-cache")).clone());
+    let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if !cache.contains_key(&key) {
+        let atlas = ctx.fonts(|f| f.image());
+        let (image, at, size) = blur_image(g, &atlas, ppp, BLUR_LEVELS[level] * ppp)?;
+        // Lines not drawn for a while (an old song, another size) give their textures back.
+        cache.retain(|_, e| now - e.used < 600);
+        let tex = ctx.load_texture("blurred-line", image, egui::TextureOptions::LINEAR);
+        cache.insert(key, Blurred { tex, at, size, used: now });
+    }
+    let e = cache.get_mut(&key)?;
+    e.used = now;
+    Some((e.tex.id(), e.at, e.size))
+}
+
+/// Paints a galley's cached blur at one strength level.
+pub fn blurred(p: &Painter, g: &egui::Galley, pos: Pos2, color: Color32, level: usize) {
+    let Some((tex, at, size)) = blur_texture(p, g, level) else { return };
+    let ppp = p.ctx().pixels_per_point();
+    // Snapped to the pixel grid like the sharp text, so the two line up while crossfading.
+    let min = (pos.to_vec2() * ppp).round() + at;
+    let rect = Rect::from_min_size((min / ppp).to_pos2(), size / ppp);
+    p.image(tex, rect, Rect::from_min_max(Pos2::ZERO, egui::pos2(1., 1.)), color);
+}
+
+/// The strongest blur of `g` as a glow, faded left to right by `mask(x)` (x in points from `pos`, result 0..=1).
+fn glow_wiped(p: &Painter, g: &egui::Galley, pos: Pos2, color: Color32, mask: impl Fn(f32) -> f32) {
+    const COLS: usize = 10;
+    let Some((tex, at, size)) = blur_texture(p, g, BLUR_LEVELS.len() - 1) else { return };
+    let ppp = p.ctx().pixels_per_point();
+    let min = (pos.to_vec2() * ppp).round() + at;
+    let rect = Rect::from_min_size((min / ppp).to_pos2(), size / ppp);
+    let mut m = egui::Mesh::with_texture(tex);
+    for i in 0..=COLS {
+        let u = i as f32 / COLS as f32;
+        let x = rect.min.x + rect.width() * u;
+        let c = color.gamma_multiply(mask(x - pos.x).clamp(0., 1.));
+        m.vertices.push(egui::epaint::Vertex { pos: egui::pos2(x, rect.min.y), uv: egui::pos2(u, 0.), color: c });
+        m.vertices.push(egui::epaint::Vertex { pos: egui::pos2(x, rect.max.y), uv: egui::pos2(u, 1.), color: c });
+        if i > 0 {
+            let k = 2 * i as u32;
+            m.indices.extend([k - 2, k - 1, k, k - 1, k + 1, k]);
+        }
+    }
+    p.add(m);
 }
 
 pub fn icon(ui: &Ui, uri: &'static str, center: Pos2, size: f32, color: Color32) {
@@ -835,6 +975,121 @@ pub fn sized_url(url: &str, px: u32) -> String {
     format!("{}{}-h{}{}", &url[..at + 2], (sw * k).round() as u32, (sh * k).round() as u32, &h[n..])
 }
 
+/// How bright text that has not been sung yet is, as a share of full: upcoming words and the line after the current one alike.
+pub const UNSUNG: f32 = 0.5;
+
+/// Width of the soft edge where a word goes from dim to bright, in points (capped to part of a short word).
+const WIPE_PX: f32 = 14.;
+
+/// A word, or the part of one on a single row of a wrapped line: glyphs `from..to`, where the first sits in the line galley,
+/// and how much of the word's width lies before it.
+struct Chunk {
+    word: usize,
+    from: usize,
+    to: usize,
+    at: egui::Vec2,
+    before: f32,
+    width: f32,
+}
+
+/// A synced line drawn word by word at time `t`. Each word is its own piece of text: dim underneath, and over it a lit layer
+/// (bright text plus a glow) revealed left to right through a soft gradient. The word hops up while it is sung, and glows at the
+/// peak of the hop. A word that is not being sung is a single plain draw.
+pub fn word_line(p: &Painter, g: &std::sync::Arc<egui::Galley>, pos: Pos2, words: &[crate::backend::Word], t: f32, color: Color32, alpha: f32, lift: f32) {
+    use std::f32::consts::PI;
+    let (bright, dim) = (color.gamma_multiply(alpha), color.gamma_multiply(alpha * UNSUNG));
+    let Some(font) = g.job.sections.first().map(|s| s.format.font_id.clone()) else { return };
+    let chars: Vec<char> = g.text().chars().collect();
+    // Which word each glyph (one per char of the line) belongs to.
+    let n = g.rows.iter().map(|r| r.row.glyphs.len()).sum::<usize>();
+    let mut owner = vec![usize::MAX; n];
+    for (k, w) in words.iter().enumerate() {
+        owner[w.from.min(n)..w.to.min(n)].fill(k);
+    }
+    let (mut chunks, mut total, mut i) = (Vec::<Chunk>::new(), vec![0f32; words.len()], 0);
+    for pr in &g.rows {
+        let mut cur: Option<usize> = None;
+        for gl in &pr.row.glyphs {
+            let k = owner[i];
+            i += 1;
+            if k >= words.len() {
+                cur = None;
+                continue;
+            }
+            let c = match cur.filter(|&c| chunks[c].word == k) {
+                Some(c) => c,
+                None => {
+                    chunks.push(Chunk { word: k, from: i - 1, to: i - 1, at: egui::vec2(pr.pos.x + gl.pos.x, pr.pos.y), before: total[k], width: 0. });
+                    cur = Some(chunks.len() - 1);
+                    chunks.len() - 1
+                }
+            };
+            chunks[c].to = i;
+            chunks[c].width += gl.advance_width;
+            total[k] += gl.advance_width;
+        }
+    }
+    for ch in &chunks {
+        let (k, w) = (ch.word, &words[ch.word]);
+        let f = ((t - w.s) / (w.e - w.s).max(0.12)).clamp(0., 1.);
+        let hop = (f * PI).sin();
+        let origin = pos + ch.at + egui::vec2(0., -lift * hop);
+        let word = p.layout_no_wrap(chars[ch.from..ch.to].iter().collect(), font.clone(), Color32::WHITE);
+        if f <= 0. || f >= 1. {
+            p.galley_with_override_text_color(origin, word, if f <= 0. { dim } else { bright });
+            continue;
+        }
+        // The wipe edge runs from the word's start to one edge-width past its end, so it clears both ends. `u` is how far
+        // the lit layer has come in at `x` points along this chunk.
+        let edge = (total[k] * 0.6).min(WIPE_PX).max(0.01);
+        let c = f * (total[k] + edge);
+        let u = |x: f32| {
+            let u = ((c - (ch.before + x.clamp(0., ch.width))) / edge).clamp(0., 1.);
+            u * u * (3. - 2. * u)
+        };
+        p.galley_with_override_text_color(origin, word.clone(), dim);
+        if hop > 0.01 {
+            glow_wiped(p, &word, origin, color.gamma_multiply(alpha * 0.7 * hop), u);
+        }
+        let mut lit = (*word).clone();
+        for pr in &mut lit.rows {
+            let row = std::sync::Arc::make_mut(&mut pr.row);
+            let range = row.visuals.glyph_vertex_range.clone();
+            for v in &mut row.visuals.mesh.vertices[range] {
+                v.color = bright.gamma_multiply(u(v.pos.x));
+            }
+        }
+        p.galley(origin, std::sync::Arc::new(lit), bright);
+    }
+}
+
+/// A soft light: `c` at the centre falling off smoothly to nothing at `r`, as a fan of gradient-coloured rings.
+pub fn glow(painter: &Painter, c: Pos2, r: f32, color: Color32) {
+    const RINGS: usize = 6;
+    const SEGS: usize = 28;
+    let mut m = egui::Mesh::default();
+    let v = |pos, color| egui::epaint::Vertex { pos, uv: egui::epaint::WHITE_UV, color };
+    m.vertices.push(v(c, color));
+    for i in 1..=RINGS {
+        let t = i as f32 / RINGS as f32;
+        // Gaussian-ish falloff, forced to zero at the rim.
+        let a = ((-3.2 * t * t).exp() - (-3.2f32).exp()) / (1. - (-3.2f32).exp());
+        for k in 0..SEGS {
+            let ang = k as f32 / SEGS as f32 * std::f32::consts::TAU;
+            m.vertices.push(v(c + egui::vec2(ang.cos(), ang.sin()) * r * t, color.gamma_multiply(a)));
+        }
+    }
+    let at = |ring: usize, k: usize| (1 + (ring - 1) * SEGS + k % SEGS) as u32;
+    for k in 0..SEGS {
+        m.indices.extend([0, at(1, k), at(1, k + 1)]);
+        for ring in 1..RINGS {
+            let (a, b, c2, d) = (at(ring, k), at(ring, k + 1), at(ring + 1, k + 1), at(ring + 1, k));
+            m.indices.extend([a, b, c2, a, c2, d]);
+        }
+    }
+    painter.add(m);
+}
+
 /// Vertical fade from transparent to `to` over `rect` (egui has no gradient fill).
 pub fn fade_down(painter: &Painter, rect: Rect, to: Color32) {
     let mut m = egui::Mesh::default();
@@ -1088,8 +1343,14 @@ impl Gfx {
 /// Blocking: the cover at `url`, centre-cropped square, with its vertical flip below it, blurred as one 96x192 backdrop, plus its tone.
 /// Blurring across the seam hides the crease a mirrored wrap used to show.
 fn fetch_backdrop(url: &str) -> Option<Backdrop> {
-    let mut bytes = vec![];
-    ureq::get(&sized_url(url, 128)).call().ok()?.into_reader().read_to_end(&mut bytes).ok()?;
+    let bytes = match url.strip_prefix("file://") {
+        Some(path) => std::fs::read(path).ok()?,
+        None => {
+            let mut b = vec![];
+            ureq::get(&sized_url(url, 128)).call().ok()?.into_reader().read_to_end(&mut b).ok()?;
+            b
+        }
+    };
     let img = image::load_from_memory(&bytes).ok()?.to_rgba8();
     let side = img.width().min(img.height());
     let sq = image::imageops::crop_imm(&img, (img.width() - side) / 2, (img.height() - side) / 2, side, side).to_image();
@@ -1178,26 +1439,33 @@ pub fn sized(id: TextureId, size: f32) -> SizedTexture {
     SizedTexture::new(id, egui::vec2(size, size))
 }
 
-/// The Liked songs / favourites cover: `base` as a diagonal gradient, rebuilt only when the colour changes.
-pub fn liked_cover(ctx: &Context, base: Color32) -> SizedTexture {
-    let key = egui::Id::NULL.with("liked-cover");
-    let img = || gradient(64, 64, 135., mix(base, Color32::WHITE, 0.3), mix(base, Color32::BLACK, 0.25), 1.);
-    // The texture calls take the context lock themselves, so they must not run inside `data_mut`.
-    let tex = match ctx.data(|d| d.get_temp::<(Color32, egui::TextureHandle)>(key)) {
-        Some((c, tex)) if c == base => tex,
-        found => {
-            let tex = match found {
-                Some((_, mut tex)) => {
-                    tex.set(img(), egui::TextureOptions::LINEAR);
-                    tex
-                }
-                None => ctx.load_texture("liked-cover", img(), egui::TextureOptions::LINEAR),
-            };
-            ctx.data_mut(|d| d.insert_temp(key, (base, tex.clone())));
-            tex
-        }
+/// Mark the playlists whose placeholder cover is drawn by [`list_cover`] rather than loaded from an image URL.
+pub const OFFLINE_COVER: &str = "offline-cover";
+pub const LIKED_COVER: &str = "liked-cover";
+
+/// Registers the Offline listening cover (a metro car pulling in) or the Liked songs one (just the gradient) in `t`'s accent
+/// and light or dark into `slot` (0 or 1), and returns its URI. A theme blend crossfades slot 0 (the colours it left) into
+/// slot 1 (where it is going).
+pub fn list_cover(ctx: &Context, t: &Theme, slot: usize, cover: &str) -> &'static str {
+    let (svg, uri) = if cover == LIKED_COVER {
+        (include_str!("../assets/icons/likedcover.svg"), ["bytes://icons/likedcover-0.svg", "bytes://icons/likedcover-1.svg"][slot])
+    } else {
+        (include_str!("../assets/icons/offcover.svg"), ["bytes://icons/offcover-0.svg", "bytes://icons/offcover-1.svg"][slot])
     };
-    SizedTexture::from_handle(&tex)
+    let key = egui::Id::NULL.with(cover).with(slot);
+    let colours = (t.ax, t.on_ax);
+    if ctx.data(|d| d.get_temp::<(Color32, Color32)>(key)) != Some(colours) {
+        // One URI per slot, forgotten before the new bytes go in, so old colours' rasterisations don't pile up.
+        ctx.forget_image(uri);
+        let hex = |c: Color32| format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b());
+        // The art is shaded so the text drawn over it (the theme's on_ax) contrasts: dark edges for light text, light edges for dark text.
+        let light_text = t.on_ax.r() as u32 + t.on_ax.g() as u32 + t.on_ax.b() as u32 > 382;
+        let (hi, lo) = if light_text { (mix(t.ax, Color32::WHITE, 0.2), mix(t.ax, Color32::BLACK, 0.62)) } else { (mix(t.ax, Color32::BLACK, 0.12), mix(t.ax, Color32::WHITE, 0.6)) };
+        let svg = svg.replace("{ax}", &hex(t.ax)).replace("{hi}", &hex(hi)).replace("{lo}", &hex(lo));
+        ctx.include_bytes(uri, svg.into_bytes());
+        ctx.data_mut(|d| d.insert_temp(key, colours));
+    }
+    uri
 }
 
 /// CSS-style linear gradient (`angle` 0 = up, clockwise); `end` is where `to` is reached (0..1).
@@ -1240,6 +1508,21 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn covers_follow_the_theme() {
+        let ctx = Context::default();
+        for cover in [OFFLINE_COVER, LIKED_COVER] {
+        let render = |t: &Theme| {
+            let Ok(egui::load::BytesPoll::Ready { bytes, .. }) = ctx.try_load_bytes(list_cover(&ctx, t, 0, cover)) else { panic!("not registered") };
+            assert!(!bytes.contains(&b'{'), "a colour token was left in");
+            egui_extras::image::load_svg_bytes_with_size(&bytes, egui::SizeHint::Width(40), &Default::default()).expect("renders").pixels
+        };
+        let violet = render(&Theme::preset(1, true));
+        assert_ne!(violet, render(&Theme::preset(6, true)));
+        assert_eq!(violet, render(&Theme::preset(1, true)));
+        }
+    }
 
     #[test]
     fn split_puts_vertices_on_the_line() {
@@ -1348,5 +1631,39 @@ impl Calm for egui::Context {
     }
     fn calm_value(&self, id: egui::Id, to: f32, secs: f32) -> f32 {
         self.animate_value_with_time(id, to, if reduced_motion() { 0. } else { secs })
+    }
+}
+
+#[cfg(test)]
+mod blur_tests {
+    use super::*;
+
+    #[test]
+    fn blurred_text_keeps_its_ink_and_place() {
+        let ctx = Context::default();
+        let mut out = None;
+        let mut frame = ctx.run_ui(Default::default(), |ui| {
+            let g = ui.painter().layout_no_wrap("Blurred lyrics".into(), FontId::proportional(30.), Color32::WHITE);
+            let atlas = ui.ctx().fonts(|f| f.image());
+            // Barely any blur against a strong, half-size one.
+            out = Some([0.2, 4.8].map(|s| blur_image(&g, &atlas, 1., s).unwrap()));
+        });
+        frame.textures_delta.clear();
+        // Total coverage, and its centre of mass relative to the text position.
+        let [a, b] = out.unwrap().map(|(img, at, size)| {
+            let [w, h] = img.size;
+            let cell = egui::vec2(size.x / w as f32, size.y / h as f32);
+            let (mut ink, mut mid) = (0., egui::Vec2::ZERO);
+            for (i, c) in img.pixels.iter().enumerate() {
+                let v = c.a() as f32 / 255. * cell.x * cell.y;
+                ink += v;
+                mid += (at + egui::vec2((i % w) as f32 + 0.5, (i / w) as f32 + 0.5) * cell) * v;
+            }
+            (ink, mid / ink)
+        });
+        assert!(a.0 > 100., "no glyphs drawn: {a:?}");
+        // 8-bit rounding eats a little of the faint tails.
+        assert!((b.0 / a.0 - 1.).abs() < 0.1, "{a:?} {b:?}");
+        assert!((a.1 - b.1).length() < 1., "{a:?} {b:?}");
     }
 }

@@ -124,6 +124,15 @@ impl Theme {
         self
     }
 
+    /// Window, sidebar and panels at `pct` % opacity, for a see-through window.
+    pub fn translucent(mut self, pct: u8) -> Self {
+        let a = pct as f32 / 100.;
+        for c in [&mut self.s0, &mut self.s1, &mut self.s2] {
+            *c = c.linear_multiply(a);
+        }
+        self
+    }
+
     /// Overrides colours with the matching mode's table from `c`.
     pub fn custom(mut self, c: &Custom) -> Self {
         for (k, v) in if self.dark { &c.dark } else { &c.light } {
@@ -207,7 +216,9 @@ pub fn oklab([r, g, b]: [u8; 3]) -> (f32, f32, f32) {
 
 pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t + 0.5) as u8;
-    Color32::from_rgb(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()))
+    // Unmultiplied, so a translucent surface eases from its true colour, not a dimmed one.
+    let ([ar, ag, ab, _], [br, bg, bb, _]) = (a.to_srgba_unmultiplied(), b.to_srgba_unmultiplied());
+    Color32::from_rgb(l(ar, br), l(ag, bg), l(ab, bb))
 }
 
 #[cfg(test)]

@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+<!-- Template: gfx::list_cover fills in {ax} (the theme accent) and {hi}/{lo} (it lit and shaded, for the radial background). The title, link icon and logo are drawn over it by thumb_l. -->
+<defs>
+<radialGradient id="bg" gradientUnits="userSpaceOnUse" cx="128" cy="256" r="260"><stop offset="0" stop-color="{hi}"/><stop offset="1" stop-color="{lo}"/></radialGradient>
+<linearGradient id="body" gradientUnits="userSpaceOnUse" x1="0" y1="124" x2="0" y2="198"><stop offset="0" stop-color="#f6f8fb"/><stop offset=".65" stop-color="#dde2ea"/><stop offset="1" stop-color="#a9b0be"/></linearGradient>
+<linearGradient id="glass" gradientUnits="userSpaceOnUse" x1="0" y1="134" x2="0" y2="168"><stop offset="0" stop-color="#1a1838"/><stop offset=".5" stop-color="#1a1838"/><stop offset="1" stop-color="#6a68b4"/></linearGradient>
+<filter id="sh" x="-20%" y="-60%" width="140%" height="220%"><feGaussianBlur stdDeviation="9"/></filter>
+<filter id="shw" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="4"/></filter>
+</defs>
+<rect width="256" height="256" fill="url(#bg)"/>
+<rect y="218" width="256" height="38" fill="#000" fill-opacity=".45"/>
+
+<rect x="24" y="140" width="312" height="78" rx="8" fill="#000" fill-opacity=".22" filter="url(#sh)"/>
+<g fill="#000" fill-opacity=".3" filter="url(#shw)" transform="translate(0 5)"><circle cx="60" cy="204" r="10"/><circle cx="86" cy="204" r="10"/><circle cx="188" cy="204" r="10"/><circle cx="214" cy="204" r="10"/><circle cx="274" cy="204" r="10"/><circle cx="300" cy="204" r="10"/></g>
+<rect y="214" width="256" height="4" fill="#9aa1ae"/>
+<g fill="#b9bfca"><circle cx="60" cy="204" r="10"/><circle cx="86" cy="204" r="10"/><circle cx="188" cy="204" r="10"/><circle cx="214" cy="204" r="10"/><circle cx="274" cy="204" r="10"/><circle cx="300" cy="204" r="10"/></g>
+<g fill="#4c5262"><rect x="56" y="200" width="34" height="8" rx="4"/><rect x="184" y="200" width="34" height="8" rx="4"/><rect x="270" y="200" width="34" height="8" rx="4"/></g>
+<rect x="30" y="124" width="300" height="74" rx="4" fill="url(#body)"/>
+<rect x="30" y="174" width="300" height="12" fill="{ax}"/>
+<g fill="#000" fill-opacity=".1"><rect x="84" y="132" width="24" height="64" rx="4"/><rect x="204" y="132" width="24" height="64" rx="4"/></g>
+<g fill="url(#glass)"><rect x="36" y="132" width="38" height="40" rx="4"/><rect x="89" y="138" width="14" height="30" rx="4"/><rect x="118" y="134" width="34" height="30" rx="4"/><rect x="160" y="134" width="34" height="30" rx="4"/><rect x="209" y="138" width="14" height="30" rx="4"/><rect x="238" y="134" width="34" height="30" rx="4"/></g>
+</svg>

@@ -22,6 +22,8 @@ pub enum Target {
     Item(data::Item),
     /// Entry `i` of the play queue.
     Queue(usize),
+    /// Several songs picked in a table, and the editable playlist the page lists, if any.
+    Tracks(Vec<Track>, Option<String>),
 }
 
 pub enum Item<'a> {
@@ -154,15 +156,42 @@ const RENAME: usize = 14;
 const COVER: usize = 15;
 const PIN: usize = 16;
 const RADIO: usize = 17;
-const NEW_PL: usize = 99;
+const DOWNLOAD: usize = 18;
+const COPY: usize = 19;
+const NEWPL: usize = 20;
 const PICK_BASE: usize = 100;
+const NEW_BASE: usize = 100_000;
 
 /// Tracks and items from YouTube Music or Spotify have a public link; a server's or SoundCloud's do not (yet).
 fn linkable(src: Option<&str>) -> bool {
     matches!(src, None | Some("yt" | "youtube" | "spotify"))
 }
 
-fn track_link(t: &Track) -> String {
+fn download_item(t: &Track) -> Item<'static> {
+    if crate::downloads::busy(t) {
+        Item::Heading("Downloading…")
+    } else if crate::downloads::has(t) {
+        Item::Action(DOWNLOAD, "Remove download", Some(icon!("mtrash")))
+    } else {
+        Item::Action(DOWNLOAD, "Download", Some(icon!("imp")))
+    }
+}
+
+fn download_all_item(ts: &[Track]) -> Option<Item<'static>> {
+    let ok: Vec<&Track> = ts.iter().filter(|t| crate::downloads::can(t)).collect();
+    (!ok.is_empty()).then(|| if ok.iter().all(|t| crate::downloads::has(t)) { Item::Action(DOWNLOAD, "Remove downloads", Some(icon!("mtrash"))) } else { Item::Action(DOWNLOAD, "Download", Some(icon!("imp"))) })
+}
+
+fn toggle_download(t: Track) {
+    if crate::downloads::has(&t) {
+        crate::downloads::remove(&t);
+        crate::toast::info("Download removed");
+    } else {
+        crate::downloads::start(t);
+    }
+}
+
+pub fn track_link(t: &Track) -> String {
     if t.source == "spotify" { format!("https://open.spotify.com/track/{}", t.id.trim_start_matches("spotify:")) } else { format!("https://music.youtube.com/watch?v={}", t.id) }
 }
 
@@ -205,31 +234,70 @@ impl App {
         }
     }
 
-    /// The "Add to playlist" list: the user's own playlists on the songs' source, and "New playlist…".
+    /// Whether some playlist the user can write to could take at least one of `tracks`.
+    pub fn can_file(&self, tracks: &[Track]) -> bool {
+        self.sources.with_cap("playlist_write").iter().any(|s| !self.sources.plan(s, tracks).is_empty())
+    }
+
+    /// Starts a new playlist holding `tracks` (maybe none): asks for the name at once when only one provider fits, else which provider first.
+    pub fn new_playlist(&mut self, at: egui::Pos2, tracks: Vec<Track>) {
+        let targets = self.playlist_targets(&tracks);
+        match &targets[..] {
+            [source] => self.name_ask = Some(crate::app::NameAsk { source: source.clone(), tracks, ..Default::default() }),
+            _ => {
+                self.pl_new_only = true;
+                self.pl_pick = Some((at, tracks));
+            }
+        }
+    }
+
+    /// Providers that can host a playlist taking `tracks` (any, when there are none yet).
+    fn playlist_targets(&self, tracks: &[Track]) -> Vec<String> {
+        self.sources.with_cap("playlist_write").into_iter().filter(|s| tracks.is_empty() || !self.sources.plan(s, tracks).is_empty()).collect()
+    }
+
+    /// The "Add to playlist" list: the user's own playlists on every provider that can take the songs (grouped by provider
+    /// once there are several), and "New playlist…". Songs from other providers are matched on YouTube Music when added there.
     pub fn playlist_picker(&mut self, ctx: &Context) {
         let Some((at, tracks)) = self.pl_pick.clone() else { return };
-        let Some(source) = tracks.first().map(|t| if t.source == "youtube" { "yt".to_string() } else { t.source.clone() }) else {
-            self.pl_pick = None;
-            return;
-        };
-        let mine: Vec<(String, String)> = self.lib_items.iter()
-            .filter(|i| i.kind == 1 && i.editable && i.off.is_none() && i.source.as_deref().is_some_and(|s| s == source))
-            .map(|i| (i.id.clone(), i.title.clone()))
-            .collect();
-        let mut items = vec![Item::Heading(if mine.is_empty() { "No playlists here yet" } else { "Add to playlist" })];
-        items.extend(mine.iter().enumerate().map(|(i, (_, name))| Item::Action(PICK_BASE + i, name.as_str(), Some(icon!("pl")))));
-        items.extend([Item::Divider, Item::Action(NEW_PL, "New playlist…", Some(icon!("pl")))]);
+        let targets = self.playlist_targets(&tracks);
+        let names: Vec<String> = targets.iter().map(|s| self.sources.name(s)).collect();
+        let many = targets.len() > 1;
+        let existing = !tracks.is_empty() && !self.pl_new_only;
+        // (id, name, source), in the order shown.
+        let mut mine: Vec<(String, String, String)> = vec![];
+        let mut starts = vec![];
+        if existing {
+            for src in &targets {
+                starts.push(mine.len());
+                mine.extend(self.lib_items.iter().filter(|i| i.kind == 1 && i.editable && i.off.is_none() && i.source.as_deref() == Some(src.as_str())).map(|i| (i.id.clone(), i.title.clone(), src.clone())));
+            }
+            starts.push(mine.len());
+        }
+        let mut items = vec![Item::Heading(if targets.is_empty() { "No playlist can take these songs" } else if existing { "Add to playlist" } else { "New playlist" })];
+        for k in 0..targets.len() {
+            if many {
+                items.push(Item::Heading(&names[k]));
+            }
+            if existing {
+                let (from, to) = (starts[k], starts[k + 1]);
+                items.extend(mine[from..to].iter().enumerate().map(|(i, (_, name, _))| Item::Action(PICK_BASE + from + i, name.as_str(), Some(icon!("pl")))));
+            }
+            items.push(Item::Action(NEW_BASE + k, "New playlist…", Some(icon!("pl"))));
+        }
         let t = self.t;
         let mut open = true;
         let picked = show(ctx, &t, "pl-pick", &mut open, at, Rect::NOTHING, &items);
         if !open || picked.is_some() {
             self.pl_pick = None;
+            self.pl_new_only = false;
         }
         match picked {
-            Some(NEW_PL) => self.name_ask = Some(crate::app::NameAsk { source, tracks, ..Default::default() }),
+            Some(p) if p >= NEW_BASE => self.name_ask = Some(crate::app::NameAsk { source: targets[p - NEW_BASE].clone(), tracks, ..Default::default() }),
             Some(p) if p >= PICK_BASE => {
-                if let Some((id, name)) = mine.get(p - PICK_BASE) {
-                    self.data.add_to_playlist(ctx, id, name, tracks);
+                if let Some((id, name, src)) = mine.get(p - PICK_BASE) {
+                    let plan = self.sources.plan(src, &tracks);
+                    self.data.put_songs(ctx, src, Some(id), name.clone(), plan);
                 }
             }
             _ => {}
@@ -248,15 +316,21 @@ impl App {
         let radio = (!self.sources.with_cap("radio").is_empty()).then_some(Item::Action(RADIO, "Start radio", Some(icon!("radio"))));
         match &target {
             Target::Track(tr) | Target::PlTrack(tr, _) => {
+                let local = tr.source == crate::local::SOURCE;
                 items.extend([Item::Action(PLAY, "Play", Some(icon!("mplay"))), Item::Action(NEXT, "Play next", Some(icon!("mnext"))), Item::Action(QUEUE, "Add to queue", Some(icon!("que")))]);
-                items.extend(radio);
-                if self.sources.can(&tr.source, "playlist_write") {
+                if !local {
+                    items.extend(radio);
+                    items.push(download_item(tr));
+                }
+                if self.can_file(std::slice::from_ref(tr)) {
                     items.push(Item::Action(ADD, "Add to playlist…", Some(icon!("pl"))));
                 }
                 if matches!(&target, Target::PlTrack(..)) {
                     items.push(Item::Action(REMOVE_PL, "Remove from this playlist", Some(icon!("mtrash"))));
                 }
-                items.extend([Item::Divider, Item::Action(SONG, "Open", Some(icon!("mnote")))]);
+                if !local {
+                    items.extend([Item::Divider, Item::Action(SONG, "Open", Some(icon!("mnote")))]);
+                }
                 if tr.artist_id.is_some() {
                     items.push(Item::Action(ARTIST, "Go to artist", Some(icon!("martist"))));
                 }
@@ -269,7 +343,12 @@ impl App {
                     };
                 }
                 match &songs {
-                    Some(v) if !v.is_empty() => items.extend([Item::Action(PLAY, "Play", Some(icon!("mplay"))), Item::Action(SHUFFLE, "Shuffle", Some(icon!("shuf"))), Item::Action(NEXT, "Play next", Some(icon!("mnext"))), Item::Action(QUEUE, "Add to queue", Some(icon!("que")))]),
+                    Some(v) if !v.is_empty() => {
+                        items.extend([Item::Action(PLAY, "Play", Some(icon!("mplay"))), Item::Action(SHUFFLE, "Shuffle", Some(icon!("shuf"))), Item::Action(NEXT, "Play next", Some(icon!("mnext"))), Item::Action(QUEUE, "Add to queue", Some(icon!("que")))]);
+                        if matches!(it.r#type.as_str(), "album" | "playlist" | "spotify") {
+                            items.extend(download_all_item(v));
+                        }
+                    }
                     Some(_) => {}
                     None => items.push(Item::Heading("Loading songs…")),
                 }
@@ -292,6 +371,17 @@ impl App {
                     }
                 }
             }
+            Target::Tracks(ts, pid) => {
+                items.extend([Item::Action(PLAY, "Play", Some(icon!("mplay"))), Item::Action(NEXT, "Play next", Some(icon!("mnext"))), Item::Action(QUEUE, "Add to queue", Some(icon!("que")))]);
+                items.extend(download_all_item(ts));
+                if self.can_file(ts) {
+                    items.extend([Item::Action(ADD, "Add to playlist…", Some(icon!("pl"))), Item::Action(NEWPL, "New playlist…", Some(icon!("pl")))]);
+                }
+                items.push(Item::Action(COPY, "Copy", Some(icon!("mlink"))));
+                if pid.is_some() {
+                    items.extend([Item::Divider, Item::Action(REMOVE_PL, "Remove from this playlist", Some(icon!("mtrash")))]);
+                }
+            }
             Target::Queue(i) => {
                 let Some(tr) = self.pl.track_at(*i) else {
                     self.ctx_menu = None;
@@ -302,7 +392,7 @@ impl App {
                     items.extend([Item::Action(PLAY, "Play now", Some(icon!("mplay"))), Item::Action(NEXT, "Play next", Some(icon!("mnext"))), Item::Action(REMOVE, "Remove from queue", Some(icon!("x")))]);
                 }
                 items.extend(radio);
-                if self.sources.can(&tr.source, "playlist_write") {
+                if self.can_file(std::slice::from_ref(&tr)) {
                     items.push(Item::Action(ADD, "Add to playlist…", Some(icon!("pl"))));
                 }
                 if !cur {
@@ -323,6 +413,7 @@ impl App {
             Target::Track(t) | Target::PlTrack(t, _) => Some(t.source.clone()),
             Target::Item(i) => i.source.clone(),
             Target::Queue(i) => self.pl.track_at(*i).map(|t| t.source),
+            Target::Tracks(..) => None,
         };
         if linkable(link_src.as_deref()) {
             items.extend([Item::Divider, Item::Action(LINK, "Copy link", Some(icon!("mlink")))]);
@@ -335,10 +426,30 @@ impl App {
         }
         let Some(pick) = picked else { return };
         match target {
-            Target::PlTrack(tr, pid) if pick == REMOVE_PL => self.data.remove_from_playlist(ctx, &pid, &tr),
+            Target::PlTrack(tr, pid) if pick == REMOVE_PL => self.data.remove_from_playlist(ctx, &pid, &[tr]),
+            Target::Tracks(ts, pid) => {
+                match pick {
+                    PLAY => self.pl.play_tracks(ctx, &ts, 0, false),
+                    NEXT | QUEUE => {
+                        self.pl.enqueue(ctx, &ts, pick == NEXT);
+                        crate::toast::info(if pick == NEXT { "Playing next" } else { "Added to queue" });
+                    }
+                    DOWNLOAD => crate::downloads::toggle_all(&ts),
+                    ADD => self.pl_pick = Some((at, ts)),
+                    NEWPL => self.new_playlist(at, ts),
+                    COPY => self.copy_tracks(ctx, ts),
+                    _ => {
+                        if let Some(id) = pid {
+                            self.data.remove_from_playlist(ctx, &id, &ts);
+                            self.picked.clear();
+                        }
+                    }
+                }
+            }
             Target::Track(tr) | Target::PlTrack(tr, _) => match pick {
                 ADD => self.pl_pick = Some((at, vec![tr])),
                 RADIO => self.pl.song_radio(ctx, &tr),
+                DOWNLOAD => toggle_download(tr),
                 PLAY => self.pl.play_tracks(ctx, std::slice::from_ref(&tr), 0, false),
                 NEXT | QUEUE => {
                     self.pl.enqueue(ctx, std::slice::from_ref(&tr), pick == NEXT);
@@ -355,6 +466,7 @@ impl App {
                 let v = songs.unwrap_or_default();
                 match pick {
                     RADIO => self.pl.item_radio(ctx, &it.r#type, &it.id, it.source.as_deref().unwrap_or("yt")),
+                    DOWNLOAD => crate::downloads::toggle_all(&v),
                     PLAY | SHUFFLE => {
                         self.touch_lib(&it.id);
                         self.pl.play_tracks(ctx, &v, 0, pick == SHUFFLE);

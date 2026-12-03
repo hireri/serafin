@@ -337,7 +337,10 @@ const NO_COPY: &str = "No other source has this song";
 
 /// Blocking: the stream for a song. A Spotify song has no YouTube id until the daemon matches it.
 /// `off` is set when the song's own source is turned off, holding its stand-in if one is already known.
-fn stream(vid: &str, track: &Track, off: Option<Option<Track>>) -> Result<(String, audio::StreamInfo), String> {
+pub fn stream(vid: &str, track: &Track, off: Option<Option<Track>>) -> Result<(String, audio::StreamInfo), String> {
+    if let Some(info) = crate::downloads::stream(track) {
+        return Ok((vid.to_string(), info));
+    }
     if let Some(known) = off {
         let m = match known {
             Some(m) => m,
@@ -1144,12 +1147,14 @@ impl Player {
         if let Lyr::Idle = self.lyr {
             if let Some(s) = self.song() {
                 // A Spotify song asks Spotify first; anything else is looked up by its YouTube id as before.
-                let id = if s.source == "spotify" { format!("spotify:{}", s.id) } else { s.vid.clone() };
-                let (vid, title, artist, dur, album) = (s.vid.clone(), s.title.clone(), s.artist.clone(), s.dur, s.album.clone());
+                let id = if s.source == "spotify" { s.id.clone() } else { s.vid.clone() };
+                let (vid, title, artist, dur, album, cover, track) = (s.vid.clone(), s.title.clone(), s.artist.clone(), s.dur, s.album.clone(), s.thumbnail.clone().unwrap_or_default(), s.track());
                 let (tx, rx) = channel();
                 let (ctx, romaji) = (ctx.clone(), self.romaji);
                 std::thread::spawn(move || {
-                    let _ = tx.send(backend::lyrics(&id, &vid, &title, &artist, dur, &album, romaji));
+                    // A download or local file brings its own `.lrc`, which also works offline.
+                    let saved = crate::downloads::lrc(&track).map(|(lrc, from)| Ok(Some(backend::lyrics_from_lrc(&from, &lrc, romaji))));
+                    let _ = tx.send(saved.unwrap_or_else(|| backend::lyrics(&id, &vid, &title, &artist, dur, &album, &cover, romaji)));
                     ctx.request_repaint();
                 });
                 self.lyr = Lyr::Loading(rx);
@@ -1213,7 +1218,7 @@ fn lyr_ease(t: f32) -> f32 {
 }
 const LYR_DUR: f32 = 0.35;
 const LYR_STAGGER: f32 = 0.06 * LYR_DUR;
-const LINE_ALPHA: [f32; 5] = [1., 0.8, 0.7, 0.58, 0.46];
+const LINE_ALPHA: [f32; 5] = [1., crate::gfx::UNSUNG, 0.45, 0.4, 0.35];
 const LINE_BLUR: [f32; 5] = [0., 1., 1., 1.7, 2.4];
 const GLOW_ROOM: f32 = 10.;
 const GAP_ROW: f32 = 40. + 16.;
@@ -1225,6 +1230,22 @@ const ART_FADE: f32 = 0.25;
 /// Cubic ease-in-out, so a crossfade starts and ends gently instead of ramping linearly.
 fn ease_in_out(t: f32) -> f32 {
     if t < 0.5 { 4. * t * t * t } else { 1. - (-2. * t + 2.).powi(3) / 2. }
+}
+
+/// `animate_value` with an easing curve: eases from wherever the value is now to `to`; `secs` 0 snaps.
+fn ease_to(ctx: &egui::Context, id: egui::Id, to: f32, secs: f32) -> f32 {
+    let now = ctx.input(|i| i.time);
+    // (from, to, start time)
+    let (from, goal, t0) = ctx.data(|d| d.get_temp::<(f32, f32, f64)>(id)).unwrap_or((to, to, now));
+    let at = |g: f32, f: f32, t0: f64| if secs <= 0. { g } else { f + (g - f) * ease_out_soft(((now - t0) as f32 / secs).clamp(0., 1.)) };
+    let cur = at(goal, from, t0);
+    let (from, t0) = if secs <= 0. { (to, now) } else if goal != to { (cur, now) } else { (from, t0) };
+    ctx.data_mut(|d| d.insert_temp(id, (from, to, t0)));
+    let v = at(to, from, t0);
+    if v != to {
+        ctx.request_repaint();
+    }
+    v
 }
 
 /// What the player art shows, kept in egui memory between frames.
@@ -1422,12 +1443,19 @@ impl App {
             ui.painter().add(m);
         }
 
-        let wide_a = wide.map(|a| frame.as_ref().map_or(a, |f| f.1));
+        // A video's real ratio differs from its thumbnail's: remember it per video so later plays start at it, and never ease thumbnail <-> video.
+        let mem = id.with(("vratio", self.pl.song().map(|s| s.vid.as_str())));
+        if let Some(f) = &frame {
+            ctx.data_mut(|d| d.insert_temp(mem, f.1));
+        }
+        let known = want.is_some().then(|| ctx.data(|d| d.get_temp::<f32>(mem))).flatten();
+        let wide_a = wide.map(|a| frame.as_ref().map(|f| f.1).or(known).unwrap_or(a));
         let slot = Rect::from_min_max(pos2(x0, base + 56.), pos2(x1, body_bottom - 62.));
-        let start = if let Some(a) = wide_a {
-            let h = (w / a).min(slot.height().max(0.)) * if framed { lerp(1.0..=0.82, shrink) } else { 1. };
-            Rect::from_center_size(slot.center(), vec2(h * a, h))
-        } else if framed {
+        // Both change with the song, so the wide rect and its aspect ease instead of snapping.
+        let (wf, wa) = if reduced_motion() { (wide_a.is_some() as u8 as f32, wide_a.unwrap_or(1.)) } else {
+            (ctx.calm_bool_ease(id.with("wide"), wide_a.is_some(), ART_FADE, ease_out_soft), ease_to(&ctx, id.with("wide-a"), wide_a.unwrap_or(1.), ART_FADE))
+        };
+        let plain = if framed {
             // Margin m on the top and sides (the art view is grown to fit it). Top-anchored, and pausing shrinks it around the
             // playing frame's centre. The header buttons float over it on hover.
             let m = (x0 - c.min.x).max(12.);
@@ -1437,10 +1465,22 @@ impl App {
         } else {
             square
         };
+        let at = wide_a.unwrap_or(1.);
+        let th = (w / at).min(slot.height().max(0.));
+        let (fw, fh) = (ease_to(&ctx, id.with("wide-w"), th * at, ART_FADE), ease_to(&ctx, id.with("wide-h"), th, ART_FADE));
+        let start = if wf > 0. {
+            // Ease the size itself: easing the ratio would move width and height at different rates (h = w / ratio).
+            let k = if framed { lerp(1.0..=0.82, shrink) } else { 1. };
+            let float = Rect::from_center_size(slot.center(), vec2(fw, fh) * k);
+            Rect::from_min_max(plain.min.lerp(float.min, wf), plain.max.lerp(float.max, wf))
+        } else {
+            plain
+        };
         // A video keeps its shape in the compact header too.
-        let small = Rect::from_min_size(pos2(x0, ident_top), vec2(46. * wide_a.unwrap_or(1.), 46.));
+        let small = Rect::from_min_size(pos2(x0, ident_top), vec2(46. * wa, 46.));
         let cr = Rect::from_min_max(start.min.lerp(small.min, va), start.max.lerp(small.max, va));
-        let (r0, b0): (f32, f32) = if floats { (12., 12.) } else { (18., 0.) };
+        let fl = if framed { 1. } else { wf };
+        let (r0, b0) = (lerp(18.0..=12., fl), lerp(0.0..=12., fl));
         let (top_r, bot_r) = (lerp(r0..=6., va) as u8, lerp(b0..=6., va) as u8);
         let shown = lerp(1.0..=open, va);
         let cr_corners = CornerRadius { nw: top_r, ne: top_r, sw: bot_r, se: bot_r };
@@ -1455,8 +1495,8 @@ impl App {
             (st.shown, st.prev) = (url.clone(), None);
             ctx.data_mut(|d| d.insert_temp(id, st.clone()));
         }
-        if floats {
-            shadow(ui.painter(), cr, 12., 8, 28, (90. * (1. - va)) as u8);
+        if fl > 0. {
+            shadow(ui.painter(), cr, 12., 8, 28, (90. * fl * (1. - va)) as u8);
         }
         if let Some(p) = st.prev.as_deref().filter(|_| f < 1. && !in_queue) {
             paint_cover(ui, p, cr, cr_corners, tint);
@@ -1521,11 +1561,17 @@ impl App {
                 // On a full-bleed cover the corner holds the like and menu buttons, so the controls sit above them.
                 let at = if floats { pos2(cr.max.x - 24., cr.max.y - 24.) } else { pos2(cr.max.x - 24., (body_bottom - 27.).min(cr.max.y) - 48.) };
                 p.circle_filled(at, 16., Color32::from_black_alpha(140).gamma_multiply(a));
-                let (ic, tip) = if self.video_on { (icon!("vidoff"), "Hide the video") } else { (icon!("vid"), "Play the video") };
-                if glyph_button(ui, "pl-video", at, 32., ic, 16., Color32::WHITE.gamma_multiply(a)).tip(&self.t, tip).clicked() {
+                let missing = crate::app::ffmpeg_missing();
+                let (ic, tip) = match (missing, self.video_on) {
+                    (true, _) => (icon!("vid"), "Videos are disabled: ffmpeg was not found. Install it and restart"),
+                    (false, true) => (icon!("vidoff"), "Hide the video"),
+                    (false, false) => (icon!("vid"), "Play the video"),
+                };
+                let dim = if missing { 0.4 } else { 1. };
+                if glyph_button(ui, "pl-video", at, 32., ic, 16., Color32::WHITE.gamma_multiply(a * dim)).tip(&self.t, tip).clicked() && !missing {
                     self.video_on = !self.video_on;
                 }
-                if self.video_on {
+                if self.video_on && !missing {
                     // Quality: a pill left of the toggle; click steps up through the offered heights, right-click steps down.
                     let label = format!("{}p", self.video_h);
                     let w = text_w(&p, &label, font_w(11., Weight::Semi)) + 16.;
@@ -1741,6 +1787,8 @@ impl App {
                 crate::viz::repaint(ui.ctx(), &lv);
                 let area = body.shrink2(vec2(0., 10.));
                 let area = Rect::from_center_size(area.center(), vec2(area.width(), area.height().min(area.width() * 1.1)));
+                // The wave runs to the card's edges.
+                let area = if viz_style == crate::viz::WAVE { Rect::from_x_y_ranges(c.x_range(), area.y_range()) } else { area };
                 if viz_style != crate::viz::MILKDROP {
                     crate::viz::draw(&p, viz_style, area, &lv, it.tx.gamma_multiply(op));
                 }
@@ -2051,6 +2099,8 @@ impl App {
             _ => Some(("Loading lyrics", String::new(), true)),
         };
         if let Some((title, detail, loading)) = msg {
+            // The next song's lyrics start from their own top.
+            pl.scroll = 0.;
             // Centred in the space the lyrics would fill: a question mark when there are none (a badge on errors, a spinner while they load), the title, then why.
             let k = if full { size } else { 1. };
             let c = pos2(body.center().x, area.center().y - 24. * k);
@@ -2170,9 +2220,24 @@ impl App {
                 }
                 an.shown.clone_from(&offs);
                 pl.scroll = want;
-            } else if wheel != 0. {
-                pl.scroll = (pl.scroll - wheel).clamp(0., max_scroll);
-                offs = vec![pl.scroll; n];
+            } else {
+                // Unsynced lyrics drift down as the song plays, and `scroll` is how far the wheel has moved them from there.
+                // ponytail: assumes an even pace with 10% of intro and outro; only real timestamps would do better.
+                let dur = pl.dur();
+                let auto = if !l.synced && self.opts.lyrics_follow && dur > 0. {
+                    let end = (ly - area.height() * if full { 0.6 } else { 1. }).clamp(0., max_scroll);
+                    if pl.playing {
+                        ctx.request_repaint_after(std::time::Duration::from_millis(33));
+                    }
+                    ((pl.pos / dur - 0.1) / 0.8).clamp(0., 1.) * end
+                } else {
+                    0.
+                };
+                let at = (auto + pl.scroll - wheel).clamp(0., max_scroll);
+                if wheel != 0. {
+                    pl.scroll = at - auto;
+                }
+                offs = vec![at; n];
             }
             let lp = bp.with_clip_rect(area.expand2(vec2(GLOW_ROOM, 0.)));
             let btn = browsing.then(|| {
@@ -2211,24 +2276,68 @@ impl App {
                 let sid = ui.scope_id().with(("lyr-fx", i));
                 let ta = if !l.synced { 0.95 } else if active { 1. } else if browsing { 0.5 } else { LINE_ALPHA[di] };
                 let ta = if bg(i) { ta * 0.65 } else { ta };
-                let tb = if !l.synced || browsing || active || reduced_motion() { 0. } else { LINE_BLUR[di] };
+                let tb = if !l.synced || browsing || active || hit || reduced_motion() { 0. } else { LINE_BLUR[di] };
                 let a = tween(&ctx, sid.with("a"), ta, 0.4, lyr_ease);
                 let r = tween(&ctx, sid.with("r"), tb, 0.4, lyr_ease);
                 // Over a cover there is no backdrop to dissolve into, so lines near its edges fade themselves.
                 let a = if full && fade.is_none() { a * (((top - area.min.y).min(area.max.y - top - rh) / (area.height() * 0.1)) + 0.5).clamp(0., 1.) } else { a };
                 if gap {
-                    let p = ((pl.pos - l.lines[i].0) / (until(i) - l.lines[i].0)).clamp(0., 1.);
+                    // The dots light up one by one as the break plays and fade out just before the next line.
+                    let (start, end) = (l.lines[i].0, until(i));
+                    let on = l.synced && pl.pos >= start && pl.pos < end;
+                    let still = reduced_motion();
+                    let q = if still { 0. } else { (1. - (end - pl.pos) / 0.7).clamp(0., 1.) };
+                    let out_a = 1. - q * q;
+                    let (rad0, step) = (6.5 * ls, 19. * ls);
+                    let span = 2. * step;
+                    let cx = match align(i) {
+                        egui::Align::Min => x0 + rad0,
+                        egui::Align::Center => x0 + w / 2. - span / 2.,
+                        egui::Align::Max => x1 - rad0 - span,
+                    };
+                    let mid = pos2(cx + span / 2., top + rh / 2.);
+                    let s = swell[i];
+                    // Each dot hops in turn, rising as it lights, glowing at the top and settling lit; the next takes off while
+                    // the last is still coming down. The chain spans the break up to the closing swell, so it still reads as progress.
+                    let p = ((pl.pos - start) / (end - 0.7 - start).max(0.1)).clamp(0., 1.);
                     for k in 0..3 {
-                        let f = (p * 3. - k as f32).clamp(0., 1.);
-                        let at = pos2(x0 + (6.5 + k as f32 * 18.) * ls, top + rh / 2.);
-                        lp.circle_filled(at, 6.5 * ls * swell[i], it.tx.gamma_multiply(lerp(0.3..=1., f) * a * swell[i]));
+                        let f = ((p - k as f32 * 0.3) / 0.4).clamp(0., 1.);
+                        let hop = if still { 0. } else { (f * std::f32::consts::PI).sin() };
+                        let lit = (f * 2.).min(1.);
+                        let lit = lit * lit * (3. - 2. * lit);
+                        // Spread from the group's middle so the swell grows the row, not just each dot.
+                        let at = mid + vec2((k as f32 - 1.) * step * s, -hop * rad0 * 1.2 * s);
+                        let alpha = a * swell[i] * out_a;
+                        // A faint halo hugging the dot, a little stronger at the top of the hop and left on dots that have lit.
+                        let glow = 0.3 * hop + 0.1 * lit;
+                        if glow > 0.005 {
+                            crate::gfx::glow(&lp, at, rad0 * s * (1.7 + 0.5 * hop), it.tx.gamma_multiply(glow * alpha));
+                        }
+                        lp.circle_filled(at, rad0 * s * lerp(0.82..=1., lit), it.tx.gamma_multiply(lerp(0.28..=1., lit) * alpha));
+                    }
+                    if on && !still {
+                        ctx.request_repaint();
                     }
                 } else {
                     let up = rs[i].as_ref().map_or(0., |rg| {
                         blur_galley(&lp, rg, pos2(lx(rg), top + GLOW_ROOM), it.tx, a * 0.6, r);
                         ex(i)
                     });
-                    blur_galley(&lp, &g, pos2(lx(&g), top + GLOW_ROOM + up), it.tx, a, r);
+                    let at = pos2(lx(&g), top + GLOW_ROOM + up);
+                    match l.words.get(i).filter(|w| active && w.last().is_some_and(|w| pl.pos < w.e + 0.3)) {
+                        // The blur is still easing out as the line takes focus: crossfade it with the sharp word-by-word draw.
+                        Some(_) if r >= 1. => blur_galley(&lp, &g, at, it.tx, a, r),
+                        Some(ws) => {
+                            if r > 0.01 {
+                                crate::gfx::blurred(&lp, &g, at, it.tx.gamma_multiply(a * r), 1);
+                            }
+                            crate::gfx::word_line(&lp, &g, at, ws, pl.pos, it.tx, a * (1. - r), if reduced_motion() { 0. } else { 1.5 * ls });
+                            if pl.playing {
+                                ctx.request_repaint();
+                            }
+                        }
+                        None => blur_galley(&lp, &g, at, it.tx, a, r),
+                    }
                 }
             }
             if let Some((tex, c, anchor)) = fade {

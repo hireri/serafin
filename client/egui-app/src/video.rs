@@ -207,12 +207,26 @@ impl Video {
     }
 }
 
+fn ffmpeg() -> Command {
+    #[allow(unused_mut)]
+    let mut cmd = Command::new("ffmpeg");
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000); // CREATE_NO_WINDOW
+    cmd
+}
+
+/// Whether a system `ffmpeg` can be started; probed once.
+pub fn available() -> bool {
+    static OK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *OK.get_or_init(|| ffmpeg().arg("-version").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success()))
+}
+
 /// Starts ffmpeg on the daemon's stream. `-seekable 0`: the daemon has no Range support, and a demuxer that finds the source
 /// seekable may try to seek it and kill the stream. `-copyts` keeps the stream's absolute timestamps. `showinfo` reports each
 /// frame's pts and size on stderr, in the order the raw frames follow on stdout.
 fn spawn(id: &str, at: f32, height: u32) -> Result<Stream, String> {
     let (url, token) = crate::backend::video_url(id, (at.max(0.) * 1000.) as u64, height)?;
-    let mut child = Command::new("ffmpeg")
+    let mut child = ffmpeg()
         .args(["-hide_banner", "-nostdin", "-loglevel", "info", "-fflags", "nobuffer", "-probesize", "65536", "-analyzeduration", "0", "-seekable", "0", "-copyts", "-headers"])
         .arg(format!("X-Metrolist-Token: {token}\r\n"))
         .arg("-i")

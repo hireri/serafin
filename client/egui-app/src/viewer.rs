@@ -34,6 +34,9 @@ fn full_url(url: &str) -> String {
 
 /// Blocking: the picture's bytes, as served.
 fn fetch(url: &str) -> Option<Vec<u8>> {
+    if let Some(path) = url.strip_prefix("file://") {
+        return std::fs::read(path).ok();
+    }
     let mut bytes = vec![];
     let full = ureq::get(&full_url(url)).call();
     // Not every picture has the larger variant, so fall back to the address the page uses.

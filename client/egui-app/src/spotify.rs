@@ -35,7 +35,7 @@ fn helper() -> Result<(u16, String), String> {
         }
     }
     let mut cmd = Command::new(crate::backend::login_helper());
-    cmd.arg("spotify-play").env("METROLIST_DATA", crate::backend::data_dir()).stdin(Stdio::piped()).stdout(Stdio::piped());
+    cmd.arg("spotify-play").env("METROLIST_DATA", crate::backend::data_dir()).env("SERAFIN_CACHE_MB", crate::cache::limit_mb().to_string()).stdin(Stdio::piped()).stdout(Stdio::piped());
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000); // CREATE_NO_WINDOW
     let mut child = cmd.spawn().map_err(|e| format!("cannot start the Spotify helper: {e}"))?;
@@ -112,4 +112,28 @@ pub fn open(id: &str, start: f32, gain: Option<f32>) -> Result<BufReader<TcpStre
         "OK" => Ok(conn),
         other => Err(other.strip_prefix("ERR ").unwrap_or("Spotify stream closed").to_string()),
     }
+}
+
+/// Blocking: a one-line request to the helper that answers `OK` or `ERR <reason>`.
+fn command(what: &str, id: &str, timeout: Duration) -> Result<(), String> {
+    let (port, key) = helper()?;
+    let io = |e: std::io::Error| format!("Spotify: {e}");
+    let mut conn = TcpStream::connect(("127.0.0.1", port)).map_err(io)?;
+    conn.set_read_timeout(Some(timeout)).map_err(io)?;
+    writeln!(conn, "{key} {what} {}", id.trim_start_matches("spotify:")).map_err(io)?;
+    let mut status = String::new();
+    BufReader::new(conn).take(512).read_line(&mut status).map_err(io)?;
+    match status.trim_end() {
+        "OK" => Ok(()),
+        other => Err(other.strip_prefix("ERR ").unwrap_or("the Spotify helper closed").to_string()),
+    }
+}
+
+/// Blocking: saves track `id` for offline play. It stays encrypted and only the signed-in account can play it.
+pub fn download(id: &str) -> Result<(), String> {
+    command("download", id, Duration::from_secs(300))
+}
+
+pub fn remove_download(id: &str) -> Result<(), String> {
+    command("remove", id, Duration::from_secs(10))
 }
