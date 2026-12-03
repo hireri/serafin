@@ -64,8 +64,32 @@ pub struct Acts {
     table: bool,
 }
 
+impl Acts {
+    /// Folds in the actions of a later batch of rows (a disc's worth), keeping the first of each.
+    fn merge(&mut self, o: Acts) {
+        self.clicked = self.clicked.or(o.clicked);
+        self.play = self.play.or(o.play);
+        self.menu = self.menu.take().or(o.menu);
+        self.artist = self.artist.take().or(o.artist);
+        self.like = self.like.or(o.like);
+        self.playing |= o.playing;
+        self.table |= o.table;
+    }
+}
+
 /// Centre of the number slot from the column's left edge; the number, play icon and equaliser all sit on it.
 const NUM_X: f32 = 9.;
+/// Height of the "Disc N" divider above the first song of each disc.
+const DISC_H: f32 = 34.;
+
+/// Indices where a new disc starts, when the list spans more than one; none otherwise.
+fn disc_breaks(tracks: &[Track]) -> Vec<usize> {
+    let multi = tracks.iter().filter_map(|t| t.disc).any(|d| tracks.iter().any(|t| t.disc.is_some_and(|e| e != d)));
+    if !multi {
+        return vec![];
+    }
+    (0..tracks.len()).filter(|&i| tracks[i].disc.is_some() && (i == 0 || tracks[i - 1].disc != tracks[i].disc)).collect()
+}
 
 /// Width reserved right of the time column for the fav and "more" buttons.
 const ACT_W: f32 = 64.;
@@ -563,6 +587,7 @@ impl App {
         };
         let shown_sort = sort;
         let n = tracks.len();
+        let breaks = if order.is_none() { disc_breaks(tracks) } else { vec![] };
         // Offline listening: one chip per source (with "All" first) once the downloads come from more than one.
         let chips_id = egui::Id::unique("offline-chips");
         let (labels, cur_chip): (Vec<String>, usize) = if offline { ui.ctx().data(|d| d.get_temp(chips_id)).unwrap_or_default() } else { Default::default() };
@@ -592,7 +617,9 @@ impl App {
             let (_, head) = ui.allocate_space(vec2(list.width(), HEAD));
             self.table_head(ui, head.min.y + 14., tl, tr, look, Some(&mut sort));
             // Rows are virtualized by hand (not `show_rows`) so the footer can follow the last one.
-            let (first, last) = ((((vp.min.y - base).max(0.) / rh) as usize).min(n), ((((vp.max.y - base).max(0.) / rh).ceil() as usize) + 1).min(n));
+            // Dividers make rows later than the first disc sit lower, so the range errs wide: starting as if all of them were above, ending as if none were.
+            let pad = DISC_H * breaks.len() as f32;
+            let (first, last) = ((((vp.min.y - base - pad).max(0.) / rh) as usize).min(n), ((((vp.max.y - base).max(0.) / rh).ceil() as usize) + 1).min(n));
             if let Some((kind, id)) = self.sel.as_ref().map(|s| (s.0, s.1.as_str())).filter(|(kind, id)| *kind == "spotify" || id.starts_with("spotify:")) {
                 let pad = 16;
                 let start = first.saturating_sub(pad);
@@ -608,9 +635,16 @@ impl App {
                     }
                 }
             }
-            ui.add_space(first as f32 * rh);
-            let acts = self.track_rows(ui, "table", tracks, first..last, (tl, tr), rh, look);
-            ui.add_space((n - last) as f32 * rh);
+            ui.add_space(first as f32 * rh + DISC_H * breaks.partition_point(|&b| b < first) as f32);
+            let mut acts = Acts::default();
+            let cuts = std::iter::once(first).chain(breaks.iter().copied().filter(|&b| b > first && b < last)).chain([last]).collect::<Vec<_>>();
+            for w in cuts.windows(2) {
+                if breaks.binary_search(&w[0]).is_ok() {
+                    self.disc_divider(ui, tracks[w[0]].disc.unwrap_or(0), (tl, tr));
+                }
+                acts.merge(self.track_rows(ui, "table", tracks, w[0]..w[1], (tl, tr), rh, look));
+            }
+            ui.add_space((n - last) as f32 * rh + DISC_H * (breaks.len() - breaks.partition_point(|&b| b < last)) as f32);
             if n == 0 && !query.is_empty() {
                 let (_, r) = ui.allocate_space(vec2(list.width(), ROW_H));
                 trunc(ui.painter(), pos2(tl + 12., r.center().y), tr - tl - 24., "No songs match your search.", font(13.), self.t.tm);
@@ -637,6 +671,13 @@ impl App {
             ui.ctx().request_repaint();
         }
         out.state.clamped_offset().y
+    }
+
+    fn disc_divider(&self, ui: &mut egui::Ui, disc: u32, (tl, tr): (f32, f32)) {
+        let (_, r) = ui.allocate_space(vec2(tr - tl + 12., DISC_H));
+        let (x, y) = (tl + NUM_X + 16., r.center().y + 4.);
+        icon(ui, icon!("alb"), pos2(x, y), 14., self.t.tf);
+        ui.painter().text(pos2(x + 14., y), Align2::LEFT_CENTER, format!("Disc {disc}"), font_w(11.5, Weight::Semi), self.t.tf);
     }
 
     fn find_id(&self) -> egui::Id {
@@ -1200,6 +1241,14 @@ mod tests {
         assert_eq!(view(&t, "ZED", Some((1, true))), [1, 0]);
         assert_eq!(view(&t, "zed bra", None), [0]);
         assert!(view(&t, "nope", None).is_empty());
+    }
+
+    #[test]
+    fn disc_breaks_only_for_multi_disc() {
+        let t = |d: Option<u32>| Track { disc: d, ..Default::default() };
+        assert!(disc_breaks(&[t(Some(1)), t(Some(1))]).is_empty());
+        assert!(disc_breaks(&[t(None), t(None)]).is_empty());
+        assert_eq!(disc_breaks(&[t(Some(1)), t(Some(1)), t(Some(2)), t(Some(2))]), [0, 2]);
     }
 }
 

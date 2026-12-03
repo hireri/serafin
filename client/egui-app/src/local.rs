@@ -125,7 +125,7 @@ fn build(all: &[Entry]) -> Index {
         let artist = count.into_iter().max_by_key(|(a, n)| (*n, std::cmp::Reverse(a.clone()))).map(|(a, _)| a).unwrap_or_default();
         let title = es[0].track.album.clone().unwrap_or_default();
         let item = Item { r#type: "album".into(), id: id.clone(), title: title.clone(), subtitle: Some(artist.clone()), thumbnail: es.iter().find_map(|e| e.track.thumbnail.clone()), source: Some(SOURCE.into()), ..Default::default() };
-        groups.insert(format!("b{id}"), Arc::new(es.iter().map(|e| e.track.clone()).collect()));
+        groups.insert(format!("b{id}"), Arc::new(es.iter().map(|e| Track { disc: Some(e.no.0).filter(|d| *d > 0), ..e.track.clone() }).collect()));
         albums.push((artist.to_lowercase(), title.to_lowercase(), item));
     }
     albums.sort_by(|a, b| (&a.0, &a.1, &a.2.id).cmp(&(&b.0, &b.1, &b.2.id)));
