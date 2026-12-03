@@ -39,9 +39,12 @@ class SpotifySource(override val config: SourceConfig) : MusicSource {
         }
     }
 
-    override suspend fun lyrics(id: String): String? = if (SpotifyAuth.signedIn) SpotifyAuth.lyrics(id).ifEmpty { null } else null
+    override suspend fun lyrics(id: String, cover: String?): String? =
+        if (SpotifyAuth.signedIn) SpotifyAuth.lyrics(id, cover).ifEmpty { null } else null
 
-    override suspend fun search(q: String, type: String): List<ItemDto> {
+    override suspend fun search(q: String, type: String) = searchPage(q, type, 0)
+
+    override suspend fun searchPage(q: String, type: String, page: Int): List<ItemDto> {
         val (field, parse) = when (type) {
             "song" -> "tracksV2" to { e: JsonElement -> SpotifyParse.track(e.at("item", "data"))?.let(SpotifyParse::song) }
             "album" -> "albumsV2" to { e: JsonElement -> SpotifyParse.album(e.at("data")) }
@@ -50,7 +53,7 @@ class SpotifySource(override val config: SourceConfig) : MusicSource {
             else -> return emptyList()
         }
         val data = SpotifyAuth.query("searchDesktop", SEARCH_HASH, buildJsonObject {
-            put("searchTerm", q); put("offset", 0); put("limit", 30); put("numberOfTopResults", 5)
+            put("searchTerm", q); put("offset", page * 30); put("limit", 30); put("numberOfTopResults", 5)
             put("includeAudiobooks", false); put("includeArtistHasConcertsField", false); put("includePreReleases", false)
             put("includeLocalConcertsField", false); put("includeAuthors", false)
         })

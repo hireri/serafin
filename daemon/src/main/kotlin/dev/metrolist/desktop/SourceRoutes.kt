@@ -88,7 +88,7 @@ fun Route.sourceRoutes() {
         val hits = Mix.songs("$title ${artist.substringBefore(",")}").filter { (q["youtube"] == "true" || it.source != "yt" && it.source != "youtube") && (it.source != "spotify" || q["spotify"] == "true") }
         call.respond(listOfNotNull(Services.pickCopy(hits, title, artist, q["duration"]?.toIntOrNull())))
     }
-    get("/mix/search/items") { call.respond(Mix.search(call.request.queryParameters["q"] ?: "", call.request.queryParameters["type"] ?: "song")) }
+    get("/mix/search/items") { call.respond(Mix.search(call.request.queryParameters["q"] ?: "", call.request.queryParameters["type"] ?: "song", call.request.queryParameters["page"]?.toIntOrNull()?.coerceAtLeast(0) ?: 0)) }
     get("/mix/suggest") { call.respond(Mix.suggest(call.request.queryParameters["q"] ?: "")) }
     get("/mix/library/{kind}") { call.respond(Mix.library(call.parameters["kind"]!!)) }
 

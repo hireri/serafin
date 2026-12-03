@@ -204,11 +204,16 @@ object SpotifyAuth {
         }
     }
 
-    /** A song's lyrics from Spotify's own lyrics service, as LRC; empty when it has none. Lyrics don't change, so kept a day. */
-    suspend fun lyrics(trackId: String): String = gated("lyrics $trackId", 24 * 60 * 60_000L) {
+    /**
+     * A song's lyrics from Spotify's own lyrics service, as LRC; empty when it has none. Lyrics don't change, so kept a
+     * day. [cover] is the track's image URL: the official client names the album cover in the request, and every lookup
+     * without it comes back 404.
+     */
+    suspend fun lyrics(trackId: String, cover: String? = null): String = gated("lyrics2 $trackId ${spotifyImageId(cover).orEmpty()}", 24 * 60 * 60_000L) {
         val tokens = tokens() ?: error("Sign in to Spotify under Settings")
+        val image = spotifyImageId(cover)?.let { "/image/spotify:image:$it" }.orEmpty()
         withContext(Dispatchers.IO) {
-            val request = Request.Builder().url("https://spclient.wg.spotify.com/color-lyrics/v2/track/$trackId?format=json&vocalRemoval=false&market=from_token")
+            val request = Request.Builder().url("https://spclient.wg.spotify.com/color-lyrics/v2/track/$trackId$image?format=json&vocalRemoval=false&market=from_token")
                 .header("Authorization", "Bearer ${tokens.bearer}").header("app-platform", "WebPlayer").header("User-Agent", UA)
                 .apply { tokens.clientToken?.let { header("Client-Token", it) } }.build()
             http.newCall(request).execute().use { response ->
@@ -261,6 +266,10 @@ object SpotifyAuth {
         }
     }
 }
+
+/** The album cover's file id, which the lyrics endpoint names: a Spotify image URL ends in its 40 hexadecimal digits. */
+internal fun spotifyImageId(url: String?): String? = url?.substringAfterLast('/')
+    ?.takeIf { it.length == 40 && it.all { c -> c.isDigit() || c.lowercaseChar() in 'a'..'f' } }
 
 /** The playlist id in a `seed_to_playlist` reply, or empty. */
 internal fun spotifyRadioId(root: JsonObject): String = (root["mediaItems"] as? kotlinx.serialization.json.JsonArray).orEmpty()

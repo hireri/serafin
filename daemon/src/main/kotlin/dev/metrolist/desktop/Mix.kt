@@ -30,6 +30,11 @@ object Mix {
     internal fun <T> interleave(lists: List<List<T>>): List<T> =
         (0 until (lists.maxOfOrNull { it.size } ?: 0)).flatMap { i -> lists.mapNotNull { it.getOrNull(i) } }
 
+    /** Same type, title and artists once accents, case and punctuation are ignored. Versions (live, remix) stay distinct. */
+    internal fun key(i: ItemDto) = "${i.type}|${Services.normalized(i.title)}|${Services.normalized(i.subtitle.orEmpty())}"
+
+    internal fun dedupe(items: List<ItemDto>) = items.distinctBy(::key)
+
     private val shelfTitles = linkedMapOf("continue" to "Continue listening", "recent" to "Recently added", "mixes" to "Mixes for you", "discover" to "Discover", "played" to "Most played")
 
     suspend fun home(layout: String = "mixed"): List<SectionDto> {
@@ -46,19 +51,16 @@ object Mix {
         // Shelves by intent mix items from every source; a source's own untyped sections follow as they are.
         val shelves = shelfTitles.mapNotNull { (shelf, title) ->
             val lists = got.map { secs -> secs.filter { it.shelf == shelf }.flatMap { it.items } }.filter { it.isNotEmpty() }
-            if (lists.isEmpty()) null else SectionDto(title, interleave(lists).take(20), shelf)
+            if (lists.isEmpty()) null else SectionDto(title, dedupe(interleave(lists)).take(20), shelf)
         }
         return shelves + got.flatMap { secs -> secs.filter { it.shelf == null } }
     }
 
-    /** Library sources first (what you own), then catalogues, each capped so one source cannot bury the rest. */
-    suspend fun search(q: String, type: String): List<ItemDto> {
+    /** The sources take turns, library sources (what you own) first, so none buries the rest. */
+    suspend fun search(q: String, type: String, page: Int = 0): List<ItemDto> {
         val srcs = searchable().filter { Cap.SEARCH in it.caps }.sortedBy { it.kind != Kind.LIBRARY }
-        srcs.singleOrNull()?.let { s -> return s.search(q, type).map { it.ns(s.config.id) } }
-        val seen = HashSet<String>()
-        return fan(srcs) { it.search(q, type) }
-            .flatMap { (s, r) -> r.getOrDefault(emptyList()).take(20).map { it.ns(s.config.id) } }
-            .filter { seen.add("${it.type}|${it.title.lowercase()}|${it.subtitle?.lowercase()}") }
+        srcs.singleOrNull()?.let { s -> return s.searchPage(q, type, page).map { it.ns(s.config.id) } }
+        return dedupe(interleave(fan(srcs) { it.searchPage(q, type, page) }.map { (s, r) -> r.getOrDefault(emptyList()).map { it.ns(s.config.id) } }))
     }
 
     /**
@@ -69,7 +71,8 @@ object Mix {
         val yt = if (Sources.configs().any { it.id == "yt" && it.enabled && it.search }) runCatching { Services.suggest(q) }.getOrNull() else null
         val local = fan(searchable().filter { it.kind == Kind.LIBRARY && Cap.SEARCH in it.caps }) { s -> s.search(q, "album").take(3) + s.search(q, "artist").take(2) }
             .flatMap { (s, r) -> r.getOrDefault(emptyList()).map { it.ns(s.config.id) } }
-        return SuggestDto(yt?.queries.orEmpty(), local + yt?.items.orEmpty().map { it.ns("yt") })
+        // YouTube's best match first, then turns, so a few library hits cannot push it off the list.
+        return SuggestDto(yt?.queries.orEmpty(), interleave(listOf(yt?.items.orEmpty().map { it.ns("yt") }, local)))
     }
 
     suspend fun songs(q: String): List<TrackDto> {
@@ -87,10 +90,9 @@ object Mix {
     suspend fun library(kind: String): List<ItemDto> {
         val rows = coroutineScope { Sources.configs().map { cfg -> async { row(cfg, kind) } }.awaitAll() }
         if (rows.all { it.first.isEmpty() }) rows.firstNotNullOfOrNull { it.second }?.let { throw it }
-        fun key(i: ItemDto) = "${i.type}|${i.title.lowercase()}|${i.subtitle?.lowercase()}"
         val have = rows.flatMap { it.first }.filter { !it.unavailable }.mapTo(HashSet(), ::key)
         // A snapshot copy of something that is available elsewhere is redundant.
-        return rows.flatMap { (items, _) -> items.filter { !it.unavailable || key(it) !in have } }
+        return dedupe(rows.flatMap { (items, _) -> items.filter { !it.unavailable || key(it) !in have } })
     }
 
     private suspend fun row(cfg: SourceConfig, kind: String): Pair<List<ItemDto>, Throwable?> {

@@ -51,6 +51,8 @@ class SoundCloudSource(override val config: SourceConfig) : MusicSource {
     @Volatile private var clientId: String? = null
     @Volatile private var meId: String? = null
     private val idLock = Mutex()
+    // One like helper at a time: parallel ones each raise their own captcha and look like a bot to DataDome.
+    private val likeLock = Mutex()
 
     override suspend fun test(): TestResultDto = try {
         if (token != null) get("/me").obj().let { me -> TestResultDto(true, detail = "Signed in as ${me?.str("username") ?: "?"}", avatar = me?.str("avatar_url")) }
@@ -64,7 +66,9 @@ class SoundCloudSource(override val config: SourceConfig) : MusicSource {
         TestResultDto(false, error = if (token != null && e.message?.contains("401") == true) "SoundCloud rejected the token: ${e.message}" else e.message ?: "failed")
     }
 
-    override suspend fun search(q: String, type: String): List<ItemDto> {
+    override suspend fun search(q: String, type: String) = searchPage(q, type, 0)
+
+    override suspend fun searchPage(q: String, type: String, page: Int): List<ItemDto> {
         val path = when (type) {
             "song" -> "/search/tracks"
             "album" -> "/search/albums"
@@ -72,7 +76,7 @@ class SoundCloudSource(override val config: SourceConfig) : MusicSource {
             "artist" -> "/search/users"
             else -> return emptyList()
         }
-        return items(get(path, "q" to q, "limit" to "30"))
+        return items(get(path, "q" to q, "limit" to "30", "offset" to "${page * 30}"))
     }
 
     override suspend fun stream(id: String): StreamDto {
@@ -211,7 +215,7 @@ class SoundCloudSource(override val config: SourceConfig) : MusicSource {
     }
 
     /** Sends the like from the login helper's webview (its own SoundCloud session), which shows the captcha window if DataDome insists. */
-    private suspend fun likeInBrowser(helper: String, id: String, on: Boolean) {
+    private suspend fun likeInBrowser(helper: String, id: String, on: Boolean) = likeLock.withLock {
         val (user, client) = me() to clientId()
         val (code, out) = withContext(Dispatchers.IO) {
             val p = ProcessBuilder(helper, "soundcloud-like", if (on) "on" else "off", user, id).redirectErrorStream(true)

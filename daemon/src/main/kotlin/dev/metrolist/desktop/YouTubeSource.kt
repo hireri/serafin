@@ -12,6 +12,7 @@ object YouTubeSource : MusicSource {
             .getOrElse { TestResultDto(false, error = it.message) }
 
     override suspend fun search(q: String, type: String) = Services.searchItems(q, type)
+    override suspend fun searchPage(q: String, type: String, page: Int) = Services.searchItems(q, type, page)
     override suspend fun stream(id: String) = Services.stream(id)
     override suspend fun home() = Services.home().map { it.copy(shelf = it.shelf ?: ytShelf(it.title)) }
     override suspend fun library(kind: String) = Services.library(kind)

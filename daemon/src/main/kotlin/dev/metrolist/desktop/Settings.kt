@@ -17,7 +17,7 @@ import com.metrolist.music.constants.EnableLyricsPlus
 import com.metrolist.music.constants.EnableNetEaseKey
 import com.metrolist.music.constants.EnableSpotifyLyricsKey
 import com.metrolist.music.constants.EnablePaxsenixKey
-import com.metrolist.music.constants.EnableZemerKey
+import com.metrolist.music.constants.EnableLrcRedKey
 import com.metrolist.music.constants.LanguageCodeToName
 import com.metrolist.music.constants.LyricsProviderOrderKey
 import com.metrolist.music.constants.PauseListenHistoryKey
@@ -60,7 +60,7 @@ data class SettingsDto(
 object Settings {
     private val store = Context().dataStore
 
-    // YouTube and YouTubeSubtitle have no Enable*Key upstream: always on.
+    // YouTube has no Enable*Key upstream: always on.
     private val enableKeys = mapOf(
         "Spotify" to EnableSpotifyLyricsKey,
         "NetEase" to EnableNetEaseKey,
@@ -69,7 +69,7 @@ object Settings {
         "LrcLib" to EnableLrcLibKey,
         "KuGou" to EnableKugouKey,
         "LyricsPlus" to EnableLyricsPlus,
-        "Zemer" to EnableZemerKey,
+        "LrcRed" to EnableLrcRedKey,
     )
     private val proxyTypes = setOf("HTTP", "SOCKS")
     private val languages = LanguageCodeToName.map { OptionDto(it.key, it.value) }

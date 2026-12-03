@@ -102,6 +102,9 @@ interface MusicSource {
 
     /** type: song | album | artist | playlist | video */
     suspend fun search(q: String, type: String): List<ItemDto>
+
+    /** Page [page] (0 based) of [search]; empty when there is nothing further. */
+    suspend fun searchPage(q: String, type: String, page: Int): List<ItemDto> = if (page == 0) search(q, type) else emptyList()
     suspend fun stream(id: String): StreamDto
 
     /** Shelves; set [SectionDto.shelf] to continue | recent | mixes | discover | played so the client can place them. */
@@ -141,7 +144,7 @@ interface MusicSource {
     suspend fun setImage(kind: String, id: String, bytes: ByteArray, mime: String): Unit = unsupported()
 
     /** LRC text (timestamped when the source has synced lines), or null when it has none or the lookup fails. */
-    suspend fun lyrics(id: String): String? = null
+    suspend fun lyrics(id: String, cover: String? = null): String? = null
 
     /** Tell the source a track started, stopped at [pos] seconds, or finished. Best effort; never scrobbles elsewhere. */
     suspend fun reportPlay(id: String, state: String, pos: Double) {}

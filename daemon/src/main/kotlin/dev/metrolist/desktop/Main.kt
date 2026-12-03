@@ -114,6 +114,12 @@ fun main() {
             post("/lastfm/now-playing") { call.respond(LastFm.nowPlaying(call.receive())) }
             post("/lastfm/scrobble") { call.respond(LastFm.scrobble(call.receive())) }
             post("/lastfm/love") { call.respond(LastFm.love(call.receive())) }
+            get("/listenbrainz") { call.respond(ListenBrainz.get()) }
+            put("/listenbrainz") { call.respond(ListenBrainz.update(call.receive())) }
+            post("/listenbrainz/auth/start") { try { call.respond(ListenBrainz.start()) } catch (e: IllegalArgumentException) { call.respond(HttpStatusCode.BadRequest, ErrorDto(e.message ?: "invalid request")) } }
+            delete("/listenbrainz/login") { call.respond(ListenBrainz.logout()) }
+            post("/listenbrainz/now-playing") { call.respond(ListenBrainz.nowPlaying(call.receive())) }
+            post("/listenbrainz/scrobble") { call.respond(ListenBrainz.scrobble(call.receive())) }
 
             get("/auth/status") { call.respond(status()) }
             post("/auth/youtube") {
@@ -155,6 +161,12 @@ fun main() {
             post("/youtube/save/{kind}/{id}") { Services.save(call.parameters["kind"]!!, call.parameters["id"]!!, call.q("on") == "true"); call.respond(HttpStatusCode.NoContent) }
             post("/youtube/playback/{videoId}") { Services.registerPlayback(call.parameters["videoId"]!!); call.respond(HttpStatusCode.NoContent) }
             get("/youtube/history") { call.respond(Services.history()) }
+            post("/history/plays") {
+                val t = call.receive<TrackDto>()
+                if (Settings.reportHistory()) PlayLog.default.add(t.copy(source = t.source.takeIf { it != "youtube" } ?: "yt"))
+                call.respond(HttpStatusCode.NoContent)
+            }
+            get("/history/plays") { call.respond(PlayLog.default.all()) }
             get("/youtube/library/{kind}") { call.respond(Services.library(call.parameters["kind"]!!)) }
             get("/youtube/albums/{id}") { call.respond(Services.album(call.parameters["id"]!!)) }
             get("/youtube/artists/{id}") { call.respond(Services.artist(call.parameters["id"]!!)) }
@@ -168,7 +180,7 @@ fun main() {
                 call.respondBytesWriter(type) { Services.videoBytes(b, call.q("startMs")?.toLongOrNull() ?: 0).collect { writeFully(it); flush() } }
             }
             get("/lyrics") {
-                val l = Services.lyrics(call.q("id") ?: "", call.q("title") ?: "", call.q("artist") ?: "", call.q("duration")?.toIntOrNull() ?: -1, call.q("album"), call.q("vid"))
+                val l = Services.lyrics(call.q("id") ?: "", call.q("title") ?: "", call.q("artist") ?: "", call.q("duration")?.toIntOrNull() ?: -1, call.q("album"), call.q("vid"), call.q("cover"))
                 if (l == null) call.respond(HttpStatusCode.NotFound, ErrorDto("no lyrics")) else call.respond(l)
             }
 

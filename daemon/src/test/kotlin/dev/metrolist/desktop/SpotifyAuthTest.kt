@@ -80,6 +80,14 @@ class SpotifyAuthTest {
     }
 
     @Test
+    fun theLyricsCoverComesFromTheTrackImage() {
+        assertEquals("ab".repeat(20), spotifyImageId("https://i.scdn.co/image/${"ab".repeat(20)}"))
+        assertNull(spotifyImageId("https://i.scdn.co/image/short"))
+        assertNull(spotifyImageId(""))
+        assertNull(spotifyImageId(null))
+    }
+
+    @Test
     fun spotifyLyricsBecomeLrc() {
         fun parse(sync: String) = spotifyLrc(kotlinx.serialization.json.Json.parseToJsonElement(
             """{"lyrics":{"syncType":"$sync","lines":[{"startTimeMs":"1500","words":"Hello"},{"startTimeMs":"62340","words":"\u266a"}]}}""",

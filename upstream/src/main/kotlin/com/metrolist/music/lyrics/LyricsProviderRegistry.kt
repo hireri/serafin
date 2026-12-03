@@ -14,8 +14,7 @@ object LyricsProviderRegistry {
         "NetEase" to NetEaseLyricsProvider,
         "KuGou" to KuGouLyricsProvider,
         "LyricsPlus" to LyricsPlusProvider,
-        "Zemer" to ZemerLyricsProvider,
-        "YouTubeSubtitle" to YouTubeSubtitleLyricsProvider,
+        "LrcRed" to LrcRedLyricsProvider,
         "YouTube" to YouTubeLyricsProvider,
     )
 
@@ -43,13 +42,12 @@ object LyricsProviderRegistry {
     fun getDefaultProviderOrder(): List<String> = listOf(
         "Spotify",
         "BetterLyrics",
+        "LrcRed",
         "LrcLib",
         "NetEase",
         "KuGou",
         "Paxsenix",
         "LyricsPlus",
-        "Zemer",
-        "YouTubeSubtitle",
         "YouTube",
     )
 

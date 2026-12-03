@@ -11,7 +11,9 @@ import com.metrolist.music.utils.DesktopPaths
 import androidx.datastore.preferences.core.edit
 import android.content.Context
 import com.metrolist.music.utils.dataStore
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -27,7 +29,7 @@ import java.util.Properties
 
 @Serializable data class LastFmAppKey(val apiKey: String, val secret: String)
 @Serializable data class LastFmKeyReq(val apiKey: String = "", val secret: String = "")
-@Serializable data class LastFmCreds(val session: String, val username: String)
+@Serializable data class LastFmCreds(val session: String, val username: String, val avatar: String? = null)
 
 /** Everything the client needs to drive scrobbling; `GET /lastfm` and the reply of every write. */
 @Serializable
@@ -91,33 +93,33 @@ object LastFm {
         return get()
     }
 
-    @Volatile private var avatar: String? = null
     @Volatile private var avatarTried = false
 
-    /** Largest profile picture Last.fm has for [user]; null when there is none or the lookup fails. */
-    private fun fetchAvatar(user: String): String? = runCatching {
-        val enc = { s: String -> URLEncoder.encode(s, "UTF-8") }
-        val url = "https://ws.audioscrobbler.com/2.0/?method=user.getinfo&format=json&user=${enc(user)}&api_key=${enc(apiKey)}"
-        val body = URL(url).openConnection().apply { connectTimeout = 5000; readTimeout = 5000; setRequestProperty("User-Agent", "Serafin") }.getInputStream().use { it.readBytes().decodeToString() }
-        Json.parseToJsonElement(body).jsonObject["user"]?.jsonObject?.get("image")?.jsonArray
-            ?.mapNotNull { it.jsonObject["#text"]?.jsonPrimitive?.contentOrNull?.takeIf(String::isNotBlank) }?.lastOrNull()
-    }.onFailure { System.err.println("last.fm avatar: $it") }.getOrNull()
+    /** The API no longer serves profiles, and the profile page sits behind a browser challenge, so the login helper's webview reads the picture and the daemon keeps it until the next sign-in. */
+    private fun refreshAvatar(user: String) {
+        val helper = System.getenv("SERAFIN_LOGIN_HELPER")?.takeIf { File(it).isFile } ?: return
+        avatarTried = true
+        CoroutineScope(Dispatchers.IO).launch {
+            runCatching {
+                val p = ProcessBuilder(helper, "lastfm-avatar", user).redirectErrorStream(true).start()
+                val url = p.inputStream.bufferedReader().readText().trim().takeIf { p.waitFor() == 0 && it.startsWith("https://") }
+                if (url != null) creds.update { c -> c.copy(lastfm = c.lastfm?.takeIf { it.username == user }?.copy(avatar = url) ?: c.lastfm) }
+            }.onFailure { System.err.println("last.fm avatar: $it") }
+        }
+    }
 
-    private fun forgetAvatar() { avatar = null; avatarTried = false }
+    private fun forgetAvatar() { avatarTried = false }
 
     suspend fun get(): LastFmDto {
         val p = store.data.first()
         val c = creds.load().lastfm
-        if (c != null && !avatarTried) {
-            avatarTried = true
-            avatar = withContext(Dispatchers.IO) { fetchAvatar(c.username) }
-        }
+        if (c != null && c.avatar == null && !avatarTried) refreshAvatar(c.username)
         return LastFmDto(
             configured = LastFM.isInitialized(),
             customKey = creds.load().lastfmApp != null,
             loggedIn = c != null,
             username = c?.username,
-            avatarUrl = if (c != null) avatar else null,
+            avatarUrl = c?.avatar,
             enabled = p[EnableLastFMScrobblingKey] ?: false,
             nowPlaying = p[LastFMUseNowPlaying] ?: true,
             sendLikes = p[LastFMUseSendLikes] ?: false,
@@ -148,7 +150,7 @@ object LastFm {
         val auth = LastFM.getMobileSession(username, password).getOrElse { throw IllegalArgumentException(it.message ?: "Last.fm login failed") }
         creds.update { it.copy(lastfm = LastFmCreds(auth.session.key, auth.session.name)) }
         LastFM.sessionKey = auth.session.key
-        forgetAvatar()
+        refreshAvatar(auth.session.name)
         return get()
     }
 
@@ -170,7 +172,7 @@ object LastFm {
         pending = null
         creds.update { it.copy(lastfm = LastFmCreds(auth.session.key, auth.session.name)) }
         LastFM.sessionKey = auth.session.key
-        forgetAvatar()
+        refreshAvatar(auth.session.name)
         return get()
     }
 

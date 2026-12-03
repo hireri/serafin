@@ -205,8 +205,10 @@ class JellyfinSource(override val config: SourceConfig) : MusicSource {
     private fun items(l: List<JsonObject>) = l.mapNotNull(::item)
     private fun tracks(l: List<JsonObject>) = l.mapNotNull(::track)
 
-    override suspend fun search(q: String, type: String): List<ItemDto> {
-        val s = mapOf("searchTerm" to q, "Limit" to "30", "userId" to uid())
+    override suspend fun search(q: String, type: String) = searchPage(q, type, 0)
+
+    override suspend fun searchPage(q: String, type: String, page: Int): List<ItemDto> {
+        val s = mapOf("searchTerm" to q, "Limit" to "30", "StartIndex" to "${page * 30}", "userId" to uid())
         val l = when (type) {
             "song" -> list("/Items", s + mapOf("IncludeItemTypes" to "Audio", "Recursive" to "true"))
             "album" -> list("/Items", s + mapOf("IncludeItemTypes" to "MusicAlbum", "Recursive" to "true"))
@@ -365,8 +367,8 @@ class JellyfinSource(override val config: SourceConfig) : MusicSource {
         callRaw(HttpMethod.Post, "/Items/${enc(id)}/Images/Primary", Base64.getEncoder().encodeToString(bytes), mime)
     }
 
-    override suspend fun lyrics(id: String): String? = try {
-        (call(HttpMethod.Get, "/Items/${enc(id)}/Lyrics") as? JsonObject)?.arr("Lyrics")?.mapNotNull { it as? JsonObject }?.joinToString("\n") { l ->
+    override suspend fun lyrics(id: String, cover: String?): String? = try {
+        (call(HttpMethod.Get, "/Audio/${enc(id)}/Lyrics") as? JsonObject)?.arr("Lyrics")?.mapNotNull { it as? JsonObject }?.joinToString("\n") { l ->
             l.long("Start")?.let { "[${lrcTimestamp(it / 10_000)}]" }.orEmpty() + l.str("Text").orEmpty()
         }?.takeIf { it.isNotBlank() }
     } catch (e: CancellationException) {

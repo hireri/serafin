@@ -1,5 +1,8 @@
 package dev.metrolist.desktop
 
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.async
+import com.metrolist.innertube.YouTubeConstants
 import android.content.Context
 import android.net.ConnectivityManager
 import com.metrolist.innertube.YouTube
@@ -39,8 +42,7 @@ object Services {
         PoToken.install()
     }
 
-    suspend fun search(query: String): List<TrackDto> =
-        YouTube.search(query, YouTube.SearchFilter.FILTER_SONG).getOrThrow().items.filterIsInstance<SongItem>().map { it.toDto() }
+    suspend fun search(query: String): List<TrackDto> = ytSearch(query, "song", 0).filterIsInstance<SongItem>().map { it.toDto() }
 
     /**
      * The YouTube Music song that is the Spotify track, or null if none is close enough. The first search hit is
@@ -134,7 +136,7 @@ object Services {
 
     private val versionWords = listOf("remix", "live", "acoustic", "instrumental", "unplugged", "extended", "sped up", "slowed", "nightcore", "karaoke", "cover")
 
-    private fun normalized(s: String) = Normalizer.normalize(s, Normalizer.Form.NFKD)
+    internal fun normalized(s: String) = Normalizer.normalize(s, Normalizer.Form.NFKD)
         .replace(Regex("\\p{M}+"), "")
         .lowercase(Locale.ROOT)
         .replace(Regex("[^a-z0-9]+"), " ")
@@ -273,7 +275,7 @@ object Services {
 
     /** The earliest provider (in the stored order) that has lyrics. Upstream's LyricsHelper is DB-bound, so this is the thin desktop equivalent. */
     /** [vid] is the YouTube match of a song from another source, so YouTube's providers can still look it up. */
-    suspend fun lyrics(id: String, title: String, artist: String, durationSec: Int, album: String?, vid: String? = null): LyricsDto? {
+    suspend fun lyrics(id: String, title: String, artist: String, durationSec: Int, album: String?, vid: String? = null, cover: String? = null): LyricsDto? {
         val (src, raw) = Sources.parse(id)
         // A server's own lyrics come before any provider; Spotify's are a provider like the rest, for its songs only.
         if (src != "yt" && src != "spotify") {
@@ -295,7 +297,7 @@ object Services {
             if (name == "Spotify" && src != "spotify") return@mapNotNull null
             val provider = LyricsProviderRegistry.getProviderByName(name)?.takeIf { it.isEnabled(context) } ?: return@mapNotNull null
             suspend {
-                val text = if (name == "Spotify") Sources.use(src).lyrics(raw)
+                val text = if (name == "Spotify") Sources.use(src).lyrics(raw, cover)
                 else provider.getLyrics(context, ytId, cleaned, artist, durationSec, album).getOrNull()
                 text?.takeIf { it.isNotBlank() }?.let { LyricsDto(name, LyricsUtils.filterLyricsCreditLines(it)) }
             }
@@ -324,7 +326,17 @@ object Services {
     }
 
     /** Typed search: song | video | album | artist | playlist. Same ItemDto shape as home/library, so cards render the same. */
-    suspend fun searchItems(query: String, type: String): List<ItemDto> {
+    suspend fun searchItems(query: String, type: String, page: Int = 0): List<ItemDto> =
+        (if (type != "top") ytSearch(query, type, page) else if (page == 0) topResults(query) else emptyList()).mapNotNull { it.toItem() }
+
+    /** The "Top result" card of the unfiltered search: often something the per-type searches rank low or leave out. */
+    private suspend fun topResults(query: String) = YouTube.searchSummary(query).getOrThrow().summaries
+        .firstOrNull { it.title == YouTubeConstants.DEFAULT_TOP_RESULT }?.items.orEmpty()
+
+    /** "type/page/query" to the continuation that fetches that page. ponytail: never evicted, a few short strings per search. */
+    private val searchTokens = ConcurrentHashMap<String, String>()
+
+    private suspend fun ytSearch(query: String, type: String, page: Int): List<YTItem> {
         val f = when (type) {
             "album" -> YouTube.SearchFilter.FILTER_ALBUM
             "artist" -> YouTube.SearchFilter.FILTER_ARTIST
@@ -332,12 +344,17 @@ object Services {
             "video" -> YouTube.SearchFilter.FILTER_VIDEO
             else -> YouTube.SearchFilter.FILTER_SONG
         }
-        return YouTube.search(query, f).getOrThrow().items.mapNotNull { it.toItem() }
+        val result = if (page == 0) YouTube.search(query, f) else YouTube.searchContinuation(searchTokens["$type/$page/$query"] ?: return emptyList())
+        val r = result.getOrThrow()
+        r.continuation?.let { searchTokens["$type/${page + 1}/$query"] = it }
+        return r.items
     }
 
-    suspend fun suggest(query: String): SuggestDto {
+    suspend fun suggest(query: String): SuggestDto = coroutineScope {
+        val top = async { runCatching { topResults(query) }.getOrDefault(emptyList()) }
         val s = YouTube.searchSuggestions(query).getOrThrow()
-        return SuggestDto(s.queries, s.recommendedItems.mapNotNull { it.toItem() })
+        val items = (top.await().take(1) + s.recommendedItems + top.await().drop(1)).distinctBy { it.id }
+        SuggestDto(s.queries, items.mapNotNull { it.toItem() })
     }
 
     suspend fun explore(): List<SectionDto> {

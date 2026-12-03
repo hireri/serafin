@@ -35,4 +35,11 @@ class HomeMixTest {
         assertEquals(listOf("yt", "yt", "nd", "nd"), out.map { it.source })
         assertEquals("continue", out[0].shelf)
     }
+
+    @Test
+    fun dedupeIgnoresCaseAccentsAndPunctuationButKeepsVersions() {
+        fun song(id: String, title: String, by: String) = ItemDto(id = id, type = "song", title = title, subtitle = by)
+        val out = Mix.dedupe(listOf(song("a", "Café del Mar", "Energy 52"), song("b", "cafe del mar!", "ENERGY 52"), song("c", "Café del Mar (Live)", "Energy 52")))
+        assertEquals(listOf("a", "c"), out.map { it.id })
+    }
 }

@@ -109,8 +109,11 @@ class NavidromeSource(override val config: SourceConfig) : MusicSource {
     private fun JsonObject.list(key: String) = (this[key] as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty()
     private fun JsonObject.obj(key: String) = this[key] as? JsonObject ?: JsonObject(emptyMap())
 
-    override suspend fun search(q: String, type: String): List<ItemDto> {
+    override suspend fun search(q: String, type: String) = searchPage(q, type, 0)
+
+    override suspend fun searchPage(q: String, type: String, page: Int): List<ItemDto> {
         if (type == "playlist") {
+            if (page > 0) return emptyList()
             return call("getPlaylists").obj("playlists").list("playlist").filter { it.str("name").orEmpty().contains(q, ignoreCase = true) }.map(::playlistItem)
         }
         if (type != "song" && type != "album" && type != "artist") return emptyList()
@@ -118,6 +121,7 @@ class NavidromeSource(override val config: SourceConfig) : MusicSource {
         val r = call(
             "search3", "query" to q, "songCount" to if (type == "song") "50" else none,
             "albumCount" to if (type == "album") "50" else none, "artistCount" to if (type == "artist") "50" else none,
+            "songOffset" to "${page * 50}", "albumOffset" to "${page * 50}", "artistOffset" to "${page * 50}",
         ).obj("searchResult3")
         return when (type) {
             "song" -> r.list("song").map(::songItem)
@@ -193,7 +197,7 @@ class NavidromeSource(override val config: SourceConfig) : MusicSource {
         call(if (on) "star" else "unstar", "id" to id)
     }
 
-    override suspend fun lyrics(id: String): String? = try {
+    override suspend fun lyrics(id: String, cover: String?): String? = try {
         val s = (call("getLyricsBySongId", "id" to id).obj("lyricsList")["structuredLyrics"] as? JsonArray)?.firstOrNull() as? JsonObject
         val synced = (s?.get("synced") as? JsonPrimitive)?.booleanOrNull == true
         (s?.get("line") as? JsonArray)?.mapNotNull { it as? JsonObject }?.joinToString("\n") { l ->
