@@ -1,0 +1,518 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Serafin Wrapped · design language</title>
+<!-- A design sheet, not the product. The hero is a working sketch of the background shader; everything else is reference. -->
+<style>
+  @font-face { font-family: Allo; src: url(wrapped/fonts/AlloVariable.woff2) format("woff2"); font-weight: 100 900; font-style: normal; }
+  @font-face { font-family: Allo; src: url(wrapped/fonts/Allo-LightOblique.woff2) format("woff2"); font-weight: 300; font-style: italic; }
+  @font-face { font-family: Allo; src: url(wrapped/fonts/Allo-Oblique.woff2) format("woff2"); font-weight: 400; font-style: italic; }
+  @font-face { font-family: Allo; src: url(wrapped/fonts/Allo-MediumOblique.woff2) format("woff2"); font-weight: 500; font-style: italic; }
+  @font-face { font-family: Allo; src: url(wrapped/fonts/Allo-SemiBoldOblique.woff2) format("woff2"); font-weight: 600; font-style: italic; }
+  @font-face { font-family: Allo; src: url(wrapped/fonts/Allo-BoldOblique.woff2) format("woff2"); font-weight: 700; font-style: italic; }
+  :root { --hue: 245; --bg: oklch(0.14 0.012 280); --s1: oklch(0.19 0.012 280); --s2: oklch(0.24 0.012 280); --line: oklch(1 0 0 / .09);
+    --tx: oklch(0.96 0.006 280); --tm: oklch(0.78 0.015 280); --acc: oklch(0.8 0.14 var(--hue)); }
+  * { box-sizing: border-box; margin: 0; }
+  body { background: var(--bg); color: var(--tx); font: 400 16px/1.55 Allo, system-ui, sans-serif; font-optical-sizing: auto; }
+  main { max-width: 1240px; margin: 0 auto; padding: 0 clamp(20px, 4vw, 48px) 120px; }
+  section { padding: clamp(56px, 8vw, 96px) 0 0; }
+  .eyebrow { font-size: 13px; font-weight: 650; letter-spacing: .08em; text-transform: uppercase; color: var(--acc); }
+  h1 { font-size: clamp(44px, 7vw, 96px); line-height: .95; letter-spacing: -.03em; font-weight: 760; margin: 14px 0 18px; }
+  h2 { font-size: clamp(28px, 3.4vw, 42px); line-height: 1.05; letter-spacing: -.02em; font-weight: 720; margin: 10px 0 14px; }
+  h3 { font-size: 18px; font-weight: 680; margin-bottom: 6px; }
+  p { color: var(--tm); max-width: 66ch; } p + p { margin-top: 10px; }
+  b, strong { color: var(--tx); font-weight: 650; }
+  .grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); margin-top: 26px; }
+  .card { background: var(--s1); border: 1px solid var(--line); border-radius: 22px; padding: 22px; }
+  .card p { font-size: 15px; }
+  .take, .leave { font-size: 14px; margin-top: 10px; color: var(--tm); } .take::before { content: "Take  "; color: oklch(0.82 0.13 150); font-weight: 700; } .leave::before { content: "Leave  "; color: oklch(0.75 0.14 25); font-weight: 700; }
+  kbd { font: inherit; font-size: 13px; font-weight: 650; padding: 2px 8px; border-radius: 8px; background: var(--s2); border: 1px solid var(--line); color: var(--tx); white-space: nowrap; }
+  table { width: 100%; border-collapse: collapse; margin-top: 18px; font-size: 15px; }
+  td, th { text-align: left; padding: 10px 12px 10px 0; border-bottom: 1px solid var(--line); vertical-align: top; color: var(--tm); } th { color: var(--tx); font-weight: 650; }
+  a { color: var(--acc); }
+
+  /* ---------- hero: the shader sketch ---------- */
+  .hero { padding-top: 40px; }
+  .stage { position: relative; margin-top: 30px; border-radius: 30px; overflow: hidden; aspect-ratio: 16/9; background: #111; box-shadow: 0 40px 90px oklch(0 0 0 / .5); }
+  .stage canvas { width: 100%; height: 100%; display: block; }
+  .stage .corner { position: absolute; font-size: clamp(12px, 1.3vw, 17px); line-height: 1.3; color: oklch(1 0 0 / .82); text-shadow: 0 1px 12px oklch(0 0 0 / .4); }
+  .stage .corner b { display: block; font-size: clamp(16px, 2vw, 28px); font-weight: 720; color: #fff; }
+  .c-tl { left: 4%; top: 6%; } .c-tr { right: 4%; top: 6%; text-align: right; } .c-bl { left: 4%; bottom: 6%; } .c-br { right: 4%; bottom: 6%; text-align: right; }
+  .controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 16px; }
+  .seg { display: inline-flex; padding: 4px; border-radius: 14px; background: var(--s1); border: 1px solid var(--line); }
+  .seg button, .sw { font: inherit; font-size: 14px; font-weight: 600; border: 0; background: none; color: var(--tm); padding: 7px 14px; border-radius: 10px; cursor: pointer; }
+  .seg button[aria-pressed=true] { background: var(--s2); color: var(--tx); }
+  .sw { width: 34px; height: 34px; padding: 0; border-radius: 50%; border: 2px solid transparent; }
+  .sw[aria-pressed=true] { border-color: var(--tx); }
+  .note { font-size: 14px; color: var(--tm); }
+
+  /* ---------- materials ---------- */
+  .mat { display: block; width: 100%; height: 150px; border-radius: 18px; margin-bottom: 16px; background: #000; }
+  .m-label { height: 150px; border-radius: 18px; margin-bottom: 16px; background: #000; display: grid; place-items: center; position: relative; overflow: hidden; }
+  .m-label canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .m-label .tag { position: relative; }
+  .tag { display: inline-flex; flex-direction: column; padding: 12px 18px 14px; border-radius: 16px; background: linear-gradient(170deg, oklch(0.42 0.012 250), oklch(0.27 0.012 250)); color: oklch(0.93 0.01 250); box-shadow: inset 0 1px 0 oklch(1 0 0 / .22), inset 0 -1px 0 oklch(0 0 0 / .5), 0 10px 24px oklch(0 0 0 / .55); rotate: -3deg; }
+  .tag small { font-size: 12px; font-weight: 650; letter-spacing: .06em; text-transform: uppercase; opacity: .75; } .tag span { font-size: 30px; font-weight: 780; letter-spacing: -.02em; line-height: 1; font-variant-numeric: tabular-nums; text-shadow: 0 -1px 0 oklch(0 0 0 / .6), 0 1px 0 oklch(1 0 0 / .12); }
+
+  /* ---------- type ---------- */
+  .spec { display: grid; gap: 4px; margin-top: 24px; }
+  .spec div { display: grid; grid-template-columns: 150px 1fr; align-items: baseline; gap: 16px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+  .spec code { font-size: 13px; color: var(--tm); font-family: ui-monospace, monospace; }
+  .elastic { font-size: clamp(52px, 9vw, 128px); line-height: 1; letter-spacing: -.03em; margin-top: 26px; cursor: default; }
+  .elastic span { display: inline-block; font-variation-settings: "wght" 200, "opsz" 32; transition: font-variation-settings .5s cubic-bezier(.3,1.4,.5,1); }
+
+  /* ---------- transitions ---------- */
+  .board { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 16px; margin-top: 26px; }
+  .frame { aspect-ratio: 16/10; border-radius: 18px; background: oklch(0.2 0.02 var(--hue)); position: relative; overflow: hidden; }
+  .goo { position: absolute; inset: 0; filter: url(#goo); }
+  .goo i { position: absolute; border-radius: 50%; background: oklch(0.82 0.06 var(--hue)); }
+  .melt i:nth-child(1) { width: 44%; aspect-ratio: 1; left: 8%; top: 18%; animation: meltA 4s ease-in-out infinite; }
+  .melt i:nth-child(2) { width: 30%; aspect-ratio: 1; left: 62%; top: 34%; animation: meltB 4s ease-in-out infinite; }
+  .melt i:nth-child(3) { width: 14%; aspect-ratio: 1; left: 44%; top: 70%; animation: meltC 4s ease-in-out infinite; }
+  @keyframes meltA { 0%, 15% { transform: none; } 45%, 55% { transform: translate(55%, 20%) scale(.55); } 85%, 100% { transform: translate(110%, 5%) scale(.2); opacity: .0; } }
+  @keyframes meltB { 0%, 15% { transform: scale(.3); opacity: 0; } 45%, 55% { transform: translate(-30%, 0) scale(.7); opacity: 1; } 85%, 100% { transform: translate(-70%, -30%) scale(1.5); } }
+  @keyframes meltC { 0%, 20% { transform: none; } 50% { transform: translate(40%, -150%) scale(1.4); } 100% { transform: translate(120%, -260%) scale(.4); } }
+  .peel .sheet { position: absolute; left: 14%; top: 18%; width: 72%; height: 64%; border-radius: 16px; background: linear-gradient(170deg, oklch(0.7 0.04 var(--hue)), oklch(0.5 0.04 var(--hue))); transform-origin: 0 100%; animation: peel 4s cubic-bezier(.6,0,.3,1) infinite; box-shadow: 0 16px 30px oklch(0 0 0 / .4); }
+  .peel .under { position: absolute; left: 14%; top: 18%; width: 72%; height: 64%; border-radius: 16px; background: oklch(0.3 0.04 var(--hue)); box-shadow: inset 0 0 0 1px oklch(1 0 0 / .1); display: grid; place-items: center; color: var(--tm); font-weight: 650; }
+  @keyframes peel { 0%, 25% { transform: none; } 60%, 100% { transform: translate(-6%, 140%) rotate(-24deg); } }
+  .pour .card2 { position: absolute; inset: 12%; border-radius: 18px; background: oklch(0.32 0.05 var(--hue)); animation: pour 4s cubic-bezier(.2,.9,.2,1) infinite; }
+  .pour .appbg { position: absolute; inset: 0; background: repeating-linear-gradient(0deg, oklch(0.26 0.01 280) 0 14px, oklch(0.22 0.01 280) 14px 28px); animation: appbg 4s cubic-bezier(.2,.9,.2,1) infinite; }
+  @keyframes pour { 0%, 15% { transform: scale(.9); filter: blur(10px); opacity: 0; } 50%, 100% { transform: none; filter: none; opacity: 1; } }
+  @keyframes appbg { 0%, 15% { transform: none; filter: none; opacity: 1; } 50%, 100% { transform: scale(1.06); filter: blur(8px); opacity: .2; } }
+  .frame .cap { position: absolute; left: 12px; bottom: 10px; font-size: 12px; font-weight: 650; color: oklch(1 0 0 / .7); }
+
+  /* ---------- navigation mock ---------- */
+  .navmock { position: relative; border-radius: 26px; background: oklch(0.22 0.03 var(--hue)); aspect-ratio: 16/9; margin-top: 26px; overflow: hidden; }
+  .navmock .strip { position: absolute; left: 22px; top: 26px; bottom: 26px; width: 5px; display: flex; flex-direction: column; gap: 5px; }
+  .navmock .strip i { flex: 1; border-radius: 5px; background: oklch(1 0 0 / .18); position: relative; }
+  .navmock .strip i.done { background: oklch(1 0 0 / .55); }
+  .navmock .strip i.on { flex: 7; background: oklch(1 0 0 / .18); } .navmock .strip i.on::before { content: ""; position: absolute; inset: 0 0 45%; border-radius: 5px; background: #fff; }
+  .navmock .names { position: absolute; left: 38px; top: 26px; bottom: 26px; display: flex; flex-direction: column; gap: 5px; font-size: 13px; font-weight: 600; color: oklch(1 0 0 / .62); }
+  .navmock .names span { flex: 1; display: flex; align-items: center; line-height: 1; } .navmock .names span.on { flex: 7; color: #fff; align-items: flex-start; padding-top: 2px; }
+  .navmock .hoverzone { position: absolute; left: 0; top: 0; bottom: 0; width: 180px; background: linear-gradient(90deg, oklch(0 0 0 / .45), transparent); }
+  .navmock .btns { position: absolute; right: 22px; bottom: 22px; display: flex; gap: 10px; }
+  .navmock .btns span { width: 46px; height: 46px; border-radius: 50%; display: grid; place-items: center; background: oklch(1 0 0 / .12); color: #fff; font-size: 18px; box-shadow: inset 0 1px 0 oklch(1 0 0 / .2); }
+  .navmock .btns span.main { width: auto; padding: 0 18px; border-radius: 23px; font-size: 14px; font-weight: 650; background: oklch(0.9 0.02 var(--hue)); color: oklch(0.2 0.03 var(--hue)); }
+  .navmock .pause { position: absolute; right: 22px; top: 22px; display: flex; gap: 10px; } .navmock .pause span { width: 38px; height: 38px; border-radius: 50%; display: grid; place-items: center; background: oklch(1 0 0 / .1); color: #fff; font-size: 13px; }
+
+  /* ---------- rewind handle mock ---------- */
+  .handle { position: relative; border-radius: 26px; background: oklch(0.2 0.03 340); aspect-ratio: 16/7; margin-top: 26px; overflow: hidden; }
+  .handle .rail { position: absolute; left: 8%; right: 8%; top: 58%; height: 10px; border-radius: 10px; background: oklch(0.32 0.03 340); box-shadow: inset 0 2px 4px oklch(0 0 0 / .5); }
+  .handle .fill { position: absolute; right: 0; top: 0; bottom: 0; width: 64%; border-radius: 10px; background: linear-gradient(90deg, oklch(0.6 0.1 340), oklch(0.85 0.05 340)); }
+  .handle .knob { position: absolute; left: 36%; top: 50%; width: 64px; height: 64px; translate: -50% -50%; border-radius: 50%; background: radial-gradient(circle at 35% 30%, #fff 0 6%, oklch(0.82 0.05 340) 16%, oklch(0.3 0.08 340) 42%, oklch(0.75 0.1 20) 66%, #fff 73%, oklch(0.35 0.05 340) 86%); box-shadow: 0 12px 24px oklch(0 0 0 / .5); }
+  .handle .months { position: absolute; left: 8%; right: 8%; top: calc(58% + 22px); display: flex; justify-content: space-between; font-size: 12px; font-weight: 600; color: oklch(1 0 0 / .5); }
+  .handle .date { position: absolute; left: 8%; top: 12%; font-size: clamp(28px, 4vw, 54px); font-weight: 300; letter-spacing: -.02em; } .handle .date small { display: block; font-size: 14px; color: oklch(1 0 0 / .6); font-weight: 500; letter-spacing: 0; }
+  .handle .covers { position: absolute; left: 36%; top: 18%; translate: -50% 0; display: flex; gap: 8px; }
+  .handle .covers i { width: 52px; height: 52px; border-radius: 12px; }
+
+  /* ---------- scaling mock ---------- */
+  .sizes { display: flex; gap: 20px; align-items: flex-end; flex-wrap: wrap; margin-top: 26px; }
+  .size { background: var(--s1); border: 1px solid var(--line); border-radius: 18px; padding: 14px; }
+  .size .scr { border-radius: 10px; position: relative; overflow: hidden; background: radial-gradient(80% 90% at 60% 110%, oklch(0.55 0.1 var(--hue)), oklch(0.2 0.03 var(--hue)) 70%); }
+  .size .scr .t { position: absolute; left: 7%; top: 18%; color: #fff; font-weight: 720; line-height: 1; letter-spacing: -.02em; }
+  .size .scr .lg { position: absolute; left: 50%; bottom: 0; translate: -50% 18%; background: oklch(0.85 0.04 var(--hue)); mask: url(wrapped/logo.svg) center/contain no-repeat; }
+  .size .scr .safe { position: absolute; inset: 7% 7%; border: 1px dashed oklch(1 0 0 / .35); border-radius: 6px; }
+  .size p { font-size: 13px; margin-top: 10px; max-width: 30ch; }
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+</style>
+<svg width="0" height="0" style="position:absolute"><filter id="goo"><feGaussianBlur stdDeviation="10"/><feColorMatrix values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 22 -9"/></filter></svg>
+
+<main>
+  <section class="hero">
+    <h1>Molten <span style="display:block;font-size:clamp(16px, 2.2vw, 28px);font-weight:500;letter-spacing:0;color:var(--tm);margin-top:10px">Serafin Wrapped, design language</span></h1>
+    <p>Your year as something you can hold: a pool of molten metal with Serafin's logo lying just under the surface. You never see the logo directly; you see the light bend around it.</p>
+    <div class="stage" id="stage">
+      <canvas id="gl"></canvas>
+      <div class="corner c-tl"><b>Serafin</b>Wrapped</div>
+      <div class="corner c-tr"><b>2026</b>1 Jan – 2 Dec</div>
+      <div class="corner c-bl">3,141 plays<br>YouTube Music, Spotify, SoundCloud</div>
+      <div class="corner c-br">Press <b style="display:inline;font-size:inherit">→</b> to begin</div>
+    </div>
+    <div class="controls">
+      <div class="seg"><button id="replay">Replay the rise</button></div>
+      <label class="seg" style="align-items:center;gap:10px;padding:4px 14px;font-size:14px;color:var(--tm)">Push <input id="push" type="range" min="0" max="1" step="0.01" value="0.31"></label>
+      <label class="seg" style="align-items:center;gap:10px;padding:4px 14px;font-size:14px;color:var(--tm)">Exposure <input id="exposure" type="range" min="0.02" max="2" step="0.01" value="0.59"></label>
+      <label class="seg" style="align-items:center;gap:10px;padding:4px 14px;font-size:14px;color:var(--tm)">Turn room <input id="turn" type="range" min="0" max="1" step="0.005" value="0.36"></label>
+      <label class="seg" style="align-items:center;gap:10px;padding:4px 14px;font-size:14px;color:var(--tm)">Lamp height <input id="tilt" type="range" min="-0.6" max="1.6" step="0.01" value="1.2"></label>
+      <label class="seg" style="align-items:center;gap:8px;padding:4px 10px;font-size:14px;color:var(--tm)">Room <select id="env" style="font:inherit;background:var(--s2);color:var(--tx);border:0;border-radius:8px;padding:4px 8px"><option value="moon_lab_2k">Moon lab</option><option value="parking_garage_1k">Parking garage</option></select></label>
+      <span class="note">The logo is the app's own 3D model under the surface; its rise pushes real ripples through the pool. Reflections are photographed rooms from Poly Haven (CC0), graded down to near black; the brightest lamps bloom.</span>
+    </div>
+  </section>
+
+  <section>
+    <div class="eyebrow">1 · What it should feel like</div>
+    <h2>Dark, cold, and a little bit precious</h2>
+    <div class="grid">
+      <div class="card"><h3>Precious</h3><p>A year of listening is worth something. Metal says keepsake, trophy, medal: things you pick up and turn in the light.</p></div>
+      <div class="card"><h3>Alive</h3><p>The metal is never quite still: the lights drift and the surface breathes slowly. Music changes what it reflects, not its shape.</p></div>
+      <div class="card"><h3>Hands-on</h3><p>Every reveal is a gesture on a real object: pull a handle, flick a card, press a disc. Click to continue only between chapters.</p></div>
+      <div class="card"><h3>December</h3><p>It opens on 1 December, so it should feel dark, cosy and cold: steel-blue light, one warm lamp somewhere off to the side, long shadows. Nothing festive.</p></div>
+      <div class="card"><h3>Ours</h3><p>Built from what Serafin already is: the Allo font, the logo's 3D shape and, in the chapters, a little of the colour the app takes from your covers, rather than anyone else's brand.</p></div>
+    </div>
+  </section>
+
+  <section>
+    <div class="eyebrow">2 · What we're mixing</div>
+    <h2>Four sources, none of them whole</h2>
+    <p>No established style; each one gives us one thing and we drop the rest.</p>
+    <div class="grid">
+      <div class="card"><h3>Liquid chrome and metaballs</h3><p>The big motion trend of 2026: chrome logo reveals and shapes that melt into each other.</p><div class="take">liquid that pools, merges and refracts</div><div class="leave">the cold, mirror-everything techno look</div></div>
+      <div class="card"><h3>Frutiger Aero, the 2026 revival</h3><p>Glossy optimism coming back after years of flat design.</p><div class="take">wet highlights and glassy depth, used sparingly</div><div class="leave">bubbles, sky blue, nature stock</div></div>
+      <div class="card"><h3>Tactile rebellion</h3><p>2026's pushback against AI-smooth visuals: grain, imperfection, things that look made.</p><div class="take">a little grain in the dark, so the blacks never look digital</div><div class="leave">collage and scrapbook clutter</div></div>
+      <div class="card"><h3>Elastic type</h3><p>Typography that stretches instead of sitting still.</p><div class="take">Allo's weight and roundness axes, set by role and by touch</div><div class="leave">distorted or warped letterforms</div></div>
+    </div>
+  </section>
+
+  <section>
+    <div class="eyebrow">3 · Materials</div>
+    <h2>One surface, and what sits on it</h2>
+    <div class="grid">
+      <div class="card"><canvas class="mat" data-swatch="molten" aria-hidden="true"></canvas><h3>Molten</h3><p>Liquid metal reflecting a dark room and its few lamps. The ground everything sits on, with the logo under its surface.</p></div>
+      <div class="card"><div class="m-label"><canvas data-swatch="plate" aria-hidden="true"></canvas><span class="tag"><small>Minutes</small><span>10,119</span></span></div><h3>Stamped</h3><p>Numbers are pressed into small dark steel plates, not floated as giant text. Easier to read and carries the object feeling.</p></div>
+    </div>
+  </section>
+
+  <section>
+    <div class="eyebrow">4 · The logo in the background</div>
+    <h2>A shape the material takes, not a picture</h2>
+    <p>The logo stops being an image laid on top. It's the app's rounded 3D model lying <b>just under a pool of liquid metal</b>, lifting the surface a hair. You read it only from the reflections: lamp light bends over its fingers and pools around its outline.</p>
+    <p>It's rendered from a height map taken from <code>serafin-3d.bin</code> (the model's front surface, softened like a liquid skin draped over it). That's the real 3D shape for the cost of one flat shader: no mesh in the scene, and it ports straight to the GL path in <code>viz_gl.rs</code>.</p>
+    <p>It sits low in the frame on the intro, then drifts to wherever the chapter has room. It's never a sticker in the corner, and never fights the content for contrast.</p>
+  </section>
+
+  <section>
+    <div class="eyebrow">5 · Type</div>
+    <h2>Allo, everywhere</h2>
+    <p>Allo 1.0.3: one variable font with three axes, plus an oblique for every weight. Weight carries emphasis; optical size keeps small labels open and big numbers tight; roundness goes from sharp to soft. Sizes come from the card, not the window, so they scale with the space they're in. The app ships an older build with roundness fixed at 60, so Wrapped would update it.</p>
+    <div class="spec">
+      <div><span style="font-size:13px;color:var(--tm)">Display</span><span style="font-size:clamp(34px,5vw,64px);font-weight:720;letter-spacing:-.03em;line-height:1">Your year</span></div>
+      <div><span style="font-size:13px;color:var(--tm)">Title</span><span style="font-size:28px;font-weight:680;letter-spacing:-.015em">The first thing you played</span></div>
+      <div><span style="font-size:13px;color:var(--tm)">Body</span><span style="font-size:17px;font-weight:420">Fourteen minutes into the year, and you'd play it 441 more times.</span></div>
+      <div><span style="font-size:13px;color:var(--tm)">Label</span><span style="font-size:12px;font-weight:650;letter-spacing:.07em;text-transform:uppercase">Top artist · 1,186 plays</span></div>
+      <div><span style="font-size:13px;color:var(--tm)">Roundness</span><span style="font-size:30px;font-weight:700;letter-spacing:-.01em"><span style="font-variation-settings:'ROND' 0">Sharp 0</span> · <span style="font-variation-settings:'ROND' 50">Friendly 50</span> · <span style="font-variation-settings:'ROND' 100">Round 100</span></span></div>
+      <div><span style="font-size:13px;color:var(--tm)">Oblique</span><span style="font-size:22px;font-style:italic;font-weight:500">the song you couldn't stop playing in <span style="font-weight:700">March</span></span></div>
+      <div><span style="font-size:13px;color:var(--tm)">Figures</span><span style="font-size:22px;font-weight:600;font-variant-numeric:tabular-nums">10,119 · 3,141 · 441 <span style="color:var(--tm);font-weight:400;font-size:15px">tabular, so counters don't jitter</span></span></div>
+      <div><span style="font-size:13px;color:var(--tm)">Sizing</span><code>display = clamp(40px, 7cqi, 120px) · body = clamp(15px, 1.25cqi, 20px) · weight and roundness step by role, never by loudness · numbers use <code>tnum</code></code></div>
+    </div>
+    <div class="elastic" id="elastic">Hover me</div>
+    <p style="margin-top:8px;font-size:14px">Under the pointer, letters get heavier and rounder.</p>
+  </section>
+
+  <section>
+    <div class="eyebrow">6 · Moving between scenes</div>
+    <h2>Opening pours in; chapters melt; steps peel</h2>
+    <div class="board">
+      <div><div class="frame pour"><div class="appbg"></div><div class="card2"></div><span class="cap">Opening · 800 ms</span></div><p style="font-size:14px;margin-top:10px">The app behind grows slightly, blurs and fades while the card arrives from a blur. The top bar stays put.</p></div>
+      <div><div class="frame melt"><div class="goo"><i></i><i></i><i></i></div><span class="cap">Chapter to chapter · 1.2 s</span></div><p style="font-size:14px;margin-top:10px">The scene's shapes go liquid, run together and pull away, then reform as the next scene's object. The liquid is continuous, so nothing cuts.</p></div>
+      <div><div class="frame peel"><div class="under">next step</div><div class="sheet"></div><span class="cap">Step within a chapter · 600 ms</span></div><p style="font-size:14px;margin-top:10px">The question plate peels off and drops away to show the answer under it. It's quicker and drier than a melt, so chapter changes still feel bigger.</p></div>
+    </div>
+    <table>
+      <tr><th>Motion</th><th>Rule</th></tr>
+      <tr><td>Springs</td><td>Everything you touch is on a spring (light overshoot); everything that happens on its own eases out. Nothing moves linearly.</td></tr>
+      <tr><td>Slow, constant motion</td><td>The surface and the lights drift on their own, slowly, the same whether music plays or not. When a song starts it changes colours and reflections, never the shape on the beat.</td></tr>
+      <tr><td>Reduced motion</td><td>Melts and peels become 200 ms crossfades. The liquid stops moving and holds a still, lit frame.</td></tr>
+    </table>
+  </section>
+
+  <section>
+    <div class="eyebrow">7 · Getting around</div>
+    <h2>A vertical story strip, plus real buttons</h2>
+    <div class="navmock">
+      <div class="hoverzone"></div>
+      <div class="strip"><i class="done"></i><i class="done"></i><i class="on"></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+      <div class="names"><span>Hello</span><span>Rewind</span><span class="on">The mix</span><span>Pairs</span><span>The journey</span><span>The crate</span><span>Pressing</span><span>The shelf</span><span>Your place</span><span>The pack</span><span>Lights on</span></div>
+      <div class="pause"><span>❚❚</span><span>✕</span></div>
+      <div class="btns"><span>←</span><span class="main">Next →</span></div>
+    </div>
+    <p style="margin-top:14px">The strip runs down the left edge, like story segments turned upright. The current chapter's segment is tall and fills as you go through its steps. Hovering the strip shows every chapter's name (pictured), and clicking a name jumps there. Previous and next buttons sit bottom right; the next button turns into the gesture prompt when a step needs one.</p>
+    <table>
+      <tr><th>Input</th><th>Does</th></tr>
+      <tr><td><kbd>→</kbd> <kbd>↓</kbd> <kbd>Space</kbd> <kbd>Enter</kbd></td><td>Next step. During a gesture step it does the gesture for you (keyboard users never get stuck).</td></tr>
+      <tr><td><kbd>←</kbd> <kbd>↑</kbd> <kbd>Backspace</kbd></td><td>Previous step</td></tr>
+      <tr><td><kbd>PgDn</kbd> <kbd>PgUp</kbd></td><td>Next or previous chapter</td></tr>
+      <tr><td><kbd>Home</kbd> <kbd>End</kbd> <kbd>1</kbd>–<kbd>9</kbd></td><td>First, last or a numbered chapter</td></tr>
+      <tr><td><kbd>P</kbd></td><td>Pause the music and the auto-advance</td></tr>
+      <tr><td><kbd>M</kbd></td><td>Mute</td></tr>
+      <tr><td><kbd>Esc</kbd></td><td>Close Wrapped</td></tr>
+      <tr><td>Mouse</td><td>Buttons, the strip, or click the right or left third of empty space. The scroll wheel only drives a chapter's own gesture; it never skips chapters by accident.</td></tr>
+    </table>
+  </section>
+
+  <section>
+    <div class="eyebrow">8 · Gestures: pull, don't grind</div>
+    <h2>Rewind becomes a handle you pull</h2>
+    <div class="handle">
+      <div class="date">14 March<small>pull the handle back to 1 January</small></div>
+      <div class="covers"><i style="background:linear-gradient(135deg,oklch(.6 .15 20),oklch(.3 .1 340))"></i><i style="background:linear-gradient(135deg,oklch(.7 .12 80),oklch(.35 .1 40))"></i><i style="background:linear-gradient(135deg,oklch(.6 .15 250),oklch(.3 .1 300))"></i></div>
+      <div class="rail"><div class="fill"></div></div>
+      <div class="knob"></div>
+      <div class="months"><span>Jan</span><span>Mar</span><span>May</span><span>Jul</span><span>Sep</span><span>Nov</span></div>
+    </div>
+    <p style="margin-top:14px">A bead of molten metal sits on a dark steel rail at today's date. You pull it left in one long motion, and the year runs backwards as fast as you pull: covers flicker past and the audio scrubs. Let go early and it springs forward a little, like tape tension. Reach January and it locks with a clunk. One drag instead of a hundred scrolls, and the same handle works for The Journey later.</p>
+  </section>
+
+  <section>
+    <div class="eyebrow">9 · Sound</div>
+    <h2>Your music first; the bed only fills gaps</h2>
+    <table>
+      <tr><th>Situation</th><th>What plays</th></tr>
+      <tr><td>A chapter about a song or artist</td><td>That song from its chorus (from synced lyrics, or about a third in). The lamps take on a little of its cover's colour.</td></tr>
+      <tr><td>Questions and quiet steps</td><td>The current chapter's song, muffled, as if through a wall. It stays in the same world.</td></tr>
+      <tr><td>Only when nothing of yours fits</td><td>The bed (intro before the first song, or a track that won't stream). The lamps stay cold.</td></tr>
+    </table>
+    <p style="margin-top:14px"><b>The bed:</b> relaxed and rhythmic, not a drone. About 84 BPM, a soft kick and brushed hat, warm electric-piano chords, a round bass, no bright saws. It sits about 10 dB under your music and loops in 8 bars. It's a short bundled loop, not synthesized live: the synthesized pad was what hurt.</p>
+  </section>
+
+  <section>
+    <div class="eyebrow">10 · Every window size</div>
+    <h2>The metal fills the space; the content stays readable</h2>
+    <div class="sizes">
+      <div class="size"><div class="scr" style="width:200px;height:300px"><div class="safe"></div><div class="t" style="font-size:24px">Your<br>year</div><div class="lg" style="width:150px;height:100px"></div></div><p><b>Narrow</b> (under 720 px wide): one column, the strip thins to 3 px, corner text stacks top and bottom.</p></div>
+      <div class="size"><div class="scr" style="width:360px;height:225px"><div class="safe"></div><div class="t" style="font-size:30px">Your year</div><div class="lg" style="width:190px;height:126px"></div></div><p><b>Regular</b>: the reference layout. Content sits on a 12-column grid inside the card.</p></div>
+      <div class="size"><div class="scr" style="width:520px;height:250px"><div class="safe" style="inset:7% 18%"></div><div class="t" style="font-size:36px;left:18%">Your year</div><div class="lg" style="width:280px;height:186px"></div></div><p><b>Wide and big</b>: content stops growing at a readable size and centres; the shader and the logo grow to fill the rest, so the space is never empty.</p></div>
+    </div>
+    <table>
+      <tr><th>Rule</th><th>Why</th></tr>
+      <tr><td>Size from the card, not the window</td><td>Container units (<code>cqi</code>), clamped at both ends. The same scene reads the same in a small window and on a 4K screen.</td></tr>
+      <tr><td>Content has a maximum; the material doesn't</td><td>Extra space goes to the metal, the liquid and the logo, never to bigger paragraphs or wider gaps.</td></tr>
+      <tr><td>Minimums</td><td>Body text never below 15 px; labels never below 12 px; anything you click or drag at least 44 px.</td></tr>
+      <tr><td>Text over metal is checked</td><td>Text sits in the dark parts of the pool; a lamp's glow is never placed under text, and a soft shade goes under it if one drifts close. Reflections may never cut a line in half.</td></tr>
+    </table>
+  </section>
+
+  <section>
+    <div class="eyebrow">Left out on purpose</div>
+    <h2>What this isn't</h2>
+    <div class="grid">
+      <div class="card"><p><b>Slides.</b> Title-plus-number layouts, or a giant stat as the whole scene.</p></div>
+      <div class="card"><p><b>Logo images.</b> The renders stay for the app icon; Wrapped uses the logo's shape in the material.</p></div>
+      <div class="card"><p><b>Grain-and-tape nostalgia.</b> That was "After Hours", which doesn't fit Serafin.</p></div>
+      <div class="card"><p><b>Neon gradients.</b> Colour comes from a few lamps in a dark room, and a little from your covers.</p></div>
+    </div>
+  </section>
+</main>
+
+<script>
+/* Elastic type demo: each letter's weight follows the pointer distance. */
+const el = document.getElementById('elastic');
+el.innerHTML = [...el.textContent].map(c => `<span>${c === ' ' ? '&nbsp;' : c}</span>`).join('');
+el.addEventListener('pointermove', e => el.querySelectorAll('span').forEach(s => { const r = s.getBoundingClientRect(), d = Math.abs(e.clientX - (r.left + r.width / 2)); const k = Math.max(0, 1 - d / 260); s.style.fontVariationSettings = `"wght" ${Math.round(200 + 700 * k)}, "opsz" 32, "ROND" ${Math.round(20 + 80 * k)}`; }));
+el.addEventListener('pointerleave', () => el.querySelectorAll('span').forEach(s => s.style.fontVariationSettings = ''));
+
+/* ---------- hero sketch: a dark pool of liquid metal, the 3D logo rising under its surface ----------
+   Three pieces: a photographed room (Poly Haven HDRI, CC0) the metal reflects, graded down to near black so only its
+   lamps survive; a wave simulation the rising logo pushes on; and a bloom pass so the brightest lights glow. */
+let rough = 0, roughTo = 0;
+const pushEl = document.getElementById('push'), expEl = document.getElementById('exposure'), envEl = document.getElementById('env'), tiltEl = document.getElementById('tilt'), turnEl = document.getElementById('turn');
+
+const cv = document.getElementById('gl'), gl = cv.getContext('webgl2', { antialias: false });
+gl.getExtension('EXT_color_buffer_float');
+const VS = '#version 300 es\nin vec2 v; void main(){ gl_Position = vec4(v, 0., 1.); }';
+const SCENE = `#version 300 es
+precision highp float;
+uniform vec2 R, O; uniform float T, A, RO, E, X, W, P, Z, BM; uniform vec4 BD; uniform sampler2D hm, sim, env;
+out vec4 o;
+const float N = 512., L = 1.2, D = 7., G = 256.;   // logo map size and half-width; ripple field width and size
+const vec2 C = vec2(0., -.45);                     // logo centre on the pool, a little towards the camera
+float bil(sampler2D s, vec2 t, float n) { vec2 f = t - .5, i = floor(f), w = f - i; ivec2 a = ivec2(i), m = ivec2(int(n) - 1);
+  w = w * w * (3. - 2. * w);
+  return mix(mix(texelFetch(s, clamp(a, ivec2(0), m), 0).r, texelFetch(s, clamp(a + ivec2(1, 0), ivec2(0), m), 0).r, w.x),
+             mix(texelFetch(s, clamp(a + ivec2(0, 1), ivec2(0), m), 0).r, texelFetch(s, clamp(a + ivec2(1, 1), ivec2(0), m), 0).r, w.x), w.y); }
+float logo(vec2 xz) { vec2 q = xz - C; return bil(hm, vec2(q.x / (2. * L) + .5, .5 - q.y / (2. * L)) * N, N); }
+float wave(vec2 xz) { vec2 q = xz - C; return bil(sim, vec2(q.x / D + .5, .5 - q.y / D) * G, G); }
+// A bead of liquid on a dry plate (the material swatches): a rounded cap of height BD.z and radius BD.w at BD.xy.
+float bead(vec2 xz) { float d = length(xz - BD.xy) / BD.w; return BM * BD.z * pow(max(0., 1. - d * d), .6); }
+float surf(vec2 xz) { return A * E * logo(xz) + wave(xz) + bead(xz); }
+vec3 envAt(vec3 r, float lod) {
+  // Tip the room towards the pool so the lamps a photo has near its horizon land in the reflections.
+  float cp = cos(P), sp = sin(P); r = vec3(r.x, r.y * cp - r.z * sp, r.y * sp + r.z * cp);
+  vec2 uv = vec2(atan(r.x, -r.z) / 6.2832 + .5 + W, acos(clamp(r.y, -1., 1.)) / 3.1416);
+  vec3 c = textureLod(env, uv, lod).rgb * X;
+  // Grade: a soft toe pushes the room down to near black while the lamps keep running hot (and bloom); what's dim
+  // is cooled, and the hottest lights keep their own colour.
+  float l = dot(c, vec3(.2126, .7152, .0722));
+  c *= l / (l + .12);
+  return mix(c * vec3(.62, .78, 1.12), c, smoothstep(1.5, 6., l)); }
+void main() {
+  vec2 uv = (gl_FragCoord.xy - .5 * R) / R.y * Z + O;   // Z and O crop in for the swatches
+  vec3 ro = vec3(0., 3.1, -3.0), ta = vec3(0., 0., .15);
+  vec3 f = normalize(ta - ro), rt = normalize(cross(vec3(0., 1., 0.), f)), up = cross(f, rt);
+  vec3 rd = normalize(f * 1.9 + uv.x * rt + uv.y * up);
+  float t = -ro.y / rd.y;
+  vec3 p = ro + rd * t;
+  float e = 1.5 * 2. * L / N;
+  float gx = (surf(p.xz + vec2(e, 0.)) - surf(p.xz - vec2(e, 0.))) / (2. * e);
+  float gz = (surf(p.xz + vec2(0., e)) - surf(p.xz - vec2(0., e))) / (2. * e);
+  gx += .0012 * sin(p.x * 1.7 + T * .23) + .0008 * sin(p.z * 2.3 - T * .17 + 1.);
+  gz += .0012 * cos(p.z * 1.5 + T * .19) + .0008 * cos(p.x * 2.1 + T * .21);
+  vec3 n = normalize(vec3(-gx, 1., -gz));
+  vec3 r = reflect(rd, n);
+  vec3 F0 = vec3(.86, .88, .92);
+  vec3 F = F0 + (1. - F0) * pow(1. - max(dot(n, -rd), 0.), 5.);
+  // Roughness per pixel: the whole surface, or only outside the bead when there is one.
+  float rough = mix(RO, smoothstep(BD.w * .9, BD.w * 1.02, length(p.xz - BD.xy)), BM);
+  vec3 col = envAt(r, 2. + rough * 4.5) * F;   // a touch of blur so the room reads as light, not a photo
+  col += rough * envAt(n, 8.) * .25;                     // matte: a little of the room's average light, from above
+  col = mix(col, vec3(0.), smoothstep(5., 11., t));    // the far pool runs off into the dark
+  o = vec4(col, 1.);
+}`;
+const POST = `#version 300 es
+precision highp float;
+uniform vec2 R; uniform float B, VG; uniform sampler2D scene;
+out vec4 o;
+float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+void main() {
+  vec2 st = gl_FragCoord.xy / R, uv = (gl_FragCoord.xy - .5 * R) / R.y;
+  vec3 c = texture(scene, st).rgb, bloom = vec3(0.);
+  // Bloom from the scene's own mip chain: only what's brighter than white spills, wider at each level.
+  for (int i = 1; i <= 6; i++) { float l = float(i); bloom += max(textureLod(scene, st, l).rgb - .9, 0.) * (1.2 / l); }
+  c += bloom * B;
+  float v = mix(1., smoothstep(1.1, .15, length((uv - vec2(0., -.17)) * vec2(.82, 1.2))), VG);
+  c = mix(c * vec3(.7, .8, 1.), c, v) * mix(.06, 1., v);
+  c = (c * (2.51 * c + .03)) / (c * (2.43 * c + .59) + .14);   // ACES-style filmic curve
+  c = pow(clamp(c, 0., 1.), vec3(1. / 2.2)) + (hash(gl_FragCoord.xy) - .5) / 255.;
+  o = vec4(c, 1.);
+}`;
+function sh(t, s) { const x = gl.createShader(t); gl.shaderSource(x, s); gl.compileShader(x); if (!gl.getShaderParameter(x, gl.COMPILE_STATUS)) console.error(gl.getShaderInfoLog(x)); return x; }
+function program(fs) { const p = gl.createProgram(); gl.attachShader(p, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(p, sh(gl.FRAGMENT_SHADER, fs)); gl.bindAttribLocation(p, 0, 'v'); gl.linkProgram(p); if (!gl.getProgramParameter(p, gl.LINK_STATUS)) console.error(gl.getProgramInfoLog(p)); return p; }
+const scene = program(SCENE), post = program(POST);
+gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+const U = (p, n) => gl.getUniformLocation(p, n);
+function texture(unit, filter) { const t = gl.createTexture(); gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, t); for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, filter], [gl.TEXTURE_MAG_FILTER, filter === gl.LINEAR_MIPMAP_LINEAR ? gl.LINEAR : filter], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v); return t; }
+
+/* The logo's front surface: rasterise serafin-3d.bin seen face-on, keep the nearest depth per pixel, soften it the way
+   a liquid skin drapes over a shape. Same model file the app's logo3d.rs draws. */
+const NL = 512, LH = new Float32Array(NL * NL);
+const logoReady = (async () => {
+  const buf = await (await fetch('wrapped/logo.bin')).arrayBuffer(), dv = new DataView(buf);
+  const nv = dv.getUint32(0, true), nt = dv.getUint32(4, true), S = NL / 2 / 1.06, N = NL, H = LH;
+  const X = new Float32Array(nv), Y = new Float32Array(nv), Z = new Float32Array(nv);
+  for (let i = 0; i < nv; i++) { X[i] = N / 2 + dv.getFloat32(8 + i * 24, true) * S; Y[i] = N / 2 - dv.getFloat32(12 + i * 24, true) * S; Z[i] = dv.getFloat32(16 + i * 24, true); }
+  const base = 8 + nv * 24;
+  for (let k = 0; k < nt; k++) {
+    const a = dv.getUint32(base + k * 12, true), b = dv.getUint32(base + k * 12 + 4, true), c = dv.getUint32(base + k * 12 + 8, true);
+    const x0 = Math.max(0, Math.floor(Math.min(X[a], X[b], X[c]))), x1 = Math.min(N - 1, Math.ceil(Math.max(X[a], X[b], X[c])));
+    const y0 = Math.max(0, Math.floor(Math.min(Y[a], Y[b], Y[c]))), y1 = Math.min(N - 1, Math.ceil(Math.max(Y[a], Y[b], Y[c])));
+    const d = (Y[b] - Y[c]) * (X[a] - X[c]) + (X[c] - X[b]) * (Y[a] - Y[c]); if (Math.abs(d) < 1e-9) continue;
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+      const px = x + .5, py = y + .5, w0 = ((Y[b] - Y[c]) * (px - X[c]) + (X[c] - X[b]) * (py - Y[c])) / d, w1 = ((Y[c] - Y[a]) * (px - X[c]) + (X[a] - X[c]) * (py - Y[c])) / d, w2 = 1 - w0 - w1;
+      if (w0 < 0 || w1 < 0 || w2 < 0) continue;
+      const z = w0 * Z[a] + w1 * Z[b] + w2 * Z[c], j = y * N + x; if (z > H[j]) H[j] = z;
+    }
+  }
+  const tmp = new Float32Array(N * N), blur = (src, dst, r, hor) => { for (let o = 0; o < N; o++) { let acc = 0; for (let i = -r; i <= r; i++) acc += src[hor ? o * N + Math.min(N - 1, Math.max(0, i)) : Math.min(N - 1, Math.max(0, i)) * N + o]; for (let i = 0; i < N; i++) { dst[hor ? o * N + i : i * N + o] = acc / (2 * r + 1); const add = Math.min(N - 1, i + r + 1), sub = Math.max(0, i - r); acc += src[hor ? o * N + add : add * N + o] - src[hor ? o * N + sub : sub * N + o]; } } };
+  for (let k = 0; k < 3; k++) { blur(H, tmp, 6, true); blur(tmp, H, 6, false); }
+  let mx = 0; for (const v of H) mx = Math.max(mx, v); for (let i = 0; i < H.length; i++) H[i] /= mx;
+  texture(0, gl.NEAREST); gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, N, N, 0, gl.RED, gl.FLOAT, H);
+  buildSource();
+})();
+
+/* Ripples: a damped 2D wave equation over a wider patch of the pool. As the logo rises, the liquid it lifts is fed
+   into the field where the logo is, so rings leave its outline in its own shape and run outward. */
+const G = 256, DW = 7, CX = 0, CZ = -.45;
+let u = new Float32Array(G * G), up = new Float32Array(G * G), src = new Float32Array(G * G);
+const edge = new Float32Array(G * G);
+for (let y = 0; y < G; y++) for (let x = 0; x < G; x++) { const d = Math.min(x, y, G - 1 - x, G - 1 - y); edge[y * G + x] = Math.min(1, d / 24) * .015 + .985; }
+function buildSource() {
+  // Resample the logo map into the ripple grid (the logo covers 2.4 of the 7 world units).
+  for (let y = 0; y < G; y++) for (let x = 0; x < G; x++) {
+    const wx = (x + .5) / G * DW - DW / 2, wz = DW / 2 - (y + .5) / G * DW;
+    const lx = Math.floor((wx / 2.4 + .5) * NL), ly = Math.floor((.5 - wz / 2.4) * NL);
+    src[y * G + x] = lx >= 0 && lx < NL && ly >= 0 && ly < NL ? LH[ly * NL + lx] : 0;
+  }
+}
+texture(1, gl.NEAREST); gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, G, G, 0, gl.RED, gl.FLOAT, u);
+function stepWaves(dE) {
+  const c2 = .22, nu = up; // reuse the old buffer for the next state
+  for (let y = 1; y < G - 1; y++) for (let x = 1; x < G - 1; x++) {
+    const i = y * G + x, lap = u[i - 1] + u[i + 1] + u[i - G] + u[i + G] - 4 * u[i];
+    nu[i] = ((2 * u[i] - up[i] + c2 * lap) * .994 + src[i] * dE * .02) * edge[i];
+  }
+  up = u; u = nu;
+}
+
+/* Radiance .hdr reader (new-style run-length scanlines), into a float RGBA texture with mips for the matte finish. */
+async function loadHDR(url) {
+  const b = new Uint8Array(await (await fetch(url)).arrayBuffer());
+  let p = 0; const line = () => { let s = ''; while (b[p] !== 10) s += String.fromCharCode(b[p++]); p++; return s; };
+  while (line() !== '');
+  const [, h, , w] = line().split(' ').map(Number), out = new Float32Array(w * h * 4), scan = new Uint8Array(w * 4);
+  for (let y = 0; y < h; y++) {
+    p += 4; // 2, 2, width hi, width lo
+    for (let ch = 0; ch < 4; ch++) for (let x = 0; x < w;) { let n = b[p++]; if (n > 128) { n -= 128; const v = b[p++]; while (n--) scan[(x++) * 4 + ch] = v; } else while (n--) scan[(x++) * 4 + ch] = b[p++]; }
+    for (let x = 0; x < w; x++) { const e = scan[x * 4 + 3], f = e ? Math.pow(2, e - 136) : 0, o = (y * w + x) * 4; out[o] = Math.min(scan[x * 4] * f, 6e4); out[o + 1] = Math.min(scan[x * 4 + 1] * f, 6e4); out[o + 2] = Math.min(scan[x * 4 + 2] * f, 6e4); out[o + 3] = 1; }
+  }
+  texture(2, gl.LINEAR_MIPMAP_LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, w, h, 0, gl.RGBA, gl.FLOAT, out); gl.generateMipmap(gl.TEXTURE_2D);
+}
+const envReady = loadHDR(`wrapped/hdri/${envEl.value}.hdr`);
+envEl.onchange = () => loadHDR(`wrapped/hdri/${envEl.value}.hdr`).then(renderSwatches);
+
+/* The scene renders into a float buffer with mips; the post pass reads its mips for bloom. */
+let fbo = gl.createFramebuffer(), sceneTex = null, fw = 0, fh = 0;
+function target(w, h) {
+  if (w === fw && h === fh) return; fw = w; fh = h;
+  sceneTex = texture(3, gl.LINEAR_MIPMAP_LINEAR); gl.texStorage2D(gl.TEXTURE_2D, Math.floor(Math.log2(Math.max(w, h))) + 1, gl.RGBA16F, w, h);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fbo); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, sceneTex, 0); gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+}
+
+let t0 = performance.now(), lastE = 0;
+document.getElementById('replay').onclick = () => { t0 = performance.now(); u.fill(0); up.fill(0); lastE = 0; };
+(function frame(now) {
+  const d = Math.min(devicePixelRatio, 1.5), w = cv.clientWidth * d | 0, h = cv.clientHeight * d | 0;
+  if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+  target(w, h);
+  rough += (roughTo - rough) * .05;
+  // The rise: a slow start, then the logo eases up to rest over about five seconds.
+  const q = (now - t0) / 1000 - .6, k = Math.min(1, Math.max(0, q / 5)), E = k * k * (3 - 2 * k);
+  stepWaves(E - lastE); lastE = E;
+  gl.activeTexture(gl.TEXTURE1); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, G, G, gl.RED, gl.FLOAT, u);
+
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fbo); gl.viewport(0, 0, w, h); gl.useProgram(scene);
+  gl.uniform1i(U(scene, 'hm'), 0); gl.uniform1i(U(scene, 'sim'), 1); gl.uniform1i(U(scene, 'env'), 2);
+  gl.uniform2f(U(scene, 'R'), w, h); gl.uniform1f(U(scene, 'T'), now / 1000); gl.uniform1f(U(scene, 'A'), +pushEl.value * .1);
+  gl.uniform1f(U(scene, 'RO'), rough); gl.uniform1f(U(scene, 'E'), E); gl.uniform1f(U(scene, 'X'), +expEl.value);
+  gl.uniform1f(U(scene, 'W'), +turnEl.value + .03 * Math.sin(now / 1000 * .04)); gl.uniform1f(U(scene, 'P'), +tiltEl.value);
+  gl.uniform1f(U(scene, 'Z'), 1); gl.uniform2f(U(scene, 'O'), 0, 0); gl.uniform1f(U(scene, 'BM'), 0); gl.uniform4f(U(scene, 'BD'), 0, 0, 0, 1);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, sceneTex); gl.generateMipmap(gl.TEXTURE_2D);
+
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, w, h); gl.useProgram(post);
+  gl.uniform1i(U(post, 'scene'), 3); gl.uniform2f(U(post, 'R'), w, h); gl.uniform1f(U(post, 'B'), .55); gl.uniform1f(U(post, 'VG'), 1);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  requestAnimationFrame(frame);
+})(0);
+
+/* The material swatches are rendered once by the same two passes, cropped in, into their own canvases. */
+const SWATCHES = {
+  molten: () => ({ A: +pushEl.value * .1, RO: 0, Z: .42, O: [.1, -.19], VG: .4 }),
+  plate:  () => ({ A: 0, RO: 0, Z: .5, O: [-.25, -.05], VG: .3 }),
+};
+function renderSwatches() {
+  const zeros = new Float32Array(G * G);
+  for (const c of document.querySelectorAll('canvas[data-swatch]')) {
+    const s = SWATCHES[c.dataset.swatch](), w = c.clientWidth * 2 | 0, h = c.clientHeight * 2 | 0, levels = Math.floor(Math.log2(Math.max(w, h))) + 1;
+    const st = texture(4, gl.LINEAR_MIPMAP_LINEAR); gl.texStorage2D(gl.TEXTURE_2D, levels, gl.RGBA16F, w, h);
+    const ot = texture(5, gl.NEAREST); gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, w, h);
+    const f1 = gl.createFramebuffer(), f2 = gl.createFramebuffer();
+    gl.activeTexture(gl.TEXTURE1); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, G, G, gl.RED, gl.FLOAT, zeros);   // still water
+    gl.bindFramebuffer(gl.FRAMEBUFFER, f1); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, st, 0);
+    gl.viewport(0, 0, w, h); gl.useProgram(scene);
+    gl.uniform1i(U(scene, 'hm'), 0); gl.uniform1i(U(scene, 'sim'), 1); gl.uniform1i(U(scene, 'env'), 2);
+    gl.uniform2f(U(scene, 'R'), w, h); gl.uniform1f(U(scene, 'T'), 0); gl.uniform1f(U(scene, 'A'), s.A); gl.uniform1f(U(scene, 'RO'), s.RO); gl.uniform1f(U(scene, 'E'), 1);
+    gl.uniform1f(U(scene, 'X'), +expEl.value); gl.uniform1f(U(scene, 'W'), +turnEl.value); gl.uniform1f(U(scene, 'P'), +tiltEl.value);
+    gl.uniform1f(U(scene, 'Z'), s.Z); gl.uniform2f(U(scene, 'O'), ...s.O); gl.uniform1f(U(scene, 'BM'), s.BM || 0); gl.uniform4f(U(scene, 'BD'), ...(s.BD || [0, 0, 0, 1]));
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, st); gl.generateMipmap(gl.TEXTURE_2D);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, f2); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, ot, 0);
+    gl.useProgram(post); gl.uniform1i(U(post, 'scene'), 4); gl.uniform2f(U(post, 'R'), w, h); gl.uniform1f(U(post, 'B'), .55); gl.uniform1f(U(post, 'VG'), s.VG);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    const px = new Uint8ClampedArray(w * h * 4); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.deleteFramebuffer(f1); gl.deleteFramebuffer(f2); gl.deleteTexture(st); gl.deleteTexture(ot);
+    const img = new ImageData(w, h); for (let y = 0; y < h; y++) img.data.set(px.subarray((h - 1 - y) * w * 4, (h - y) * w * 4), y * w * 4);
+    c.width = w; c.height = h; c.getContext('2d').putImageData(img, 0, 0);
+  }
+}
+Promise.all([logoReady, envReady]).then(renderSwatches);
+</script>

@@ -1,0 +1,437 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Serafin · Local Music & Downloads</title>
+<!-- Generated from a template; source logos inlined from egui-app/assets/sources. All songs, covers and sizes are mock data. -->
+<style>
+  :root { --hue: 330; --ac: 0.13; --nc: 0.018; }
+  .dark  { --s0: oklch(0.17 var(--nc) var(--hue)); --s1: oklch(0.205 var(--nc) var(--hue)); --s2: oklch(0.25 var(--nc) var(--hue)); --s3: oklch(0.30 var(--nc) var(--hue));
+           --tx: oklch(0.96 0.008 var(--hue)); --tm: oklch(0.72 0.02 var(--hue)); --tf: oklch(0.56 0.02 var(--hue));
+           --ax: oklch(0.78 var(--ac) var(--hue)); --axc: oklch(0.32 calc(var(--ac) * 0.55) var(--hue)); --on: oklch(0.2 0.03 var(--hue)); --wl: 0.5; --wa: 46%; }
+  .light { --s0: oklch(0.935 var(--nc) var(--hue)); --s1: oklch(0.99 var(--nc) var(--hue)); --s2: oklch(0.95 var(--nc) var(--hue)); --s3: oklch(0.91 var(--nc) var(--hue));
+           --tx: oklch(0.22 0.02 var(--hue)); --tm: oklch(0.46 0.02 var(--hue)); --tf: oklch(0.6 0.015 var(--hue));
+           --ax: oklch(0.55 var(--ac) var(--hue)); --axc: oklch(0.9 calc(var(--ac) * 0.5) var(--hue)); --on: #fff; --wl: 0.8; --wa: 55%; }
+
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #08090b; font: 13px/1.4 system-ui, sans-serif; }
+  .bar { color: #fff; display: flex; gap: 18px; align-items: center; padding: 10px 24px; position: sticky; top: 0; background: #08090bee; z-index: 5; flex-wrap: wrap; }
+  .bar label { display: inline-flex; gap: 6px; align-items: center; }
+  .bar .set { background: #1b1d22; padding: 4px 10px; border-radius: 8px; }
+  .bar select, .bar button { font: inherit; }
+
+  .card { container: page / inline-size; max-width: 980px; margin: 8px auto 64px; background: var(--s1); color: var(--tx); border-radius: 18px; padding: 0 22px 64px; min-height: 760px; overflow: hidden; position: relative;
+          font-family: "Allo Variable", system-ui, sans-serif; font-variant-numeric: tabular-nums; }
+  button { font: inherit; color: inherit; border: 0; background: none; cursor: pointer; padding: 0; text-align: left; }
+  svg.i { width: 18px; height: 18px; fill: currentColor; flex: none; }
+  .cv { display: block; width: 100%; aspect-ratio: 1; border-radius: 10px; position: relative; overflow: hidden; background: var(--s3); }
+  .cv > svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .cv.col { display: grid; grid-template-columns: 1fr 1fr; }
+  .cv.col > svg { position: static; }
+  .cv.round { border-radius: 50%; }
+  .ell { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .lnk:hover { text-decoration: underline; cursor: pointer; }
+
+  /* Hero, as in page.rs: a wash from the cover across the top of the card, a 148px cover, kicker / title / details bottom-aligned with it, actions below. */
+  .hero { margin: 0 -22px; padding: 24px 22px 16px; position: relative; border-radius: 18px 18px 0 0;
+          background: linear-gradient(180deg, oklch(var(--wl) 0.12 var(--h, 330) / var(--wa)), oklch(var(--wl) 0.12 var(--h, 330) / 0.08) 85%, transparent); }
+  .hr { display: grid; grid-template-columns: 148px minmax(0, 1fr); gap: 22px; align-items: end; }
+  .hr .cv { border-radius: 8px; box-shadow: 0 8px 24px rgb(0 0 0 / 0.3); }
+  .hr .cv.round { border-radius: 50%; }
+  .kick { font-size: 12.5px; color: var(--tm); font-weight: 600; margin-bottom: 4px; display: flex; gap: 8px; align-items: center; }
+  .hr h1 { margin: 0; font-size: 36px; line-height: 1.1; font-weight: 800; letter-spacing: -0.015em; }
+  .meta { margin-top: 8px; font-size: 13.5px; color: var(--tm); display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .meta b { color: var(--tx); font-weight: 600; }
+  .acts { display: flex; gap: 8px; margin-top: 18px; align-items: center; flex-wrap: wrap; }
+  .pill { height: 35px; padding: 0 16px 0 12px; border-radius: 18px; display: inline-flex; align-items: center; gap: 7px; font-weight: 600; font-size: 13px; background: var(--s2); color: var(--tx); }
+  .pill:hover { background: var(--s3); }
+  .pill.pri { background: var(--ax); color: var(--on); }
+  .pill.pri:hover { background: var(--ax); filter: brightness(1.08); }
+  .pill.ic { padding: 0; width: 35px; justify-content: center; }
+  .spin { width: 13px; height: 13px; border-radius: 50%; border: 2px solid var(--s3); border-top-color: var(--ax); animation: sp 0.9s linear infinite; }
+  @keyframes sp { to { rotate: 360deg; } }
+  .back { display: inline-flex; align-items: center; gap: 2px; height: 28px; padding: 0 12px 0 4px; border-radius: 14px; color: var(--tm); font-weight: 600; font-size: 12.5px; position: absolute; top: 12px; left: 14px; z-index: 2; }
+  .hero.pb { padding-top: 56px; }
+  .back:hover { color: var(--tx); background: var(--s2); }
+
+  /* Status strip: metrics, source split, and what is downloading right now */
+  .strip { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; margin-top: 6px; }
+  .pan { background: var(--s2); border-radius: 14px; padding: 14px 16px; min-width: 0; }
+  .pan h3 { margin: 0 0 10px; font-size: 12.5px; font-weight: 600; color: var(--tm); display: flex; justify-content: space-between; gap: 8px; align-items: center; }
+  .pan h3 b { color: var(--tx); font-weight: 700; }
+  .mets { display: flex; gap: 26px; }
+  .mets b { display: block; font-size: 24px; font-weight: 800; letter-spacing: -0.01em; line-height: 1.1; }
+  .mets span { font-size: 12px; color: var(--tm); }
+  .split { display: flex; height: 8px; border-radius: 4px; overflow: hidden; gap: 2px; margin-top: 14px; }
+  .split i { display: block; min-width: 4px; }
+  .legend { display: flex; gap: 6px 16px; margin-top: 8px; flex-wrap: wrap; font-size: 12px; color: var(--tm); }
+  .legend span { display: inline-flex; gap: 6px; align-items: center; }
+  .legend em { width: 8px; height: 8px; border-radius: 50%; display: block; }
+  .legend b { color: var(--tx); font-weight: 600; }
+  .pr { display: grid; grid-template-columns: 34px minmax(0, 1fr) 90px 24px; gap: 12px; align-items: center; padding: 5px 0; }
+  .pr .cv { width: 34px; border-radius: 5px; }
+  .pr b { font-weight: 600; font-size: 13px; display: block; }
+  .pr .s { font-size: 12px; color: var(--tm); }
+  .meter { height: 5px; border-radius: 3px; background: var(--s3); overflow: hidden; }
+  .meter i { display: block; height: 100%; border-radius: 3px; background: var(--ax); }
+  .pr small { display: block; text-align: right; font-size: 11px; color: var(--tm); margin-bottom: 3px; }
+  .pr .x { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; color: var(--tm); }
+  .pr .x:hover { background: var(--s3); color: var(--tx); }
+  .idle { display: flex; align-items: center; gap: 10px; color: var(--tm); font-size: 13px; height: 100%; min-height: 54px; }
+  .idle svg { color: var(--ax); }
+
+  /* Controls */
+  .ctl { display: flex; gap: 10px; align-items: center; margin-top: 16px; flex-wrap: wrap; }
+  .seg { display: inline-flex; background: var(--s2); border-radius: 18px; padding: 3px; gap: 2px; }
+  .seg button { height: 30px; padding: 0 15px; border-radius: 15px; font-weight: 600; font-size: 13px; color: var(--tm); display: inline-flex; align-items: center; gap: 6px; }
+  .seg button:hover { color: var(--tx); }
+  .seg button.on { background: var(--tx); color: var(--s1); }
+  .seg button svg.i { width: 16px; height: 16px; }
+  .find { margin-left: auto; position: relative; }
+  .find input { font: inherit; width: 210px; height: 36px; border-radius: 18px; border: 0; padding: 0 14px 0 38px; background: var(--s2); color: var(--tx); outline: none; }
+  .find input:focus { background: var(--s3); }
+  .find svg { position: absolute; left: 12px; top: 9px; color: var(--tm); }
+  .fold { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 11px 0 9px; border-radius: 14px; background: var(--s2); font-size: 12.5px; font-weight: 600; color: var(--tm); }
+  .fold svg.i { width: 14px; height: 14px; }
+  .fold.add { color: var(--tx); }
+  .fold.add:hover, button.fold:hover { background: var(--s3); }
+  .folds { display: flex; gap: 8px; margin-top: 4px; flex-wrap: wrap; align-items: center; }
+  .folds .lbl { font-size: 12.5px; color: var(--tm); margin-right: 2px; }
+  .srcs { display: flex; gap: 8px; overflow-x: auto; scrollbar-width: none; }
+  .sc { flex: none; display: inline-flex; align-items: center; gap: 8px; height: 36px; padding: 0 13px 0 10px; border-radius: 18px; background: var(--s2); font-size: 13px; font-weight: 600; }
+  .sc:hover { background: var(--s3); }
+  .sc.on { background: var(--tx); color: var(--s1); }
+  .sc img { width: 17px; height: 17px; }
+  .sc small { font-size: 12px; opacity: 0.65; font-weight: 500; }
+
+  h2.sec { margin: 26px 0 12px; font-size: 16px; font-weight: 700; display: flex; align-items: baseline; gap: 10px; }
+  h2.sec small { font-size: 12.5px; color: var(--tm); font-weight: 500; }
+
+  /* Artist / album grids */
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 22px 16px; margin-top: 18px; }
+  .tile { display: block; min-width: 0; }
+  .tile .cv { transition: translate .15s, box-shadow .15s; }
+  .tile:hover .cv { translate: 0 -2px; box-shadow: 0 10px 24px rgb(0 0 0 / 0.28); }
+  .tile .play { position: absolute; right: 8px; bottom: 8px; width: 38px; height: 38px; border-radius: 50%; background: var(--ax); color: var(--on); display: grid; place-items: center; opacity: 0; translate: 0 6px; transition: .15s; }
+  .tile:hover .play { opacity: 1; translate: 0 0; }
+  .tile b { display: block; margin-top: 9px; font-size: 13.5px; font-weight: 700; }
+  .tile span.s { display: block; font-size: 12.5px; color: var(--tm); margin-top: 1px; }
+  .tile.artist b, .tile.artist span.s { text-align: center; }
+
+  /* Track table */
+  .tbl { margin-top: 12px; }
+  .th, .tr { display: grid; grid-template-columns: 40px minmax(0, 2.2fr) minmax(0, 1.4fr) minmax(0, 1.4fr) 56px 32px; gap: 12px; align-items: center; padding: 0 10px; }
+  .th { height: 34px; font-size: 12px; color: var(--tf); font-weight: 600; border-bottom: 1px solid var(--s2); }
+  .tr { height: 56px; border-radius: 10px; }
+  .tr:hover { background: var(--s2); }
+  .tr .cv { width: 40px; border-radius: 6px; }
+  .tr .no { text-align: center; color: var(--tf); }
+  .tr .t b { font-weight: 600; font-size: 13.5px; }
+  .tr .m { color: var(--tm); }
+  .tr .d { color: var(--tm); text-align: right; }
+  .tr .x { color: var(--tm); opacity: 0; width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; }
+  .tr:hover .x { opacity: 1; }
+  .tr .x:hover { background: var(--s3); color: var(--tx); }
+  .tr .tt { display: flex; gap: 8px; align-items: center; min-width: 0; }
+  .lock { display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 7px 0 5px; border-radius: 10px; font-size: 11px; font-weight: 700; background: var(--axc); color: var(--ax); flex: none; }
+  .lock svg.i { width: 12px; height: 12px; }
+  .fmt { font-size: 12px; color: var(--tf); }
+  .src { width: 15px; height: 15px; flex: none; }
+  .tbl.dl .th, .tbl.dl .tr { grid-template-columns: 40px minmax(0, 2.2fr) minmax(0, 1.3fr) 112px 64px 52px 32px; }
+  .tbl.al .th, .tbl.al .tr { grid-template-columns: 40px minmax(0, 3fr) minmax(0, 1.4fr) 56px 32px; }
+  .tbl.ar .th, .tbl.ar .tr { grid-template-columns: 40px minmax(0, 2.4fr) minmax(0, 1.6fr) 56px 32px; }
+  .disc { margin: 16px 10px 2px; font-size: 12px; font-weight: 700; color: var(--tf); display: flex; align-items: center; gap: 8px; }
+  @container page (max-width: 720px) {
+    .tbl .th > :nth-child(4), .tbl .tr > :nth-child(4) { display: none; } .tbl .th, .tbl .tr { grid-template-columns: 40px minmax(0, 2fr) minmax(0, 1.2fr) 56px 32px; }
+    .tbl.dl .th, .tbl.dl .tr { grid-template-columns: 40px minmax(0, 2fr) 60px 52px 32px; } .tbl.dl .th > :nth-child(3), .tbl.dl .tr > :nth-child(3), .tbl.dl .th > :nth-child(4), .tbl.dl .tr > :nth-child(4) { display: none; }
+    .tbl.al .th, .tbl.al .tr, .tbl.ar .th, .tbl.ar .tr { grid-template-columns: 40px minmax(0, 2fr) 56px 32px; } .tbl.al .th > :nth-child(3), .tbl.al .tr > :nth-child(3), .tbl.ar .th > :nth-child(3), .tbl.ar .tr > :nth-child(3) { display: none; }
+    .strip { grid-template-columns: 1fr; } }
+
+
+  /* Local Music, after Metrolist's library: title, filter chips, sort / count / search / view bar, grid or list */
+  .ph { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; padding-top: 38px; }
+  .ph h1 { margin: 0; font-size: 26px; font-weight: 700; line-height: 1.15; }
+  .ph .sub { font-size: 13px; color: var(--tm); margin-top: 4px; display: flex; gap: 8px; align-items: center; }
+  .phr { display: flex; gap: 8px; align-items: center; }
+  .chips { display: flex; gap: 8px; margin-top: 18px; }
+  .chip { height: 32px; padding: 0 14px; border-radius: 8px; border: 1px solid var(--s3); font-size: 13px; font-weight: 600; display: inline-flex; align-items: center; gap: 6px; color: var(--tx); }
+  .chip:hover { background: var(--s2); }
+  .chip.on { background: var(--axc); border-color: transparent; color: var(--tx); padding-left: 10px; }
+  .chip svg.i { width: 16px; height: 16px; }
+  .sh { display: flex; align-items: center; gap: 4px; margin-top: 12px; min-height: 44px; }
+  .sh .grow { flex: 1; }
+  .sh .cnt { font-size: 13px; font-weight: 600; color: var(--tm); margin-right: 6px; }
+  .ib { width: 36px; height: 36px; border-radius: 50%; display: inline-grid; place-items: center; color: var(--tx); }
+  button.ib:hover { background: var(--s2); }
+  .sortsel select { font: inherit; font-size: 13.5px; font-weight: 600; height: 36px; padding: 0 28px 0 8px; border: 0; background-color: transparent; color: var(--tx); cursor: pointer; appearance: none; border-radius: 18px;
+          background-image: linear-gradient(45deg, transparent 50%, var(--tm) 50%), linear-gradient(135deg, var(--tm) 50%, transparent 50%); background-position: right 13px top 16px, right 8px top 16px; background-size: 5px 5px; background-repeat: no-repeat; }
+  .sortsel select:hover { background-color: var(--s2); }
+  .sortsel select option { background: var(--s2); }
+  .sh .find { margin: 0; } .sh .find input { height: 36px; width: 200px; }
+  .lst { margin-top: 4px; }
+  .li { display: grid; grid-template-columns: 56px minmax(0, 1fr) 36px; gap: 14px; align-items: center; width: 100%; padding: 6px 8px; border-radius: 12px; }
+  .li:hover { background: var(--s2); }
+  .li .cv { width: 56px; border-radius: 8px; } .li .cv.round { border-radius: 50%; }
+  .lt b { display: block; font-size: 14px; font-weight: 600; } .lt span { display: block; font-size: 12.5px; color: var(--tm); }
+  .li .ib { color: var(--tm); }
+
+  .ph.pb { padding-top: 56px; }
+  .back { top: 12px; }
+  /* Shelves, as in live.rs carousel: 17px bold title, "Show all", then back / next; 160px cards; edges fade when more is off-screen */
+  .shelf { margin-top: 26px; }
+  .sh2 { display: flex; align-items: center; gap: 4px; height: 32px; }
+  .sh2 h2 { margin: 0; font-size: 17px; font-weight: 700; }
+  .sh2 .grow { flex: 1; }
+  .sa { font-size: 13px; font-weight: 600; color: var(--tm); padding: 4px 8px; border-radius: 14px; margin-right: 4px; }
+  .sa:hover { color: var(--tx); }
+  .ar { width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; color: var(--tx); }
+  .ar:hover:not(.off) { background: var(--s2); }
+  .ar.off { color: var(--tf); cursor: default; }
+  .sh2 [hidden] { display: none; }
+  .rail { position: relative; overflow-x: auto; scrollbar-width: none; margin: 8px -4px 0; padding: 0 4px; }
+  .rail::-webkit-scrollbar { display: none; }
+  .track { display: flex; gap: 16px; width: max-content; padding-bottom: 6px; }
+  .track .tile { width: 160px; flex: none; }
+  .rail.fl, .rail.fr { }
+  .rail.fl { -webkit-mask-image: linear-gradient(90deg, transparent, #000 48px); mask-image: linear-gradient(90deg, transparent, #000 48px); }
+  .rail.fr { -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 48px), transparent); mask-image: linear-gradient(90deg, #000 calc(100% - 48px), transparent); }
+  .rail.fl.fr { -webkit-mask-image: linear-gradient(90deg, transparent, #000 48px, #000 calc(100% - 48px), transparent); mask-image: linear-gradient(90deg, transparent, #000 48px, #000 calc(100% - 48px), transparent); }
+  .shelf .tbl { margin-top: 6px; }
+
+  /* A song being downloaded: gray cover, color wipes in from the bottom, scrim and percentage fade away when it finishes */
+  .dlp > span { position: absolute; inset: 0; }
+  .dlp > span svg { display: block; width: 100%; height: 100%; }
+  .dlp .g { filter: grayscale(1) brightness(0.6); }
+  .dlp .c { clip-path: inset(calc(100% - var(--p)) 0 0 0); transition: clip-path .16s linear; }
+  .dlp .scrim { position: absolute; inset: 0; background: rgb(0 0 0 / 0.5); transition: opacity .6s ease .1s; }
+  .dlp .pct { position: absolute; inset: 0; display: grid; place-items: center; font-size: 11px; font-weight: 700; color: #fff; transition: opacity .6s ease .1s; }
+  .dlp.done .scrim, .dlp.done .pct { opacity: 0; }
+
+  .empty { margin: 36px auto 0; max-width: 460px; text-align: center; padding: 40px 24px; border-radius: 20px; background: var(--s2); }
+  .empty .bigic { width: 76px; height: 76px; border-radius: 24px; margin: 0 auto 18px; background: var(--axc); color: var(--ax); display: grid; place-items: center; }
+  .empty .bigic svg.i { width: 36px; height: 36px; }
+  .empty h2 { margin: 0 0 6px; font-size: 20px; }
+  .empty p { margin: 0 0 18px; color: var(--tm); font-size: 13.5px; }
+  .skel { background: var(--s2); border-radius: 10px; animation: pulse 1.3s ease-in-out infinite alternate; }
+  @keyframes pulse { to { opacity: 0.55; } }
+</style>
+
+<div class="bar">
+  <strong>Serafin prototype</strong>
+  <div class="set"><label>Page <select id="page"><option value="local">Local Music</option><option value="dl">Downloads</option></select></label></div>
+  <div class="set"><label>State <select id="state"><option value="ok">Filled</option><option value="scan">Scanning / downloading</option><option value="empty">Empty</option></select></label></div>
+  <div class="set"><label>Theme <select id="theme"><option value="dark">Dark</option><option value="light">Light</option></select></label></div>
+  <div class="set"><label>Hue <input id="hue" type="range" min="0" max="360" value="330"></label></div>
+</div>
+
+<main class="card dark" id="card"></main>
+<script>
+const $ = s => document.querySelector(s);
+const I = {
+  play: '<path d="M8 5v14l11-7z"/>', shuf: '<path d="M10.6 9.2 7.1 5.7 5.7 7.1l3.5 3.5zM14.5 4l2.0 2-9.9 9.9 1.4 1.4L17.9 7.4l2 2V4zm.5 9.8-1.4 1.4 3.3 3.3-2 2H20v-5.5l-2 2z"/>',
+  fold: '<path d="M10 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-8z"/>', refresh: '<path d="M17.6 6.4A8 8 0 1 0 19.9 13h-2.1A6 6 0 1 1 12 6c1.7 0 3.1.7 4.2 1.8L13 11h7V4z"/>',
+  search: '<path d="M15.5 14h-.8l-.3-.3A6.5 6.5 0 1 0 14 15.5l.3.3v.8l5 5 1.5-1.5zm-6 0a4.5 4.5 0 1 1 0-9 4.5 4.5 0 0 1 0 9z"/>',
+  alb: '<path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 14a4 4 0 1 1 0-8 4 4 0 0 1 0 8zm0-5.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3z"/>',
+  art: '<path d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zm0 2c-2.7 0-8 1.3-8 4v2h16v-2c0-2.7-5.3-4-8-4z"/>', song: '<path d="M12 3v10.6A4 4 0 1 0 14 17V7h4V3z"/>',
+  back: '<path d="M15.4 7.4 14 6l-6 6 6 6 1.4-1.4L10.8 12z"/>', x: '<path d="M19 6.4 17.6 5 12 10.6 6.4 5 5 6.4 10.6 12 5 17.6 6.4 19 12 13.4 17.6 19 19 17.6 13.4 12z"/>',
+  lock: '<path d="M18 8h-1V6a5 5 0 0 0-10 0v2H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V10a2 2 0 0 0-2-2zM9 6a3 3 0 0 1 6 0v2H9z"/>',
+  dl: '<path d="M5 20h14v-2H5zM19 9h-4V3H9v6H5l7 7z"/>', plus: '<path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6z"/>', more: '<path d="M12 8a2 2 0 1 0 0-4 2 2 0 0 0 0 4zm0 2a2 2 0 1 0 0 4 2 2 0 0 0 0-4zm0 6a2 2 0 1 0 0 4 2 2 0 0 0 0-4z"/>',
+  up: '<path d="M4 12l1.4 1.4L11 7.8V20h2V7.8l5.6 5.6L20 12l-8-8z"/>', down: '<path d="M20 12l-1.4-1.4L13 16.2V4h-2v12.2l-5.6-5.6L4 12l8 8z"/>',
+  grid: '<path d="M3 3h8v8H3zm10 0h8v8h-8zM3 13h8v8H3zm10 0h8v8h-8z"/>', list: '<path d="M3 5h18v2H3zm0 6h18v2H3zm0 6h18v2H3z"/>',
+  fwd: '<path d="M8.6 16.6 13.2 12 8.6 7.4 10 6l6 6-6 6z"/>',
+  ok: '<path d="M9 16.2 4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4z"/>',
+};
+const ic = (n, c = '') => `<svg class="i ${c}" viewBox="0 0 24 24">${I[n]}</svg>`;
+const LOGO = {"yt": "data:image/svg+xml;base64,PHN2ZyBmaWxsPSIjZjAwIiB2aWV3Qm94PSIwIDAgMjQgMjQiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+PGNpcmNsZSBjeD0iMTIiIGN5PSIxMiIgcj0iMTEiIGZpbGw9IiNmZmYiLz48cGF0aCBkPSJNMTIgMEM1LjM3NiAwIDAgNS4zNzYgMCAxMnM1LjM3NiAxMiAxMiAxMiAxMi01LjM3NiAxMi0xMlMxOC42MjQgMCAxMiAwem0wIDE5LjEwNGMtMy45MjQgMC03LjEwNC0zLjE4LTcuMTA0LTcuMTA0UzguMDc2IDQuODk2IDEyIDQuODk2czcuMTA0IDMuMTggNy4xMDQgNy4xMDQtMy4xOCA3LjEwNC03LjEwNCA3LjEwNHptMC0xMy4zMzJjLTMuNDMyIDAtNi4yMjggMi43OTYtNi4yMjggNi4yMjhTOC41NjggMTguMjI4IDEyIDE4LjIyOHM2LjIyOC0yLjc5NiA2LjIyOC02LjIyOFMxNS40MzIgNS43NzIgMTIgNS43NzJ6TTkuNjg0IDE1LjU0VjguNDZMMTUuODE2IDEybC02LjEzMiAzLjU0eiIvPjwvc3ZnPg==", "sp": "data:image/svg+xml;base64,PHN2ZyBmaWxsPSIjMWVkNzYwIiB2aWV3Qm94PSItMSAtMSAyNiAyNiIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48cGF0aCBkPSJNMTIgMEM1LjQgMCAwIDUuNCAwIDEyczUuNCAxMiAxMiAxMiAxMi01LjQgMTItMTJTMTguNjYgMCAxMiAwem01LjUyMSAxNy4zNGMtLjI0LjM1OS0uNjYuNDgtMS4wMjEuMjQtMi44Mi0xLjc0LTYuMzYtMi4xMDEtMTAuNTYxLTEuMTQxLS40MTguMTIyLS43NzktLjE3OS0uODk5LS41MzktLjEyLS40MjEuMTgtLjc4LjU0LS45IDQuNTYtMS4wMjEgOC41Mi0uNiAxMS42NCAxLjMyLjQyLjE4LjQ3OS42NTkuMzAxIDEuMDJ6bTEuNDQtMy4zYy0uMzAxLjQyLS44NDEuNi0xLjI2Mi4zLTMuMjM5LTEuOTgtOC4xNTktMi41OC0xMS45MzktMS4zOC0uNDc5LjEyLTEuMDItLjEyLTEuMTQtLjYtLjEyLS40OC4xMi0xLjAyMS42LTEuMTQxQzkuNiA5LjkgMTUgMTAuNTYxIDE4LjcyIDEyLjg0Yy4zNjEuMTgxLjU0Ljc4LjI0MSAxLjJ6bS4xMi0zLjM2QzE1LjI0IDguNCA4LjgyIDguMTYgNS4xNiA5LjMwMWMtLjYuMTc5LTEuMi0uMTgxLTEuMzgtLjcyMS0uMTgtLjYwMS4xOC0xLjIuNzItMS4zODEgNC4yNi0xLjI2IDExLjI4LTEuMDIgMTUuNzIxIDEuNjIxLjUzOS4zLjcxOSAxLjAyLjQxOSAxLjU2LS4yOTkuNDIxLTEuMDIuNTk5LTEuNTU5LjN6Ii8+PC9zdmc+", "nv": "data:image/svg+xml;base64,PHN2ZyBmaWxsPSJ1cmwoI2cpIiB2aWV3Qm94PSIwIDAgMjQgMjQiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+PGRlZnM+PGxpbmVhckdyYWRpZW50IGlkPSJnIiBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSIgeDE9IjMiIHkxPSI2IiB4Mj0iMjMiIHkyPSIyMSI+PHN0b3Agb2Zmc2V0PSIwIiBzdG9wLWNvbG9yPSIjYWE1Y2MzIi8+PHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjMDBhNGRjIi8+PC9saW5lYXJHcmFkaWVudD48L2RlZnM+PHBhdGggZD0iTTEyIC4wMDJDOC44MjYuMDAyLTEuMzk4IDE4LjUzNy4xNiAyMS42NjZjMS41NiAzLjEyOSAyMi4xNCAzLjA5NCAyMy42ODIgMEMyNS4zODQgMTguNTczIDE1LjE3NyAwIDEyIDB6bTcuNzYgMTguOTQ5Yy0xLjAwOCAyLjAyOC0xNC40OTMgMi4wNS0xNS41MTQgMEMzLjIyNCAxNi45IDkuOTIgNC43NTUgMTIuMDAzIDQuNzU1YzIuMDgxIDAgOC43NyAxMi4xNjYgNy43NTkgMTQuMTk2ek0xMiA5LjE5OGMtMS4wNTQgMC00LjQ0NiA2LjE1LTMuOTMgNy4xODkuNTE4IDEuMDQgNy4zNDggMS4wMjcgNy44NiAwIC41MTEtMS4wMjctMi44NzQtNy4xOS0zLjkzLTcuMTl6Ii8+PC9zdmc+", "sc": "data:image/svg+xml;base64,PHN2ZyBmaWxsPSIjZjUwIiB2aWV3Qm94PSIwIDAgMjQgMjQiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+PHBhdGggZD0iTTIzLjk5OSAxNC4xNjVjLS4wNTIgMS43OTYtMS42MTIgMy4xNjktMy40IDMuMTY5aC04LjE4YS42OC42OCAwIDAgMS0uNjc1LS42ODNWNy44NjJhLjc0Ny43NDcgMCAwIDEgLjQ1Mi0uNzI0cy43NS0uNTEzIDIuMzMzLS41MTNhNS4zNjQgNS4zNjQgMCAwIDEgMi43NjMuNzU1IDUuNDMzIDUuNDMzIDAgMCAxIDIuNTcgMy41NGMuMjgyLS4wOC41NzQtLjEyMS44NjgtLjEyLjg4NCAwIDEuNzMuMzU4IDIuMzQ3Ljk5MnMuOTQ4IDEuNDkuOTIyIDIuMzczWk0xMC43MjEgOC40MjFjLjI0NyAyLjk4LjQyNyA1LjY5NyAwIDguNjcyYS4yNjQuMjY0IDAgMCAxLS41MyAwYy0uMzk1LTIuOTQ2LS4yMi01LjcxOCAwLTguNjcyYS4yNjQuMjY0IDAgMCAxIC41MyAwWk05LjA3MiA5LjQ0OGMuMjg1IDIuNjU5LjM3IDQuOTg2LS4wMDYgNy42NTVhLjI3Ny4yNzcgMCAwIDEtLjU1IDBjLS4zMzEtMi42My0uMjU2LTUuMDIgMC03LjY1NWEuMjc3LjI3NyAwIDAgMSAuNTU2IDBabS0xLjY2My0uMjU3Yy4yNyAyLjcyNi4zOSA1LjE3MSAwIDcuOTA0YS4yNjYuMjY2IDAgMCAxLS41MzIgMGMtLjM4LTIuNjktLjI1Ny01LjIxIDAtNy45MDRhLjI2Ni4yNjYgMCAwIDEgLjUzMiAwWm0tMS42NDcuNzdhMjYuMTA4IDI2LjEwOCAwIDAgMS0uMDA4IDcuMTQ3LjI3Mi4yNzIgMCAwIDEtLjU0MiAwIDI3Ljk1NSAyNy45NTUgMCAwIDEgMC03LjE0Ny4yNzUuMjc1IDAgMCAxIC41NSAwWm0tMS42NyAxLjc2OWMuNDIxIDEuODY1LjIyOCAzLjUtLjAyOSA1LjM4OGEuMjU3LjI1NyAwIDAgMS0uNTE0IDBjLS4yMS0xLjg1OC0uMzk4LTMuNTQ5IDAtNS4zODlhLjI3Mi4yNzIgMCAwIDEgLjU0MyAwWm0tMS42NTUtLjI3M2MuMzg4IDEuODk3LjI2IDMuNTA4LS4wMSA1LjQxMi0uMDI2LjI4LS41MTQuMjgzLS41NCAwLS4yNDQtMS44NzgtLjM0Ny0zLjU0LS4wMS01LjQxMmEuMjgzLjI4MyAwIDAgMSAuNTYgMFptLTEuNjY4LjkxMWMuNCAxLjI2OC4yNTcgMi4yOTItLjAyNiAzLjU3MmEuMjU3LjI1NyAwIDAgMS0uNTE0IDBjLS4yNDEtMS4yNjItLjM1NC0yLjMxMi0uMDIzLTMuNTcyYS4yODMuMjgzIDAgMCAxIC41NjMgMFoiLz48L3N2Zz4="};
+const SRC = { yt: ['YouTube Music', '#ff3b3b'], sp: ['Spotify', '#1ed760'], nv: ['Navidrome', '#4aa8ff'], sc: ['SoundCloud', '#ff7a1a'] };
+
+/* Generated covers: two blended hues with a shape, seeded from the name. */
+const hash = s => { let h = 2166136261; for (const c of s) h = Math.imul(h ^ c.charCodeAt(0), 16777619); return h >>> 0; };
+const hueOf = k => hash(k) % 360;
+const svgc = key => {
+  const h = hash(key), a = h % 360, b = (a + 40 + (h >> 8) % 120) % 360, k = (h >> 16) % 4, id = 'g' + h;
+  const shape = [`<circle cx="62" cy="62" r="30" fill="oklch(0.9 0.08 ${b})" opacity=".85"/>`, `<rect x="14" y="48" width="72" height="14" rx="7" fill="oklch(0.92 0.06 ${b})" opacity=".8"/><rect x="14" y="68" width="48" height="14" rx="7" fill="oklch(0.92 0.06 ${b})" opacity=".5"/>`,
+    `<path d="M0 100 L40 40 L70 80 L90 55 L100 100Z" fill="oklch(0.25 0.06 ${b})" opacity=".7"/>`, `<circle cx="30" cy="34" r="18" fill="oklch(0.95 0.05 ${b})" opacity=".7"/><circle cx="68" cy="66" r="26" fill="oklch(0.3 0.08 ${a})" opacity=".6"/>`][k];
+  return `<svg viewBox="0 0 100 100" preserveAspectRatio="xMidYMid slice"><defs><linearGradient id="${id}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="oklch(0.68 0.16 ${a})"/><stop offset="1" stop-color="oklch(0.38 0.12 ${b})"/></linearGradient></defs><rect width="100" height="100" fill="url(#${id})"/>${shape}</svg>`;
+};
+const cover = (key, extra = '', cls = '') => `<div class="cv ${cls}">${svgc(key)}${extra}</div>`;
+const collage = keys => `<div class="cv col">${keys.slice(0, 4).map(svgc).join('')}</div>`;
+
+/* Mock library. [album, artist, year, tracks[]] */
+const LIB = [
+  ['Midnight Tape', 'Hollow Parade', 2023, ['Static Bloom', 'Paper Moons', 'Slow Fire', 'Tilt', 'Night Bus', 'Glasswork', 'Low Tide', 'Afterimage']],
+  ['Cassette Summer', 'Hollow Parade', 2019, ['June', 'Backseat', 'Sun Tape', 'Roller Rink', 'Fade', 'August']],
+  ['Kuragari City', 'Denki Kujira', 2021, ['Arrival', 'Gray Metropolis', 'Neon Rain', 'Circus Night', 'Vending Machine Blues', 'Last Train', 'Yoru', 'Home']],
+  ['Goodbye Despair 2', 'Krollo', 2022, ['Interplanetary Jazz', 'Blissful Blossoms', 'Xcalibur', 'World Is Mine', 'For You', 'Reach For The Sky', 'Hope Peak', 'Credits']],
+  ['jercore two', 'reallerr', 2024, ['intro', 'bounce', 'wire', 'shatter', 'loopback', 'soft reset', 'jercore', 'outro']],
+  ['Pale Fire', 'Mira Vance', 2020, ['Embers', 'Pale Fire', 'Cold Open', 'Lantern', 'Ashes', 'Winter Light', 'Ghost Town']],
+  ['Saltwater', 'Mira Vance', 2018, ['Shore', 'Undertow', 'Saltwater', 'Drift', 'Harbour', 'Lighthouse']],
+  ['Daybreak Protocol', 'Orbital Drift', 2022, ['Boot', 'Daybreak', 'Handshake', 'Packet Loss', 'Cache Miss', 'Uptime', 'Shutdown', 'Reboot', 'Idle']],
+  ['Moss & Marble', 'Orbital Drift', 2019, ['Moss', 'Marble', 'Basalt', 'Erosion', 'Lichen', 'Cairn']],
+  ['Small Hours', 'Juno Park', 2023, ['2 AM', 'Kettle', 'Window Seat', 'Moth', 'Small Hours', 'Sleep Talk']],
+  ['Fieldnotes', 'Juno Park', 2021, ['Orchard', 'Fieldnotes', 'Rain Gauge', 'Walk Home', 'Hedgerow', 'Dusk', 'Harvest']],
+  ['Tangerine Static', 'The Lowlights', 2017, ['Tangerine', 'Static', 'Bright Side', 'Overexposed', 'Polaroid', 'Flare', 'Sunburn', 'Halftone']],
+];
+const dur = k => 120 + hash(k) % 200;
+const mmss = s => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+const mins = s => s >= 3600 ? `${(s / 3600).toFixed(1)} h` : `${Math.round(s / 60)} min`;
+const albumsOf = ar => LIB.filter(a => a[1] === ar);
+const artists = () => [...new Set(LIB.map(a => a[1]))].sort().map(n => ({ n, albums: albumsOf(n).length, songs: albumsOf(n).reduce((s, a) => s + a[3].length, 0) }));
+const SONGS = LIB.flatMap(([al, ar, yr, ts]) => ts.map((t, i) => ({ t, ar, al, yr, no: i + 1, d: dur(al + t) })));
+
+/* Downloads: one flat list, newest first */
+const FMT = { yt: 'Opus · 128 kbps', sp: 'Encrypted', nv: 'FLAC', sc: 'MP3 · 128 kbps' };
+const DL = [
+  ['Static Bloom', 'Hollow Parade', 'Midnight Tape', 'yt', 3.1], ['Neon Rain', 'Denki Kujira', 'Kuragari City', 'sp', 7.4], ['Pale Fire', 'Mira Vance', 'Pale Fire', 'nv', 31.2],
+  ['Saltwater', 'Mira Vance', 'Saltwater', 'nv', 28.8], ['Window Seat', 'Juno Park', 'Small Hours', 'yt', 3.4], ['Daybreak', 'Orbital Drift', 'Daybreak Protocol', 'sp', 6.1],
+  ['Tangerine', 'The Lowlights', 'Tangerine Static', 'sc', 4.2], ['Slow Fire', 'Hollow Parade', 'Midnight Tape', 'yt', 3.3], ['Xcalibur', 'Krollo', 'Goodbye Despair 2', 'yt', 2.9],
+  ['Harbour', 'Mira Vance', 'Saltwater', 'nv', 26.5], ['Kettle', 'Juno Park', 'Small Hours', 'sp', 5.2], ['Flare', 'The Lowlights', 'Tangerine Static', 'sc', 3.8],
+  ['Orchard', 'Juno Park', 'Fieldnotes', 'yt', 3.0], ['Handshake', 'Orbital Drift', 'Daybreak Protocol', 'sp', 6.6], ['Embers', 'Mira Vance', 'Pale Fire', 'nv', 33.0],
+].map(([t, ar, al, s, mb]) => ({ t, ar, al, s, mb, d: dur(al + t) }));
+const INPROG = [];
+
+const S = { page: 'local', state: 'ok', list: null, src: 'all', q: '', artist: null, album: null, view: 'grid', sort: 'name', desc: false, search: false };
+const card = $('#card');
+
+/* ---------- shared pieces ---------- */
+/* The header of page.rs: wash tinted by the cover, cover left, kicker / title / details bottom-aligned, actions beneath. */
+const hero = ({ h, art, kicker, title, meta, acts }) => `<div class="hero${S.page === 'local' && (S.artist || S.album) ? ' pb' : ''}" style="--h:${h}"><div class="hr">${art}<div><div class="kick">${kicker}</div><h1 class="ell">${title}</h1><div class="meta">${meta}</div></div></div><div class="acts">${acts}</div></div>`;
+const playShuf = `<button class="pill pri">${ic('play')}Play</button><button class="pill">${ic('shuf')}Shuffle</button>`;
+const backBtn = label => `<button class="back" id="back">${ic('back')}${label}</button>`;
+const find = ph => `<label class="find">${ic('search')}<input id="q" placeholder="${ph}" value="${S.q}"></label>`;
+const match = (q, ...f) => !q || f.join(' ').toLowerCase().includes(q.toLowerCase());
+
+/* Rows. kind: 'lib' (cover, title, artist, album), 'dl', 'al' (track no.), 'ar' (cover, title, album) */
+function row(s, kind) {
+  const lead = kind === 'al' ? `<div class="no">${s.no}</div>` : cover(s.al + s.ar);
+  const title = `<div class="t"><div class="tt"><b class="ell">${s.t}</b>${s.s === 'sp' ? `<span class="lock">${ic('lock')}Serafin only</span>` : ''}</div>${kind === 'dl' ? `<div class="m ell">${s.ar}</div>` : ''}</div>`;
+  const mid = { lib: `<div class="m ell lnk" data-artist="${s.ar}">${s.ar}</div><div class="m ell lnk" data-album="${s.al}">${s.al}</div>`, dl: `<div class="m ell">${s.al}</div><div class="fmt">${FMT[s.s]}</div><div class="m">${(s.mb ?? 0).toFixed(1)} MB</div>`,
+    al: `<div class="m ell lnk" data-artist="${s.ar}">${s.ar}</div>`, ar: `<div class="m ell lnk" data-album="${s.al}">${s.al}</div>` }[kind];
+  return `<div class="tr">${lead}${title}${mid}<div class="d">${mmss(s.d)}</div><button class="x" title="${kind === 'dl' ? 'Remove download' : 'More'}">${ic(kind === 'dl' ? 'x' : 'more')}</button></div>`;
+}
+const head = kind => ({ lib: ['', 'Title', 'Artist', 'Album', 'Time'], dl: ['', 'Title', 'Album', 'Format', 'Size', 'Time'], al: ['#', 'Title', 'Artist', 'Time'], ar: ['', 'Title', 'Album', 'Time'] }[kind])
+  .map((c, i, a) => `<span ${i === a.length - 1 && c === 'Time' ? 'style="text-align:right"' : ''}>${c}</span>`).join('') + '<span></span>';
+const table = (kind, rows) => `<div class="tbl ${kind === 'dl' ? 'dl' : kind}"><div class="th">${head(kind)}</div>${rows}</div>`;
+const tile = (a, i) => `<button class="tile" data-album="${a[0]}">${cover(a[0] + a[1], `<span class="play">${ic('play')}</span>`)}<b class="ell">${a[0]}</b><span class="s ell">${a[2]} · ${a[3].length} songs</span></button>`;
+
+/* ---------- Local Music: Artists > Albums > Tracks ---------- */
+function local() {
+  const empty = S.state === 'empty', scan = S.state === 'scan';
+  if (!empty && S.album) return albumPage();
+  if (!empty && S.artist) return artistPage();
+  const total = SONGS.reduce((x, s) => x + s.d, 0);
+  const folders = `<div class="phr"><button class="fold">${ic('fold')}${empty ? 'No folders' : '2 folders'}</button><button class="pill ic" title="Rescan">${ic('refresh')}</button></div>`;
+  if (empty) return `<div class="ph"><div><h1>Local Music</h1><div class="sub">Music from folders on this computer</div></div>${folders}</div><div class="empty"><div class="bigic">${ic('fold')}</div><h2>No music folders yet</h2><p>Pick a folder and Serafin lists the songs in it, with their covers and tags. Your files stay where they are and are never changed.</p><button class="pill pri">${ic('plus')}Add a folder</button></div>`;
+
+  const ar = artists(), al = LIB;
+  const artistTile = a => `<button class="tile artist" data-artist="${a.n}">${cover(a.n, '', 'round')}<b class="ell">${a.n}</b><span class="s ell">${a.albums} album${a.albums > 1 ? 's' : ''} · ${a.songs} songs</span></button>`;
+  const albumTile = a => tile(a).replace(/<span class="s ell">/, `<span class="s ell">${a[1]} · `);
+  if (S.list) {
+    /* "Show all": the shelf as a full page, with Metrolist's sort / count / search / view bar */
+    const kind = S.list, SORTS = { artists: [['name', 'Name'], ['songs', 'Song count']], albums: [['artist', 'Artist'], ['name', 'Name'], ['year', 'Year'], ['songs', 'Song count']], songs: [['name', 'Name'], ['artist', 'Artist'], ['length', 'Length']] }[kind];
+    if (!SORTS.some(s => s[0] === S.sort)) S.sort = SORTS[0][0];
+    const dir = S.desc ? -1 : 1, cmp = (x, y) => (typeof x === 'string' ? x.localeCompare(y) : x - y) * dir;
+    const A = ar.filter(a => match(S.q, a.n)).sort((p, q) => S.sort === 'songs' ? cmp(p.songs, q.songs) : cmp(p.n, q.n));
+    const B = al.filter(a => match(S.q, a[0], a[1])).sort((p, q) => S.sort === 'year' ? cmp(p[2], q[2]) : S.sort === 'songs' ? cmp(p[3].length, q[3].length) : S.sort === 'artist' ? cmp(p[1], q[1]) || cmp(p[0], q[0]) : cmp(p[0], q[0]));
+    const C = SONGS.filter(s => match(S.q, s.t, s.ar, s.al)).sort((p, q) => S.sort === 'artist' ? cmp(p.ar, q.ar) : S.sort === 'length' ? cmp(p.d, q.d) : cmp(p.t, q.t));
+    const n = { artists: A.length, albums: B.length, songs: C.length }[kind], one = { artists: 'artist', albums: 'album', songs: 'song' }[kind];
+    const bar = `<div class="sh"><label class="sortsel"><select id="sort">${SORTS.map(([k, l]) => `<option value="${k}" ${S.sort === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <button class="ib" id="dir" title="Reverse">${ic(S.desc ? 'down' : 'up')}</button><span class="grow"></span><span class="cnt">${n} ${one}${n === 1 ? '' : 's'}</span>
+      ${S.search ? `<label class="find">${ic('search')}<input id="q" placeholder="Search" value="${S.q}"></label>` : `<button class="ib" id="srch" title="Search">${ic('search')}</button>`}
+      <button class="ib" id="view" title="${S.view === 'grid' ? 'Switch to list view' : 'Switch to grid view'}">${ic(S.view === 'grid' ? 'list' : 'grid')}</button></div>`;
+    const li = (cv, t, s, d) => `<button class="li" ${d}>${cv}<div class="lt"><b class="ell">${t}</b><span class="ell">${s}</span></div><span class="ib">${ic('more')}</span></button>`;
+    let body;
+    if (kind === 'songs') body = S.view === 'grid' ? `<div class="grid">${C.slice(0, 60).map(s => `<button class="tile" data-album="${s.al}">${cover(s.al + s.ar, `<span class="play">${ic('play')}</span>`)}<b class="ell">${s.t}</b><span class="s ell">${s.ar}</span></button>`).join('')}</div>` : table('lib', C.slice(0, 40).map(s => row(s, 'lib')).join(''));
+    else if (S.view === 'grid') body = `<div class="grid">${(kind === 'artists' ? A.map(artistTile) : B.map(albumTile)).join('')}</div>`;
+    else body = `<div class="lst">${(kind === 'artists' ? A.map(a => li(cover(a.n, '', 'round'), a.n, `${a.albums} album${a.albums > 1 ? 's' : ''} · ${a.songs} songs`, `data-artist="${a.n}"`)) : B.map(a => li(cover(a[0] + a[1]), a[0], `${a[1]} · ${a[2]}`, `data-album="${a[0]}"`))).join('')}</div>`;
+    return backBtn('Local Music') + `<div class="ph pb"><div><h1>${{ artists: 'Artists', albums: 'Albums', songs: 'Songs' }[kind]}</h1><div class="sub">${n} ${one}${n === 1 ? '' : 's'} in your folders</div></div></div>` + bar + body;
+  }
+
+  /* Overview: shelves like Home, with "Show all" and sliding chevrons */
+  const shelf = (title, key, cards, arrows = true) => `<section class="shelf"><div class="sh2"><h2>${title}</h2><span class="grow"></span><button class="sa" data-list="${key}">Show all</button>${arrows ? `<button class="ar" data-dir="-1" title="Back">${ic('back')}</button><button class="ar" data-dir="1" title="Next">${ic('fwd')}</button>` : ''}</div>${arrows ? `<div class="rail"><div class="track">${cards}</div></div>` : ''}</section>`;
+  const skel = Array(3).fill('<div class="tile"><div class="skel" style="aspect-ratio:1"></div><div class="skel" style="height:12px;margin-top:10px;width:70%"></div></div>').join('');
+  return `<div class="ph"><div><h1>Local Music</h1><div class="sub">${scan ? `<span class="spin"></span>Looking for music… ${SONGS.length - 23} songs so far` : `${SONGS.length} songs · ${LIB.length} albums · ${ar.length} artists · ${mins(total)}`}</div></div>${folders}</div>`
+    + shelf('Artists', 'artists', ar.map(artistTile).join('') + (scan ? skel : '')) + shelf('Albums', 'albums', al.map(albumTile).join('') + (scan ? skel : ''))
+    + shelf('Songs', 'songs', '', false).replace('</section>', '') + table('lib', SONGS.slice(0, 6).map(s => row(s, 'lib')).join('')) + '</section>';
+}
+function artistPage() {
+  const ar = S.artist, albums = albumsOf(ar), songs = SONGS.filter(s => s.ar === ar), tot = songs.reduce((a, s) => a + s.d, 0);
+  return backBtn('Local Music') + hero({ h: hueOf(ar), art: cover(ar, '', 'round'), kicker: 'Artist', title: ar, meta: `<b>${albums.length} album${albums.length > 1 ? 's' : ''}</b> · ${songs.length} songs · ${mins(tot)}`, acts: playShuf }) +
+    `<h2 class="sec">Albums</h2><div class="grid" style="margin-top:0">${albums.map(a => tile(a)).join('')}</div>` +
+    `<h2 class="sec">Songs<small>${songs.length}</small></h2>` + table('ar', songs.map(s => row(s, 'ar')).join(''));
+}
+function albumPage() {
+  const [al, ar, yr, ts] = LIB.find(a => a[0] === S.album), tot = ts.reduce((a, t) => a + dur(al + t), 0), half = ts.length > 8 ? 4 : 0;
+  const rows = ts.map((t, i) => (half && i === 0 ? `<div class="disc">${ic('alb')}Disc 1</div>` : half && i === half ? `<div class="disc">${ic('alb')}Disc 2</div>` : '') + row({ t, ar, al, no: i + 1, d: dur(al + t) }, 'al')).join('');
+  return backBtn(S.artist ? ar : 'Local Music') + hero({ h: hueOf(al + ar), art: cover(al + ar), kicker: 'Album', title: al, meta: `<b class="lnk" data-artist="${ar}">${ar}</b> · ${yr} · ${ts.length} songs · ${mins(tot)} · FLAC`, acts: playShuf }) + table('al', rows);
+}
+
+/* ---------- Downloads: one offline playlist ---------- */
+function downloads() {
+  const empty = S.state === 'empty';
+  const all = [...INPROG.map(x => ({ ...x, mb: 0 })), ...DL];
+  const bySrc = {}; DL.forEach(d => (bySrc[d.s] ??= { n: 0, mb: 0 }, bySrc[d.s].n++, bySrc[d.s].mb += d.mb));
+  const total = DL.reduce((a, d) => a + d.mb, 0), secs = DL.reduce((a, d) => a + d.d, 0);
+  const size = mb => mb < 1024 ? `${Math.round(mb)} MB` : `${(mb / 1024).toFixed(1)} GB`;
+  const h0 = hero({ h: 150, art: empty ? `<div class="cv" style="display:grid;place-items:center;color:var(--tf)">${ic('dl').replace('class="i ', 'style="width:56px;height:56px" class="i ')}</div>` : collage(DL.slice(0, 4).map(d => d.al + d.ar)), kicker: 'Offline', title: 'Downloads',
+    meta: empty ? 'Songs saved on this device play without a connection' : `<b>${DL.length} songs</b> · ${mins(secs)} · ${size(total)}${INPROG.some(x => !x.done) ? ` · <span style="color:var(--ax)">${INPROG.filter(x => !x.done).length} downloading</span>` : ''}`, acts: empty ? '' : playShuf + `<button class="pill ic" title="Open folder" style="margin-left:auto">${ic('fold')}</button>` });
+  if (empty) return h0 + `<div class="empty"><div class="bigic">${ic('dl')}</div><h2>Nothing saved yet</h2><p>Right-click any song, album or playlist and pick Download. It shows up here and plays without a connection.</p></div>`;
+  const strip = `<div class="strip"><div class="pan"><h3>On this device<b>${size(total)}</b></h3><div class="split">${Object.entries(bySrc).map(([k, v]) => `<i style="flex:${v.mb};background:${SRC[k][1]}"></i>`).join('')}</div>
+    <div class="legend">${Object.entries(bySrc).map(([k, v]) => `<span><em style="background:${SRC[k][1]}"></em>${SRC[k][0]} <b>${size(v.mb)}</b></span>`).join('')}</div></div></div>`;
+  const list = all.filter(d => (S.src === 'all' || d.s === S.src) && match(S.q, d.t, d.ar, d.al));
+  const chips = `<div class="srcs"><button class="sc ${S.src === 'all' ? 'on' : ''}" data-src="all">All <small>${all.length}</small></button>${Object.entries(bySrc).map(([k, v]) => `<button class="sc ${S.src === k ? 'on' : ''}" data-src="${k}"><img src="${LOGO[k]}" alt="">${SRC[k][0]} <small>${v.n}</small></button>`).join('')}</div>`;
+  const prow = (d, i) => `<div class="tr" data-dp="${d.id}"><div class="cv dlp ${d.done ? 'done' : ''}" style="--p:${Math.round(d.p * 100)}%"><span class="g">${svgc(d.al + d.ar)}</span><span class="c">${svgc(d.al + d.ar)}</span><i class="scrim"></i><b class="pct">${Math.round(d.p * 100)}%</b></div>
+    <div class="t"><div class="tt"><b class="ell">${d.t}</b></div><div class="m ell">${d.ar}</div></div><div class="m ell">${d.al}</div><div class="fmt">${SRC[d.s][0]}</div><div class="m">—</div><div class="d">${mmss(d.d)}</div><button class="x" title="Cancel">${ic('x')}</button></div>`;
+  return h0 + strip + `<div class="ctl">${chips}${find('Search downloads')}</div>` + `<div class="tbl dl"><div class="th">${head('dl')}</div>${list.map(d => d.id ? prow(d) : row(d, 'dl')).join('')}</div>`;
+}
+
+/* Simulated downloads: the covers fill from the bottom, then the scrim and the percentage fade out and the row becomes a normal one. */
+let nid = 0;
+const startDownloads = () => { INPROG.length = 0; [['Lantern', 'Mira Vance', 'Pale Fire', 'nv', 0.62, 33], ['Moth', 'Juno Park', 'Small Hours', 'yt', 0.18, 3.4], ['Hedgerow', 'Juno Park', 'Fieldnotes', 'yt', 0.02, 3.1]].forEach(([t, ar, al, s, p, mb]) => INPROG.push({ id: ++nid, t, ar, al, s, p, mb, d: dur(al + t), v: 0.012 + Math.random() * 0.012 })); };
+setInterval(() => {
+  if (S.page !== 'dl' || S.state !== 'scan') return;
+  INPROG.forEach(x => {
+    if (x.done) return;
+    x.p = Math.min(1, x.p + x.v);
+    const row = document.querySelector(`[data-dp="${x.id}"]`); if (!row) return;
+    row.querySelector('.dlp').style.setProperty('--p', Math.round(x.p * 100) + '%'); row.querySelector('.pct').textContent = Math.round(x.p * 100) + '%';
+    if (x.p >= 1) { x.done = true; row.querySelector('.dlp').classList.add('done'); setTimeout(() => { if (INPROG.every(y => y.done)) { INPROG.splice(0).reverse().forEach(y => DL.unshift({ t: y.t, ar: y.ar, al: y.al, s: y.s, mb: y.mb, d: y.d })); render(); } }, 900); }
+  });
+}, 160);
+
+function shelves() {
+  document.querySelectorAll('.shelf').forEach(s => {
+    const r = s.querySelector('.rail'); if (!r) return;
+    const upd = () => { const max = r.scrollWidth - r.clientWidth, x = r.scrollLeft;
+      s.querySelector('.sa').hidden = max <= 0; s.querySelectorAll('.ar').forEach(b => { b.hidden = max <= 0; });
+      s.querySelector('[data-dir="-1"]').classList.toggle('off', x <= 1); s.querySelector('[data-dir="1"]').classList.toggle('off', x >= max - 1);
+      r.classList.toggle('fl', x > 1); r.classList.toggle('fr', x < max - 1); };
+    r.onscroll = upd; upd(); });
+}
+window.onresize = shelves;
+function render() {
+  card.innerHTML = S.page === 'local' ? local() : downloads();
+  shelves();
+  const so = $('#sort'); if (so) so.onchange = () => { S.sort = so.value; render(); };
+  const q = $('#q'); if (q) q.oninput = () => { S.q = q.value; const p = q.selectionStart; render(); const n = $('#q'); n.focus(); n.setSelectionRange(p, p); };
+}
+card.onclick = e => {
+  const t = e.target.closest('[data-dir],[data-list],#view,#dir,#srch,[data-artist],[data-album],[data-src],#back'); if (!t) return;
+  const d = t.dataset;
+  if (t.id === 'view') { S.view = S.view === 'grid' ? 'list' : 'grid'; return render(); }
+  if (t.id === 'dir') { S.desc = !S.desc; return render(); }
+  if (t.id === 'srch') { S.search = true; render(); return $('#q').focus(); }
+  if (d.dir) { const r = t.closest('.shelf').querySelector('.rail'); r.scrollBy({ left: +d.dir * Math.max(1, Math.floor((r.clientWidth + 16) / 176) - 1) * 176, behavior: 'smooth' }); return; }
+  if (d.list) { S.list = d.list; S.q = ''; S.search = false; S.sort = ''; }
+  else if (d.album) { S.album = d.album; if (!S.artist || S.artist !== LIB.find(a => a[0] === d.album)[1]) S.artist = null; }
+  else if (d.artist) { S.artist = d.artist; S.album = null; }
+  else if (d.src) S.src = d.src;
+  else if (S.album && S.artist) S.album = null; else if (S.list && !S.album && !S.artist) S.list = null; else S.album = S.artist = null;
+  render(); window.scrollTo(0, 0);
+};
+$('#page').onchange = e => { S.page = e.target.value; S.list = S.artist = S.album = null; S.q = ''; S.search = false; render(); };
+$('#state').onchange = e => { S.state = e.target.value; if (S.state === 'scan') startDownloads(); else INPROG.length = 0; render(); };
+$('#theme').onchange = e => { card.className = 'card ' + e.target.value; };
+$('#hue').oninput = e => document.documentElement.style.setProperty('--hue', e.target.value);
+render();
+</script>

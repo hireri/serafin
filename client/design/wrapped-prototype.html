@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Serafin · Wrapped</title>
+<!-- Mock data: a seeded, deterministic year of plays in the same shape as plays.jsonl (at, track). Every stat below is computed from that log, so the Rust port needs only Log::wrapped(year). -->
+<style>
+  :root { --hue: 330; --ac: 0.13; --nc: 0.02; }
+  * { box-sizing: border-box; margin: 0; }
+  body { background: oklch(0.12 0.01 280); color: oklch(0.96 0.008 var(--hue)); font: 15px/1.4 "Inter", system-ui, sans-serif; height: 100vh; display: grid; place-items: center; overflow: hidden; }
+  #stage { --s0: oklch(0.17 var(--nc) var(--hue)); --s2: oklch(0.25 var(--nc) var(--hue)); --tx: oklch(0.96 0.008 var(--hue)); --tm: oklch(0.74 0.03 var(--hue)); --tf: oklch(0.56 0.03 var(--hue));
+    --ax: oklch(0.8 var(--ac) var(--hue)); --ax2: oklch(0.78 var(--ac) calc(var(--hue) + 120)); --ax3: oklch(0.82 var(--ac) calc(var(--hue) + 220));
+    position: relative; width: min(100vw, 177.78vh); aspect-ratio: 16/9; overflow: hidden; background: var(--s0); transition: --hue .6s; container-type: size; cursor: pointer; }
+  /* The window's wash: two soft blobs in the scene's hue, drifting slowly. */
+  #stage::before, #stage::after { content: ""; position: absolute; width: 70cqw; height: 70cqw; border-radius: 50%; filter: blur(8cqw); opacity: .5; transition: background 1s; pointer-events: none; }
+  #stage::before { left: -15cqw; top: -30cqw; background: oklch(0.38 calc(var(--ac) * 1.1) var(--hue)); animation: drift 22s ease-in-out infinite alternate; }
+  #stage::after { right: -25cqw; bottom: -40cqw; background: oklch(0.34 calc(var(--ac) * .9) calc(var(--hue) + 70)); animation: drift 28s ease-in-out infinite alternate-reverse; }
+  @keyframes drift { to { transform: translate(8cqw, 5cqw) scale(1.12); } }
+
+  #bars { position: absolute; z-index: 5; left: 3cqw; right: 3cqw; top: 2.4cqw; display: flex; gap: .5cqw; }
+  #bars i { flex: 1; height: .3cqw; border-radius: 1cqw; background: oklch(1 0 0 / .18); overflow: hidden; }
+  #bars i b { display: block; height: 100%; width: 0; background: var(--tx); }
+  #bars i.done b { width: 100%; }
+  #chrome { position: absolute; z-index: 5; left: 3cqw; top: 4cqw; font-size: 1.15cqw; letter-spacing: .14em; text-transform: uppercase; color: var(--tm); display: flex; gap: .8cqw; align-items: center; }
+  #chrome .dot { width: .9cqw; height: .9cqw; border-radius: 50%; background: var(--ax); }
+  #hint { position: absolute; z-index: 5; right: 3cqw; top: 4cqw; font-size: 1.1cqw; color: var(--tm); }
+
+  .scene { position: absolute; inset: 0; padding: 9cqw 6cqw 5cqw; display: grid; opacity: 0; pointer-events: none; transition: opacity .45s; }
+  .scene.on { opacity: 1; pointer-events: auto; }
+  .kicker { font-size: 1.6cqw; color: var(--tm); letter-spacing: .02em; }
+  .big { font-weight: 800; letter-spacing: -.04em; line-height: .9; }
+  .dim { color: var(--tm); } .acc { color: var(--ax); }
+  /* Entrance: everything marked .in rises in once the scene is on, staggered by --d. */
+  .in { opacity: 0; transform: translateY(2.2cqw); }
+  .on .in { animation: rise .8s cubic-bezier(.2,.8,.2,1) both; animation-delay: calc(var(--d, 0) * 1s); }
+  @keyframes rise { from { opacity: 0; transform: translateY(2.2cqw); } to { opacity: 1; transform: none; } }
+  .cover { background: var(--s2) center/cover; border-radius: 1.2cqw; box-shadow: 0 2cqw 5cqw oklch(0 0 0 / .45); position: relative; overflow: hidden; }
+  .cover span { position: absolute; inset: 0; display: grid; place-items: center; font-weight: 800; font-size: 40%; color: oklch(1 0 0 / .85); }
+
+  /* 1 intro */
+  #s0 { place-items: center; text-align: center; align-content: center; gap: 1.5cqw; }
+  #s0 .big { font-size: 22cqw; color: var(--ax); }
+  #s0 canvas { position: absolute; inset: 0; width: 100%; height: 100%; opacity: .55; }
+  #s0 > *:not(canvas) { position: relative; }
+  /* 2 minutes */
+  #s1 { align-content: center; gap: 1.2cqw; }
+  #s1 .big { font-size: 20cqw; margin-bottom: 1.5cqw; font-variant-numeric: tabular-nums; }
+  #s1 .rows { display: flex; gap: 4cqw; margin-top: 2.5cqw; }
+  #s1 .rows div { font-size: 1.5cqw; color: var(--tm); } #s1 .rows b { display: block; font-size: 4cqw; color: var(--tx); letter-spacing: -.03em; font-variant-numeric: tabular-nums; }
+  /* 3 artist */
+  #s2 { grid-template-columns: 1fr 34cqw; gap: 5cqw; align-items: center; }
+  #s2 .big { margin: 1.2cqw 0 2cqw; }
+  #s2 .cover { aspect-ratio: 1; font-size: 34cqw; transform: rotate(2.5deg); }
+  #s2 .stats { display: flex; gap: 4cqw; font-size: 1.5cqw; color: var(--tm); } #s2 .stats b { display: block; font-size: 3.4cqw; color: var(--tx); letter-spacing: -.02em; }
+  #s2 .also { margin-top: 3cqw; font-size: 1.6cqw; color: var(--tm); }
+  /* 4 songs */
+  #s3 { grid-template-columns: 30cqw 1fr; gap: 6cqw; align-items: center; padding-top: 7cqw; padding-bottom: 3cqw; }
+  #s3 .cover { aspect-ratio: 1; font-size: 30cqw; }
+  #s3 h2 { font-size: 2.6cqw; font-weight: 700; letter-spacing: -.02em; margin-bottom: 1cqw; }
+  .song { display: grid; grid-template-columns: 4cqw 1fr auto; gap: .2cqw 1.6cqw; align-items: center; padding: .7cqw 0; border-bottom: 1px solid oklch(1 0 0 / .08); }
+  .song .n { font-size: 2.8cqw; font-weight: 800; color: var(--ax); letter-spacing: -.03em; }
+  .song .t { font-size: 2cqw; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .song .a { font-size: 1.4cqw; color: var(--tm); }
+  .song .c { font-size: 1.5cqw; color: var(--tm); text-align: right; font-variant-numeric: tabular-nums; } .song .c b { display: block; font-size: 2.2cqw; color: var(--tx); }
+  .song .bar { grid-column: 2 / 4; height: .35cqw; border-radius: 1cqw; background: oklch(1 0 0 / .08); overflow: hidden; margin-top: -.2cqw; } .song .bar i { display: block; height: 100%; background: var(--ax); width: 0; transform-origin: left; }
+  .on .song .bar i { animation: grow 1.1s cubic-bezier(.2,.8,.2,1) both; animation-delay: calc(var(--d) * 1s + .3s); }
+  @keyframes grow { from { width: 0; } to { width: var(--w); } }
+  /* 5 hours */
+  #s4 { grid-template-columns: 1fr 44cqw; align-items: center; gap: 4cqw; }
+  #s4 .big { font-size: 8cqw; margin: 1.4cqw 0 2cqw; } #s4 p { font-size: 1.7cqw; color: var(--tm); max-width: 38cqw; }
+  #clock { width: 100%; aspect-ratio: 1; }
+  #clock line { stroke-linecap: round; stroke: var(--ax); transition: none; }
+  .on #clock line { animation: spoke .9s cubic-bezier(.2,.8,.2,1) both; animation-delay: calc(var(--i) * 28ms + .2s); }
+  @keyframes spoke { from { stroke-dasharray: 0 400; } to { stroke-dasharray: 400 0; } }
+  /* 6 year */
+  #s5 { align-content: center; gap: 2.5cqw; }
+  #s5 .big { font-size: 7cqw; }
+  #grid { display: grid; grid-auto-flow: column; grid-template-rows: repeat(7, auto); grid-template-columns: repeat(54, 1fr); gap: .3cqw; }
+  #grid i { aspect-ratio: 1; border-radius: 50%; background: var(--ax); opacity: 0; transform: scale(.2); }
+  .on #grid i { animation: pop .5s cubic-bezier(.3,1.4,.5,1) both; animation-delay: calc(var(--c) * 22ms + .3s); }
+  @keyframes pop { to { opacity: var(--o); transform: scale(var(--sc)); } }
+  #grid i.peak { background: var(--ax2); box-shadow: 0 0 0 .35cqw var(--s0), 0 0 0 .55cqw var(--ax2); }
+  #s5 .facts { display: flex; gap: 5cqw; font-size: 1.5cqw; color: var(--tm); } #s5 .facts b { display: block; font-size: 3.4cqw; color: var(--tx); letter-spacing: -.02em; }
+  /* 7 sources */
+  #s6 { grid-template-columns: 34cqw 1fr; gap: 7cqw; align-items: center; }
+  #ring { width: 100%; aspect-ratio: 1; transform: rotate(-90deg); } #ring circle { fill: none; stroke-linecap: butt; }
+  .on #ring circle { animation: sweep 1.4s cubic-bezier(.2,.8,.2,1) both; animation-delay: calc(var(--i) * .15s + .2s); }
+  @keyframes sweep { from { stroke-dasharray: 0 400; } }
+  #s6 .big { font-size: 7cqw; margin-bottom: 2.4cqw; }
+  .src { display: flex; align-items: center; gap: 1.4cqw; font-size: 2cqw; padding: .8cqw 0; } .src i { width: 1.4cqw; height: 1.4cqw; border-radius: 50%; } .src b { margin-left: auto; font-variant-numeric: tabular-nums; } .src span { color: var(--tm); font-size: 1.5cqw; width: 6cqw; text-align: right; }
+  /* 8 card */
+  #s7 { grid-template-columns: 1fr auto; gap: 6cqw; align-items: center; padding-top: 8cqw; }
+  #s7 .msg .big { font-size: 8cqw; margin: 1.2cqw 0 2.4cqw; } #s7 .msg p { font-size: 1.7cqw; color: var(--tm); margin-bottom: 2.4cqw; }
+  button { font: inherit; font-size: 1.6cqw; border: 0; padding: 1.5cqw 2.8cqw; border-radius: 10cqw; background: var(--ax); color: oklch(0.2 0.03 var(--hue)); font-weight: 700; cursor: pointer; }
+  #card { height: 76cqh; aspect-ratio: 4/5; max-height: 40cqw; border-radius: 1.6cqw; padding: 2.4cqw; background: linear-gradient(160deg, oklch(0.42 calc(var(--ac) * 1.2) var(--hue)), oklch(0.22 var(--ac) calc(var(--hue) + 60))); display: flex; flex-direction: column; gap: 1.4cqw; box-shadow: 0 2cqw 6cqw oklch(0 0 0 / .5); font-size: 1.4cqw; }
+  #card h3 { font-size: 3cqw; letter-spacing: -.03em; } #card .row { display: flex; justify-content: space-between; border-bottom: 1px solid oklch(1 0 0 / .15); padding: .6cqw 0; } #card .row b { font-weight: 700; }
+  #card .tops { display: flex; gap: .8cqw; margin-top: auto; } #card .tops div { flex: 1; aspect-ratio: 1; font-size: 9cqw; border-radius: .8cqw; background: center/cover; position: relative; overflow: hidden; display: grid; place-items: center; font-weight: 800; color: oklch(1 0 0 / .85); }
+  #pause { position: absolute; z-index: 6; left: 50%; top: 50%; translate: -50% -50%; font-size: 6cqw; opacity: 0; transition: opacity .2s; pointer-events: none; } #stage.paused #pause { opacity: .6; }
+  @media (prefers-reduced-motion: reduce) { .on .in, .on .song .bar i, .on #clock line, .on #grid i, .on #ring circle { animation-duration: .01s; animation-delay: 0s; } #stage::before, #stage::after { animation: none; } }
+</style>
+<div id="stage">
+  <div id="bars"></div>
+  <div id="chrome"><span class="dot"></span>Serafin Wrapped</div>
+  <div id="hint">← → to move · space to pause</div>
+  <div id="pause">❚❚</div>
+</div>
+<script>
+/* ---------- mock log: seeded, so every reload tells the same story ---------- */
+const YEAR = 2026;
+let seed = 7; const rnd = () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+const ARTISTS = [['FUCKYOURCLIQUE', 330, ['MI PIACE', 'STO COSÌ', 'LA VITTIMA', 'SCUSATE IL RITARDO', 'NON CE LA FACCIO']], ['Rei Harakami', 190, ['sequence_02', 'Owari No Kisetsu', 'Lust', 'Joy']], ['Psych', 295, ['You always wanted me', 'Static Bloom', 'Hotel Ceiling']], ['y3llowx', 85, ['Standing in the Rain', 'Wet Concrete', 'Phone Dies at 2%']], ['電ǂ鯨', 215, ['スープを盗む', 'ねむれない', '午後三時']], ['Angel View', 20, ['sir!!', 'halo debt', 'glass cathedral']], ['ひまたんめん', 140, ['fatamorgana♡', 'ぴかぴか', 'いちごみるく']], ['Mk.gee', 60, ['Rockman', 'Alesis', 'Candy']], ['Jane Remover', 310, ['Dancing with Your Eyes Closed', 'Royal Blue Tights']], ['Porter Robinson', 250, ['Cheerleader', 'Sea of Voices']], ['quinn', 170, ['feeling like this', 'mouthful']], ['Yung Lean', 235, ['Ginseng Strip 2002', 'Hurt']]];
+const SRC = [['yt', 'YouTube Music', 0.62], ['spotify', 'Spotify', 0.27], ['sc', 'SoundCloud', 0.11]];
+const tracks = ARTISTS.flatMap(([a, hue, ts], ai) => ts.map((t, ti) => ({ id: a + t, title: t, artist: a, hue, dur: 120 + Math.floor(rnd() * 170), w: Math.pow(1 / (ai + 1), 1.15) * Math.pow(0.6, ti) * (0.7 + rnd() * 0.6) })));
+const totalW = tracks.reduce((s, t) => s + t.w, 0);
+const pick = () => { let r = rnd() * totalW; for (const t of tracks) if ((r -= t.w) <= 0) return t; return tracks[0]; };
+const hourW = [5, 3, 2, 1, 0.5, 0.5, 1, 2, 3, 3, 4, 4, 5, 5, 5, 6, 6, 7, 7, 8, 9, 10, 9, 7];
+const pickHour = () => { const s = hourW.reduce((a, b) => a + b); let r = rnd() * s; for (let h = 0; h < 24; h++) if ((r -= hourW[h]) <= 0) return h; return 22; };
+const LOG = [];
+for (let d = new Date(YEAR, 0, 1); d.getFullYear() === YEAR && d < new Date(YEAR, 11, 2); d.setDate(d.getDate() + 1)) {
+  const m = d.getMonth(), wk = d.getDay() % 6 === 0 ? 1.25 : 1;
+  const season = 0.45 + 0.55 * Math.sin((m + 1) / 12 * Math.PI) + (m === 10 ? 0.5 : 0);
+  if (rnd() > 0.5 + 0.4 * season) continue;               // days off, which also make streaks mean something
+  const binge = rnd() < 0.03 ? 4 : 1;
+  const n = Math.round((3 + rnd() * 14) * season * wk * binge);
+  for (let i = 0; i < n; i++) {
+    const t = pick(), at = new Date(d.getFullYear(), m, d.getDate(), pickHour(), Math.floor(rnd() * 60)).getTime();
+    let r = rnd(), src = SRC[SRC.length - 1][0]; for (const [s, , w] of SRC) { if ((r -= w) <= 0) { src = s; break; } }
+    LOG.push({ at, track: t, source: src });
+  }
+}
+LOG.sort((a, b) => a.at - b.at);
+
+/* ---------- stats: the Rust port is Log::wrapped(year), same shapes ---------- */
+const ymd = at => { const d = new Date(at); return d.getFullYear() * 10000 + (d.getMonth() + 1) * 100 + d.getDate(); };
+function wrapped(log) {
+  const secs = log.reduce((s, p) => s + p.track.dur, 0), byDay = new Map(), bySong = new Map(), byArtist = new Map(), hours = Array(24).fill(0), bySrc = new Map(), firstSeen = new Map();
+  for (const p of log) {
+    const d = ymd(p.at); byDay.set(d, (byDay.get(d) || 0) + 1);
+    const s = bySong.get(p.track.id) || { t: p.track, n: 0 }; s.n++; bySong.set(p.track.id, s);
+    const a = byArtist.get(p.track.artist) || { name: p.track.artist, hue: p.track.hue, n: 0, secs: 0, songs: new Set() }; a.n++; a.secs += p.track.dur; a.songs.add(p.track.id); byArtist.set(a.name, a);
+    hours[new Date(p.at).getHours()]++; bySrc.set(p.source, (bySrc.get(p.source) || 0) + 1);
+    if (!firstSeen.has(p.track.artist)) firstSeen.set(p.track.artist, p.at);
+  }
+  const days = [...byDay.keys()].sort(), dayMs = d => new Date(Math.floor(d / 10000), Math.floor(d / 100) % 100 - 1, d % 100).getTime();
+  let streak = 1, best = 1, bestEnd = days[0];
+  for (let i = 1; i < days.length; i++) { streak = Math.round((dayMs(days[i]) - dayMs(days[i - 1])) / 864e5) === 1 ? streak + 1 : 1; if (streak > best) { best = streak; bestEnd = days[i]; } }
+  const peak = [...byDay].sort((a, b) => b[1] - a[1])[0];
+  const artists = [...byArtist.values()].sort((a, b) => b.n - a.n), songs = [...bySong.values()].sort((a, b) => b.n - a.n);
+  const pk = hours.indexOf(Math.max(...hours)), phase = pk >= 22 || pk < 5 ? ['Night owl', 'Most of your music happens after dark.'] : pk < 12 ? ['Early bird', 'Your day starts with a soundtrack.'] : pk < 18 ? ['Afternoon person', 'The middle of the day is yours.'] : ['Evening listener', 'You wind down with music.'];
+  const replayDay = (() => { const m = new Map(); let best = { n: 0 }; for (const p of log) { const k = ymd(p.at) + p.track.id, n = (m.get(k) || 0) + 1; m.set(k, n); if (n > best.n) best = { n, t: p.track, d: p.at }; } return best; })();
+  const month = (() => { const m = Array(12).fill(0); for (const p of log) m[new Date(p.at).getMonth()]++; const i = m.indexOf(Math.max(...m)); return [new Date(YEAR, i, 1).toLocaleDateString('en', { month: 'long' }), m[i]]; })(), newArtists = [...firstSeen.values()].filter(at => at >= new Date(YEAR, 1, 1).getTime()).length;
+  return { plays: log.length, secs, byDay, days, artists, songs, hours, phase, peak, streak: best, bestEnd, sources: [...bySrc].sort((a, b) => b[1] - a[1]), replayDay, month, newArtists, nSongs: bySong.size };
+}
+const S = wrapped(LOG);
+const fmtDay = d => new Date(Math.floor(d / 10000), Math.floor(d / 100) % 100 - 1, d % 100).toLocaleDateString('en', { day: 'numeric', month: 'long' });
+const initials = n => [...n.replace(/[^\p{L}\p{N} ]/gu, '')][0] || '♪';
+const cover = (cls, t, style = '') => `<div class="${cls}" style="background:linear-gradient(135deg,oklch(.55 .16 ${t.hue}),oklch(.3 .1 ${t.hue + 50}));${style}"><span>${initials(t.title || t.name)}</span></div>`;
+const num = n => n.toLocaleString('en');
+const mins = Math.round(S.secs / 60), fav = S.artists[0], topSong = S.songs[0];
+
+/* ---------- scenes: hue, markup ---------- */
+const scenes = [
+  { hue: 330, html: `<canvas></canvas><div class="kicker in" style="--d:.1">Serafin</div><div class="big in" style="--d:.25">${YEAR}</div><div class="kicker in" style="--d:.6">Your year, played back.</div>`, ready(el) { dots(el.querySelector('canvas')); } },
+  { hue: 265, html: `<div class="kicker in" style="--d:.1">You listened for</div><div class="big in" style="--d:.25"><span data-count="${mins}">0</span></div><div class="kicker in" style="--d:.5">minutes. That's <b class="acc">${(S.secs / 86400).toFixed(1)} days</b> of nonstop music.</div>
+    <div class="rows">${[[num(S.plays), 'plays'], [num(S.nSongs), 'different songs'], [num(S.artists.length), 'artists'], [num(S.days.length), 'days with music']].map(([n, l], i) => `<div class="in" style="--d:${.8 + i * .12}"><b>${n}</b>${l}</div>`).join('')}</div>` },
+  { hue: fav.hue, html: `<div><div class="kicker in" style="--d:.1">Your most played artist</div><div class="big in" style="--d:.25;font-size:min(9.5cqw,60cqw/${fav.name.length})">${fav.name}</div>
+    <div class="stats in" style="--d:.5"><div><b data-count="${fav.n}">0</b>plays</div><div><b>${Math.round(fav.n / S.plays * 100)}%</b>of everything you played</div><div><b>${Math.round(fav.secs / 3600)} h</b>together</div></div>
+    <div class="also in" style="--d:.8">Then ${S.artists.slice(1, 4).map(a => `<b style="color:var(--tx)">${a.name}</b>`).join(', ')}.</div></div>${cover('cover in', fav, '--d:.2')}` },
+  { hue: topSong.t.hue, html: `${cover('cover in', topSong.t, '--d:.1')}<div><h2 class="in" style="--d:.15">Songs you couldn't put down</h2>${S.songs.slice(0, 5).map((s, i) => `<div class="song in" style="--d:${.3 + i * .12};--w:${s.n / topSong.n * 100}%"><div class="n">${i + 1}</div><div><div class="t">${s.t.title}</div><div class="a">${s.t.artist}</div></div><div class="c"><b>${s.n}</b>plays</div><div class="bar"><i></i></div></div>`).join('')}</div>` },
+  { hue: 250, html: `<div><div class="kicker in" style="--d:.1">Your listening hours</div><div class="big in" style="--d:.25">${S.phase[0]}</div><p class="in" style="--d:.5">${S.phase[1]} Your busiest hour was ${fmtHour(S.hours.indexOf(Math.max(...S.hours)))}, with ${num(Math.max(...S.hours))} plays.</p></div>
+    <svg id="clock" viewBox="-100 -100 200 200">${S.hours.map((n, h) => { const a = (h / 24) * Math.PI * 2 - Math.PI / 2, r0 = 30, r1 = 30 + n / Math.max(...S.hours) * 62; return `<line style="--i:${h}" x1="${Math.cos(a) * r0}" y1="${Math.sin(a) * r0}" x2="${Math.cos(a) * r1}" y2="${Math.sin(a) * r1}" stroke-width="5.2" opacity="${.35 + .65 * n / Math.max(...S.hours)}"/>`; }).join('')}
+      ${[0, 6, 12, 18].map(h => { const a = h / 24 * Math.PI * 2 - Math.PI / 2; return `<text x="${Math.cos(a) * 20}" y="${Math.sin(a) * 20 + 2.5}" text-anchor="middle" font-size="7" fill="currentColor" opacity=".55">${h || 24}</text>`; }).join('')}</svg>` },
+  { hue: 150, html: `<div class="big in" style="--d:.1">${S.streak} days in a row</div>
+    <div id="grid">${calendar()}</div>
+    <div class="facts in" style="--d:.9"><div><b>${fmtDay(S.peak[0])}</b>your biggest day, ${S.peak[1]} plays</div><div><b>${S.replayDay.n}× in one day</b>${S.replayDay.t.title}, ${fmtDay(ymd(S.replayDay.d))}</div><div><b>${S.month[0]}</b>your busiest month, ${num(S.month[1])} plays</div></div>` },
+  { hue: 200, html: `<svg id="ring" viewBox="-60 -60 120 120">${ring()}</svg><div><div class="kicker in" style="--d:.1">Where it played</div><div class="big in" style="--d:.2">${SRC.find(s => s[0] === S.sources[0][0])[1]}<br>led the way</div>
+    ${S.sources.map(([id, n], i) => `<div class="src in" style="--d:${.5 + i * .12}"><i style="background:${srcColor(i)}"></i>${SRC.find(s => s[0] === id)[1]}<span>${Math.round(n / S.plays * 100)}%</span><b>${num(n)}</b></div>`).join('')}</div>` },
+  { hue: 330, html: `<div class="msg"><div class="kicker in" style="--d:.1">That's a wrap</div><div class="big in" style="--d:.2">See you<br>next year.</div><p class="in" style="--d:.4">Your card is ready. It's a PNG, no account and no upload.</p><button class="in" style="--d:.55" onclick="event.stopPropagation()">Save card</button></div>
+    <div id="card" class="in" style="--d:.3"><div class="kicker">Serafin · ${YEAR}</div><h3>${num(mins)} minutes</h3>${[['Top artist', fav.name], ['Top song', topSong.t.title], ['Longest streak', S.streak + ' days'], ['Listener type', S.phase[0]]].map(([a, b]) => `<div class="row"><span class="dim">${a}</span><b>${b}</b></div>`).join('')}<div class="tops">${S.songs.slice(0, 3).map(s => cover('', s.t)).join('')}</div></div>` },
+];
+function fmtHour(h) { return h === 0 ? '12 am' : h < 12 ? h + ' am' : h === 12 ? '12 pm' : (h - 12) + ' pm'; }
+function srcColor(i) { return ['var(--ax)', 'var(--ax2)', 'var(--ax3)'][i]; }
+function ring() { let off = 0; return S.sources.map(([, n], i) => { const f = n / S.plays * 100 * Math.PI * 2 * 44 / 100 * 0 + n / S.plays, C = 2 * Math.PI * 44, len = Math.max(0, f * C - 2); const s = `<circle style="--i:${i}" r="44" stroke="${srcColor(i)}" stroke-width="${12 - i * 3}" stroke-dasharray="${len} ${C}" stroke-dashoffset="${-off}"/>`; off += f * C; return s; }).join(''); }
+function calendar() {
+  const start = new Date(YEAR, 0, 1), pad = start.getDay(), max = Math.max(...S.byDay.values()); let out = '';
+  for (let i = 0; i < pad; i++) out += '<i style="visibility:hidden"></i>';
+  for (let i = 0, d = new Date(start); d.getFullYear() === YEAR; i++, d.setDate(d.getDate() + 1)) {
+    const k = ymd(d.getTime()), n = S.byDay.get(k) || 0, f = n / max, col = Math.floor((i + pad) / 7);
+    out += `<i class="${k === S.peak[0] ? 'peak' : ''}" style="--c:${col};--o:${n ? .35 + .65 * f : .08};--sc:${n ? .6 + .4 * Math.sqrt(f) : .22}"></i>`;
+  }
+  return out;
+}
+function dots(cv) { const x = cv.getContext('2d'); let t = 0; const draw = () => { if (!cv.isConnected) return; const w = cv.width = cv.clientWidth, h = cv.height = cv.clientHeight, g = w / 48; x.clearRect(0, 0, w, h); for (let i = 0; i < 48; i++) for (let j = 0; j < h / g; j++) { const v = (Math.sin(i * .3 + t) + Math.cos(j * .35 - t * .8) + Math.sin((i + j) * .18 + t * .5)) / 3, r = g * (.08 + .22 * Math.max(0, v)); x.fillStyle = `oklch(.8 .1 330 / ${.2 + .6 * Math.max(0, v)})`; x.beginPath(); x.arc(i * g + g / 2, j * g + g / 2, r, 0, 7); x.fill(); } t += .012; requestAnimationFrame(draw); }; draw(); }
+
+/* ---------- player: auto-advance, click and keys, pause ---------- */
+const stage = document.getElementById('stage'), barsEl = document.getElementById('bars'), DUR = 7000;
+scenes.forEach((s, i) => { const el = document.createElement('section'); el.className = 'scene'; el.id = 's' + i; el.innerHTML = s.html; stage.insertBefore(el, barsEl); barsEl.insertAdjacentHTML('beforeend', '<i><b></b></i>'); });
+let cur = -1, t0 = 0, paused = false, held = 0;
+function count(el) { const to = +el.dataset.count, t = performance.now(); (function f(n) { const k = Math.min(1, (n - t) / 1800), e = k === 1 ? 1 : 1 - Math.pow(2, -10 * k); el.textContent = num(Math.round(to * e)); if (k < 1) requestAnimationFrame(f); })(t); }
+function go(i) {
+  if (i < 0 || i >= scenes.length) return;
+  cur = i; t0 = performance.now(); held = 0; stage.style.setProperty('--hue', scenes[i].hue);
+  document.querySelectorAll('.scene').forEach((el, j) => { el.classList.toggle('on', j === i); });
+  [...barsEl.children].forEach((b, j) => { b.classList.toggle('done', j < i); b.firstChild.style.width = ''; });
+  const el = document.getElementById('s' + i); el.querySelectorAll('[data-count]').forEach(count); scenes[i].ready?.(el);
+}
+function tick(now) { if (cur >= 0 && !paused && cur < scenes.length - 1) { const k = Math.min(1, (now - t0 - held) / DUR); barsEl.children[cur].firstChild.style.width = k * 100 + '%'; if (k === 1) go(cur + 1); } else if (cur === scenes.length - 1) barsEl.children[cur].firstChild.style.width = '100%'; requestAnimationFrame(tick); }
+let pausedAt = 0;
+function setPaused(p) { if (p === paused) return; paused = p; stage.classList.toggle('paused', p); if (p) pausedAt = performance.now(); else held += performance.now() - pausedAt; }
+stage.addEventListener('click', e => { if (e.target.closest('button')) return; const r = stage.getBoundingClientRect(); go(e.clientX - r.left < r.width * .3 ? Math.max(0, cur - 1) : Math.min(scenes.length - 1, cur + 1)); });
+addEventListener('keydown', e => { if (e.key === 'ArrowRight') go(Math.min(scenes.length - 1, cur + 1)); else if (e.key === 'ArrowLeft') go(Math.max(0, cur - 1)); else if (e.key === ' ') { e.preventDefault(); setPaused(!paused); } });
+const q = +new URLSearchParams(location.search).get('s'); go(q || 0); requestAnimationFrame(tick); if (q) paused = true;
+</script>

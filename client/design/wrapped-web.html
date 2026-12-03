@@ -1,0 +1,770 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Serafin Wrapped</title>
+<!-- Web build of the whole Wrapped flow: the live pool, all twelve chapters, navigation, gestures and the print-shop flat layer.
+     Mock data built around real tracks from plays.jsonl (the lyric line and party guests are made up). No audio. -->
+<style>
+  @font-face { font-family: Allo; src: url(wrapped/fonts/AlloVariable.woff2) format("woff2"); font-weight: 100 900; font-style: normal; }
+  @font-face { font-family: Allo; src: url(wrapped/fonts/Allo-Oblique.woff2) format("woff2"); font-weight: 400; font-style: italic; }
+  @font-face { font-family: Allo; src: url(wrapped/fonts/Allo-MediumOblique.woff2) format("woff2"); font-weight: 500; font-style: italic; }
+  :root {
+    --bg: oklch(.13 .012 250); --app: oklch(.17 .012 250); --app2: oklch(.22 .012 250); --line: oklch(1 0 0 / .08);
+    --ink: oklch(.96 .012 90); --ink2: oklch(.96 .012 90 / .76); --ink3: oklch(.96 .012 90 / .45);
+    --paper: oklch(.93 .02 88); --pink: oklch(.26 .035 255); --red: oklch(.55 .15 28);
+    --ease: cubic-bezier(.2, .8, .2, 1); --spring: cubic-bezier(.3, 1.35, .5, 1);
+  }
+  * { box-sizing: border-box; margin: 0; }
+  html, body { height: 100%; }
+  body { background: var(--bg); color: var(--ink); font: 400 16px/1.5 Allo, system-ui, sans-serif; overflow: hidden; -webkit-font-smoothing: antialiased; }
+  button { font: inherit; color: inherit; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+  :focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
+
+  /* ---------- the app behind ---------- */
+  .top { position: fixed; inset: 0 0 auto; height: 44px; display: flex; align-items: center; gap: 10px; padding: 0 16px; background: var(--app); border-bottom: 1px solid var(--line); z-index: 10; font-size: 14px; font-weight: 640; color: var(--ink2); }
+  .top img { width: 20px; height: 20px; }
+  #app { position: fixed; inset: 44px 0 0; display: grid; grid-template-columns: 220px 1fr; transform-origin: 50% 30%; transition: transform .8s var(--ease), filter .8s var(--ease), opacity .8s var(--ease); }
+  body.open #app { transform: scale(1.05); filter: blur(12px); opacity: .25; }
+  #app nav { background: var(--app); padding: 18px 12px; display: flex; flex-direction: column; gap: 2px; }
+  #app nav a { padding: 10px 12px; border-radius: 10px; color: var(--ink2); font-weight: 560; font-size: 15px; text-decoration: none; }
+  #app nav a.on { background: var(--app2); color: var(--ink); }
+  #app main { padding: 28px 32px; overflow: auto; }
+  #app h1 { font-size: 30px; font-weight: 720; letter-spacing: -.02em; margin-bottom: 18px; }
+  .banner { display: flex; align-items: center; gap: 20px; padding: 18px 22px; border-radius: 22px; background: var(--app2); max-width: 760px; }
+  .banner img { width: 52px; height: 52px; }
+  .banner div { flex: 1; } .banner h2 { font-size: 20px; font-weight: 700; } .banner p { color: var(--ink2); font-size: 15px; }
+  .pill { min-height: 44px; padding: 0 22px; border-radius: 22px; border: 0; background: var(--ink); color: oklch(.17 .02 250); font-weight: 680; font-size: 15px; white-space: nowrap; transition: transform .2s var(--spring); }
+  .pill:active { transform: scale(.96); }
+  .shelf { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 18px; margin-top: 28px; }
+  .shelf img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 12px; background: var(--app2); display: block; }
+  .shelf b { display: block; font-size: 14px; font-weight: 620; margin-top: 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .shelf small { display: block; color: var(--ink3); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  @media (max-width: 720px) { #app { grid-template-columns: 1fr; } #app nav { display: none; } .banner { flex-wrap: wrap; } }
+
+  /* ---------- the Wrapped card ---------- */
+  #wrap { position: fixed; inset: 44px 0 0; padding: 10px; z-index: 5; pointer-events: none; }
+  body.open #wrap { pointer-events: auto; }
+  .card { position: relative; height: 100%; border-radius: 22px; overflow: hidden; background: #000; container-type: size; user-select: none;
+    opacity: 0; transform: scale(.96); filter: blur(24px); transition: opacity .8s var(--ease), transform .8s var(--ease), filter .8s var(--ease); }
+  body.open .card { opacity: 1; transform: none; filter: none; }
+  #gl { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+
+  .layer { position: absolute; inset: 0; padding: clamp(24px, 6cqh, 64px) clamp(20px, 5cqi, 72px) clamp(88px, 13cqh, 128px) clamp(60px, 7cqi, 104px); text-shadow: 0 1px 18px oklch(0 0 0 / .55);
+    background: linear-gradient(90deg, oklch(0 0 0 / .42), oklch(0 0 0 / .12) 55%, transparent 80%); }
+  .in { position: relative; height: 100%; max-width: 1180px; margin: 0 auto; }
+  .layer.enter { animation: fadeIn .55s var(--ease) both; }
+  .layer.late-in { animation-delay: .5s; }
+  .layer.peelout { animation: peelOut .45s cubic-bezier(.6, 0, .4, 1) both; transform-origin: 0 100%; pointer-events: none; }
+  .layer.fadeout { animation: fadeOut .3s ease both; pointer-events: none; }
+  @keyframes fadeIn { from { opacity: 0; transform: translateY(1.2cqh); } }
+  @keyframes peelOut { to { opacity: 0; transform: translate(-2%, 7%) rotate(-4deg); } }
+  @keyframes fadeOut { to { opacity: 0; } }
+
+  .lbl { font-size: clamp(12px, .95cqi, 15px); font-weight: 650; letter-spacing: .09em; text-transform: uppercase; color: var(--ink2); }
+  .disp { font-size: clamp(44px, 7.2cqi, 124px); font-weight: 740; letter-spacing: -.04em; line-height: .9; font-variant-numeric: tabular-nums; }
+  .disp.thin { font-weight: 170; letter-spacing: -.03em; }
+  .ttl { font-size: clamp(26px, 3.3cqi, 54px); font-weight: 700; letter-spacing: -.025em; line-height: 1.04; text-wrap: balance; max-width: 22ch; }
+  .txt { font-size: clamp(15px, 1.3cqi, 20px); color: var(--ink2); max-width: 44ch; text-wrap: pretty; }
+  .txt b { color: var(--ink); font-weight: 650; }
+  .obl { font-style: italic; font-weight: 500; }
+  .tn { font-variant-numeric: tabular-nums; }
+  .col { display: flex; flex-direction: column; gap: clamp(10px, 1.8cqh, 22px); min-height: 0; }
+  .fill { height: 100%; }
+  .center { height: 100%; justify-content: center; }
+  .split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: clamp(24px, 4cqi, 64px); align-items: center; height: 100%; }
+  .chips { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 6px; }
+  .chip { min-height: 44px; padding: 0 20px; border-radius: 22px; border: 1.5px solid var(--ink3); background: oklch(0 0 0 / .2); font-size: clamp(15px, 1.2cqi, 18px); font-weight: 620; text-shadow: none; transition: background .2s, color .2s, border-color .2s; }
+  .chip:hover { background: var(--ink); color: oklch(.17 .02 250); border-color: var(--ink); }
+  .song { display: flex; align-items: center; gap: clamp(12px, 1.4cqi, 20px); }
+  .cv { width: var(--s, clamp(64px, 7.5cqi, 120px)); aspect-ratio: 1; border-radius: 10px; object-fit: cover; outline: 2px solid var(--ink); outline-offset: -1px; background: var(--c, oklch(.4 .05 250)); flex: none; display: block; }
+  .song .t { font-size: clamp(17px, 1.6cqi, 26px); font-weight: 700; letter-spacing: -.01em; line-height: 1.1; }
+  .song .a { font-size: clamp(15px, 1.15cqi, 18px); color: var(--ink2); }
+  .ink { fill: none; stroke: var(--ink); stroke-width: 1.6px; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+  .ink.heavy { stroke-width: 2.6px; } .ink.dash { stroke-dasharray: 2 6; stroke-width: 2.6px; } .ink.faint { stroke: var(--ink3); stroke-width: 1px; }
+  svg:not(.cert) text { font-family: Allo; fill: var(--ink); font-weight: 620; }
+  .foil { background: linear-gradient(110deg, #474c58, #d9dde5 calc(18% + var(--fx, .5) * 30%), #777c88 calc(34% + var(--fx, .5) * 30%), #f6f7fa calc(46% + var(--fx, .5) * 30%), #525762 82%); }
+
+  /* gestures */
+  .rail { position: relative; height: 48px; touch-action: none; cursor: grab; }
+  .rail::before { content: ""; position: absolute; left: 0; right: 0; top: 50%; height: 2px; background: var(--ink3); }
+  .rail .knob { position: absolute; top: 50%; width: 30px; height: 30px; translate: -50% -50%; border-radius: 50%; outline: 2px solid var(--ink); }
+  .rail .needle { position: absolute; top: -40px; bottom: 0; width: 3px; translate: -50% 0; background: var(--red); border-radius: 2px; box-shadow: 0 0 0 1px oklch(0 0 0 / .3); }
+  .hold { align-self: flex-start; position: relative; overflow: hidden; touch-action: none; }
+  .hold::after { content: ""; position: absolute; inset: 0; background: oklch(.17 .02 250 / .18); transform-origin: 0 50%; transform: scaleX(var(--k, 0)); }
+
+  /* nav chrome */
+  .strip { position: absolute; left: 0; top: 5cqh; bottom: 5cqh; z-index: 4; display: flex; flex-direction: column; gap: 4px; padding-left: 18px; }
+  .strip::before { content: ""; position: absolute; top: -5cqh; bottom: -5cqh; left: 0; width: 280px; background: linear-gradient(90deg, oklch(0 0 0 / .7), transparent); opacity: 0; transition: opacity .25s; pointer-events: none; }
+  .strip:hover::before, .strip:focus-within::before { opacity: 1; }
+  .seg { flex: 1; min-height: 8px; display: flex; align-items: center; gap: 14px; border: 0; background: none; padding: 0 16px 0 0; position: relative; text-align: left; }
+  .seg i { width: 4px; align-self: stretch; border-radius: 4px; background: oklch(1 0 0 / .22); position: relative; overflow: hidden; flex: none; }
+  .seg.done i { background: oklch(1 0 0 / .62); }
+  .seg.on { flex: 6; align-items: flex-start; }
+  .seg.on i::after { content: ""; position: absolute; left: 0; right: 0; top: 0; height: var(--p, 0%); background: var(--ink); border-radius: 4px; transition: height .4s var(--ease); }
+  .seg span { font-size: 13px; font-weight: 620; color: var(--ink2); opacity: 0; transform: translateX(-6px); transition: opacity .2s, transform .2s; white-space: nowrap; line-height: 1; }
+  .seg.on span { color: var(--ink); }
+  .strip:hover .seg span, .strip:focus-within .seg span { opacity: 1; transform: none; }
+  .seg:hover span { color: var(--ink); }
+  .ctl { position: absolute; right: clamp(16px, 3cqi, 40px); bottom: clamp(16px, 4cqh, 36px); display: flex; gap: 10px; z-index: 4; }
+  .ctl.late { animation: fadeIn .8s var(--ease) 5.4s both; }
+  .round { width: 48px; height: 48px; border-radius: 50%; border: 0; background: oklch(1 0 0 / .1); display: grid; place-items: center; font-size: 18px; transition: background .2s; }
+  .round:hover { background: oklch(1 0 0 / .2); }
+  .x { position: absolute; right: clamp(16px, 3cqi, 40px); top: clamp(14px, 3cqh, 28px); z-index: 4; }
+  .toast { position: absolute; left: 50%; bottom: 30px; translate: -50% 0; background: var(--ink); color: oklch(.17 .02 250); padding: 10px 18px; border-radius: 20px; font-size: 14px; font-weight: 640; opacity: 0; transition: opacity .25s; pointer-events: none; z-index: 6; white-space: nowrap; }
+  .toast.show { opacity: 1; }
+
+  /* hello */
+  .corner { position: absolute; font-size: clamp(15px, 1.35cqi, 19px); line-height: 1.3; color: var(--ink2); }
+  .corner b { display: block; font-size: clamp(18px, 2.2cqi, 32px); font-weight: 720; color: var(--ink); letter-spacing: -.01em; }
+
+  /* across */
+  .dia { position: relative; width: 100%; aspect-ratio: 100 / 64; }
+  .dia svg, .chart svg, .sky svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+  .dia .st { position: absolute; translate: -50% 0; text-align: center; font-size: clamp(13px, 1.05cqi, 16px); color: var(--ink2); line-height: 1.25; white-space: nowrap; }
+  .dia .st b { display: block; color: var(--ink); font-size: clamp(15px, 1.25cqi, 19px); font-weight: 680; }
+
+  /* burnouts */
+  .chart { position: relative; flex: 1; min-height: 120px; }
+  .clab { position: absolute; font-size: clamp(13px, 1.1cqi, 17px); font-weight: 660; white-space: nowrap; transition: opacity .4s; }
+  .months { display: flex; justify-content: space-between; font-size: 12px; font-weight: 620; color: var(--ink3); letter-spacing: .06em; text-transform: uppercase; }
+  .pair { display: grid; grid-template-columns: 1fr 1fr; gap: clamp(20px, 4cqi, 64px); }
+
+  /* comeback: the volvelle */
+  .vv { width: min(100%, 64cqh); aspect-ratio: 1; justify-self: center; touch-action: none; cursor: grab; overflow: visible; }
+  .vv .pf { fill: var(--paper); } .vv .pi { fill: var(--pink); } .vv .pis { fill: none; stroke: var(--pink); stroke-width: 1.2px; vector-effect: non-scaling-stroke; }
+  .vv text { font-family: Allo; }
+
+  /* 3 a.m. */
+  .sky { position: relative; width: 100%; aspect-ratio: 200 / 112; }
+  .star { animation: tw .7s var(--ease) both; animation-delay: var(--d); }
+  @keyframes tw { from { opacity: 0; } }
+
+  /* weekday vs weekend */
+  .vs { display: grid; grid-template-columns: 1fr 2px 1fr; gap: clamp(20px, 4cqi, 64px); align-items: start; }
+  .vs > hr { border: 0; background: var(--ink3); align-self: stretch; }
+  .rows { display: grid; grid-template-columns: auto auto; justify-content: start; gap: 6px 28px; font-size: clamp(15px, 1.2cqi, 18px); color: var(--ink2); }
+  .rows b { color: var(--ink); font-weight: 660; font-variant-numeric: tabular-nums; }
+
+  /* radio */
+  .radio { position: relative; flex: 1; min-height: 180px; display: flex; flex-direction: column; justify-content: flex-end; }
+  .found { position: absolute; bottom: 92px; translate: -50% 12px; width: clamp(120px, 13cqi, 190px); opacity: .0; transition: opacity .4s, translate .5s var(--spring); }
+  .found.lit { opacity: 1; translate: -50% 0; }
+  .found .cv { --s: 100%; margin-bottom: 8px; }
+  .found b { display: block; font-size: clamp(14px, 1.1cqi, 17px); font-weight: 680; line-height: 1.15; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .found small { display: block; font-size: 13px; color: var(--ink2); }
+  .dial { position: relative; height: 40px; }
+
+  /* together: playing cards */
+  .fan { display: flex; justify-content: center; align-items: center; padding: 4cqh 0; }
+  .pc { width: clamp(110px, 12cqi, 180px); aspect-ratio: 5 / 7; border-radius: 12px; background: var(--paper); color: var(--pink); padding: 10px; position: relative; margin: 0 -1.2cqi; text-shadow: none; outline: 2px solid var(--ink); display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 8px; }
+  .pc .ix { position: absolute; left: 10px; top: 8px; font-size: clamp(15px, 1.4cqi, 22px); font-weight: 760; line-height: 1; }
+  .pc .ix.b { left: auto; top: auto; right: 10px; bottom: 8px; rotate: 180deg; }
+  .pc .nm { font-size: clamp(16px, 1.5cqi, 24px); font-weight: 720; letter-spacing: -.01em; }
+  .pc .pips { display: grid; grid-template-columns: repeat(4, 7px); gap: 5px; }
+  .pc .pips i { width: 7px; height: 7px; border-radius: 50%; background: var(--red); }
+  .pc small { font-size: 12px; font-weight: 650; letter-spacing: .06em; text-transform: uppercase; opacity: .7; }
+
+  /* the line */
+  .lyric { font-size: clamp(36px, 6.2cqi, 108px); font-weight: 720; letter-spacing: -.035em; line-height: 1; max-width: 16ch; text-wrap: balance; text-shadow: none;
+    color: transparent; -webkit-text-stroke: 1.5px var(--ink); background: linear-gradient(90deg, var(--ink) var(--k, 0%), transparent 0); -webkit-background-clip: text; background-clip: text; }
+
+  /* finale */
+  .cert { text-shadow: none; width: 100%; rotate: -1.5deg; outline: 2px solid var(--ink); border-radius: 6px; display: block; }
+  .btns { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 8px; }
+
+  @container (max-width: 760px) {
+    .split, .pair, .vs { grid-template-columns: 1fr; align-content: center; }
+    .vs > hr { height: 2px; }
+    .seg i { width: 3px; }
+    .vv { width: min(100%, 40cqh); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .layer.enter { animation: fadeOut .2s ease reverse both; }
+    .layer.peelout, .layer.fadeout { animation: fadeOut .2s ease both; }
+    .card, #app { transition-duration: .2s; }
+    .star, .found { animation: none; transition: none; }
+  }
+</style>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+  <linearGradient id="foilg" x1="0" y1="0" x2="1" y2=".4"><stop offset="0" stop-color="#474c58"/><stop offset=".35" stop-color="#dfe3ea"/><stop offset=".5" stop-color="#7a7f8a"/><stop offset=".64" stop-color="#f6f7fa"/><stop offset="1" stop-color="#4f5460"/></linearGradient>
+</defs></svg>
+
+<div class="top"><img src="wrapped/logo.svg" alt="">Serafin</div>
+<div id="app" aria-hidden="false">
+  <nav><a class="on" href="#">Home</a><a href="#">Library</a><a href="#">History</a><a href="#">Party</a><a href="#">Settings</a></nav>
+  <main>
+    <h1>Home</h1>
+    <div class="banner"><img src="wrapped/logo.svg" alt=""><div><h2>Your 2026 is wrapped</h2><p>Twelve short chapters about how you listened this year.</p></div><button class="pill" id="open">Open Wrapped</button></div>
+    <div class="shelf" id="shelf"></div>
+  </main>
+</div>
+
+<div id="wrap">
+  <div class="card" id="card" role="dialog" aria-modal="true" aria-label="Serafin Wrapped 2026">
+    <canvas id="gl" aria-hidden="true"></canvas>
+    <div class="strip" id="strip" role="tablist" aria-label="Chapters"></div>
+    <button class="round x" id="close" aria-label="Close Wrapped">✕</button>
+    <div class="ctl" id="ctl"><button class="round" id="prev" aria-label="Previous">←</button><button class="pill" id="next">Next</button></div>
+    <div class="toast" id="toast" role="status"></div>
+  </div>
+</div>
+
+<script>
+/* ================= mock data ================= */
+// [title, artist, cover, fallback hue]. Real tracks and covers from plays.jsonl; the counts are invented.
+const T = {
+  synch: ['Synchronizer', 'KMNZ, Moe Shop', 'https://yt3.googleusercontent.com/T-g0BqYVpHAW9vuHfz8Y_IOpEH4tn5w088wsntDMpdBlyGLZAImsc0sSCzHcwr-QxWVXfY1GaUAKBRk=w400-h400-l90-rj', 200],
+  seq: ['sequence_02', 'rei harakami', 'https://yt3.googleusercontent.com/b-LmOK_v4WtACLV2FCxUgoRhtl-6Ed0cq5ziPWHfwXSR1uxK_r4LLoTcTYZ0Gk3ZBrU7IDl3r1FsoOZ2-A=w400-h400-s-l90-rj', 210],
+  piace: ['MI PIACE', 'FUCKYOURCLIQUE', 'https://yt3.googleusercontent.com/sFvufF6bqHBxXaf6QTWDg6VzNY263zYTKgTYncvBgsP6qALSHG6nmoWAdvOETpN1zKBjlbj8QY-5NWU=w400-h400-l90-rj', 15],
+  air: ['Longing for AIR', 'Takeshi Abo', 'https://i.scdn.co/image/ab67616d0000b2733304a677d61cd23a174bd4a6', 220],
+  ramune: ['RAMUNE!', 'SSJ Daki', 'https://i.scdn.co/image/ab67616d0000b27323bf266183ea51f22edcaf63', 330],
+  rain: ['Standing in the Rain', 'y3llowx', 'https://yt3.googleusercontent.com/hvJCsf5xhmDnDWuLC4BDtxSvG0g1-G-uPaJzWVWvzAXa2ciit2UwTRu1BXuL-wfa0loup_I7xCIwoz1B=w400-h400-l90-rj', 95],
+  night: ['Color Your Night', 'Chewie Melodies, Pealeaf', 'https://yt3.googleusercontent.com/Z2eMjRMoASC_6dE4r-8vjrE5U2Q_Jah9ZRZGDYE4xE7yRBgXwwhtVJsFwaPbhSXaRSOdfnNTy3GsKhRi=w400-h400-l90-rj', 275],
+  funk: ['a funk that never stops', 'reallerr', 'https://i.scdn.co/image/ab67616d0000b273e1aeeb47a927df81c891170a', 60],
+  burro: ['BURRO SALATO', 'MamboLosco', 'https://i.ytimg.com/vi/AS4pmorKQOs/hq720.jpg', 40],
+  cure: ['Beginning of Infinity -Cure-', 'Takeshi Abo', 'https://yt3.googleusercontent.com/GtzsdCwULLHu3wxot1REp4XuWw-44sdJvu3K8mZ0oEcyuuYs4rr1LM2aeUzB-E3PucYLWMtjU-txtDU=w400-h400-l90-rj', 240],
+  host: ['heavenly host guardian freestyle', 'temcandoanything, 16:9 krollo', 'https://i.scdn.co/image/ab67616d0000b2739e49682634c0bee19b3993fd', 300],
+  miku: ['Dash of Miku', 'ilyeucli', 'https://yt3.googleusercontent.com/XWEnu3KtHGnyP2VEOOqkxk9BmiMRpoeHxAHz2M2wf2Czov4d0Rtw932HRILuRCDwychX75tUiBYJ5no=w400-h400-l90-rj', 180],
+  loucura: ['QUE LOUCURA', 'DJ EXE, CACAU CHUU', 'https://i.scdn.co/image/ab67616d0000b273860da7b251647d4c451aff65', 350],
+  nostyl: ['NOSTYLIST', 'Destroy Lonely', 'https://i.scdn.co/image/ab67616d0000b27316253391849ee562db8da541', 0],
+  grim: ['DARKEST GRIMOIRE', 'Shadow Wizard Money Gang', 'https://i.scdn.co/image/ab67616d0000b273c65d3c8c3dc168c4649e60e9', 140],
+  sun: ["Sunlight's canvas", 'Takeshi Abo', 'https://yt3.googleusercontent.com/qzBWPjLUG67aV3Y76VA1dst-SaSgNYM_z8AVTyOSEMceajk7I73K4UlxBppYKEzOu_54tagMfGQQ4Jnf=w400-h400-l90-rj', 80],
+  glass: ['Glasshouse', 'Night Ferry', '', 250],
+  teto: ['TETOTETO', '16:9 krollo', 'https://i.scdn.co/image/ab67616d0000b2735e915567519ca158fe2cdb6b', 320],
+  yusei: ['yūsei', 'yesmcx', 'https://i.scdn.co/image/ab67616d0000b27334a87a7be655b24f50425031', 200],
+};
+const burnW = Array.from({ length: 52 }, (_, w) => w >= 5 && w <= 15 ? Math.round(36 * Math.sin(Math.PI * (w - 4) / 12)) : 0);
+const slowW = Array.from({ length: 52 }, (_, w) => Math.round(14 * Math.max(0, (w - 2) / 49) ** 1.6 + (w % 3 === 0 && w > 3 ? 1 : 0)));
+const D = {
+  plays: 3141, minutes: 10119, range: '1 Jan – 2 Dec',
+  across: { count: 12, song: 'synch', path: [['SoundCloud', '14 Feb', 31], ['YouTube Music', '3 Apr', 88], ['Spotify', '20 Aug', 40]], also: ['seq', 'piace', 'air'] },
+  burn: { out: 'ramune', slow: 'air' },
+  comeback: { artist: 'rei harakami', months: [22, 31, 18, 9, 0, 0, 0, 0, 14, 27, 33, 6], days: 141, last: '21 April', back: '9 September', song: 'seq', since: 66 },
+  gap: { days: 23, from: '3 July', to: '26 July', song: 'rain', at: '23:48' },
+  night: { plays: 412, song: 'night', times: 38, peak: '3:12', latest: '4:51 on 11 March' },
+  week: { wd: { artist: 'reallerr', song: 'funk', peak: '8:40', perDay: '7.9' }, we: { artist: 'FUCKYOURCLIQUE', song: 'piace', peak: '01:10', perDay: '13.4' } },
+  radio: { found: 37, kept: 9, stations: [[.2, 'burro', 'MI PIACE', 'Mar'], [.43, 'cure', 'sequence_02', 'Jun'], [.69, 'host', 'TETOTETO', 'Sep'], [.88, 'miku', 'Synchronizer', 'Nov']] },
+  party: { count: 6, longest: '4 h 12 min', on: '14 February', guests: [['Mara', 14], ['Jonas', 9], [null, 11], ['Teo', 6]],
+    brought: [['loucura', 'Mara', 27], ['nostyl', 'Jonas', 12], ['grim', null, 9]] },
+  line: { text: 'we only glow when the lights go out', song: 'glass', heard: 318 },
+  sleep: { nights: 41, song: 'sun', times: 9, at: '00:40', timer: '30-minute' },
+  guess: {},
+};
+
+/* ================= helpers ================= */
+const RM = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const $ = s => document.querySelector(s);
+const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
+const ease = k => 1 - (1 - k) ** 3;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const tween = (ms, fn) => new Promise(res => { if (RM) ms = 1; const t0 = performance.now(); requestAnimationFrame(function s(now) { const k = Math.min(1, (now - t0) / ms); fn(k); k < 1 ? requestAnimationFrame(s) : res(); }); });
+const prng = a => () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+const cov = (k, s = '') => { const [, , src, h] = T[k]; return `<img class="cv" alt="" referrerpolicy="no-referrer" style="--c:oklch(.55 .12 ${h});${s}" ${src ? `src="${src}"` : ''} onerror="this.removeAttribute('src')">`; };
+const song = (k, extra = '', s = '') => `<div class="song">${cov(k, s)}<div><div class="t">${esc(T[k][0])}</div><div class="a">${esc(T[k][1])}${extra}</div></div></div>`;
+let uid = 0;
+
+/* ================= chapters ================= */
+const CAM = { std: [[0, 3.1, -3], [0, 0, .15]], low: [[0, 2.0, -3.4], [0, 0, 1.0]], over: [[0, 4.6, -1.4], [0, 0, .25]], close: [[0, 2.2, -2.1], [0, 0, -.1]] };
+const BASE = { cam: 'std', obj: 'none', objC: [0, -.45], objL: 1.2, push: .31, exp: .55, turn: .36, tilt: 1.2, gel: null, flood: null, fa: 0, rise: 1800 };
+
+const CH = [
+  { name: 'Hello', world: { obj: 'logo', exp: .59, rise: 5000 }, steps: [{
+    html: () => `<div class="corner" style="left:0;top:0"><b>Serafin</b>Wrapped</div><div class="corner" style="right:64px;top:0;text-align:right"><b>2026</b>${D.range}</div>
+      <div class="corner" style="left:0;bottom:0"><span class="tn">${D.plays.toLocaleString('en')}</span> plays<br>YouTube Music, Spotify, SoundCloud</div>`,
+  }] },
+
+  { name: 'Across', has: d => d.across, world: { cam: 'over', obj: 'stones', objC: [0, .1], objL: 1.6, exp: .5, turn: .2, tilt: 1.3, gel: 200 }, steps: [
+    { question: true, html: () => `<div class="col center"><div class="lbl">Across</div><div class="ttl">How many songs did you carry from one app to another this year?</div>
+      <div class="txt">The same song, found on one of YouTube Music, Spotify or SoundCloud, then played again on another.</div>
+      <div class="chips">${['About 4', 'About 12', 'More than 30'].map(c => `<button class="chip" data-guess="${c}">${c}</button>`).join('')}</div></div>` },
+    { html: () => { const a = D.across, P = [[14, 48], [50, 14], [86, 44]]; return `<div class="split"><div class="col"><div class="lbl">Across</div><div class="disp">${a.count} songs</div>
+      <div class="txt">followed you between apps${D.guess.Across ? ` (you guessed ${D.guess.Across.toLowerCase()})` : ''}. One of them went everywhere:</div>${song(a.song)}
+      <div class="txt" style="font-size:clamp(15px,1.1cqi,17px)">Also across: ${a.also.map(k => `<b>${esc(T[k][0])}</b>`).join(', ')}</div></div>
+      <div class="dia"><svg viewBox="0 0 100 64" aria-hidden="true"><path class="ink dash" d="M14 48 C26 20 38 14 50 14 S76 22 86 44"/>
+        ${P.map(([x, y]) => `<circle cx="${x}" cy="${y}" r="4.4" fill="url(#foilg)" class="ink"/><circle cx="${x}" cy="${y}" r="7.5" class="ink faint"/>`).join('')}</svg>
+        ${a.path.map(([src, date, n], i) => `<div class="st" style="left:${P[i][0]}%;top:${(P[i][1] + 10) / 64 * 100}%"><b>${src}</b>${date} · <span class="tn">${n}</span> plays</div>`).join('')}</div></div>`; } },
+  ] },
+
+  { name: 'Burnouts and slow burns', has: d => d.burn, world: { cam: 'std', exp: .5, turn: .2, tilt: 1.2, gel: 330 }, steps: [
+    { gesture: 'Pull →', html: () => `<div class="col fill"><div class="lbl">Burnouts and slow burns</div><div class="ttl">Pull the year through.</div>
+      <div class="txt tn" data-read>January</div>${chart(true)}<div class="rail" data-int><span class="knob foil"></span></div></div>`,
+      mount: (L, ctx) => { const r = L.querySelector('[data-read]'), clip = L.querySelector('clipPath rect'), labs = L.querySelectorAll('.clab');
+        return track(L.querySelector('.rail'), L.querySelector('.knob'), k => { clip.setAttribute('width', k * 520); const w = Math.min(51, Math.floor(k * 52));
+          r.innerHTML = `${MONTHS[Math.min(11, Math.floor(k * 12))]} · <b>${esc(T[D.burn.out][0])}</b> ${burnW[w]} a week · <b>${esc(T[D.burn.slow][0])}</b> ${slowW[w]} a week`;
+          labs.forEach(l => l.style.opacity = k > +l.dataset.at ? 1 : 0); }, ctx.done); } },
+    { html: () => `<div class="col fill"><div class="lbl">Burnouts and slow burns</div><div class="ttl">One burned out. One crept up on you.</div>
+      <div style="opacity:.35;flex:1;display:flex;flex-direction:column;min-height:0">${chart(false)}</div>
+      <div class="pair"><div class="col"><div class="lbl">Burnout</div>${song(D.burn.out)}<div class="txt"><b class="tn">212</b> plays by mid-April. Not once since 19 April.</div></div>
+      <div class="col"><div class="lbl">Slow burn</div>${song(D.burn.slow)}<div class="txt"><b>2</b> plays in January. <b>14</b> a week by November.</div></div></div></div>` },
+  ] },
+
+  { name: 'The comeback', has: d => d.comeback, world: { cam: 'close', obj: 'ring', objC: [0, -.1], objL: 1.3, exp: .48, turn: .44, tilt: 1.25, gel: 210 }, steps: [
+    { question: true, html: () => `<div class="col center"><div class="lbl">The comeback</div><div class="ttl">Someone went quiet for months, then came back. Who?</div>
+      <div class="chips">${['Takeshi Abo', 'rei harakami', 'DenkiQujira'].map(c => `<button class="chip" data-guess="${c}">${c}</button>`).join('')}</div></div>` },
+    { gesture: 'Turn ↻', html: () => `<div class="split"><div class="col"><div class="lbl">The comeback</div><div class="ttl">Turn the wheel.</div>
+      <div class="txt">Each month, how often you played ${esc(D.comeback.artist)}.</div><div class="ttl tn" data-read style="font-weight:300">January</div></div>${volvelle()}</div>`,
+      mount: (L, ctx) => { const r = L.querySelector('[data-read]'), m = D.comeback.months;
+        return rotary(L.querySelector('.vv'), L.querySelector('.vv [data-disc]'), a => { const i = Math.round(a / 30) % 12; r.innerHTML = `${MONTHS[i]} · ${m[i] ? `<b>${m[i]}</b> plays` : '<span class="obl">nothing</span>'}`; }, ctx.done, 330, 240); } },
+    { html: () => { const c = D.comeback, g = D.guess['The comeback']; return `<div class="split"><div class="col"><div class="lbl">The comeback${g ? ` · you guessed ${esc(g)}${g === c.artist ? ', right' : ''}` : ''}</div>
+      <div class="disp">${c.days} days</div><div class="txt"><b>${esc(c.artist)}</b> went quiet after ${c.last} and came back on ${c.back}, with this. You've played them <b>${c.since}</b> times since.</div>${song(c.song)}</div>${volvelle(240)}</div>`; } },
+  ] },
+
+  { name: 'The gap', has: d => d.gap, world: { cam: 'low', exp: .34, turn: .3, tilt: 1.3 }, steps: [
+    { gesture: 'Break the silence', html: () => `<div class="col center"><div class="lbl">The gap</div><div class="disp thin">${D.gap.days} days</div>
+      <div class="txt">${D.gap.from} to ${D.gap.to}. Nothing played. The longest you went without music this year.</div></div>`,
+      mount: (L, ctx) => ({ auto() { drop(0, 1.1, .05, .5); ctx.done(); } }) },
+    { html: () => `<div class="col center"><div class="lbl">What ended it</div>${song(D.gap.song, '', '--s:clamp(96px,12cqi,180px)')}
+      <div class="txt">${D.gap.to}, ${D.gap.at}. You played it four times in a row.</div></div>` },
+  ] },
+
+  { name: '3 a.m.', has: d => d.night, world: { exp: .45, turn: .62, tilt: 1.2, flood: [.07, .09, .42], fa: .6 }, steps: [
+    { html: () => `<div class="split"><div class="col"><div class="lbl">3 a.m.</div><div class="disp">${D.night.plays}</div>
+      <div class="txt">plays after midnight. Most between two and four. Your latest: <b>${D.night.latest}</b>.</div></div>${sky(false)}</div>` },
+    { html: () => `<div class="split"><div class="col"><div class="lbl">What you play when you should be asleep</div>${song(D.night.song)}
+      <div class="txt"><b>${D.night.times}</b> times after midnight, most often at <b>${D.night.peak}</b>. The bright line is every one of them.</div></div>${sky(true)}</div>` },
+  ] },
+
+  { name: 'Weekday vs weekend', has: d => d.week, world: { obj: 'pair', objC: [0, -.25], objL: 1.5, exp: .5, turn: .05, tilt: 1.1, gel: 80 }, steps: [
+    { question: true, html: () => `<div class="col center"><div class="lbl">Weekday vs weekend</div><div class="ttl">Are you a different listener on weekends?</div>
+      <div class="chips">${['Completely', 'A little', 'Not really'].map(c => `<button class="chip" data-guess="${c}">${c}</button>`).join('')}</div></div>` },
+    { html: () => { const s = (lab, x) => `<div class="col"><div class="lbl">${lab}</div><div class="ttl">${esc(x.artist)}</div>${song(x.song)}
+      <div class="rows"><span>Busiest at</span><b>${x.peak}</b><span>Plays a day</span><b>${x.perDay}</b></div></div>`;
+      return `<div class="col center"><div class="vs">${s('Monday to Friday', D.week.wd)}<hr>${s('Saturday and Sunday', D.week.we)}</div>
+      <div class="txt" style="margin-top:2cqh">Weekends run louder: <b>1.7×</b> the plays a day, and almost nothing before noon.${D.guess['Weekday vs weekend'] ? ` You said “${D.guess['Weekday vs weekend'].toLowerCase()}”.` : ''}</div></div>`; } },
+  ] },
+
+  { name: 'Found on radio', has: d => d.radio, world: { cam: 'low', obj: 'bar', objC: [0, .8], objL: 2.2, exp: .48, turn: .4, tilt: 1.2, gel: 150 }, steps: [
+    { gesture: 'Tune →', html: () => `<div class="col fill"><div class="lbl">Found on radio</div><div class="ttl">Tune through the year.</div>
+      <div class="radio">${D.radio.stations.map(([x, k, from, m]) => `<div class="found" style="left:${x * 100}%">${cov(k)}<b>${esc(T[k][0])}</b><small>${m}, from ${esc(from)} radio</small></div>`).join('')}
+      <div class="dial">${dialSvg()}</div><div class="rail" data-int><span class="needle"></span></div></div></div>`,
+      mount: (L, ctx) => { const f = L.querySelectorAll('.found'); return track(L.querySelector('.rail'), L.querySelector('.needle'), k => f.forEach((e, i) => e.classList.toggle('lit', k >= D.radio.stations[i][0] - .02)), ctx.done); } },
+    { html: () => `<div class="col center"><div class="lbl">Found on radio</div><div class="disp">${D.radio.found} songs</div>
+      <div class="txt">came to you through radio. You kept <b>${D.radio.kept}</b> of them: played ten times or more.</div>
+      <div style="display:flex;gap:clamp(12px,2cqi,28px);flex-wrap:wrap;margin-top:1cqh">${D.radio.stations.map(([, k]) => cov(k, '--s:clamp(64px,8cqi,120px)')).join('')}</div></div>` },
+  ] },
+
+  { name: 'Together', has: d => d.party, world: { cam: 'close', obj: 'cards', objC: [0, -.1], objL: 1.25, exp: .45, turn: .1, tilt: 1.1, flood: [.55, .27, .09], fa: .38 }, steps: [
+    { html: () => `<div class="split"><div class="col"><div class="lbl">Together</div><div class="disp">${D.party.count} parties</div>
+      <div class="txt">The longest ran <b>${D.party.longest}</b>, on ${D.party.on}. Each card is someone who joined; the pips are the songs they queued.</div></div>
+      <div class="fan">${D.party.guests.map(([n, c], i) => `<div class="pc" style="rotate:${(i - 1.5) * 6}deg;translate:0 ${Math.abs(i - 1.5) * 1.2}cqh"><span class="ix">${n ? n[0] : '·'}</span>
+        <span class="nm ${n ? '' : 'obl'}">${n || 'a friend'}</span><span class="pips">${'<i></i>'.repeat(Math.min(c, 12))}</span><small>${c} songs</small><span class="ix b">${n ? n[0] : '·'}</span></div>`).join('')}</div></div>` },
+    { html: () => `<div class="col center"><div class="lbl">What they left you</div><div class="ttl">Songs your friends queued that you kept playing.</div>
+      <div class="col" style="gap:clamp(12px,2cqh,22px)">${D.party.brought.map(([k, who, n]) => song(k, ` · queued by ${who ? esc(who) : '<span class="obl">a friend</span>'} · <b class="tn" style="color:var(--ink)">${n}</b> plays since`, '--s:clamp(56px,6cqi,88px)')).join('')}</div>
+      <div class="txt" style="font-size:15px;color:var(--ink3)">Party history stays on this computer. Anyone can choose not to be saved by name; their songs show up as from a friend.</div></div>` },
+  ] },
+
+  { name: 'The line', has: d => d.line, world: { cam: 'over', exp: .55, turn: .3, tilt: 1.3 }, steps: [
+    { gesture: 'Hold to print', html: () => `<div class="col center"><div class="lbl">The line</div><div class="lyric" data-ly>${esc(D.line.text)}</div>
+      <div class="txt">The lyric you heard more than any other. Press and hold to print it.</div><button class="pill hold" data-hold>Hold to print</button></div>`,
+      mount: (L, ctx) => { const ly = L.querySelector('[data-ly]'), b = L.querySelector('[data-hold]'); return hold(b, k => { ly.style.setProperty('--k', k * 100 + '%'); b.style.setProperty('--k', k); }, ctx.done); } },
+    { html: () => `<div class="col center"><div class="lbl">The line</div><div class="lyric" style="--k:100%">${esc(D.line.text)}</div>
+      ${song(D.line.song, ` · heard <b class="tn" style="color:var(--ink)">${D.line.heard}</b> times`)}</div>` },
+  ] },
+
+  { name: 'What you fell asleep to', has: d => d.sleep, world: { exp: .32, turn: .42, tilt: 1.25, gel: 250 }, steps: [
+    { gesture: 'Hold to dim', exp: .32, html: () => `<div class="col center"><div class="lbl">What you fell asleep to</div><div class="ttl">${D.sleep.nights} nights, the sleep timer turned the music off.</div>
+      <div class="txt">Press and hold to dim the lamp.</div><button class="pill hold" data-hold>Hold to dim</button></div>`,
+      mount: (L, ctx) => { const b = L.querySelector('[data-hold]'); return hold(b, k => { setExp(.32 - .24 * k); b.style.setProperty('--k', k); }, ctx.done); } },
+    { exp: .08, html: () => `<div class="col center"><div class="lbl">The last song before sleep</div>${song(D.sleep.song, '', '--s:clamp(96px,12cqi,180px)')}
+      <div class="txt"><b>${D.sleep.times}</b> nights it was the last thing playing. Usually around <b>${D.sleep.at}</b>, on a ${D.sleep.timer} timer.</div></div>` },
+  ] },
+
+  { name: 'Yours', world: { obj: 'logo', exp: 1.25, rise: 2600 }, steps: [{
+    html: () => `<div class="split"><div class="col"><div class="lbl">2026, printed</div><div class="disp">See you next year.</div>
+      <div class="txt">Your year as a banknote: the rosette is drawn from your numbers, the microtext is your songs, and the serial is your play count.</div>
+      <div class="btns"><button class="pill" data-act="save">Save certificate</button><button class="chip" data-act="close">Close</button></div></div>
+      <div role="img" aria-label="Certificate: ${D.plays} plays, ${D.minutes} minutes, serial number ${D.plays}">${cert()}</div></div>`,
+  }] },
+].map(c => ({ ...c, world: { ...BASE, ...c.world } })).filter(c => !c.has || c.has(D));
+
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+
+/* ---------- flat drawings ---------- */
+function chart(live) {
+  const X = w => 10 + w / 51 * 500, Y = v => 178 - v / 38 * 160, path = a => a.map((v, w) => `${w ? 'L' : 'M'}${X(w).toFixed(1)} ${Y(v).toFixed(1)}`).join(' ');
+  const id = 'c' + (++uid), pk = burnW.indexOf(Math.max(...burnW));
+  return `<div class="chart"><svg viewBox="0 0 520 200" preserveAspectRatio="none" aria-hidden="true"><defs><clipPath id="${id}"><rect x="0" y="-20" width="${live ? 0 : 520}" height="240"/></clipPath></defs>
+    <path class="ink faint" d="M10 178 H510"/><g clip-path="url(#${id})"><path class="ink heavy" d="${path(burnW)}"/><path class="ink dash" d="${path(slowW)}"/></g></svg>
+    <div class="clab" data-at=".25" style="left:${X(pk) / 5.2 + 2}%;top:0;opacity:${live ? 0 : 1}">${esc(T[D.burn.out][0])}</div>
+    <div class="clab" data-at=".97" style="right:0;top:${Y(slowW[51]) / 2 - 14}%;opacity:${live ? 0 : 1}">${esc(T[D.burn.slow][0])} ┄</div></div>
+    <div class="months" aria-hidden="true">${MONTHS.map(m => `<span>${m.slice(0, 3)}</span>`).join('')}</div>`;
+}
+
+function sector(r0, r1, a0, a1) {
+  const p = (r, a) => `${(r * Math.sin(a * Math.PI / 180)).toFixed(2)} ${(-r * Math.cos(a * Math.PI / 180)).toFixed(2)}`;
+  return `M${p(r0, a0)} L${p(r1, a0)} A${r1} ${r1} 0 0 1 ${p(r1, a1)} L${p(r0, a1)} A${r0} ${r0} 0 0 0 ${p(r0, a0)}Z`;
+}
+// A paper wheel: the month ring is printed on the base; the top disc, with its die-cut window, turns over it.
+function volvelle(a = 0) {
+  const m = D.comeback.months, mx = Math.max(...m), id = 'v' + (++uid);
+  const base = m.map((v, i) => { const a0 = i * 30; return `<g transform="rotate(${a0})">
+      <text y="-80" text-anchor="middle" font-size="7.5" font-weight="680" fill="var(--ink)">${MONTHS[i].slice(0, 3).toUpperCase()}</text>
+      ${v ? `<rect x="-5" y="${-30 - v / mx * 40}" width="10" height="${v / mx * 40}" rx="2" fill="url(#foilg)"/><text y="${-36 - v / mx * 40}" text-anchor="middle" font-size="7" fill="var(--ink)">${v}</text>` : `<path d="M-5 -45 H5" stroke="var(--ink)" stroke-width="1.6" opacity=".5"/>`}</g>`; }).join('');
+  return `<svg class="vv" viewBox="-104 -104 208 208" data-int aria-label="A paper wheel showing plays per month">
+    <circle r="100" fill="oklch(.18 .02 250)" stroke="var(--ink)" stroke-width="1.5"/>${base}
+    <mask id="${id}"><circle r="101" fill="#fff"/><path d="${sector(24, 94, -14, 14)}" fill="#000"/></mask>
+    <g data-disc transform="rotate(${a})"><g mask="url(#${id})"><circle r="99" class="pf"/>
+      ${Array.from({ length: 60 }, (_, i) => `<path class="pis" d="M0 -96 V${i % 5 ? -92 : -89}" transform="rotate(${i * 6})"/>`).join('')}
+      <circle r="60" class="pis"/><circle r="56" class="pis"/>
+      <path id="${id}p" d="M-70 0 A70 70 0 0 0 70 0" fill="none"/><text font-size="8.5" font-weight="720" class="pi" letter-spacing="2"><textPath href="#${id}p" startOffset="50%" text-anchor="middle">THE COMEBACK · ${D.comeback.artist.toUpperCase()}</textPath></text>
+      <text y="30" text-anchor="middle" font-size="7" class="pi" font-weight="600">turn me ↻</text></g>
+      <path d="${sector(24, 94, -14, 14)}" class="pis"/></g>
+    <circle r="7" fill="url(#foilg)" stroke="var(--ink)" stroke-width="1"/></svg>`;
+}
+
+function sky(hl) {
+  const rnd = prng(7), R0 = 22, R1 = 88, pt = (min, r) => { const t = Math.PI - min / 300 * Math.PI; return [100 + r * Math.cos(t), 104 - r * Math.sin(t)]; };
+  let s = '', top = [];
+  for (const [m, lab] of [[0, 'Jan'], [6, 'Jul'], [11, 'Dec']]) { const r = R0 + (m + .5) / 12 * (R1 - R0); s += `<path class="ink faint" d="M${100 - r} 104 A${r} ${r} 0 0 1 ${100 + r} 104"/><text x="${100 + r}" y="110" font-size="4.6" text-anchor="middle" opacity=".6">${lab}</text>`; }
+  for (let h = 0; h <= 5; h++) { const [x0, y0] = pt(h * 60, R1 + 2), [x1, y1] = pt(h * 60, R1 + 5), [tx, ty] = pt(h * 60, R1 + 10); s += `<path class="ink faint" d="M${x0} ${y0} L${x1} ${y1}"/><text x="${tx}" y="${ty + 1.6}" font-size="4.6" text-anchor="middle" opacity=".7">${h ? `0${h}` : '00:00'}</text>`; }
+  for (let i = 0; i < D.night.plays; i++) {
+    const isTop = i < D.night.times, g = (rnd() + rnd() + rnd() - 1.5) * (isTop ? 34 : 75);
+    const min = clamp(isTop ? 192 + g : (rnd() < .7 ? 190 + g : rnd() * 300), 2, 298), m = rnd() * 12, [x, y] = pt(min, R0 + m / 12 * (R1 - R0));
+    if (isTop) top.push([m, x, y]);
+    const r = isTop ? (hl ? 1.3 : .9) : .35 + rnd() * .6, o = hl && !isTop ? .25 : .5 + rnd() * .5;
+    s += `<circle class="star" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${r.toFixed(2)}" fill="var(--ink)" opacity="${o.toFixed(2)}" style="--d:${(rnd() * 1.4).toFixed(2)}s"/>`;
+  }
+  if (hl) s += `<path class="ink" d="${top.sort((a, b) => a[0] - b[0]).map(([, x, y], i) => `${i ? 'L' : 'M'}${x.toFixed(1)} ${y.toFixed(1)}`).join(' ')}"/>`;
+  return `<div class="sky"><svg viewBox="0 0 200 112" aria-hidden="true"><path class="ink faint" d="M6 104 H194"/>${s}</svg></div>`;
+}
+
+function dialSvg() {
+  let s = '';
+  for (let i = 0; i <= 100; i++) { const x = i * 2; s += `<path class="ink ${i % 10 ? 'faint' : ''}" d="M${x} ${i % 5 ? 30 : 24} V36"/>`; }
+  D.radio.stations.forEach(([x]) => s += `<path d="M${x * 200} 40 l3 -3 l-3 -3 l-3 3z" fill="url(#foilg)"/>`);
+  return `<svg viewBox="0 0 200 40" preserveAspectRatio="none" style="position:absolute;inset:0;width:100%;height:100%;overflow:visible" aria-hidden="true">${s}</svg>`
+    + [88, 92, 96, 100, 104, 108].map((f, i) => `<span class="lbl" style="position:absolute;left:${i * 20}%;top:-6px;translate:-50% 0;color:var(--ink3)">${f}</span>`).join('');
+}
+
+/* The banknote. Literal colours so the saved SVG stands alone. */
+let LOGO_URI = 'wrapped/logo.svg';
+function cert() {
+  const P = '#efe9dc', I = '#2c3446', R = '#a8432f', W = 240, H = 130, rows = [['Minutes', D.minutes.toLocaleString('en')], ['Carried across', `${D.across.count} songs`], ['Longest gap', `${D.gap.days} days`], ['After midnight', `${D.night.plays} plays`]];
+  const ros = (cx, cy, R1, r, d, sc, n = 900) => { const k = R1 - r, turns = r / gcd(R1, r); let p = ''; for (let i = 0; i <= n; i++) { const t = i / n * Math.PI * 2 * turns, x = k * Math.cos(t) + d * Math.cos(k / r * t), y = k * Math.sin(t) - d * Math.sin(k / r * t); p += `${i ? 'L' : 'M'}${(cx + x * sc).toFixed(2)} ${(cy + y * sc).toFixed(2)}`; } return p; };
+  const gcd = (a, b) => b ? gcd(b, a % b) : a;
+  const band = (y0, ph) => { let p = ''; for (let x = 8; x <= W - 8; x += 1) p += `${x === 8 ? 'M' : 'L'}${x} ${(y0 + 2.2 * Math.sin(x * .32 + ph)).toFixed(2)}`; return p; };
+  const seed = D.plays, cx = 184, cy = 62;
+  const micro = Object.values(T).map(t => t[0]).join(' · ').toUpperCase();
+  return `<svg class="cert" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" font-family="Allo, sans-serif">
+    <rect width="${W}" height="${H}" rx="4" fill="${P}"/>
+    <g fill="none" stroke="${I}" stroke-width=".22" opacity=".8">${[0, 1.6, 3.2].map(ph => `<path d="${band(9, ph)}"/><path d="${band(H - 9, ph)}"/>`).join('')}</g>
+    <rect x="5" y="5" width="${W - 10}" height="${H - 10}" rx="2" fill="none" stroke="${I}" stroke-width=".4"/>
+    <g fill="none" stroke="${I}" stroke-width=".18" opacity=".9"><path d="${ros(cx, cy, 96, 21 + seed % 7, 38, .4)}"/><path d="${ros(cx, cy, 80, 13 + seed % 5, 30, .45)}" stroke="${R}" opacity=".7"/><path d="${ros(cx, cy, 60, 11, 18, .38)}"/></g>
+    <path id="mt" d="M${cx - 45} ${cy} a45 45 0 1 1 90 0 a45 45 0 1 1 -90 0" fill="none"/>
+    <text font-size="1.7" fill="${I}" letter-spacing=".2"><textPath href="#mt" textLength="280">${esc(micro)}</textPath></text>
+    <circle cx="${cx}" cy="${cy}" r="14" fill="${I}"/><circle cx="${cx}" cy="${cy}" r="15.5" fill="none" stroke="url(#foilg)" stroke-width="2"/>
+    <image href="${LOGO_URI}" x="${cx - 9}" y="${cy - 9}" width="18" height="18"/>
+    <text x="16" y="26" font-size="5" font-weight="700" letter-spacing="1.2" fill="${I}">SERAFIN · WRAPPED 2026</text>
+    <text x="${W - 16}" y="26" font-size="5.5" font-weight="700" text-anchor="end" fill="${R}" letter-spacing=".6">No. ${String(D.plays).padStart(7, '0')}</text>
+    <text x="16" y="60" font-size="30" font-weight="760" letter-spacing="-1.2" fill="${I}">${D.plays.toLocaleString('en')}</text>
+    <text x="16" y="69" font-size="4.6" fill="${I}" opacity=".75">plays, 1 January to 2 December</text>
+    ${rows.map(([a, b], i) => `<text x="16" y="${84 + i * 7.5}" font-size="4.3" fill="${I}" opacity=".7">${a}</text><text x="70" y="${84 + i * 7.5}" font-size="4.3" font-weight="700" fill="${I}">${b}</text>`).join('')}
+    <text x="16" y="${H - 15}" font-size="4.3" font-style="italic" fill="${I}">“${esc(D.line.text)}” ×${D.line.heard}</text>
+    <text x="${W - 16}" y="${H - 15}" font-size="5.5" font-weight="700" text-anchor="end" fill="${R}" letter-spacing=".6">No. ${String(D.plays).padStart(7, '0')}</text>
+    <defs><linearGradient id="foilg" x1="0" y1="0" x2="1" y2=".4"><stop offset="0" stop-color="#474c58"/><stop offset=".35" stop-color="#dfe3ea"/><stop offset=".5" stop-color="#7a7f8a"/><stop offset=".64" stop-color="#f6f7fa"/><stop offset="1" stop-color="#4f5460"/></linearGradient></defs></svg>`;
+}
+
+/* ---------- gestures: each returns { auto(), wheel(dy) }; Enter and the next button call auto() ---------- */
+function track(rail, knob, onK, done) {
+  let k = 0, fin = false;
+  const set = v => { k = clamp(v); knob.style.left = k * 100 + '%'; onK(k); if (k >= .995 && !fin) { fin = true; done(); } };
+  rail.onpointerdown = e => { rail.setPointerCapture(e.pointerId); const r = rail.getBoundingClientRect(), mv = ev => set(Math.max(k - .02, (ev.clientX - r.left) / r.width)); mv(e); rail.onpointermove = mv; };
+  rail.onpointerup = rail.onpointercancel = () => rail.onpointermove = null;
+  set(0);
+  return { auto() { if (!fin) { const a = k; tween(1500, t => set(a + (1 - a) * ease(t))); } }, wheel(dy) { if (!fin) set(k + dy / 1400); } };
+}
+function rotary(svg, disc, onA, done, max, target) {
+  let a = 0, fin = false, prev = 0;
+  const set = v => { a = clamp(v, 0, max); disc.setAttribute('transform', `rotate(${a})`); onA(a); if (a >= target - 6 && !fin) { fin = true; done(); } };
+  const ang = e => { const r = svg.getBoundingClientRect(); return Math.atan2(e.clientX - r.left - r.width / 2, -(e.clientY - r.top - r.height / 2)) * 180 / Math.PI; };
+  svg.onpointerdown = e => { svg.setPointerCapture(e.pointerId); prev = ang(e); svg.onpointermove = ev => { const n = ang(ev); let d = n - prev; d -= 360 * Math.round(d / 360); prev = n; set(a + d); }; };
+  svg.onpointerup = svg.onpointercancel = () => svg.onpointermove = null;
+  set(0);
+  return { auto() { if (!fin) { const s = a; tween(1800, t => set(s + (target - s) * ease(t))); } }, wheel(dy) { if (!fin) set(a + dy / 6); } };
+}
+function hold(btn, onK, done, dur = 1400) {
+  let k = 0, dir = 0, raf = 0, last = 0, fin = false;
+  const run = () => { if (raf) return; last = performance.now(); raf = requestAnimationFrame(function t(now) { k = clamp(k + dir * (now - last) / dur); last = now; onK(k);
+    if (k >= 1 && !fin) { fin = true; done(); } raf = !fin && ((dir > 0 && k < 1) || (dir < 0 && k > 0)) ? requestAnimationFrame(t) : 0; }); };
+  btn.onpointerdown = e => { btn.setPointerCapture(e.pointerId); dir = 1; run(); };
+  btn.onpointerup = btn.onpointercancel = () => { if (!fin) { dir = -2; run(); } };
+  btn.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); dir = 1; run(); } };
+  return { auto() { dir = 1; run(); } };
+}
+
+/* ================= the pool (WebGL2) ================= */
+const cv = $('#gl'), gl = cv.getContext('webgl2', { antialias: false });
+gl.getExtension('EXT_color_buffer_float');
+const VS = '#version 300 es\nin vec2 v; void main(){ gl_Position = vec4(v, 0., 1.); }';
+const SCENE = `#version 300 es
+precision highp float;
+uniform vec2 R, OC, SC; uniform float T, A, E, X, W, P, OL, GS; uniform vec3 CR, CT, GEL; uniform sampler2D hm, sim, env;
+out vec4 o;
+const float N = 512., D = 8., G = 256.;
+float bil(sampler2D s, vec2 t, float n) { vec2 f = t - .5, i = floor(f), w = f - i; ivec2 a = ivec2(i), m = ivec2(int(n) - 1);
+  w = w * w * (3. - 2. * w);
+  return mix(mix(texelFetch(s, clamp(a, ivec2(0), m), 0).r, texelFetch(s, clamp(a + ivec2(1, 0), ivec2(0), m), 0).r, w.x),
+             mix(texelFetch(s, clamp(a + ivec2(0, 1), ivec2(0), m), 0).r, texelFetch(s, clamp(a + ivec2(1, 1), ivec2(0), m), 0).r, w.x), w.y); }
+float obj(vec2 xz) { vec2 q = (xz - OC) / (2. * OL); return bil(hm, vec2(q.x + .5, .5 - q.y) * N, N); }
+float wave(vec2 xz) { vec2 q = (xz - SC) / D; return bil(sim, vec2(q.x + .5, .5 - q.y) * G, G); }
+float surf(vec2 xz) { return A * E * obj(xz) + wave(xz); }
+vec3 envAt(vec3 r, float lod) {
+  float cp = cos(P), sp = sin(P); r = vec3(r.x, r.y * cp - r.z * sp, r.y * sp + r.z * cp);
+  vec3 c = textureLod(env, vec2(atan(r.x, -r.z) / 6.2832 + .5 + W, acos(clamp(r.y, -1., 1.)) / 3.1416), lod).rgb * X;
+  float l = dot(c, vec3(.2126, .7152, .0722));
+  c *= l / (l + .12);
+  c = mix(c * vec3(.62, .78, 1.12), c, smoothstep(1.5, 6., l));
+  return mix(c, l * GEL * 1.3, smoothstep(.25, 2.5, l) * GS); }   // the chapter's gel, on the bright parts only
+void main() {
+  vec2 uv = (gl_FragCoord.xy - .5 * R) / R.y * sqrt(max(1., 1.7778 * R.y / R.x));   // tall windows widen the view a little, not all the way to 16:9
+  vec3 f = normalize(CT - CR), rt = normalize(cross(vec3(0., 1., 0.), f)), up = cross(f, rt);
+  vec3 rd = normalize(f * 1.9 + uv.x * rt + uv.y * up);
+  if (rd.y > -.002) { o = vec4(0., 0., 0., 1.); return; }
+  float t = -CR.y / rd.y; vec3 p = CR + rd * t;
+  float e = .009;
+  float gx = (surf(p.xz + vec2(e, 0.)) - surf(p.xz - vec2(e, 0.))) / (2. * e);
+  float gz = (surf(p.xz + vec2(0., e)) - surf(p.xz - vec2(0., e))) / (2. * e);
+  float fd = 1. / (1. + max(0., t - 3.) * .8);   // far surface loses detail instead of aliasing into stripes
+  gx *= fd; gz *= fd;
+  gx += .0012 * sin(p.x * 1.7 + T * .23) + .0008 * sin(p.z * 2.3 - T * .17 + 1.);
+  gz += .0012 * cos(p.z * 1.5 + T * .19) + .0008 * cos(p.x * 2.1 + T * .21);
+  vec3 n = normalize(vec3(-gx, 1., -gz)), r = reflect(rd, n), F0 = vec3(.86, .88, .92);
+  vec3 col = envAt(r, 2.) * (F0 + (1. - F0) * pow(1. - max(dot(n, -rd), 0.), 5.));
+  o = vec4(mix(col, vec3(0.), smoothstep(4.5, 9., t)), 1.);
+}`;
+const POST = `#version 300 es
+precision highp float;
+uniform vec2 R; uniform vec3 FC; uniform float FA; uniform sampler2D scene;
+out vec4 o;
+float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+void main() {
+  vec2 st = gl_FragCoord.xy / R, uv = (gl_FragCoord.xy - .5 * R) / R.y;
+  vec3 c = texture(scene, st).rgb, b = vec3(0.);
+  for (int i = 1; i <= 6; i++) { float l = float(i); b += max(textureLod(scene, st, l).rgb - .9, 0.) * (1.2 / l); }
+  c += b * .55;
+  // A colour flood (3 a.m., Together): the whole room takes one colour, lifted off black.
+  c = mix(c, FC * (.18 + 1.6 * dot(c, vec3(.2126, .7152, .0722))), FA);
+  float v = smoothstep(1.1, .15, length((uv - vec2(0., -.17)) * vec2(.82, 1.2)));
+  c = mix(c * vec3(.7, .8, 1.), c, v) * mix(.06, 1., v);
+  c = (c * (2.51 * c + .03)) / (c * (2.43 * c + .59) + .14);
+  o = vec4(pow(clamp(c, 0., 1.), vec3(1. / 2.2)) + (hash(gl_FragCoord.xy) - .5) / 255., 1.);
+}`;
+function sh(t, s) { const x = gl.createShader(t); gl.shaderSource(x, s); gl.compileShader(x); if (!gl.getShaderParameter(x, gl.COMPILE_STATUS)) console.error(gl.getShaderInfoLog(x)); return x; }
+function program(fs) { const p = gl.createProgram(); gl.attachShader(p, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(p, sh(gl.FRAGMENT_SHADER, fs)); gl.bindAttribLocation(p, 0, 'v'); gl.linkProgram(p); return p; }
+const scene = program(SCENE), post = program(POST), U = (p, n) => gl.getUniformLocation(p, n);
+gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+function texture(unit, filter) { const t = gl.createTexture(); gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, t); for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, filter], [gl.TEXTURE_MAG_FILTER, filter === gl.LINEAR_MIPMAP_LINEAR ? gl.LINEAR : filter], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v); return t; }
+
+/* Height maps: the logo from serafin-3d.bin's front surface; the other objects from flat silhouettes, softened alike. */
+const NL = 512, HM = {};
+function normalise(H) { let mx = 0; for (const v of H) mx = Math.max(mx, v); if (mx) for (let i = 0; i < H.length; i++) H[i] /= mx; return H; }
+// Box blur three times in float (8-bit canvas blur terraces the surface into visible steps), so shapes drape like a skin.
+function soften(H, r) {
+  const N = NL, tmp = new Float32Array(N * N), blur = (s, d, hor) => { for (let o = 0; o < N; o++) { let acc = 0; for (let i = -r; i <= r; i++) acc += s[hor ? o * N + clamp(i, 0, N - 1) : clamp(i, 0, N - 1) * N + o]; for (let i = 0; i < N; i++) { d[hor ? o * N + i : i * N + o] = acc / (2 * r + 1); const ad = Math.min(N - 1, i + r + 1), sb = Math.max(0, i - r); acc += s[hor ? o * N + ad : ad * N + o] - s[hor ? o * N + sb : sb * N + o]; } } };
+  for (let k = 0; k < 3; k++) { blur(H, tmp, true); blur(tmp, H, false); }
+  return normalise(H);
+}
+function fromDraw(draw) {
+  const a = document.createElement('canvas'); a.width = a.height = NL; const x = a.getContext('2d', { willReadFrequently: true }); x.fillStyle = x.strokeStyle = '#fff'; draw(x);
+  const d = x.getImageData(0, 0, NL, NL).data, H = new Float32Array(NL * NL); for (let i = 0; i < H.length; i++) H[i] = d[i * 4 + 3] / 255;
+  return soften(H, 9);
+}
+const circ = (x, a, b, r) => { x.beginPath(); x.arc(a, b, r, 0, 7); x.fill(); };
+const SHAPES = {
+  stones: x => { circ(x, 110, 330, 66); circ(x, 256, 170, 78); circ(x, 405, 300, 62); x.lineWidth = 14; x.lineCap = 'round'; x.beginPath(); x.moveTo(110, 330); x.quadraticCurveTo(160, 190, 256, 170); x.quadraticCurveTo(360, 170, 405, 300); x.stroke(); },
+  ring: x => { circ(x, 256, 256, 196); x.globalCompositeOperation = 'destination-out'; circ(x, 256, 256, 140); },
+  pair: x => { circ(x, 165, 260, 104); circ(x, 365, 270, 62); },
+  bar: x => { x.beginPath(); x.roundRect(30, 236, 452, 40, 20); x.fill(); },
+  cards: x => { [[-14, 196], [0, 256], [14, 316]].forEach(([a, cx]) => { x.save(); x.translate(cx, 270); x.rotate(a * Math.PI / 180); x.beginPath(); x.roundRect(-80, -120, 160, 230, 18); x.fill(); x.restore(); }); },
+};
+async function logoHeight() {
+  const dv = new DataView(await (await fetch('wrapped/logo.bin')).arrayBuffer()), nv = dv.getUint32(0, true), nt = dv.getUint32(4, true), N = NL, S = N / 2 / 1.06, H = new Float32Array(N * N);
+  const X = new Float32Array(nv), Y = new Float32Array(nv), Z = new Float32Array(nv);
+  for (let i = 0; i < nv; i++) { X[i] = N / 2 + dv.getFloat32(8 + i * 24, true) * S; Y[i] = N / 2 - dv.getFloat32(12 + i * 24, true) * S; Z[i] = dv.getFloat32(16 + i * 24, true); }
+  const base = 8 + nv * 24;
+  for (let k = 0; k < nt; k++) {
+    const a = dv.getUint32(base + k * 12, true), b = dv.getUint32(base + k * 12 + 4, true), c = dv.getUint32(base + k * 12 + 8, true);
+    const x0 = Math.max(0, Math.floor(Math.min(X[a], X[b], X[c]))), x1 = Math.min(N - 1, Math.ceil(Math.max(X[a], X[b], X[c]))), y0 = Math.max(0, Math.floor(Math.min(Y[a], Y[b], Y[c]))), y1 = Math.min(N - 1, Math.ceil(Math.max(Y[a], Y[b], Y[c])));
+    const d = (Y[b] - Y[c]) * (X[a] - X[c]) + (X[c] - X[b]) * (Y[a] - Y[c]); if (Math.abs(d) < 1e-9) continue;
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) { const px = x + .5, py = y + .5, w0 = ((Y[b] - Y[c]) * (px - X[c]) + (X[c] - X[b]) * (py - Y[c])) / d, w1 = ((Y[c] - Y[a]) * (px - X[c]) + (X[a] - X[c]) * (py - Y[c])) / d, w2 = 1 - w0 - w1; if (w0 < 0 || w1 < 0 || w2 < 0) continue; const z = w0 * Z[a] + w1 * Z[b] + w2 * Z[c], j = y * N + x; if (z > H[j]) H[j] = z; }
+  }
+  return soften(H, 6);
+}
+const hmOf = name => HM[name] ??= fromDraw(SHAPES[name]);
+texture(0, gl.NEAREST); gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, NL, NL, 0, gl.RED, gl.FLOAT, new Float32Array(NL * NL));
+
+/* Ripples: a damped wave equation over the pool; rising and sinking objects feed it, so rings leave their outlines. */
+const G = 256, DW = 8, SC = [0, -.2];
+let u = new Float32Array(G * G), up = new Float32Array(G * G);
+const src = new Float32Array(G * G), edge = new Float32Array(G * G);
+for (let y = 0; y < G; y++) for (let x = 0; x < G; x++) { const d = Math.min(x, y, G - 1 - x, G - 1 - y); edge[y * G + x] = Math.min(1, d / 24) * .015 + .985; }
+texture(1, gl.NEAREST); gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, G, G, 0, gl.RED, gl.FLOAT, u);
+function buildSource(H, OC, OL) {
+  for (let y = 0; y < G; y++) for (let x = 0; x < G; x++) {
+    const wx = SC[0] + ((x + .5) / G - .5) * DW, wz = SC[1] + (.5 - (y + .5) / G) * DW;
+    const lx = Math.floor(((wx - OC[0]) / (2 * OL) + .5) * NL), ly = Math.floor((.5 - (wz - OC[1]) / (2 * OL)) * NL);
+    src[y * G + x] = H && lx >= 0 && lx < NL && ly >= 0 && ly < NL ? H[ly * NL + lx] : 0;
+  }
+}
+function stepWaves(dE) {
+  const nu = up;
+  for (let y = 1; y < G - 1; y++) for (let x = 1; x < G - 1; x++) {
+    const i = y * G + x, lap = u[i - 1] + u[i + 1] + u[i - G] + u[i + G] - 4 * u[i], lap0 = up[i - 1] + up[i + 1] + up[i - G] + up[i + G] - 4 * up[i];
+    // The viscous term (lap - lap0) damps grid-sized ripples, which otherwise show as a screen-door pattern.
+    nu[i] = ((2 * u[i] - up[i] + .22 * lap + .12 * (lap - lap0)) * .994 + src[i] * dE * .02) * edge[i];
+  }
+  up = u; u = nu;
+}
+function drop(wx, wz, amp, rad) {
+  const gx = ((wx - SC[0]) / DW + .5) * G, gy = (.5 - (wz - SC[1]) / DW) * G, gr = rad / DW * G;
+  for (let y = Math.max(1, gy - 3 * gr | 0); y < Math.min(G - 1, gy + 3 * gr); y++) for (let x = Math.max(1, gx - 3 * gr | 0); x < Math.min(G - 1, gx + 3 * gr); x++) {
+    const v = -amp * Math.exp(-((x - gx) ** 2 + (y - gy) ** 2) / (gr * gr)), i = y * G + x; u[i] += v; up[i] += v;
+  }
+}
+
+async function loadHDR(url) {
+  const b = new Uint8Array(await (await fetch(url)).arrayBuffer()); let p = 0; const line = () => { let s = ''; while (b[p] !== 10) s += String.fromCharCode(b[p++]); p++; return s; };
+  while (line() !== ''); const [, h, , w] = line().split(' ').map(Number), out = new Float32Array(w * h * 4), scan = new Uint8Array(w * 4);
+  for (let y = 0; y < h; y++) { p += 4; for (let ch = 0; ch < 4; ch++) for (let x = 0; x < w;) { let n = b[p++]; if (n > 128) { n -= 128; const v = b[p++]; while (n--) scan[(x++) * 4 + ch] = v; } else while (n--) scan[(x++) * 4 + ch] = b[p++]; }
+    for (let x = 0; x < w; x++) { const e = scan[x * 4 + 3], f = e ? Math.pow(2, e - 136) : 0, o = (y * w + x) * 4; for (let k = 0; k < 3; k++) out[o + k] = Math.min(scan[x * 4 + k] * f, 6e4); out[o + 3] = 1; } }
+  texture(2, gl.LINEAR_MIPMAP_LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, w, h, 0, gl.RGBA, gl.FLOAT, out); gl.generateMipmap(gl.TEXTURE_2D);
+}
+
+let fbo = gl.createFramebuffer(), sceneTex = null, fw = 0, fh = 0;
+function target(w, h) {
+  if (w === fw && h === fh) return; fw = w; fh = h;
+  if (sceneTex) gl.deleteTexture(sceneTex);
+  sceneTex = texture(3, gl.LINEAR_MIPMAP_LINEAR); gl.texStorage2D(gl.TEXTURE_2D, Math.floor(Math.log2(Math.max(w, h))) + 1, gl.RGBA16F, w, h);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fbo); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, sceneTex, 0); gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+}
+
+/* World state: every chapter sets targets; the frame loop eases towards them. */
+function gel(h, C = .11) { const a = C * Math.cos(h * Math.PI / 180), b = C * Math.sin(h * Math.PI / 180), L = .78; const l = (L + .3963 * a + .2158 * b) ** 3, m = (L - .1056 * a - .0639 * b) ** 3, s = (L - .0895 * a - 1.2915 * b) ** 3; return [4.0767 * l - 3.3077 * m + .231 * s, -1.2684 * l + 2.6098 * m - .3413 * s, -.0042 * l - .7034 * m + 1.7076 * s].map(v => Math.max(0, v)); }
+const vec = w => [w.exp, w.turn, w.tilt, w.push, ...CAM[w.cam][0], ...CAM[w.cam][1], ...(w.gel == null ? [1, 1, 1] : gel(w.gel)), w.gel == null ? 0 : 1, ...(w.flood || [0, 0, 0]), w.fa];
+let cur = vec(BASE), goal = cur.slice(), E = 0, lastE = 0, Etw = null, curObj = 'none', OC = [0, -.45], OL = 1.2, worldTok = 0;
+const setExp = v => goal[0] = v;
+function tweenE(to, ms) { return new Promise(res => { Etw = { a: E, b: to, t0: performance.now(), d: RM ? 1 : ms, res }; }); }
+async function setWorld(w) {
+  const tok = ++worldTok;
+  goal = vec(w);
+  if (w.obj === curObj && w.obj !== 'logo') return;
+  if (E > .001) await tweenE(0, 900);
+  if (tok !== worldTok) return;
+  curObj = w.obj; OC = w.objC; OL = w.objL;
+  const H = w.obj === 'none' ? null : w.obj === 'logo' ? HM.logo : hmOf(w.obj);
+  if (H) { gl.activeTexture(gl.TEXTURE0); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, NL, NL, gl.RED, gl.FLOAT, H); }
+  buildSource(H, OC, OL); lastE = E = 0;
+  if (H) { if (w.rise > 3000) await sleep(600); if (tok === worldTok) tweenE(1, w.rise); }
+}
+
+let running = false;
+function frame(now) {
+  if (!running) return;
+  const d = Math.min(devicePixelRatio, 1.25), w = cv.clientWidth * d | 0, h = cv.clientHeight * d | 0;
+  if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+  target(w, h);
+  if (Etw) { const k = Math.min(1, (now - Etw.t0) / Etw.d), s = k * k * (3 - 2 * k); E = Etw.a + (Etw.b - Etw.a) * s; if (k >= 1) { const r = Etw.res; Etw = null; r(); } }
+  const lk = RM ? 1 : .035; for (let i = 0; i < cur.length; i++) cur[i] += (goal[i] - cur[i]) * lk;
+  if (!RM) stepWaves(E - lastE); lastE = E;
+  gl.activeTexture(gl.TEXTURE1); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, G, G, gl.RED, gl.FLOAT, u);
+  const [exp, turn, tilt, push, a, b, c, e, f, g, r1, g1, b1, gs, fr, fg, fb, fa] = cur;
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fbo); gl.viewport(0, 0, w, h); gl.useProgram(scene);
+  gl.uniform1i(U(scene, 'hm'), 0); gl.uniform1i(U(scene, 'sim'), 1); gl.uniform1i(U(scene, 'env'), 2);
+  gl.uniform2f(U(scene, 'R'), w, h); gl.uniform1f(U(scene, 'T'), RM ? 0 : now / 1000); gl.uniform1f(U(scene, 'A'), push * .1); gl.uniform1f(U(scene, 'E'), E);
+  gl.uniform1f(U(scene, 'X'), exp); gl.uniform1f(U(scene, 'W'), turn + (RM ? 0 : .03 * Math.sin(now / 1000 * .04))); gl.uniform1f(U(scene, 'P'), tilt);
+  gl.uniform2f(U(scene, 'OC'), ...OC); gl.uniform1f(U(scene, 'OL'), OL); gl.uniform2f(U(scene, 'SC'), ...SC);
+  gl.uniform3f(U(scene, 'CR'), a, b, c); gl.uniform3f(U(scene, 'CT'), e, f, g); gl.uniform3f(U(scene, 'GEL'), r1, g1, b1); gl.uniform1f(U(scene, 'GS'), gs);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, sceneTex); gl.generateMipmap(gl.TEXTURE_2D);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, w, h); gl.useProgram(post);
+  gl.uniform1i(U(post, 'scene'), 3); gl.uniform2f(U(post, 'R'), w, h); gl.uniform3f(U(post, 'FC'), fr, fg, fb); gl.uniform1f(U(post, 'FA'), fa);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  requestAnimationFrame(frame);
+}
+
+/* ================= flow ================= */
+const card = $('#card'), strip = $('#strip'), nextB = $('#next'), prevB = $('#prev'), ctl = $('#ctl');
+let ci = -1, si = 0, layer = null, gest = null, completed = false, renderId = 0;
+strip.innerHTML = CH.map((c, i) => `<button class="seg" role="tab" data-ch="${i}" aria-label="Chapter ${i + 1}: ${esc(c.name)}"><i></i><span>${esc(c.name)}</span></button>`).join('');
+
+function render(kind) {
+  const ch = CH[ci], st = ch.steps[si], id = ++renderId;
+  if (layer) { const old = layer; old.classList.remove('enter', 'late-in'); old.classList.add(kind === 'step' ? 'peelout' : 'fadeout'); setTimeout(() => old.remove(), 500); }
+  layer = document.createElement('div');
+  layer.className = 'layer enter' + (kind === 'chapter' && ci ? ' late-in' : '');
+  layer.innerHTML = `<div class="in">${st.html()}</div>`;
+  card.insertBefore(layer, strip);
+  if (st.exp != null) setExp(st.exp);
+  layer.querySelectorAll('[data-guess]').forEach(b => b.onclick = () => { D.guess[ch.name] = b.dataset.guess; advance(); });
+  layer.querySelectorAll('[data-act]').forEach(b => b.onclick = () => b.dataset.act === 'close' ? closeW() : save());
+  completed = false;
+  gest = st.mount ? st.mount(layer, { done() { completed = true; chrome(); setTimeout(() => id === renderId && advance(), 700); } }) : null;
+  chrome();
+}
+function chrome() {
+  const st = CH[ci].steps[si], last = ci === CH.length - 1 && si === CH[ci].steps.length - 1;
+  nextB.textContent = ci === 0 ? 'Begin →' : st.gesture && !completed ? st.gesture : st.question ? 'Skip' : last ? 'Close' : 'Next';
+  prevB.style.visibility = ci === 0 && si === 0 ? 'hidden' : '';
+  ctl.classList.toggle('late', ci === 0 && !RM);
+  strip.querySelectorAll('.seg').forEach((s, i) => { s.className = 'seg' + (i < ci ? ' done' : i === ci ? ' on' : ''); s.setAttribute('aria-selected', i === ci);
+    if (i === ci) s.style.setProperty('--p', ((si + 1) / CH[ci].steps.length * 100) + '%'); });
+}
+function go(i, s = 0) {
+  const change = i !== ci; ci = i; si = s;
+  if (change) setWorld(CH[i].world);
+  render(change ? 'chapter' : 'step');
+}
+function advance() { if (si + 1 < CH[ci].steps.length) go(ci, si + 1); else if (ci + 1 < CH.length) go(ci + 1); else closeW(); }
+function next() { const st = CH[ci].steps[si]; if (st.gesture && !completed && gest) gest.auto(); else advance(); }
+function prev() { if (si > 0) go(ci, si - 1); else if (ci > 0) go(ci - 1, CH[ci - 1].steps.length - 1); }
+function chapter(i) { if (i >= 0 && i < CH.length) go(i); }
+
+let toastT = 0;
+function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), 1800); }
+function save() { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([cert()], { type: 'image/svg+xml' })); a.download = 'serafin-wrapped-2026.svg'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); }
+
+function openW() {
+  document.body.classList.add('open'); $('#app').setAttribute('aria-hidden', 'true');
+  if (!running) { running = true; requestAnimationFrame(frame); }
+  if (ci < 0 || ci === CH.length - 1) { ci = -1; go(0); } else render('chapter');
+  setTimeout(() => nextB.focus({ preventScroll: true }), 300);
+}
+function closeW() {
+  document.body.classList.remove('open'); $('#app').setAttribute('aria-hidden', 'false');
+  setTimeout(() => { if (!document.body.classList.contains('open')) running = false; }, 900);
+  $('#open').focus({ preventScroll: true });
+}
+
+nextB.onclick = next; prevB.onclick = prev; $('#close').onclick = closeW; $('#open').onclick = openW;
+strip.onclick = e => { const b = e.target.closest('[data-ch]'); if (b) chapter(+b.dataset.ch); };
+card.addEventListener('click', e => {
+  if (e.target.closest('button, a, [data-int], .strip, .ctl')) return;
+  const r = card.getBoundingClientRect(), x = (e.clientX - r.left) / r.width;
+  if (x > 2 / 3) next(); else if (x < 1 / 3) prev();
+});
+card.addEventListener('wheel', e => { e.preventDefault(); gest?.wheel?.(e.deltaY); }, { passive: false });
+card.addEventListener('pointermove', e => { const r = card.getBoundingClientRect(), fx = (e.clientX - r.left) / r.width; card.style.setProperty('--fx', fx.toFixed(3)); const g = $('#foilg'); g.setAttribute('x1', (fx - .5).toFixed(3)); g.setAttribute('x2', (fx + .5).toFixed(3)); });
+addEventListener('keydown', e => {
+  if (!document.body.classList.contains('open') || e.metaKey || e.ctrlKey || e.altKey) return;
+  const onButton = document.activeElement?.tagName === 'BUTTON' && document.activeElement !== nextB;
+  const k = e.key;
+  if ((k === 'Enter' || k === ' ') && onButton) return;
+  const map = { ArrowRight: next, ArrowDown: next, ' ': next, Enter: next, ArrowLeft: prev, ArrowUp: prev, Backspace: prev,
+    PageDown: () => chapter(ci + 1), PageUp: () => chapter(ci - 1), Home: () => chapter(0), End: () => chapter(CH.length - 1), Escape: closeW,
+    p: () => toast('No music in the web version yet'), m: () => toast('No music in the web version yet') };
+  const fn = map[k] || map[k.toLowerCase()] || (/^[0-9]$/.test(k) ? () => chapter(k === '0' ? 9 : +k - 1) : null);
+  if (fn) { e.preventDefault(); fn(); }
+});
+
+$('#shelf').innerHTML = Object.values(T).filter(t => t[2]).map(([t, a, s]) => `<figure><img src="${s}" alt="" referrerpolicy="no-referrer" loading="lazy"><b>${esc(t)}</b><small>${esc(a)}</small></figure>`).join('');
+
+(async () => {
+  const [logo] = await Promise.all([logoHeight(), loadHDR('wrapped/hdri/moon_lab_2k.hdr'), fetch('wrapped/logo.svg').then(r => r.text()).then(t => LOGO_URI = 'data:image/svg+xml;base64,' + btoa(t))]);
+  HM.logo = logo;
+  openW();
+})();
+</script>
