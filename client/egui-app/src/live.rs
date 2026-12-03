@@ -60,6 +60,34 @@ pub fn grid(w: f32, min: f32, gap: f32) -> (usize, f32) {
     (cols, (w - gap * (cols - 1) as f32) / cols as f32)
 }
 
+/// A video's thumbnail is 16:9: its cards keep the height of a square cover and grow wider instead.
+const WIDE: f32 = 16. / 9.;
+
+fn art_size(it: &Item, h: f32) -> egui::Vec2 {
+    vec2(if is_wide(it.thumbnail.as_deref()) { (h * WIDE).round() } else { h }, h)
+}
+
+/// Video frames come from ytimg's `/vi/`; the `video` flag is not set on every shelf's items, so the picture decides.
+fn is_wide(url: Option<&str>) -> bool {
+    !crate::gfx::CROP_VIDEOS.load(std::sync::atomic::Ordering::Relaxed) && url.is_some_and(|u| u.contains("ytimg.com/vi/"))
+}
+
+/// Rows of cards flowing left to right across `w`: `(item index, x offset, card width)`. A wide card is `cw` tall like the rest.
+fn flow(items: &[&Item], w: f32, cw: f32, gap: f32) -> Vec<Vec<(usize, f32, f32)>> {
+    let mut rows: Vec<Vec<(usize, f32, f32)>> = vec![];
+    let mut x = 0.;
+    for (i, it) in items.iter().enumerate() {
+        let c = art_size(it, cw - 16.).x + 16.;
+        if rows.is_empty() || x > 0. && x + c > w + 0.5 {
+            rows.push(vec![]);
+            x = 0.;
+        }
+        rows.last_mut().unwrap().push((i, x, c));
+        x += c + gap;
+    }
+    rows
+}
+
 impl App {
     pub fn note(&self, ui: &egui::Ui, card: Rect, top: f32, text: &str) {
         trunc(ui.painter(), pos2(card.min.x + 22., top + 20.), card.width() - 44., text, font(13.), self.t.tf);
@@ -233,7 +261,7 @@ impl App {
             self.open_item(ui.ctx(), it);
         }
         self.card_menu(&r, cell, it);
-        let art = Rect::from_min_size(cell.min + vec2(8., 8.), vec2(cell.width() - 16., cell.width() - 16.));
+        let art = Rect::from_min_size(cell.min + vec2(8., 8.), vec2(cell.width() - 16., cell.height() - 56.));
         self.thumb(ui, it.thumbnail.as_deref(), art, if it.r#type == "artist" { art.width() / 2. } else { 6. });
         if self.play_badge(ui, cell, pos2(art.max.x - 10. - 24., art.max.y - 10. - 24.), 48., ("card-play", key)) {
             self.play_item(ui.ctx(), it, queue);
@@ -263,8 +291,12 @@ impl App {
         // fixed card width: a narrower window clips cards instead of resizing them
         let cw = 160.;
         let cols = (((w + self.gap()) / (cw + self.gap())) as usize).max(1);
-        let step = cw + self.gap();
-        let max_off = (all.len() as f32 * step - self.gap() - w).max(0.);
+        let gap = self.gap();
+        // Each card's x offset and width; a video's is wider.
+        let mut end = 0.;
+        let pos: Vec<(f32, f32)> = all.iter().map(|it| { let c = art_size(it, cw - 16.).x + 16.; let x = end; end += c + gap; (x, c) }).collect();
+        let total = (end - gap).max(0.);
+        let max_off = (total - w).max(0.);
         let id = ui.scope_id().with(("carousel", title));
         let off: f32 = ui.ctx().data(|d| d.get_temp(id)).unwrap_or(0.);
         // Arrow slide (from, to, start time). Clicks while it runs extend its target, so repeated clicks keep moving forward.
@@ -318,7 +350,8 @@ impl App {
         let view = Rect::from_min_size(pos2(l, row.min.y), vec2(w, row.height()));
         let mut rui = App::region(ui, view);
         if let Some(dir) = go {
-            let to = (((base / step).round() + dir * cols.saturating_sub(1).max(1) as f32) * step).clamp(0., max_off);
+            let at = pos.iter().position(|p| p.0 >= base - 1.).unwrap_or(pos.len().saturating_sub(1));
+            let to = pos.get((at as f32 + dir * cols.saturating_sub(1).max(1) as f32).clamp(0., pos.len().saturating_sub(1) as f32) as usize).map_or(0., |p| p.0).clamp(0., max_off);
             slide = (shown, to, now);
             ui.ctx().data_mut(|d| d.insert_temp(aid, slide));
         }
@@ -330,10 +363,10 @@ impl App {
         }
         let out = area.show(&mut rui, |ui| {
             ui.spacing_mut().item_spacing = vec2(0., 0.);
-            let (_, r) = ui.allocate_space(vec2((all.len() as f32 * step - self.gap()).max(w), view.height()));
+            let (_, r) = ui.allocate_space(vec2(total.max(w), view.height()));
             let vis = ui.clip_rect();
             for (c, &it) in all.iter().enumerate() {
-                let cell = Rect::from_min_size(pos2(r.min.x + c as f32 * step, r.min.y), vec2(cw, cw + 40.));
+                let cell = Rect::from_min_size(pos2(r.min.x + pos[c].0, r.min.y), vec2(pos[c].1, cw + 40.));
                 if cell.intersects(vis) {
                     self.item_card(ui, cell, it, &all, (si, c), badge);
                 }
@@ -355,9 +388,10 @@ impl App {
     /// Every item of a shelf in a wrapped grid, virtualised by row.
     pub fn wall(&mut self, ui: &mut egui::Ui, card: Rect, top: f32, items: &[&Item], salt: &str) {
         let (l, w) = (card.min.x + 14., card.width() - 28.);
-        let (cols, cw) = grid(w, 160., self.gap());
+        let (_, cw) = grid(w, 160., self.gap());
         let rh = cw + 48.;
-        let rows = items.len().div_ceil(cols);
+        let flow = flow(items, w, cw, self.gap());
+        let rows = flow.len();
         let badge = crate::sources::mixed(items.iter().map(|i| i.src()));
         let area = Rect::from_min_max(pos2(card.min.x, top), card.max);
         let mut lui = App::region(ui, area);
@@ -366,19 +400,18 @@ impl App {
             let (first, last) = (((vp.min.y / rh) as usize).min(rows), (((vp.max.y / rh).ceil() as usize) + 1).min(rows));
             // A row of covers either side is loaded ahead of being scrolled to.
             for r in [first.checked_sub(1), (last < rows).then_some(last)].into_iter().flatten() {
-                for it in items.iter().skip(r * cols).take(cols) {
-                    if let Some(u) = &it.thumbnail {
-                        crate::gfx::preload_cover(ui.ctx(), u, vec2(cw - 16., cw - 16.));
+                for &(i, _, c) in &flow[r] {
+                    if let Some(u) = &items[i].thumbnail {
+                        crate::gfx::preload_cover(ui.ctx(), u, vec2(c - 16., cw - 16.));
                     }
                 }
             }
             ui.add_space(first as f32 * rh);
             for r in first..last {
                 let (_, row) = ui.allocate_space(vec2(area.width(), rh));
-                for c in 0..cols {
-                    let Some(&it) = items.get(r * cols + c) else { break };
-                    let cell = Rect::from_min_size(pos2(l + c as f32 * (cw + self.gap()), row.min.y), vec2(cw, cw + 40.));
-                    self.item_card(ui, cell, it, items, (0, r * cols + c), badge);
+                for &(i, x, c) in &flow[r] {
+                    let cell = Rect::from_min_size(pos2(l + x, row.min.y), vec2(c, cw + 40.));
+                    self.item_card(ui, cell, items[i], items, (0, i), badge);
                 }
             }
             ui.add_space((rows - last) as f32 * rh + 70.);
@@ -462,7 +495,7 @@ impl App {
         let (_, r) = ui.allocate_space(vec2(full, 88. + 16.));
         let card = Rect::from_min_size(pos2(l + 8., r.min.y + 8.), vec2(w - 16., 80.));
         let hit = tonal(ui, &t, "library-card", card, 14., Some(t.s2));
-        let art = Rect::from_min_size(card.min + vec2(12., 12.), vec2(56., 56.));
+        let art = Rect::from_min_size(card.min + vec2(12., 12.), vec2(if is_wide(first.thumbnail.as_deref()) { (56. * WIDE).round() } else { 56. }, 56.));
         self.thumb(ui, first.thumbnail.as_deref(), art, 8.);
         let p = ui.painter();
         let tx = art.max.x + 16.;
@@ -539,7 +572,7 @@ impl App {
             self.open_item(ui.ctx(), it);
         }
         self.card_menu(&r, cell, it);
-        let art = Rect::from_min_size(cell.min, vec2(cell.height(), cell.height()));
+        let art = Rect::from_min_size(cell.min, art_size(it, cell.height()));
         self.thumb(ui, it.thumbnail.as_deref(), art, 8.);
         trunc(ui.painter(), pos2(art.max.x + 12., cell.center().y), cell.width() - art.width() - 24. - 36., &it.title, font_w(13., Weight::Medium), t.tx);
         if self.play_badge(ui, cell, pos2(cell.max.x - 12. - 16., cell.center().y), 32., ("quick-play", key)) {
@@ -570,7 +603,7 @@ impl App {
             self.prefetch(ui.ctx(), it);
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
-        let art = Rect::from_min_size(cell.min + vec2(16., 16.), vec2(64., 64.));
+        let art = Rect::from_min_size(cell.min + vec2(16., 16.), art_size(it, 64.));
         shadow(&p, art, 8., 4, 14, 90);
         self.thumb(ui, it.thumbnail.as_deref(), art, 8.);
         let tx = art.max.x + 12.;
@@ -1010,14 +1043,13 @@ impl App {
     /// Every item in a wrapped grid inside the current scroll area.
     fn item_grid(&mut self, ui: &mut egui::Ui, card: Rect, items: &[&Item], si: usize) {
         let (l, w) = (card.min.x + 14., card.width() - 28.);
-        let (cols, cw) = grid(w, 160., self.gap());
+        let (_, cw) = grid(w, 160., self.gap());
         let badge = crate::sources::mixed(items.iter().map(|i| i.src()));
-        for r in 0..items.len().div_ceil(cols) {
+        for r in flow(items, w, cw, self.gap()) {
             let (_, row) = ui.allocate_space(vec2(card.width(), cw + 48.));
-            for c in 0..cols {
-                let Some(&it) = items.get(r * cols + c) else { break };
-                let cell = Rect::from_min_size(pos2(l + c as f32 * (cw + self.gap()), row.min.y), vec2(cw, cw + 40.));
-                self.item_card(ui, cell, it, items, (si, r * cols + c), badge);
+            for (i, x, c) in r {
+                let cell = Rect::from_min_size(pos2(l + x, row.min.y), vec2(c, cw + 40.));
+                self.item_card(ui, cell, items[i], items, (si, i), badge);
             }
         }
     }
@@ -1045,7 +1077,7 @@ impl App {
             self.open_item(ui.ctx(), it);
         }
         self.card_menu(&r, rect, it);
-        let art = Rect::from_min_size(rect.min + vec2(18., 18.), vec2(96., 96.));
+        let art = Rect::from_min_size(rect.min + vec2(18., 18.), art_size(it, 96.));
         let p = ui.painter().clone();
         shadow(&p, art, 6., 6, 18, 66);
         self.thumb(ui, it.thumbnail.as_deref(), art, 6.);

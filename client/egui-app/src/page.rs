@@ -361,7 +361,7 @@ impl App {
         let lerp = |a: f32, b: f32| a + (b - a) * k;
         let side = lerp(148., 52.).round();
         // A video's wide thumbnail keeps its shape instead of being cropped square.
-        let wide = cover_url.filter(|_| !round).and_then(|u| cover_aspect(ui.ctx(), u, vec2(side, side))).filter(|a| *a > 1.3);
+        let wide = cover_url.filter(|_| !round).and_then(|u| wide_aspect(ui.ctx(), u, vec2(side, side))).filter(|a| *a > 1.3);
         let art = Rect::from_min_size(pos2(card.min.x + 22., card.min.y + lerp(24., 10.)), vec2(side * wide.unwrap_or(1.), side));
         let ar = if round { side / 2. } else { lerp(6., 4.) };
 
@@ -899,7 +899,7 @@ impl App {
                 let mut cover = Rect::from_min_size(pos2(cols[0].0 + 26., cy - (rh - COVER_PAD) / 2.), vec2(look.cover_w, rh - COVER_PAD));
                 p.text(pos2(cols[0].0 + NUM_X, cy), Align2::CENTER_CENTER, ix + 1, font(13.), if dim { t.tf } else { t.tm });
                 // A wide thumbnail (a video) is shown whole, letterboxed in its slot, instead of cropped to fill it.
-                let wide = tk.thumbnail.as_deref().and_then(|u| cover_aspect(ui.ctx(), u, cover.size())).filter(|a| *a > 1.3 && look.cover_w <= rh - COVER_PAD);
+                let wide = tk.thumbnail.as_deref().and_then(|u| wide_aspect(ui.ctx(), u, cover.size())).filter(|a| *a > 1.3 && look.cover_w <= rh - COVER_PAD);
                 if let Some(a) = wide {
                     cover = Rect::from_center_size(cover.center(), vec2(cover.width(), cover.width() / a));
                 }

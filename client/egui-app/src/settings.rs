@@ -180,11 +180,15 @@ pub struct Opts {
     pub immersive_style: u8,
     /// Fullscreen player fills the app window instead of switching the system window to fullscreen.
     pub immersive_window: bool,
+    /// The sidebar player follows the app's light or dark mode instead of the cover's brightness.
+    pub sync_player_theme: bool,
+    /// Videos' thumbnails are cropped square everywhere but the player, instead of shown 16:9.
+    pub crop_videos: bool,
 }
 
 impl Default for Opts {
     fn default() -> Self {
-        Opts { compact: false, hide_off: false, home_layout: 0, tint: true, mode: 0, colours: Colours::Artwork, custom: false, auto_theme: true, accent: 0, spotify_direct: false, spotify_connect: false, crossfade: 0, gapless: true, endless: false, video: true, video_h: VIDEO_HEIGHTS[0], discord: true, discord_paused: false, discord_party: true, discord_listen: false, discord_get: false, discord_cover: true, discord_link: 0, party_auto_accept: false, party_auto_sync: true, party_fallback: true, notify_requests: true, notify_people: false, notify_ended: true, notify_background: true, cache_mb: 512, local_dirs: Vec::new(), hide_explicit: false, hide_video: false, show_bio: true, show_subs: true, show_monthly: true, artist_banner: true, pure_black: false, normalize: true, font: String::new(), romaji: false, lyrics_size: 100, lyrics_center: false, lyrics_follow: true, lyrics_tap_seek: true, reduce_motion: false, close_tray: true, start_minimized: false, autostart: false, seek_step: 5, vol_step: 5, no_dupes: false, keep_search: true, ui_scale: 100, opacity: 100, scroll_speed: 100, target_lufs: -14, remember_modes: false, sleep_fade: false, progressive_seek: false, image_cache: 96, hide_recents: false, hide_moods: false, hide_top_picks: false, hide_shorts: false, music_only: false, auto_playlists: true, auto_update: true, restore_queue: true, skip_on_error: false, output: String::new(), viz_style: 1, viz_logo: true, logo: 1, viz_ambient: false, viz_wave: false, viz_fps: 60, cover_style: 0, immersive_style: 0, immersive_window: false, custom_titlebar: true }
+        Opts { compact: false, hide_off: false, home_layout: 0, tint: true, mode: 0, colours: Colours::Artwork, custom: false, auto_theme: true, accent: 0, spotify_direct: false, spotify_connect: false, crossfade: 0, gapless: true, endless: false, video: true, video_h: VIDEO_HEIGHTS[0], discord: true, discord_paused: false, discord_party: true, discord_listen: false, discord_get: false, discord_cover: true, discord_link: 0, party_auto_accept: false, party_auto_sync: true, party_fallback: true, notify_requests: true, notify_people: false, notify_ended: true, notify_background: true, cache_mb: 512, local_dirs: Vec::new(), hide_explicit: false, hide_video: false, show_bio: true, show_subs: true, show_monthly: true, artist_banner: true, pure_black: false, normalize: true, font: String::new(), romaji: false, lyrics_size: 100, lyrics_center: false, lyrics_follow: true, lyrics_tap_seek: true, reduce_motion: false, close_tray: true, start_minimized: false, autostart: false, seek_step: 5, vol_step: 5, no_dupes: false, keep_search: true, ui_scale: 100, opacity: 100, scroll_speed: 100, target_lufs: -14, remember_modes: false, sleep_fade: false, progressive_seek: false, image_cache: 96, hide_recents: false, hide_moods: false, hide_top_picks: false, hide_shorts: false, music_only: false, auto_playlists: true, auto_update: true, restore_queue: true, skip_on_error: false, output: String::new(), viz_style: 1, viz_logo: true, logo: 1, viz_ambient: false, viz_wave: false, viz_fps: 60, cover_style: 0, immersive_style: 0, immersive_window: false, sync_player_theme: false, crop_videos: false, custom_titlebar: true }
     }
 }
 
@@ -801,6 +805,12 @@ impl App {
             self.revert(ui, pg, |o, d| o.cover_style = d.cover_style);
             self.opts.cover_style = segmented(ui, &self.t, "cover-style", right, cy, &["Auto", "Framed", "Cropped"], (self.opts.cover_style as usize).min(2)) as u8;
         }
+        if let Some(cy) = self.row(ui, pg, "Square video thumbnails", "Crop videos to square like every other cover in lists and cards. The player is set by Player art") {
+            self.revert(ui, pg, |o, d| o.crop_videos = d.crop_videos);
+            if toggle(ui, &self.t, "crop-videos", right, cy, &mut self.opts.crop_videos) {
+                self.opts.apply_globals();
+            }
+        }
         self.sec(ui, pg, "Visualizer");
         if let Some(cy) = self.row(ui, pg, "Style", "Opens from the button in the player header") {
             self.revert(ui, pg, |o, d| o.viz_style = d.viz_style);
@@ -838,6 +848,10 @@ impl App {
         if let Some(cy) = self.row(ui, pg, "Fullscreen inside the window", "Keep the window as it is instead of using system fullscreen") {
             self.revert(ui, pg, |o, d| o.immersive_window = d.immersive_window);
             toggle(ui, &self.t, "immersive-window", right, cy, &mut self.opts.immersive_window);
+        }
+        if let Some(cy) = self.row(ui, pg, "Sync player theme", "Light player in light mode, dark in dark mode, instead of following the cover") {
+            self.revert(ui, pg, |o, d| o.sync_player_theme = d.sync_player_theme);
+            toggle(ui, &self.t, "sync-player-theme", right, cy, &mut self.opts.sync_player_theme);
         }
         if let Some(cy) = self.row(ui, pg, "Row density", "Height of track rows") {
             self.revert(ui, pg, |o, d| o.compact = d.compact);
@@ -2130,6 +2144,7 @@ impl Opts {
     pub fn apply_globals(&self) {
         crate::gfx::set_cover_limit(self.image_cache);
         crate::viz::set_fps(self.viz_fps);
+        crate::gfx::CROP_VIDEOS.store(self.crop_videos, std::sync::atomic::Ordering::Relaxed);
         let m = [self.hide_recents, self.hide_moods, self.hide_top_picks, self.hide_shorts, self.music_only].iter().enumerate().fold(0, |m, (i, on)| m | (*on as u8) << i);
         crate::data::HOME_HIDE.store(m, std::sync::atomic::Ordering::Relaxed);
     }

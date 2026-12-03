@@ -167,14 +167,17 @@ fn layout(youtube: bool, lyrics: bool, queue: bool, wide: Option<f32>, bw: f32, 
             None => (500., 500., 72.),
         };
         let with_queue = (bw - (w + gap + 380.)) / 2.;
-        let x = if queue { with_queue } else { (bw - w) / 2. };
+        // A square cover has no room for lyrics on it, so they take the queue's column instead of sitting inside it.
+        let x = if queue || (lyrics && wide.is_none_or(|a| a < 1.2)) { with_queue } else { (bw - w) / 2. };
         return stacked(x, 92., w, h, [with_queue + w + gap, 92., 380., 772.]);
     }
     // Lyrics push the queue to the right edge; on its own the queue and the cover share the middle.
     let mid = (bw - BOARD.x) / 2.;
     let q = if lyrics { [bw - 370., 202., 320., 540.] } else { [816. + mid, 130., 420., 660.] };
     if lyrics || queue {
-        let (x, w) = if lyrics { (40., 400.) } else { (244. + mid, 460.) };
+        // Lyrics alone: the cover and the lyrics column (the same width as beside the queue, so lines do not reflow) are centred as one group.
+        let x = if lyrics && !queue { ((bw - 457. - (bw - 930.)) / 2.).max(40.) } else if lyrics { 40. } else { 244. + mid };
+        let w = if lyrics { 400. } else { 460. };
         let h = wide.map_or(w, |a| w / a);
         return stacked(x, 472. - (h + 186.) / 2., w, h, q);
     }
@@ -370,6 +373,7 @@ impl App {
         let frame = if self.im.on { self.video_frame(&ctx, want.as_deref(), self.video_h, youtube) } else { None };
         #[cfg(not(feature = "video"))]
         let frame: Option<(egui::TextureHandle, f32)> = want.and(None);
+        let square = |a: Option<f32>| a.is_none_or(|a| a < 1.2);
         let wide = frame.as_ref().map(|f| f.1).or(thumb_wide).filter(|_| self.opts.cover_style != 2);
         #[cfg(feature = "video")]
         let live_glow = self.video.as_ref().filter(|_| frame.is_some()).and_then(|v| v.glow());
@@ -394,7 +398,7 @@ impl App {
             self.im.queue_at = std::array::from_fn(|i| v[QUEUE + i]);
         }
         if lyr {
-            self.im.wrap = if tall { b.w - 120. } else { b.w - if que { 930. } else { 580. } };
+            self.im.wrap = if tall { b.w - 120. } else { b.w - 930. };
         }
         // A panel is only visible once the rest has mostly moved out of its way, and gone before it moves back.
         let shown = |k: f32| ((k - 0.4) / 0.6).clamp(0., 1.);
@@ -476,8 +480,14 @@ impl App {
             {
                 // Over the media (YouTube Music) the lyrics are the same component as everywhere else, in a strip along the
                 // bottom of a video or across a dimmed cover.
-                let (body, clip, size) = if youtube {
-                    let body = if wide.is_some() {
+                // A square cover moves its lyrics between a column beside it and over it; they fade out and back in around the switch.
+                let swap = if youtube && square(wide) && !tall { ((qk - 0.5) * 2.).abs() } else { 1. };
+                let la = la * swap;
+                let (body, clip, size) = if youtube && square(wide) && !tall && qk < 0.5 {
+                    let body = b.rect([v[QUEUE], 92., v[QUEUE + 2], 772.]);
+                    (body, body.expand2(vec2(GLOW_ROOM, 0.)), s)
+                } else if youtube {
+                    let body = if !square(wide) {
                         scrim(&p, art, r, la);
                         Rect::from_min_max(pos2(art.min.x + 40. * s, lerp(art.min.y..=art.max.y, 0.35)), pos2(art.max.x - 40. * s, art.max.y))
                     } else {
@@ -487,7 +497,7 @@ impl App {
                     (body, art, s)
                 } else {
                     // The wrap width follows the target, not the animation, so lines do not reflow while panels move.
-                    let body = b.rect(if tall { [60., 370., self.im.wrap, b.h - 685.] } else { [497., 90., self.im.wrap, 750.] });
+                    let body = b.rect(if tall { [60., 370., self.im.wrap, b.h - 685.] } else { [v[LEFT] + v[LEFT + 1] + 57., 90., self.im.wrap, 750.] });
                     (body, body.expand2(vec2(GLOW_ROOM, 0.)), 1.4 * s)
                 };
                 let mut region = App::region(ui, clip);

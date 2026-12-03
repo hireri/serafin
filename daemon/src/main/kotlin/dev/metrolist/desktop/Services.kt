@@ -306,7 +306,7 @@ object Services {
     }
 
     private fun YTItem.toItem(): ItemDto? = when (this) {
-        is SongItem -> ItemDto("song", id, title, artists.joinToString { it.name }, thumbnail, duration, artistId = artists.firstOrNull()?.id, album = album?.name, albumId = album?.id, explicit = explicit, video = isVideoSong)
+        is SongItem -> ItemDto("song", id, title, artists.joinToString { it.name }, fullFrame(thumbnail), duration, artistId = artists.firstOrNull()?.id, album = album?.name, albumId = album?.id, explicit = explicit, video = isVideoSong)
         is AlbumItem -> ItemDto("album", browseId, title, listOfNotNull(artists?.joinToString { it.name }, year?.toString()).joinToString(" · "), thumbnail)
         is PlaylistItem -> ItemDto("playlist", id, title, author?.name, thumbnail, editable = isEditable)
         is ArtistItem -> ItemDto("artist", id, title, null, thumbnail)
@@ -454,6 +454,12 @@ object Services {
             monthlyListeners = p.monthlyListenerCount,
             sections = p.sections.map { s -> SectionDto(s.title, s.items.mapNotNull { it.toItem() }) }.filter { it.items.isNotEmpty() },
         )
+    }
+
+    /** A ytimg thumbnail's `sqp` query is a server-side crop; without it the picture is the whole 16:9 frame (hq720 where offered, else mqdefault). */
+    private fun fullFrame(url: String?): String? {
+        val id = url?.let { Regex("^(https://i\\.ytimg\\.com/vi/[^/]+)/(\\w+)\\.jpg").find(it) } ?: return url
+        return id.groupValues[1] + "/" + (if (id.groupValues[2] == "hq720") "hq720" else "mqdefault") + ".jpg"
     }
 
     private fun isWide(url: String) =

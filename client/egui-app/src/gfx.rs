@@ -934,6 +934,14 @@ pub fn paint_cover_gray(ui: &Ui, url: &str, rect: Rect, corners: CornerRadius, t
 }
 
 /// Width / height of the cover at `url` once it has loaded for a `size` slot (video thumbnails are ~16:9, songs 1:1).
+/// Set by the "Square video thumbnails" option.
+pub static CROP_VIDEOS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// [`cover_aspect`] for slots that show a wide picture whole: `None` when videos are set to be cropped square.
+pub fn wide_aspect(ctx: &Context, url: &str, size: egui::Vec2) -> Option<f32> {
+    if CROP_VIDEOS.load(std::sync::atomic::Ordering::Relaxed) { None } else { cover_aspect(ctx, url, size) }
+}
+
 pub fn cover_aspect(ctx: &Context, url: &str, size: egui::Vec2) -> Option<f32> {
     cover_texture(ctx, url, size).map(|t| t.size.x / t.size.y)
 }
@@ -1230,11 +1238,13 @@ pub fn fade_blur_under(painter: &Painter, tex: TextureId, card: Rect, anchor: Re
 // ---------- textures ----------
 
 /// A cover fetched for the player: its blurred, dimmed backdrop (`tex`, the fullscreen view), the sidebar card's
-/// tone-mapped copy (`card`) and whether that one takes black ink (`light`), and its dominant tone (hue degrees, chroma),
+/// tone-mapped copy (`card`) and whether that one takes black ink (`light`), the same backdrop mapped for the other ink (`alt`),
+/// and its dominant tone (hue degrees, chroma),
 /// `None` for a grey cover.
 struct Art {
     tex: TextureHandle,
     card: TextureHandle,
+    alt: TextureHandle,
     light: bool,
     tone: Option<(f32, f32)>,
 }
@@ -1242,6 +1252,7 @@ struct Art {
 struct Backdrop {
     dim: ColorImage,
     card: ColorImage,
+    alt: ColorImage,
     light: bool,
     tone: Option<(f32, f32)>,
 }
@@ -1256,8 +1267,8 @@ pub struct Gfx {
     asked: HashSet<String>,
     // ponytail: never evicted; each entry is a 96px texture, add an LRU if sessions get very long.
     arts: HashMap<String, Art>,
-    /// Covers whose fetch failed; they theme like a grey cover instead of leaving the last song's colours up.
-    failed: HashSet<String>,
+    /// Covers whose fetch failed, and when; they theme like a grey cover instead of leaving the last song's colours up, until retried.
+    failed: HashMap<String, std::time::Instant>,
     tx: Sender<Fetched>,
     rx: Receiver<Fetched>,
 }
@@ -1265,7 +1276,7 @@ pub struct Gfx {
 impl Gfx {
     pub fn new() -> Self {
         let (tx, rx) = channel();
-        Gfx { wash: None, asked: HashSet::new(), arts: HashMap::new(), failed: HashSet::new(), tx, rx }
+        Gfx { wash: None, asked: HashSet::new(), arts: HashMap::new(), failed: HashMap::new(), tx, rx }
     }
 
     /// Header wash tinted by the cover at `url` (the theme's accent until its tone arrives or when it is grey), redrawn as the
@@ -1293,6 +1304,11 @@ impl Gfx {
 
     /// Fetches the blurred backdrop and tone of the cover at `url` on a worker, once per URL.
     pub fn fetch(&mut self, ctx: &Context, url: &str) {
+        // A failure (offline for a moment, a CDN hiccup) must not leave the player without its backdrop for the rest of the session.
+        if self.failed.get(url).is_some_and(|at| at.elapsed() > std::time::Duration::from_secs(30)) {
+            self.failed.remove(url);
+            self.asked.remove(url);
+        }
         if self.asked.insert(url.to_owned()) {
             let (tx, u, ctx) = (self.tx.clone(), url.to_owned(), ctx.clone());
             std::thread::spawn(move || {
@@ -1311,10 +1327,10 @@ impl Gfx {
             match r {
                 Some(b) => {
                     let load = |name, img| ctx.load_texture(name, img, TextureOptions { wrap_mode: egui::TextureWrapMode::MirroredRepeat, ..TextureOptions::LINEAR });
-                    self.arts.insert(k, Art { tex: load("backdrop", b.dim), card: load("backdrop-card", b.card), light: b.light, tone: b.tone });
+                    self.arts.insert(k, Art { tex: load("backdrop", b.dim), card: load("backdrop-card", b.card), alt: load("backdrop-alt", b.alt), light: b.light, tone: b.tone });
                 }
                 None => {
-                    self.failed.insert(k);
+                    self.failed.insert(k, std::time::Instant::now());
                 }
             }
         }
@@ -1328,19 +1344,24 @@ impl Gfx {
 
     /// `None` until the cover has been fetched (or has failed); then its dominant (hue, chroma), `Some(None)` when grey or failed.
     pub fn tone(&self, url: &str) -> Option<Option<(f32, f32)>> {
-        if self.failed.contains(url) {
+        if self.failed.contains_key(url) {
             return Some(None);
         }
         self.arts.get(url).map(|a| a.tone)
     }
 
-    /// The sidebar card's backdrop; `None` until it has loaded.
-    pub fn card_backdrop(&mut self, ctx: &Context, url: &str) -> Option<TextureId> {
+    /// The sidebar card's backdrop, in the bright or dark kind when `force` says so (else whichever suits the cover); `None` until it has loaded.
+    pub fn card_backdrop(&mut self, ctx: &Context, url: &str, force: Option<bool>) -> Option<TextureId> {
         self.fetch(ctx, url);
-        self.arts.get(url).map(|a| a.card.id())
+        self.arts.get(url).map(|a| if force.is_some_and(|l| l != a.light) { a.alt.id() } else { a.card.id() })
     }
 
-    /// Whether the card's backdrop at `url` is the bright kind that takes black ink.
+    /// Whether the card's backdrop at `url` is the bright kind that takes black ink, given the same `force`.
+    pub fn card_light(&self, url: &str, force: Option<bool>) -> bool {
+        self.arts.get(url).is_some_and(|a| force.unwrap_or(a.light))
+    }
+
+    /// Whether the cover's own backdrop is the bright kind (stats hero).
     pub fn light(&self, url: &str) -> bool {
         self.arts.get(url).is_some_and(|a| a.light)
     }
@@ -1367,7 +1388,7 @@ fn fetch_backdrop(url: &str) -> Option<Backdrop> {
     // 96px with a sigma of 4 keeps the cover's shapes readable; 48px at sigma 6 smeared it into grey clouds once scaled up 7x.
     let out = blur(&ColorImage::from_rgba_unmultiplied([side as usize, 2 * side as usize], &both), 96, 192, 4.);
     let light = is_light(&out);
-    Some(Backdrop { dim: map_pixels(&out, dim), card: map_pixels(&out, |p| card_pixel(p, light)), light, tone })
+    Some(Backdrop { dim: map_pixels(&out, dim), card: map_pixels(&out, |p| card_pixel(p, light)), alt: map_pixels(&out, |p| card_pixel(p, !light)), light, tone })
 }
 
 fn map_pixels(img: &ColorImage, f: impl Fn([u8; 3]) -> [u8; 3]) -> ColorImage {

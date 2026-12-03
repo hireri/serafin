@@ -1293,11 +1293,13 @@ impl App {
         if !app_theme.dark {
             self.t = self.theme_for(true);
         }
-        self.player_card(ui, slot, open, app_theme.s0);
+        // Synced: the card is light in a light app and dark in a dark one, whatever the cover; else the cover picks.
+        let force = self.opts.sync_player_theme.then_some(!app_theme.dark);
+        self.player_card(ui, slot, open, app_theme.s0, force);
         self.t = app_theme;
     }
 
-    fn player_card(&mut self, ui: &mut egui::Ui, slot: Rect, open: f32, behind: Color32) {
+    fn player_card(&mut self, ui: &mut egui::Ui, slot: Rect, open: f32, behind: Color32, force: Option<bool>) {
         let t = self.t;
         let mut owned = App::region(ui, slot);
         let view = self.view;
@@ -1321,7 +1323,7 @@ impl App {
             Some(Some(None)) => Theme::idle(true),
             _ => t,
         };
-        let blur = url.as_deref().and_then(|u| self.g.card_backdrop(owned.ctx(), u));
+        let blur = url.as_deref().and_then(|u| self.g.card_backdrop(owned.ctx(), u, force));
         let ui = &mut App::region(&mut owned, c);
         let ui_id = ui.scope_id();
 
@@ -1386,7 +1388,7 @@ impl App {
         // under the incoming one, so the stack is always opaque. The video fades over the cover by `vf`.
         let (ctx, id) = (ui.ctx().clone(), ui.scope_id().with("pl-art"));
         let mut st = ctx.data(|d| d.get_temp::<ArtFade>(id)).unwrap_or_default();
-        if url != st.shown && (url.is_none() || (blur.is_some() && aspect.is_some())) {
+        if url != st.shown && (url.is_none() || ((blur.is_some() || url.as_deref().is_some_and(|u| self.g.tone(u).is_some())) && aspect.is_some())) {
             st.prev = if url.is_some() { st.shown.take() } else { None };
             st.shown = url.clone();
             st.gen += 1;
@@ -1399,13 +1401,13 @@ impl App {
             st.last = None;
         }
         let vtex = frame.clone().or(st.last.clone());
-        let old_blur = st.prev.as_deref().and_then(|u| self.g.card_backdrop(&ctx, u));
-        let cur_blur = st.shown.as_deref().and_then(|u| self.g.card_backdrop(&ctx, u));
+        let old_blur = st.prev.as_deref().and_then(|u| self.g.card_backdrop(&ctx, u, force));
+        let cur_blur = st.shown.as_deref().and_then(|u| self.g.card_backdrop(&ctx, u, force));
         ctx.data_mut(|d| d.insert_temp(id, st.clone()));
 
         // Ink follows the backdrop on screen (the shown cover, not one still loading). MilkDrop paints over it: light ink.
         let milk = view == PlayerView::Viz && self.opts.viz_style.max(1) == crate::viz::MILKDROP;
-        let bright = !milk && st.shown.as_deref().is_some_and(|u| self.g.light(u));
+        let bright = !milk && st.shown.as_deref().is_some_and(|u| self.g.card_light(u, force));
         let light = ctx.calm_value(ui_id.with("pl-ink"), if bright { 1. } else { 0. }, 0.4);
         let it = card_ink(t, tone, light);
 
@@ -1890,7 +1892,7 @@ impl App {
                         icon(b, icon!("grip"), *at, 16., if h.hovered() || h.dragged() { it.tx } else { it.tf });
                     }
                     // Every thumbnail is 38 wide so the text lines up; a wide video thumbnail gets shorter instead of wider.
-                    let aspect = s.thumbnail.as_deref().and_then(|u| cover_aspect(b.ctx(), u, vec2(38., 38.))).filter(|&a| a > 1.3).unwrap_or(1.);
+                    let aspect = s.thumbnail.as_deref().and_then(|u| wide_aspect(b.ctx(), u, vec2(38., 38.))).filter(|&a| a > 1.3).unwrap_or(1.);
                     let art = Rect::from_center_size(pos2(r.min.x + 37., cy), vec2(38., 38. / aspect));
                     match &s.thumbnail {
                         Some(u) if why.is_some() => paint_cover_gray(b, u, art, rad(6.), Color32::WHITE),
@@ -1998,7 +2000,7 @@ impl App {
                     pl.qdrag = None;
                 }
                 if flight.is_some() {
-                    let aspect = |s: &Song| s.thumbnail.as_deref().and_then(|u| cover_aspect(ui.ctx(), u, vec2(46., 46.))).filter(|&a| a > 1.2 && self.opts.cover_style != 2).unwrap_or(1.);
+                    let aspect = |s: &Song| s.thumbnail.as_deref().and_then(|u| wide_aspect(ui.ctx(), u, vec2(46., 46.))).filter(|&a| a > 1.2 && self.opts.cover_style != 2).unwrap_or(1.);
                     let head = |s: &Song| Place::header(x0, x1, ident_top, aspect(s));
                     let at_row = |s: &Song, y: f32| Place::row(x0, x1, y, aspect(s));
                     let draw = |s: &Song, at: Place, alpha: f32| {
