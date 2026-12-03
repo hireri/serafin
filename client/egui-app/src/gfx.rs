@@ -554,10 +554,16 @@ pub fn glass_button(ui: &Ui, t: &Theme, key: impl std::hash::Hash + std::fmt::De
     resp
 }
 
-/// Hit-tested tonal button: press shows `s3`, hover `s2`, otherwise `base`. Commits on release.
+/// Hit-tested tonal button: press shows `s3`, hover `s2`, otherwise `base`; a selected `base` is lifted toward the text colour instead. Commits on release.
 pub fn tonal(ui: &Ui, t: &Theme, key: impl std::hash::Hash + std::fmt::Debug, rect: Rect, r: f32, base: Option<Color32>) -> Response {
     let resp = ui.interact(rect, ui.scope_id().with(key), Sense::click());
-    let fill = if resp.is_pointer_button_down_on() { Some(t.s3) } else if resp.hovered() { Some(t.s2) } else { base };
+    let fill = match base {
+        Some(b) if resp.is_pointer_button_down_on() => Some(b.lerp_to_gamma(t.tx, 0.16)),
+        Some(b) if resp.hovered() => Some(b.lerp_to_gamma(t.tx, 0.09)),
+        None if resp.is_pointer_button_down_on() => Some(t.s3),
+        None if resp.hovered() => Some(t.s2),
+        b => b,
+    };
     if let Some(c) = fill {
         ui.painter().rect_filled(rect, rad(r), c);
     }

@@ -280,15 +280,15 @@ fn run(st: &Arc<Mutex<Gpu>>, gl_shared: &viz_gl::Shared, pcm: &[f32], (radius, o
             gl.disable(glow::SCISSOR_TEST);
             (l.render)(i.h);
             grab(gl, i.tex, w, h);
-            gl.viewport(0, 0, w, h);
-            viz_gl::ease(gl_shared, info, gp, i.tex, i.smooth, EASE);
+            let origin = Some([0, 0, w, h]);
+            viz_gl::ease(gl_shared, info, gp, i.tex, i.smooth, EASE, origin);
             grab(gl, i.smooth, w, h);
-            viz_gl::blit(gl_shared, info, gp, i.save, 0., 1.);
+            viz_gl::blit(gl_shared, info, gp, i.save, 0., 1., origin);
         }
         gl.viewport(vp.left_px, vp.from_bottom_px, vp.width_px, vp.height_px);
         let c = info.clip_rect_in_pixels();
         gl.enable(glow::SCISSOR_TEST);
         gl.scissor(c.left_px, c.from_bottom_px, c.width_px, c.height_px);
-        viz_gl::blit(gl_shared, info, gp, i.smooth, radius, opacity);
+        viz_gl::blit(gl_shared, info, gp, i.smooth, radius, opacity, None);
     }
 }
