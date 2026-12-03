@@ -14,7 +14,7 @@ jobs:
       matrix:
         include:
           - { os: ubuntu-24.04, name: linux-x64, cargo_flags: "" }
-          - { os: windows-latest, name: windows-x64, cargo_flags: "--no-default-features" } # no music videos on Windows yet
+          - { os: windows-latest, name: windows-x64, cargo_flags: "" }
     runs-on: ${{ matrix.os }}
     defaults:
       run:
