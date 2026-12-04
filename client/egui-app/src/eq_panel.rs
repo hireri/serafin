@@ -283,13 +283,14 @@ fn fader_bank(ui: &Ui, t: &Theme, area: Rect, eq: &mut Eq) {
     // True response: the filters overlap, so it differs from the thumbs. Octaves sit one column apart.
     let cols: Vec<f32> = (0..=96).map(|n| n as f32 / 96. * (BANDS - 1) as f32).collect();
     let db = eq.response(&cols.iter().map(|c| FREQS[0] * 2f32.powf(*c)).collect::<Vec<_>>());
-    let pts: Vec<_> = cols.iter().zip(&db).map(|(c, d)| pos2(cx(*c), y_of(d.clamp(-RANGE, RANGE)))).collect();
+    let pts: Vec<_> = cols.iter().zip(&db).map(|(c, d)| pos2(cx(*c), y_of(if d.is_finite() { d.clamp(-RANGE, RANGE) } else { 0. }))).collect();
     // One quad per segment: the whole outline is concave, so a single filled polygon would triangulate badly.
     let zero = y_of(0.);
+    let cp = p.with_clip_rect(area);
     for w in pts.windows(2) {
-        p.add(egui::Shape::convex_polygon(vec![w[0], w[1], pos2(w[1].x, zero), pos2(w[0].x, zero)], soft, Stroke::NONE));
+        cp.add(egui::Shape::convex_polygon(vec![w[0], w[1], pos2(w[1].x, zero), pos2(w[0].x, zero)], soft, Stroke::NONE));
     }
-    p.add(egui::epaint::PathShape::line(pts, Stroke::new(2., ink)));
+    cp.add(egui::epaint::PathShape::line(pts, Stroke::new(2., ink)));
 
     for i in 0..BANDS {
         let (x, v) = (cx(i as f32), eq.bands[i]);
@@ -331,7 +332,7 @@ fn mini_curve(p: &egui::Painter, r: Rect, bands: &[f32; BANDS], ink: egui::Color
     let fs: Vec<f32> = (0..=32).map(|n| n as f32 / 32.).collect();
     let db = eq.response(&fs.iter().map(|f| FREQS[0] * 2f32.powf(f * (BANDS - 1) as f32)).collect::<Vec<_>>());
     // A tighter scale than the faders': presets are mild, and the tile is small.
-    let pts: Vec<_> = fs.iter().zip(&db).map(|(f, d)| pos2(r.min.x + f * r.width(), r.center().y - d.clamp(-8., 8.) / 8. * r.height() / 2.)).collect();
+    let pts: Vec<_> = fs.iter().zip(&db).map(|(f, d)| pos2(r.min.x + f * r.width(), r.center().y - (if d.is_finite() { d.clamp(-8., 8.) } else { 0. }) / 8. * r.height() / 2.)).collect();
     p.add(egui::epaint::PathShape::line(pts, Stroke::new(1.8, ink)));
 }
 
