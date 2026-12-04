@@ -758,7 +758,19 @@ fn run(shared: &Shared, rx: &Receiver<f32>, info: &StreamInfo, mut epoch: u64, l
             },
             Err(TryRecvError::Empty) => None,
         };
-        if let Some(secs) = cmd {
+        if cmd.is_some_and(f32::is_nan) {
+            // `clear_next` cut the next track out of the ring: the old one is fully decoded, so just let it drain.
+            if let Some((old, _, adv)) = prev.take() {
+                if shared.ring.lock().unwrap().advances == adv {
+                    s = old;
+                    eos = true;
+                    ended = false;
+                }
+            }
+            pending.clear();
+            mix.left = 0;
+            epoch = shared.ring.lock().unwrap().epoch;
+        } else if let Some(secs) = cmd {
             if let Some((old, info, adv)) = prev.take() {
                 if shared.ring.lock().unwrap().advances == adv {
                     // Still inside the old track: seek that one, and chain into the next again when it ends.
@@ -1080,8 +1092,21 @@ impl Engine {
         *self.shared.next.lock().unwrap() = Some(s);
     }
 
+    /// Forgets the queued next track, even if its samples are already behind the current one in the ring.
     pub fn clear_next(&self) {
         *self.shared.next.lock().unwrap() = None;
+        {
+            let mut r = self.shared.ring.lock().unwrap();
+            let Some(b) = r.pending.take() else { return };
+            let keep = b.at.saturating_sub(r.played) as usize * self.shared.out_ch;
+            r.samples.truncate(keep);
+            // Makes the decode thread's in-flight samples for the next track stale.
+            r.epoch += 1;
+        }
+        if let Some(tx) = self.tx.lock().unwrap().as_ref() {
+            let _ = tx.send(f32::NAN);
+        }
+        (self.shared.wake)();
     }
 
     pub fn set_eq(&self, eq: crate::eq::Eq) {
