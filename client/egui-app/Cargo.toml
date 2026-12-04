@@ -40,6 +40,8 @@ sysinfo = { version = "0.36", default-features = false, features = ["disk"] }
 default = ["video"]
 # Music videos in the player (needs `ffmpeg` on PATH at runtime). `--no-default-features` builds without it.
 video = []
+# Drives the app from stdin for end-to-end tests (see scripts/party_e2e.py). Never in release builds.
+testctl = []
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ksni = { version = "0.3.7", default-features = false, features = ["async-io", "blocking"] }

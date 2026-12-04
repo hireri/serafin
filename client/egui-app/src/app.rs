@@ -295,12 +295,13 @@ struct Prefs {
     /// The queue, current index and playhead, kept only while `opts.restore_queue` is on.
     queue: Vec<crate::data::Track>,
     queue_cur: usize,
+    played: Vec<Track>,
     queue_pos: f32,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { lib_open: true, player_open: true, lib_w: LIB_OPEN, player_w: PLAYER_W, lib_sort: LibSort::Recents, lib_view: LibView::List, view: PlayerView::Art, volume: 0.7, opts: Opts::default(), recents: Vec::new(), pin_flipped: Vec::new(), lib_played: Vec::new(), shuffle: false, repeat: 0, guest: String::new(), me: Default::default(), party: None, queue: Vec::new(), queue_cur: 0, queue_pos: 0. }
+        Prefs { lib_open: true, player_open: true, lib_w: LIB_OPEN, player_w: PLAYER_W, lib_sort: LibSort::Recents, lib_view: LibView::List, view: PlayerView::Art, volume: 0.7, opts: Opts::default(), recents: Vec::new(), pin_flipped: Vec::new(), lib_played: Vec::new(), shuffle: false, repeat: 0, guest: String::new(), me: Default::default(), party: None, queue: Vec::new(), queue_cur: 0, played: Vec::new(), queue_pos: 0. }
     }
 }
 
@@ -353,6 +354,7 @@ impl App {
         crate::spotify::set_direct(prefs.opts.spotify_direct);
         if prefs.opts.restore_queue {
             pl.restore(&prefs.queue, prefs.queue_cur, prefs.queue_pos);
+            pl.restore_played(&prefs.played);
         }
         if prefs.opts.remember_modes {
             (pl.shuffle, pl.repeat) = (prefs.shuffle, prefs.repeat);
@@ -1541,7 +1543,8 @@ impl eframe::App for App {
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         let (queue, queue_cur) = if self.opts.restore_queue { self.pl.snapshot() } else { Default::default() };
-        let p = Prefs { lib_open: self.lib_open || self.narrow.auto[0], player_open: self.player_open || self.narrow.auto[1], lib_w: self.lib_pref, player_w: self.player_pref, lib_sort: self.lib_sort, lib_view: self.lib_view, view: self.view, volume: self.volume, opts: self.opts.clone(), recents: self.recents.clone(), pin_flipped: self.pin_flipped.clone(), lib_played: self.lib_played.clone(), shuffle: self.opts.remember_modes && self.pl.shuffle, repeat: if self.opts.remember_modes { self.pl.repeat } else { 0 }, guest: self.guest.clone(), me: self.me.clone(), party: self.party.saved(), queue, queue_cur, queue_pos: self.pl.pos };
+        let played = if self.opts.restore_queue { self.pl.played_tracks() } else { Vec::new() };
+        let p = Prefs { lib_open: self.lib_open || self.narrow.auto[0], player_open: self.player_open || self.narrow.auto[1], lib_w: self.lib_pref, player_w: self.player_pref, lib_sort: self.lib_sort, lib_view: self.lib_view, view: self.view, volume: self.volume, opts: self.opts.clone(), recents: self.recents.clone(), pin_flipped: self.pin_flipped.clone(), lib_played: self.lib_played.clone(), shuffle: self.opts.remember_modes && self.pl.shuffle, repeat: if self.opts.remember_modes { self.pl.repeat } else { 0 }, guest: self.guest.clone(), me: self.me.clone(), party: self.party.saved(), queue, queue_cur, played, queue_pos: self.pl.pos };
         eframe::set_value(storage, PREFS, &p);
     }
 
@@ -1572,6 +1575,8 @@ impl eframe::App for App {
         if self.opts.auto_update {
             crate::update::check(&ctx, false);
         }
+        #[cfg(feature = "testctl")]
+        crate::testctl::poll(self, &ctx);
         self.follow_track(&ctx);
         self.palette_toggle(&ctx);
         self.keys(&ctx);

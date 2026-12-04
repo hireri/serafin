@@ -5,6 +5,8 @@
 mod gfx;
 mod about;
 mod app;
+#[cfg(feature = "testctl")]
+mod testctl;
 mod audio;
 mod eq;
 mod eq_panel;
@@ -84,7 +86,7 @@ impl eframe::App for Carry {
 }
 
 fn main() -> eframe::Result {
-    tray::start(tray::acquire());
+    tray::start(if cfg!(feature = "testctl") { None } else { tray::acquire() });
     let app: Shared = Rc::default();
     let icon = image::load_from_memory(include_bytes!("../assets/logo/serafin-app-icon.png")).expect("bundled app icon").into_rgba8();
     let icon = egui::IconData { width: icon.width(), height: icon.height(), rgba: icon.into_raw() };
