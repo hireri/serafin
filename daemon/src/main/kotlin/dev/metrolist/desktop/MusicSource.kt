@@ -77,7 +77,7 @@ data class SourceReq(
 
 @Serializable data class PlaylistCreateReq(val source: String, val title: String, val trackIds: List<String> = emptyList())
 @Serializable data class PlaylistRenameReq(val title: String)
-@Serializable data class PlaylistTracksReq(val trackIds: List<String>)
+@Serializable data class PlaylistTracksReq(val trackIds: List<String>, val top: Boolean = false)
 @Serializable data class PlaylistCreatedDto(val id: String)
 
 /**
@@ -137,7 +137,8 @@ interface MusicSource {
     suspend fun createPlaylist(title: String, trackIds: List<String>): String = unsupported()
     suspend fun renamePlaylist(id: String, title: String): Unit = unsupported()
     suspend fun deletePlaylist(id: String): Unit = unsupported()
-    suspend fun addToPlaylist(id: String, trackIds: List<String>): Unit = unsupported()
+    /** `top` puts the songs at the start of the playlist instead of the end. */
+    suspend fun addToPlaylist(id: String, trackIds: List<String>, top: Boolean = false): Unit = unsupported()
     /** Removes every occurrence of the given songs; each source maps song ids to its own entry ids. */
     suspend fun removeFromPlaylist(id: String, trackIds: List<String>): Unit = unsupported()
     /** `kind` is playlist | album | artist; sources accept the kinds they can. `mime` is image/jpeg, image/png or image/webp. */
@@ -146,8 +147,8 @@ interface MusicSource {
     /** LRC text (timestamped when the source has synced lines), or null when it has none or the lookup fails. */
     suspend fun lyrics(id: String, cover: String? = null): String? = null
 
-    /** Tell the source a track started, stopped at [pos] seconds, or finished. Best effort; never scrobbles elsewhere. */
-    suspend fun reportPlay(id: String, state: String, pos: Double) {}
+    /** Tell the source a track started, progressed (a periodic or pause/resume update), stopped at [pos] seconds, or finished at epoch ms [at]. Best effort; never scrobbles elsewhere. */
+    suspend fun reportPlay(id: String, state: String, pos: Double, paused: Boolean = false, at: Long = 0) {}
 }
 
 fun unsupported(): Nothing = throw UnsupportedOperationException("not supported by this source")

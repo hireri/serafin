@@ -22,6 +22,7 @@ class JellyfinSourceTest {
             seen += "${x.requestMethod} ${x.requestURI}"
             val path = x.requestURI.path
             val body = x.requestBody.readBytes().decodeToString()
+            if (path.startsWith("/Sessions/Playing")) seen += body
             when {
                 path == "/System/Info/Public" -> x.reply(200, """{"ProductName":"Jellyfin Server","Version":"10.9.11"}""")
                 path == "/Users/AuthenticateByName" -> if (body.contains("\"Pw\":\"$password\"")) {
@@ -90,6 +91,19 @@ class JellyfinSourceTest {
         assertEquals(listOf("continue", "played", "mixes"), shelves)
         src.reportPlay("s1", "stop", 0.0)
         assertTrue(seen.any { it.startsWith("POST /Sessions/Playing/Stopped") })
+    }
+
+    @Test fun reportsStartProgressPausedAndStopWithPosition() = runBlocking {
+        val src = source()
+        src.reportPlay("s1", "start", 12.5)
+        src.reportPlay("s1", "progress", 20.0, paused = true)
+        src.reportPlay("s1", "stop", 30.0)
+        val i = seen.indexOfFirst { it == "POST /Sessions/Playing" }
+        assertTrue(seen[i + 1].contains("\"PositionTicks\":125000000") && seen[i + 1].contains("\"IsPaused\":false"))
+        val p = seen.indexOfFirst { it.startsWith("POST /Sessions/Playing/Progress") }
+        assertTrue(seen[p + 1].contains("\"PositionTicks\":200000000") && seen[p + 1].contains("\"IsPaused\":true"))
+        val s = seen.indexOfFirst { it.startsWith("POST /Sessions/Playing/Stopped") }
+        assertTrue(seen[s + 1].contains("\"PositionTicks\":300000000"))
     }
 
     @Test fun homeAsksJellyfinForRecentlyPlayedAndAddedTracks() = runBlocking {

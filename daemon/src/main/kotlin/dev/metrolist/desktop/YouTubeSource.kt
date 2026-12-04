@@ -24,14 +24,14 @@ object YouTubeSource : MusicSource {
     override suspend fun createPlaylist(title: String, trackIds: List<String>) = Services.createPlaylist(title, trackIds).id
     override suspend fun renamePlaylist(id: String, title: String) = Services.renamePlaylist(id, title)
     override suspend fun deletePlaylist(id: String) = Services.deletePlaylist(id)
-    override suspend fun addToPlaylist(id: String, trackIds: List<String>) = Services.addToPlaylist(id, trackIds)
+    override suspend fun addToPlaylist(id: String, trackIds: List<String>, top: Boolean) = Services.addToPlaylist(id, trackIds, top)
     override suspend fun removeFromPlaylist(id: String, trackIds: List<String>) = Services.removeFromPlaylist(id, trackIds)
     override suspend fun setImage(kind: String, id: String, bytes: ByteArray, mime: String) {
         check(kind == "playlist") { "YouTube Music only lets you change a playlist's image" }
         Services.setPlaylistImage(id, bytes)
     }
 
-    override suspend fun reportPlay(id: String, state: String, pos: Double) { if (state == "finish") Services.registerPlayback(id) }
+    override suspend fun reportPlay(id: String, state: String, pos: Double, paused: Boolean, at: Long) { if (state == "finish") Services.registerPlayback(id) }
 }
 
 /** Maps a YouTube Home section title onto a typed shelf so it can mix with other sources' shelves; null stays untyped. */

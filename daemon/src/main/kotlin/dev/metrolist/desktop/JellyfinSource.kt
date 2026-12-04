@@ -353,8 +353,12 @@ class JellyfinSource(override val config: SourceConfig) : MusicSource {
         call(HttpMethod.Delete, "/Items/${enc(id)}")
     }
 
-    override suspend fun addToPlaylist(id: String, trackIds: List<String>) {
+    override suspend fun addToPlaylist(id: String, trackIds: List<String>, top: Boolean) {
         call(HttpMethod.Post, "/Playlists/${enc(id)}/Items", mapOf("ids" to trackIds.joinToString(","), "userId" to uid()))
+        if (!top) return
+        // Jellyfin appends: move the new entries (the tail) to the front in order.
+        val tail = list("/Playlists/${enc(id)}/Items", mapOf("userId" to uid())).takeLast(trackIds.size).mapNotNull { it.str("PlaylistItemId") }
+        tail.forEachIndexed { i, entry -> call(HttpMethod.Post, "/Playlists/${enc(id)}/Items/${enc(entry)}/Move/$i") }
     }
 
     override suspend fun removeFromPlaylist(id: String, trackIds: List<String>) {
@@ -377,12 +381,15 @@ class JellyfinSource(override val config: SourceConfig) : MusicSource {
         null
     }
 
-    override suspend fun reportPlay(id: String, state: String, pos: Double) {
+    override suspend fun reportPlay(id: String, state: String, pos: Double, paused: Boolean, at: Long) {
         // Jellyfin counts the play (PlayCount, DatePlayed) at start; "finish" is our scrobble point, and the stop on leaving the song ends it.
+        val ticks = (pos * TICKS_PER_SEC).toLong()
+        fun info() = buildJsonObject { put("ItemId", id); put("PositionTicks", ticks); put("IsPaused", paused); put("CanSeek", true); put("PlayMethod", "DirectPlay") }
         when (state) {
-            "start" -> call(HttpMethod.Post, "/Sessions/Playing", body = buildJsonObject { put("ItemId", id); put("CanSeek", true); put("PlayMethod", "DirectPlay") })
+            "start" -> call(HttpMethod.Post, "/Sessions/Playing", body = info())
+            "progress" -> call(HttpMethod.Post, "/Sessions/Playing/Progress", body = info())
             "finish" -> {}
-            else -> call(HttpMethod.Post, "/Sessions/Playing/Stopped", body = buildJsonObject { put("ItemId", id); put("PositionTicks", (pos * TICKS_PER_SEC).toLong()) })
+            else -> call(HttpMethod.Post, "/Sessions/Playing/Stopped", body = buildJsonObject { put("ItemId", id); put("PositionTicks", ticks) })
         }
     }
 

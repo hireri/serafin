@@ -220,8 +220,12 @@ class NavidromeSource(override val config: SourceConfig) : MusicSource {
 
     override suspend fun deletePlaylist(id: String) = write("deletePlaylist", "id" to id)
 
-    override suspend fun addToPlaylist(id: String, trackIds: List<String>) =
-        write("updatePlaylist", *(listOf("playlistId" to id) + trackIds.map { "songIdToAdd" to it }).toTypedArray())
+    override suspend fun addToPlaylist(id: String, trackIds: List<String>, top: Boolean) {
+        if (!top) return write("updatePlaylist", *(listOf("playlistId" to id) + trackIds.map { "songIdToAdd" to it }).toTypedArray())
+        // Subsonic only appends, so rewrite the playlist: createPlaylist with an existing id replaces its songs.
+        val old = call("getPlaylist", "id" to id).obj("playlist").list("entry").mapNotNull { it.str("id") }
+        write("createPlaylist", *(listOf("playlistId" to id) + (trackIds + old).map { "songId" to it }).toTypedArray())
+    }
 
     override suspend fun removeFromPlaylist(id: String, trackIds: List<String>) {
         // Subsonic removes by position in the playlist.
@@ -247,10 +251,32 @@ class NavidromeSource(override val config: SourceConfig) : MusicSource {
         if (!r.status.isSuccess()) throw SubsonicError(0, "Navidrome refused the image (HTTP ${r.status.value}); playlist images need a recent Navidrome")
     }
 
-    override suspend fun reportPlay(id: String, state: String, pos: Double) {
+    @Volatile private var playbackReport: Boolean? = null
+
+    /** OpenSubsonic `playbackReport` (Navidrome 0.62+): the only way to tell a server a song stopped or paused. Cached once the server has answered. */
+    private suspend fun hasPlaybackReport(): Boolean = playbackReport ?: try {
+        (call("getOpenSubsonicExtensions")["openSubsonicExtensions"] as? JsonArray).orEmpty().any { (it as? JsonObject)?.str("name") == "playbackReport" }.also { playbackReport = it }
+    } catch (e: SubsonicError) {
+        false.also { playbackReport = it }
+    }
+
+    private suspend fun report(state: String, id: String, pos: Double) = call(
+        "reportPlayback", "mediaId" to id, "mediaType" to "song", "positionMs" to (pos * 1000).toLong().toString(), "state" to state, "ignoreScrobble" to "true",
+    )
+
+    /**
+     * The server counts a play on `scrobble` submission=true at [at], never from reportPlayback (ignoreScrobble), so a crash before the stop can't lose it and nothing counts twice.
+     * Without playbackReport there is no pause or stop: now-playing just expires (track end, or 30 min paused).
+     */
+    override suspend fun reportPlay(id: String, state: String, pos: Double, paused: Boolean, at: Long) {
+        val rp = state != "finish" && hasPlaybackReport()
         when (state) {
-            "start" -> call("scrobble", "id" to id, "submission" to "false")
-            "finish" -> call("scrobble", "id" to id, "submission" to "true")
+            "start", "progress" -> when {
+                rp -> { if (state == "start") report("starting", id, pos); report(if (paused) "paused" else "playing", id, pos) }
+                !paused -> call("scrobble", "id" to id, "submission" to "false", "position" to pos.toLong().toString())
+            }
+            "stop" -> if (rp) report("stopped", id, pos)
+            "finish" -> call("scrobble", "id" to id, "submission" to "true", *(if (at > 0) arrayOf("time" to at.toString()) else emptyArray()))
         }
     }
 

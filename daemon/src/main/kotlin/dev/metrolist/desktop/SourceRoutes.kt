@@ -136,8 +136,8 @@ fun Route.sourceRoutes() {
     }
     post("/music/playlist/{id}/add") {
         val (s, id) = Sources.parse(call.parameters["id"]!!)
-        val ids = call.receive<PlaylistTracksReq>().trackIds.map { sameSource(s, it) }
-        Sources.use(s).also { requireWritable(it) }.addToPlaylist(id, ids)
+        val req = call.receive<PlaylistTracksReq>()
+        Sources.use(s).also { requireWritable(it) }.addToPlaylist(id, req.trackIds.map { sameSource(s, it) }, req.top)
         call.respond(HttpStatusCode.NoContent)
     }
     post("/music/playlist/{id}/remove") {
@@ -172,7 +172,7 @@ fun Route.sourceRoutes() {
         call.respond(found.ifEmpty { if (endless) Sources.use(s).random().map { it.ns(s) } else emptyList() })
     }
     post("/music/like/{id}") { val (s, id) = Sources.parse(call.parameters["id"]!!); Sources.use(s).like(id, call.request.queryParameters["on"] == "true"); call.respond(HttpStatusCode.NoContent) }
-    post("/music/played/{id}") { val (s, id) = Sources.parse(call.parameters["id"]!!); val q = call.request.queryParameters; Sources.use(s).reportPlay(id, q["state"] ?: if (q["finished"] == "true") "finish" else "stop", q["pos"]?.toDoubleOrNull() ?: 0.0); call.respond(HttpStatusCode.NoContent) }
+    post("/music/played/{id}") { val (s, id) = Sources.parse(call.parameters["id"]!!); val q = call.request.queryParameters; Sources.use(s).reportPlay(id, q["state"] ?: if (q["finished"] == "true") "finish" else "stop", q["pos"]?.toDoubleOrNull() ?: 0.0, q["paused"] == "true", q["at"]?.toLongOrNull() ?: 0); call.respond(HttpStatusCode.NoContent) }
 }
 
 private fun RoutingContext.syncPlay() =

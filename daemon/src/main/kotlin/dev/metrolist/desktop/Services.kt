@@ -115,8 +115,17 @@ object Services {
         writeGate.run { YouTube.renamePlaylist(id.removePrefix("VL"), title) }.getOrThrow()
     }
 
-    suspend fun addToPlaylist(id: String, videoIds: List<String>) {
-        for (v in videoIds) writeGate.run { YouTube.addToPlaylist(id.removePrefix("VL"), v) }.getOrThrow()
+    suspend fun addToPlaylist(id: String, videoIds: List<String>, top: Boolean = false) {
+        val pid = id.removePrefix("VL")
+        for (v in videoIds) writeGate.run { YouTube.addToPlaylist(pid, v) }.getOrThrow()
+        if (!top) return
+        // YouTube always appends: find the new entries at the tail and move each ahead of the old first one.
+        // ponytail: reloads the whole playlist; fine for normal sizes, slow for thousands of songs.
+        val all = YouTube.playlist(pid).completed().getOrThrow().songs
+        val first = all.firstOrNull()?.setVideoId ?: return
+        for (e in all.takeLast(videoIds.size).filter { it.id in videoIds && it.setVideoId != null && it.setVideoId != first }) {
+            writeGate.run { YouTube.moveSongPlaylist(pid, e.setVideoId!!, first) }.getOrThrow()
+        }
     }
 
     /** YouTube removes an entry by its per-playlist `setVideoId`, which only the playlist page knows. */
