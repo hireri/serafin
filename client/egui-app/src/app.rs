@@ -183,6 +183,11 @@ pub struct App {
     pub(crate) me_menu: Option<f64>,
     /// The profile button, whose presses toggle the dropdown instead of counting as "outside".
     me_btn: Rect,
+    /// Equalizer popup: when it opened, while it is open. Drawn by `App::eq_popup`.
+    pub(crate) eq_open: Option<f64>,
+    pub(crate) eq_btn: Rect,
+    /// Name being typed in the save-preset dialog.
+    pub(crate) eq_name: Option<String>,
     /// Items of the carousel whose "Show all" opened the shelf page, with its subtitle.
     pub shelf: Option<(String, String, Vec<crate::data::Item>)>,
     /// Titlebar status island.
@@ -368,6 +373,7 @@ impl App {
         prefs.opts.apply_globals();
         pl.engine.set_normalize(prefs.opts.normalize);
         pl.engine.set_target(prefs.opts.target_lufs);
+        pl.engine.set_eq(prefs.opts.eq);
         crate::data::HIDE_EXPLICIT.store(prefs.opts.hide_explicit, std::sync::atomic::Ordering::Relaxed);
         crate::data::HIDE_VIDEO.store(prefs.opts.hide_video, std::sync::atomic::Ordering::Relaxed);
         let t = Theme::idle(true);
@@ -418,6 +424,9 @@ impl App {
             recents: prefs.recents,
             me_menu: None,
             me_btn: Rect::NOTHING,
+            eq_open: None,
+            eq_btn: Rect::NOTHING,
+            eq_name: None,
             shelf: None,
             isl: Isl::default(),
             home_chip: 0,
@@ -598,7 +607,7 @@ impl App {
             if self.me_menu.is_some() {
                 self.me_menu = None;
             } else {
-                (self.palette, self.ctx_menu, self.lib_menu, self.vol_open, self.party_open) = (None, None, false, false, None);
+                (self.palette, self.ctx_menu, self.lib_menu, self.vol_open, self.party_open, self.eq_open) = (None, None, false, false, None, None);
                 self.me_menu = Some(ctx.input(|i| i.time));
             }
         } else if self.me_menu.is_some() {
@@ -611,11 +620,20 @@ impl App {
             p.circle_filled(c, 6.5, t.ax);
             icon(ui, icon!("lock"), c, 9., t.on_ax);
         }
-        let party_w = self.party_button(ui, me.min.x - 6., cy, false);
-        self.island(ui, me.min.x - 6. - party_w - 4., cy);
+        let eqb = Rect::from_center_size(pos2(me.min.x - 6. - 16., cy), vec2(32., 32.));
+        self.eq_btn = eqb;
+        let r = tonal(ui, &t, "eq", eqb, 16., None);
+        if r.clicked() {
+            self.toggle_eq(&ctx);
+        } else if self.eq_open.is_some() {
+            p.rect_filled(eqb, rad(16.), t.s2);
+        }
+        icon(ui, icon!("eq"), eqb.center(), 18., if self.opts.eq.neutral() { t.tm } else { t.ax });
+        let party_w = self.party_button(ui, eqb.min.x - 6., cy, false);
+        self.island(ui, eqb.min.x - 6. - party_w - 4., cy);
 
         // Middle: a search pill centred on the window whatever the clusters beside it do. It only opens the palette.
-        let w = (tb.width() - 640. - 2. * off).clamp(140., 300.);
+        let w = (tb.width() - 680. - 2. * off).clamp(140., 300.);
         let pill = Rect::from_center_size(pos2(tb.center().x, cy), vec2(w, 32.));
         let r = ui.interact(pill, ui.scope_id().with("pill"), egui::Sense::click());
         if r.hovered() {
@@ -1139,7 +1157,7 @@ impl App {
         self.started = false;
         self.im.on = false;
         // Open popups carry times from the old window's clock, so they would be "open" yet never drawn.
-        (self.me_menu, self.party_open, self.ctx_menu, self.palette, self.lib_menu, self.vol_open) = (None, None, None, None, false, false);
+        (self.me_menu, self.party_open, self.ctx_menu, self.palette, self.lib_menu, self.vol_open, self.eq_open) = (None, None, None, None, false, false, None);
         self.viewer = None;
         self.pl.reset_clock();
         self.theme_anim.2 = f64::NEG_INFINITY;
@@ -1634,6 +1652,7 @@ impl eframe::App for App {
         self.image_viewer(&ctx);
         self.context_menu(&ctx);
         self.me_dropdown(&ctx);
+        self.eq_popup(&ctx);
         self.party_popover(&ctx);
         self.palette(&ctx);
         self.delete_modal(&ctx);

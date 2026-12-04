@@ -1,0 +1,428 @@
+//! The equalizer popup under the titlebar: a preset picker, ten faders drawn over the filters' real response, and the effects.
+
+use crate::app::App;
+use crate::eq::{Eq, BANDS, FREQS, PRESETS, RANGE};
+use crate::gfx::*;
+use crate::modal;
+use crate::party::{btn, label};
+use crate::theme::Theme;
+use eframe::egui::{self, pos2, vec2, Align2, Context, Id, Key, Modifiers, Rect, Sense, Stroke, Ui};
+
+const W: f32 = 620.;
+const PAD: f32 = 20.;
+const FADERS_H: f32 = 210.;
+/// Height of the preset strip, with its gap, between the header and the faders.
+const STRIP: f32 = 96.;
+const TILE_W: f32 = 88.;
+const TILE_H: f32 = 78.;
+const LABELS: [&str; BANDS] = ["31", "63", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"];
+
+impl App {
+    /// Toggles the popup from the titlebar button.
+    pub(crate) fn toggle_eq(&mut self, ctx: &Context) {
+        if self.eq_open.is_some() {
+            self.eq_open = None;
+        } else {
+            (self.palette, self.ctx_menu, self.lib_menu, self.vol_open, self.party_open, self.me_menu) = (None, None, false, false, None, None);
+            self.eq_open = Some(ctx.input(|i| i.time));
+        }
+    }
+
+    fn eq_set(&mut self, eq: Eq) {
+        if eq != self.opts.eq {
+            self.opts.eq = eq;
+            self.pl.engine.set_eq(eq);
+        }
+    }
+
+    pub(crate) fn eq_popup(&mut self, ctx: &Context) {
+        let Some(t0) = self.eq_open else { return };
+        let naming = self.eq_name.is_some();
+        let (t, now) = (self.t, ctx.input(|i| i.time));
+        if self.palette.is_some() || self.ctx_menu.is_some() || (!naming && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))) {
+            self.eq_open = None;
+            return;
+        }
+        let k = if reduced_motion() { 1. } else { ease_out((((now - t0) / 0.14) as f32).min(1.)) };
+        if k < 1. {
+            ctx.request_repaint();
+        }
+        let scr = ctx.content_rect();
+        let h = 56. + STRIP + FADERS_H + 30. + 16. + 3. * 40. + 14.;
+        let rect = Rect::from_min_size(pos2(scr.max.x - 12. - W, scr.min.y + 48. + 6. * (1. - k)), vec2(W, h));
+        if !naming && ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !rect.contains(p) && !self.eq_btn.contains(p))) {
+            self.eq_open = None;
+            return;
+        }
+        let mut eq = self.opts.eq;
+        let mut save = false;
+        let mut forget = None;
+        let mut picked = None;
+        let user: Vec<String> = self.opts.eq_presets.iter().map(|p| p.0.clone()).collect();
+        egui::Area::new(Id::unique("eq-popup")).order(egui::Order::Foreground).fixed_pos(rect.min).show(ctx, |ui| {
+            ui.set_opacity(k);
+            ui.allocate_rect(rect, Sense::click());
+            let p = ui.painter().clone().with_clip_rect(scr);
+            shadow(&p, rect, 18., 16, 44, 110);
+            p.rect_filled(rect, rad(18.), t.s2);
+            let (l, r) = (rect.min.x + PAD, rect.max.x - PAD);
+
+            // Header: title, reset and the master switch.
+            let cy = rect.min.y + 32.;
+            icon(ui, icon!("eq"), pos2(l + 10., cy), 20., t.tx);
+            p.text(pos2(l + 28., cy), Align2::LEFT_CENTER, "Equalizer", font_w(16., Weight::Bold), t.tx);
+            crate::settings::toggle(ui, &t, "eq-on", r, cy, &mut eq.on);
+            if btn(ui, &t, "eq-reset", Rect::from_min_size(pos2(r - 40. - 10. - 64., cy - 16.), vec2(64., 32.)), "Reset", false) {
+                eq = Eq { on: eq.on, ..Eq::default() };
+            }
+
+            // Preset strip: each preset is a tile showing the curve it makes. Wheel scrolls it sideways.
+            let strip = Rect::from_min_size(pos2(l, rect.min.y + 56.), vec2(r - l, TILE_H));
+            let user_start = 1;
+            let n = 1 + user.len() + PRESETS.len();
+            let max = (n as f32 * (TILE_W + 8.) - 8. - strip.width()).max(0.);
+            let sid = ui.scope_id().with("eq-strip");
+            let mut off = ui.data(|d| d.get_temp::<f32>(sid)).unwrap_or(0.);
+            if ui.rect_contains_pointer(strip) {
+                let d = ui.input(|i| i.smooth_scroll_delta);
+                off -= d.x + d.y;
+            }
+            off = off.clamp(0., max);
+            ui.data_mut(|d| d.insert_temp(sid, off));
+            let sp = p.with_clip_rect(strip.expand2(vec2(0., 4.)).intersect(rect));
+            for idx in 0..n {
+                let tile = Rect::from_min_size(pos2(strip.min.x + idx as f32 * (TILE_W + 8.) - off, strip.min.y), vec2(TILE_W, TILE_H));
+                if !tile.intersects(strip) {
+                    continue;
+                }
+                let hitbox = tile.intersect(strip);
+                if idx == 0 {
+                    let hit = ui.interact(hitbox, ui.scope_id().with("eq-tile-save"), Sense::click());
+                    if hit.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    sp.rect_filled(tile, rad(12.), if hit.hovered() { t.s3 } else { t.s1 });
+                    sp.text(tile.center() - vec2(0., 8.), Align2::CENTER_CENTER, "+", font_w(24., Weight::Medium), t.tm);
+                    sp.text(pos2(tile.center().x, tile.max.y - 13.), Align2::CENTER_CENTER, "Save preset", font_w(11.5, Weight::Medium), t.tm);
+                    save |= hit.clicked();
+                    continue;
+                }
+                let (name, bands, key) = if idx < user_start + user.len() {
+                    let u = idx - user_start;
+                    (user[u].as_str(), self.opts.eq_presets[u].1, 100 + u)
+                } else {
+                    let b = idx - user_start - user.len();
+                    (PRESETS[b].0, PRESETS[b].1, b)
+                };
+                let chosen = bands == eq.bands;
+                let hit = ui.interact(hitbox, ui.scope_id().with(("eq-tile", key)), Sense::click());
+                if hit.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                sp.rect_filled(tile, rad(12.), if chosen { t.axc } else if hit.hovered() { t.s3 } else { t.s1 });
+                if chosen {
+                    sp.rect_stroke(tile, rad(12.), Stroke::new(1.5, t.ax), egui::StrokeKind::Inside);
+                }
+                mini_curve(&sp, Rect::from_min_max(tile.min + vec2(10., 8.), pos2(tile.max.x - 10., tile.max.y - 24.)), &bands, if chosen { t.ax } else { t.tm });
+                trunc(&sp, pos2(tile.min.x + 10., tile.max.y - 13.), TILE_W - 20., name, font_w(11.5, Weight::Medium), if chosen { t.tx } else { t.tm });
+                let mut gone = false;
+                if key >= 100 && hit.hovered() {
+                    let x = Rect::from_center_size(pos2(tile.max.x - 13., tile.min.y + 13.), vec2(18., 18.));
+                    let xr = ui.interact(x.intersect(strip), ui.scope_id().with(("eq-tile-x", key)), Sense::click());
+                    sp.circle_filled(x.center(), 8., if xr.hovered() { t.tx } else { t.tf });
+                    let c = x.center();
+                    let ink = if xr.hovered() { t.s0 } else { t.s2 };
+                    sp.line_segment([c + vec2(-2.5, -2.5), c + vec2(2.5, 2.5)], Stroke::new(1.5, ink));
+                    sp.line_segment([c + vec2(-2.5, 2.5), c + vec2(2.5, -2.5)], Stroke::new(1.5, ink));
+                    if xr.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if xr.clicked() {
+                        forget = Some(key - 100);
+                        gone = true;
+                    }
+                }
+                if hit.clicked() && !gone {
+                    picked = Some(key);
+                }
+            }
+            // Where more tiles wait, the strip melts into the panel instead of cutting a tile in half.
+            let fade_w = 40.;
+            if off > 1. {
+                fade(&sp, Rect::from_min_size(strip.min, vec2(fade_w, TILE_H)), t.s2, true);
+            }
+            if off < max - 1. {
+                fade(&sp, Rect::from_min_size(pos2(strip.max.x - fade_w, strip.min.y), vec2(fade_w, TILE_H)), t.s2, false);
+            }
+
+            // Faders.
+            let area = Rect::from_min_max(pos2(l + 36., rect.min.y + 56. + STRIP), pos2(r, rect.min.y + 56. + STRIP + FADERS_H));
+            fader_bank(ui, &t, area, &mut eq);
+
+            // Effects: two knobs on the left, sliders and the loudness switch on the right.
+            let top = rect.min.y + 56. + STRIP + FADERS_H + 30. + 16.;
+            p.rect_filled(Rect::from_min_size(pos2(l, top - 10.), vec2(r - l, 1.)), 0., t.s3);
+            ui.set_opacity(k * if eq.on { 1. } else { 0.5 });
+            let balance = |v: f32| match (v * 100.).round() as i32 {
+                0 => "Centre".to_string(),
+                n if n < 0 => format!("L {}", -n),
+                n => format!("R {n}"),
+            };
+            knob(ui, &t, "eq-preamp", pos2(l + 65., top + 42.), "Preamp", &mut eq.preamp, -RANGE, RANGE, &|v| format!("{v:+.1} dB"));
+            knob(ui, &t, "eq-balance", pos2(l + 195., top + 42.), "Balance", &mut eq.balance, -1., 1., &balance);
+            p.rect_filled(Rect::from_min_size(pos2(l + 260., top + 4.), vec2(1., 108.)), 0., t.s3);
+            let sx = l + 292.;
+            let rows = |ui: &mut Ui, i: usize, name: &str, v: &mut f32, hi: f32, show: &dyn Fn(f32) -> String| {
+                let y = top + i as f32 * 40. + 20.;
+                p.text(pos2(sx, y), Align2::LEFT_CENTER, name, font_w(13., Weight::Medium), t.tm);
+                hslider(ui, &t, ("eq-sl", 0, i), sx + 90., r - 56., y, v, 0., hi, 0.);
+                p.text(pos2(r, y), Align2::RIGHT_CENTER, show(*v), font(12.), t.tx);
+            };
+            rows(ui, 0, "Bass boost", &mut eq.bass, RANGE, &|v| if v == 0. { "Off".into() } else { format!("+{v:.1} dB") });
+            rows(ui, 1, "Spatial", &mut eq.spatial, 1., &|v| if v == 0. { "Off".into() } else { format!("{:.0}%", v * 100.) });
+            let y = top + 2. * 40. + 20.;
+            p.text(pos2(sx, y), Align2::LEFT_CENTER, "Loudness", font_w(13., Weight::Medium), t.tm);
+            crate::settings::toggle(ui, &t, "eq-loud", r, y, &mut eq.loud);
+        });
+        if let Some(i) = picked {
+            if i < 100 {
+                eq.bands = PRESETS[i].1;
+            } else if let Some(p) = self.opts.eq_presets.get(i - 100) {
+                eq.bands = p.1;
+            }
+        }
+        if let Some(i) = forget {
+            self.opts.eq_presets.remove(i);
+        }
+        if save {
+            self.eq_name = Some(String::new());
+        }
+        self.eq_set(eq);
+        self.eq_save_dialog(ctx);
+    }
+
+    fn eq_save_dialog(&mut self, ctx: &Context) {
+        let Some(mut name) = self.eq_name.take() else { return };
+        let t = self.t;
+        let mut done = None;
+        let dismissed = modal::show(ctx, &t, "eq-save", 360., |c| {
+            c.title(icon!("eq"), "Save preset");
+            c.field("eq-name", "Name", &mut name, "My preset");
+            let ok = !name.trim().is_empty();
+            done = c.actions("Save", modal::Kind::Primary, ok);
+            if ok && modal::enter(c.ui.ctx()) {
+                done = Some(true);
+            }
+        });
+        match done {
+            Some(true) => {
+                let name = name.trim().to_string();
+                let bands = self.opts.eq.bands;
+                let list = &mut self.opts.eq_presets;
+                if let Some(p) = list.iter_mut().find(|p| p.0 == name) {
+                    p.1 = bands;
+                } else if list.len() < 32 {
+                    list.push((name, bands));
+                } else {
+                    crate::toast::info("Preset limit reached");
+                }
+            }
+            Some(false) => {}
+            None if dismissed => {}
+            None => self.eq_name = Some(name),
+        }
+    }
+}
+
+/// Ten faders over the response curve. Drag or click a column to set it, double-click to zero it.
+fn fader_bank(ui: &Ui, t: &Theme, area: Rect, eq: &mut Eq) {
+    let p = ui.painter();
+    let on = eq.on;
+    let (ink, soft) = if on { (t.ax, t.ax.gamma_multiply(0.16)) } else { (t.tf, t.tf.gamma_multiply(0.12)) };
+    let (top, bot) = (area.min.y + 10., area.max.y - 10.);
+    let y_of = |db: f32| bot - (db + RANGE) / (2. * RANGE) * (bot - top);
+    let pitch = area.width() / BANDS as f32;
+    let cx = |i: f32| area.min.x + pitch * (i + 0.5);
+
+    for db in [RANGE, RANGE / 2., 0., -RANGE / 2., -RANGE] {
+        let y = y_of(db);
+        let zero = db == 0.;
+        p.rect_filled(Rect::from_min_max(pos2(area.min.x, y - 0.5), pos2(area.max.x, y + 0.5)), 0., if zero { t.s3 } else { t.s3.gamma_multiply(0.5) });
+        if db.abs() == RANGE || zero {
+            p.text(pos2(area.min.x - 10., y), Align2::RIGHT_CENTER, format!("{db:+.0}").replace("+0", "0"), font(11.), t.tf);
+        }
+    }
+
+    let mut over = None;
+    for i in 0..BANDS {
+        let col = Rect::from_min_max(pos2(cx(i as f32) - pitch / 2., area.min.y), pos2(cx(i as f32) + pitch / 2., area.max.y + 24.));
+        let hit = ui.interact(col, ui.scope_id().with(("eq-band", i)), Sense::click_and_drag());
+        if hit.hovered() || hit.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+            over = Some(i);
+        }
+        if hit.double_clicked() {
+            eq.bands[i] = 0.;
+        } else if let (true, Some(pt)) = (hit.dragged() || hit.clicked(), hit.interact_pointer_pos()) {
+            let db = ((bot - pt.y) / (bot - top) * 2. * RANGE - RANGE).clamp(-RANGE, RANGE);
+            // Half-dB steps, with a pull toward zero so a flat band is easy to hit.
+            let db = (db * 2.).round() / 2.;
+            eq.bands[i] = if db.abs() < 0.75 { 0. } else { db };
+        }
+    }
+
+    // Tracks, with the fill running from the zero line to the thumb.
+    for i in 0..BANDS {
+        let (x, v) = (cx(i as f32), eq.bands[i]);
+        let live = over == Some(i);
+        p.rect_filled(Rect::from_min_max(pos2(x - 2., top), pos2(x + 2., bot)), rad(2.), t.s3.gamma_multiply(if live { 1. } else { 0.7 }));
+        let (y0, y1) = (y_of(0.), y_of(v));
+        p.rect_filled(Rect::from_min_max(pos2(x - 2., y0.min(y1)), pos2(x + 2., y0.max(y1))), rad(2.), ink.gamma_multiply(0.55));
+    }
+
+    // True response: the filters overlap, so it differs from the thumbs. Octaves sit one column apart.
+    let cols: Vec<f32> = (0..=96).map(|n| n as f32 / 96. * (BANDS - 1) as f32).collect();
+    let db = eq.response(&cols.iter().map(|c| FREQS[0] * 2f32.powf(*c)).collect::<Vec<_>>());
+    let pts: Vec<_> = cols.iter().zip(&db).map(|(c, d)| pos2(cx(*c), y_of(d.clamp(-RANGE, RANGE)))).collect();
+    // One quad per segment: the whole outline is concave, so a single filled polygon would triangulate badly.
+    let zero = y_of(0.);
+    for w in pts.windows(2) {
+        p.add(egui::Shape::convex_polygon(vec![w[0], w[1], pos2(w[1].x, zero), pos2(w[0].x, zero)], soft, Stroke::NONE));
+    }
+    p.add(egui::epaint::PathShape::line(pts, Stroke::new(2., ink)));
+
+    for i in 0..BANDS {
+        let (x, v) = (cx(i as f32), eq.bands[i]);
+        let live = over == Some(i);
+        let c = pos2(x, y_of(v));
+        // A fader cap: rounded rectangle with a grip line across it.
+        let cap = Rect::from_center_size(c, vec2(24., 16.));
+        p.rect_filled(cap, rad(5.), ink);
+        p.line_segment([c - vec2(6., 0.), c + vec2(6., 0.)], Stroke::new(2., if on { t.on_ax } else { t.s2 }));
+        p.text(pos2(x, area.max.y + 14.), Align2::CENTER_CENTER, LABELS[i], font_w(11.5, if live { Weight::Bold } else { Weight::Medium }), if live { t.tx } else { t.tm });
+        if live {
+            let txt = format!("{v:+.1}");
+            let tw = text_w(p, &txt, font_w(11., Weight::Semi)) + 12.;
+            let tag = Rect::from_center_size(pos2(x, (c.y - 24.).max(area.min.y - 4.)), vec2(tw, 20.));
+            p.rect_filled(tag, rad(10.), t.tx);
+            p.text(tag.center(), Align2::CENTER_CENTER, txt, font_w(11., Weight::Semi), t.s0);
+        }
+    }
+    label(p, t, pos2(area.min.x - 36., area.max.y + 14.), 36., "Hz");
+}
+
+/// Gradient from `col` at one side of `r` to transparent at the other: left edge opaque when `left`, right edge otherwise.
+fn fade(p: &egui::Painter, r: Rect, col: egui::Color32, left: bool) {
+    let (a, b) = (col, egui::Color32::TRANSPARENT);
+    let (l, rt) = if left { (a, b) } else { (b, a) };
+    let mut m = egui::Mesh::default();
+    for (pt, c) in [(r.left_top(), l), (r.right_top(), rt), (r.right_bottom(), rt), (r.left_bottom(), l)] {
+        m.colored_vertex(pt, c);
+    }
+    m.add_triangle(0, 1, 2);
+    m.add_triangle(0, 2, 3);
+    p.add(egui::Shape::mesh(m));
+}
+
+/// The curve a preset's bands make, squeezed into `r`. Same filters as the audio path, minus the effects.
+fn mini_curve(p: &egui::Painter, r: Rect, bands: &[f32; BANDS], ink: egui::Color32) {
+    let eq = Eq { bands: *bands, ..Eq::default() };
+    p.line_segment([r.left_center(), r.right_center()], Stroke::new(1., ink.gamma_multiply(0.25)));
+    let fs: Vec<f32> = (0..=32).map(|n| n as f32 / 32.).collect();
+    let db = eq.response(&fs.iter().map(|f| FREQS[0] * 2f32.powf(f * (BANDS - 1) as f32)).collect::<Vec<_>>());
+    // A tighter scale than the faders': presets are mild, and the tile is small.
+    let pts: Vec<_> = fs.iter().zip(&db).map(|(f, d)| pos2(r.min.x + f * r.width(), r.center().y - d.clamp(-8., 8.) / 8. * r.height() / 2.)).collect();
+    p.add(egui::epaint::PathShape::line(pts, Stroke::new(1.8, ink)));
+}
+
+/// Horizontal slider over `l..r`, filled from `zero` to the value. Double-click resets it; true when the value changed.
+fn hslider(ui: &Ui, t: &Theme, key: (&str, usize, usize), l: f32, r: f32, cy: f32, v: &mut f32, lo: f32, hi: f32, zero: f32) -> bool {
+    let track = Rect::from_min_max(pos2(l - 8., cy - 12.), pos2(r + 8., cy + 12.));
+    let hit = ui.interact(track, ui.scope_id().with(key), Sense::click_and_drag());
+    let was = *v;
+    if hit.double_clicked() {
+        *v = zero;
+    } else if let (true, Some(pt)) = (hit.dragged() || hit.clicked(), hit.interact_pointer_pos()) {
+        let f = ((pt.x - l) / (r - l)).clamp(0., 1.);
+        let raw = lo + f * (hi - lo);
+        // Snap to the zero point when close, so "centre" and "off" are easy to hit.
+        *v = if (raw - zero).abs() < (hi - lo) * 0.03 { zero } else { (raw * 10.).round() / 10. };
+    }
+    if hit.hovered() || hit.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let p = ui.painter();
+    let x = |v: f32| l + (r - l) * (v - lo) / (hi - lo);
+    p.rect_filled(Rect::from_min_max(pos2(l, cy - 2.), pos2(r, cy + 2.)), rad(2.), t.s3);
+    let (a, b) = (x(zero), x(*v));
+    p.rect_filled(Rect::from_min_max(pos2(a.min(b), cy - 2.), pos2(a.max(b), cy + 2.)), rad(2.), t.ax);
+    p.circle_filled(pos2(b, cy), if hit.dragged() { 8. } else { 7. }, t.ax);
+    *v != was
+}
+
+/// Rotary control with a 270 degree sweep, zero at the top. Drag around it (the angle of the pointer sets the value),
+/// scroll over it, or double-click to centre it. Draws the name and reading beneath; true when the value changed.
+fn knob(ui: &Ui, t: &Theme, key: &str, c: egui::Pos2, name: &str, v: &mut f32, lo: f32, hi: f32, show: &dyn Fn(f32) -> String) -> bool {
+    const R: f32 = 34.;
+    let sweep = 135f32.to_radians();
+    let hit = ui.interact(Rect::from_center_size(c, vec2(2. * R + 8., 2. * R + 8.)), ui.scope_id().with(key), Sense::click_and_drag());
+    let was = *v;
+    let zero = (lo + hi) / 2.;
+    if hit.double_clicked() {
+        *v = zero;
+    } else if let (true, Some(pt)) = (hit.dragged() || hit.clicked(), hit.interact_pointer_pos()) {
+        let d = pt - c;
+        // Angle clockwise from the top; the dead zone at the bottom sticks to whichever end is nearer.
+        let a = d.x.atan2(-d.y).clamp(-sweep, sweep);
+        let raw = lo + (a + sweep) / (2. * sweep) * (hi - lo);
+        *v = if (raw - zero).abs() < (hi - lo) * 0.03 { zero } else { (raw * 10.).round() / 10. };
+    } else if hit.hovered() {
+        let wheel = ui.input(|i| i.smooth_scroll_delta.y);
+        if wheel != 0. {
+            *v = (*v + wheel.signum() * (hi - lo) / 40.).clamp(lo, hi);
+            *v = if (*v - zero).abs() < (hi - lo) * 0.01 { zero } else { (*v * 10.).round() / 10. };
+        }
+    }
+    if hit.hovered() || hit.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+    }
+    let p = ui.painter();
+    let live = ui.ctx().calm_bool(ui.scope_id().with(("eq-knob-h", key)), hit.hovered() || hit.dragged(), 0.12);
+    let at = |a: f32, r: f32| c + vec2(a.sin(), -a.cos()) * r;
+    let arc = |from: f32, to: f32| -> Vec<egui::Pos2> {
+        let n = (((to - from).abs() / 0.05) as usize).max(2);
+        (0..=n).map(|i| at(from + (to - from) * i as f32 / n as f32, R - 4.)).collect()
+    };
+    let angle = |v: f32| -sweep + (v - lo) / (hi - lo) * 2. * sweep;
+    let (a, b) = (angle(zero).min(angle(*v)), angle(zero).max(angle(*v)));
+
+    // Scale: a tick every 22.5 degrees outside the ring, the centre one longer; those the value has swept past light up.
+    for i in 0..=12 {
+        let ta = -sweep + 2. * sweep * i as f32 / 12.;
+        let (mid, lit) = (i == 6, ta >= a - 0.01 && ta <= b + 0.01 && b - a > 0.01);
+        let col = if lit { t.ax } else if mid { t.tm } else { t.tf.gamma_multiply(0.7) };
+        p.line_segment([at(ta, R + 2.), at(ta, R + if mid { 7. } else { 5. })], Stroke::new(if mid { 2. } else { 1.5 }, col));
+    }
+
+    // Ring, with a soft glow under the value arc while it is being used.
+    p.add(egui::epaint::PathShape::line(arc(-sweep, sweep), Stroke::new(4., t.s3)));
+    if b - a > 0.01 {
+        p.add(egui::epaint::PathShape::line(arc(a, b), Stroke::new(9., t.ax.gamma_multiply(0.22 * live))));
+        p.add(egui::epaint::PathShape::line(arc(a, b), Stroke::new(4., t.ax)));
+    }
+
+    // Body: a drop shadow, a rim that brightens under the pointer, a face a shade lighter than the panel, and a faint highlight.
+    let rb = R - 11.;
+    p.circle_filled(c + vec2(0., 2.5), rb + 1.5, egui::Color32::from_black_alpha(80));
+    p.circle_filled(c, rb, t.s3.lerp_to_gamma(t.tx, 0.1 + 0.14 * live));
+    p.circle_filled(c, rb - 2., t.s1.lerp_to_gamma(egui::Color32::WHITE, 0.05));
+    let (ang, off) = (angle(*v), (*v - zero).abs() > 1e-3);
+    let ink = if off { t.ax } else { t.tx };
+    // Pointer as a pill: a thick line with a round cap on each end.
+    p.line_segment([at(ang, 7.), at(ang, rb - 8.)], Stroke::new(3.5, ink));
+    p.circle_filled(at(ang, 7.), 1.75, ink);
+    p.circle_filled(at(ang, rb - 8.), 1.75, ink);
+    p.text(pos2(c.x, c.y + R + 16.), Align2::CENTER_CENTER, show(*v), font_w(12., Weight::Semi), t.tx);
+    p.text(pos2(c.x, c.y + R + 33.), Align2::CENTER_CENTER, name, font(11.5), t.tm);
+    *v != was
+}

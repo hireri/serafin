@@ -137,6 +137,9 @@ pub struct Opts {
     pub scroll_speed: u8,
     /// Loudness target in LUFS, one of `LOUD`.
     pub target_lufs: i8,
+    /// Equalizer, effects and the user's saved band presets; edited in the titlebar popup.
+    pub eq: crate::eq::Eq,
+    pub eq_presets: Vec<(String, [f32; crate::eq::BANDS])>,
     /// Restore shuffle and repeat on the next start.
     pub remember_modes: bool,
     /// Sleep timer lowers the volume over its last 30 seconds.
@@ -188,7 +191,7 @@ pub struct Opts {
 
 impl Default for Opts {
     fn default() -> Self {
-        Opts { compact: false, hide_off: false, home_layout: 0, tint: true, mode: 0, colours: Colours::Artwork, custom: false, auto_theme: true, accent: 0, spotify_direct: false, spotify_connect: false, crossfade: 0, gapless: true, endless: false, video: true, video_h: VIDEO_HEIGHTS[0], discord: true, discord_paused: false, discord_party: true, discord_listen: false, discord_get: false, discord_cover: true, discord_link: 0, party_auto_accept: false, party_auto_sync: true, party_fallback: true, notify_requests: true, notify_people: false, notify_ended: true, notify_background: true, cache_mb: 512, local_dirs: Vec::new(), hide_explicit: false, hide_video: false, show_bio: true, show_subs: true, show_monthly: true, artist_banner: true, pure_black: false, normalize: true, font: String::new(), romaji: false, lyrics_size: 100, lyrics_center: false, lyrics_follow: true, lyrics_tap_seek: true, reduce_motion: false, close_tray: true, start_minimized: false, autostart: false, seek_step: 5, vol_step: 5, no_dupes: false, keep_search: true, ui_scale: 100, opacity: 100, scroll_speed: 100, target_lufs: -14, remember_modes: false, sleep_fade: false, progressive_seek: false, image_cache: 96, hide_recents: false, hide_moods: false, hide_top_picks: false, hide_shorts: false, music_only: false, auto_playlists: true, auto_update: true, restore_queue: true, skip_on_error: false, output: String::new(), viz_style: 1, viz_logo: true, logo: 1, viz_ambient: false, viz_wave: false, viz_fps: 60, cover_style: 0, immersive_style: 0, immersive_window: false, sync_player_theme: false, crop_videos: false, custom_titlebar: true }
+        Opts { compact: false, hide_off: false, home_layout: 0, tint: true, mode: 0, colours: Colours::Artwork, custom: false, auto_theme: true, accent: 0, spotify_direct: false, spotify_connect: false, crossfade: 0, gapless: true, endless: false, video: true, video_h: VIDEO_HEIGHTS[0], discord: true, discord_paused: false, discord_party: true, discord_listen: false, discord_get: false, discord_cover: true, discord_link: 0, party_auto_accept: false, party_auto_sync: true, party_fallback: true, notify_requests: true, notify_people: false, notify_ended: true, notify_background: true, cache_mb: 512, local_dirs: Vec::new(), hide_explicit: false, hide_video: false, show_bio: true, show_subs: true, show_monthly: true, artist_banner: true, pure_black: false, normalize: true, font: String::new(), romaji: false, lyrics_size: 100, lyrics_center: false, lyrics_follow: true, lyrics_tap_seek: true, reduce_motion: false, close_tray: true, start_minimized: false, autostart: false, seek_step: 5, vol_step: 5, no_dupes: false, keep_search: true, ui_scale: 100, opacity: 100, scroll_speed: 100, target_lufs: -14, eq: Default::default(), eq_presets: Vec::new(), remember_modes: false, sleep_fade: false, progressive_seek: false, image_cache: 96, hide_recents: false, hide_moods: false, hide_top_picks: false, hide_shorts: false, music_only: false, auto_playlists: true, auto_update: true, restore_queue: true, skip_on_error: false, output: String::new(), viz_style: 1, viz_logo: true, logo: 1, viz_ambient: false, viz_wave: false, viz_fps: 60, cover_style: 0, immersive_style: 0, immersive_window: false, sync_player_theme: false, crop_videos: false, custom_titlebar: true }
     }
 }
 
@@ -2079,6 +2082,7 @@ impl App {
         e.set_gapless(self.opts.gapless);
         e.set_normalize(self.opts.normalize);
         e.set_target(self.opts.target_lufs);
+        e.set_eq(self.opts.eq);
         self.pl.swap_engine(ctx, e);
     }
 
@@ -2103,6 +2107,7 @@ impl App {
         self.pl.engine.set_gapless(o.gapless);
         self.pl.engine.set_normalize(o.normalize);
         self.pl.engine.set_target(o.target_lufs);
+        self.pl.engine.set_eq(o.eq);
         crate::cache::set_limit_mb(o.cache_mb);
         o.apply_globals();
         crate::data::HIDE_EXPLICIT.store(o.hide_explicit, std::sync::atomic::Ordering::Relaxed);
@@ -2155,6 +2160,8 @@ impl Opts {
         self.scroll_speed = nearest(self.scroll_speed, &SCROLL);
         self.lyrics_size = nearest(self.lyrics_size, &LYR_SIZES);
         self.target_lufs = nearest(self.target_lufs, &LOUD);
+        self.eq.sanitize();
+        self.eq_presets.truncate(32);
         self.seek_step = nearest(self.seek_step, &SEEK);
         self.vol_step = nearest(self.vol_step, &VOL);
         self.image_cache = nearest(self.image_cache, &IMAGE_CACHE);

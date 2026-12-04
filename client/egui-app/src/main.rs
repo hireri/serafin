@@ -6,6 +6,8 @@ mod gfx;
 mod about;
 mod app;
 mod audio;
+mod eq;
+mod eq_panel;
 mod cache;
 mod connect;
 mod history;

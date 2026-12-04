@@ -612,6 +612,8 @@ struct Tap {
 struct Shared {
     ring: Mutex<Ring>,
     tap: Mutex<Tap>,
+    /// Equalizer and effects; only the output callback and `Engine::set_eq` touch it.
+    dsp: Mutex<crate::eq::Dsp>,
     events: Mutex<Vec<Event>>,
     playing: AtomicBool,
     volume: AtomicU32,
@@ -825,29 +827,32 @@ fn fill<T: FromSample<f32>>(shared: &Shared, data: &mut [T]) {
     let playing = shared.playing.load(Relaxed);
     let mut r = shared.ring.lock().unwrap();
     let mut got = 0usize;
-    // try_lock: the callback must never wait on the UI thread reading the tap; a missed block is invisible.
+    // Pop into a scratch buffer first so the equalizer can filter whole frames before the volume and the tap.
+    let mut raw = [0f32; 8192];
     let mut tap = shared.tap.try_lock().ok();
-    let mut acc = 0.;
-    for (i, s) in data.iter_mut().enumerate() {
-        let next = if playing { r.samples.pop_front() } else { None };
-        let v = match next {
-            Some(v) => {
-                got += 1;
-                acc += v;
-                v * vol
+    let mut dsp = shared.dsp.lock().unwrap();
+    for block in data.chunks_mut(raw.len() - raw.len() % shared.out_ch) {
+        let raw = &mut raw[..block.len()];
+        for v in raw.iter_mut() {
+            *v = if playing { r.samples.pop_front().inspect(|_| got += 1).unwrap_or(0.) } else { 0. };
+        }
+        dsp.process(raw);
+        let mut acc = 0.;
+        // try_lock: the callback must never wait on the UI thread reading the tap; a missed block is invisible.
+        for (i, (s, v)) in block.iter_mut().zip(raw.iter()).enumerate() {
+            acc += v;
+            *s = T::from_sample_(v * vol);
+            if (i + 1) % shared.out_ch == 0 {
+                if let Some(t) = tap.as_mut() {
+                    let p = t.pos;
+                    t.buf[p] = acc / shared.out_ch as f32;
+                    t.pos = (p + 1) % TAP;
+                }
+                acc = 0.;
             }
-            None => 0.0,
-        };
-        *s = T::from_sample_(v);
-        if (i + 1) % shared.out_ch == 0 {
-            if let Some(t) = tap.as_mut() {
-                let p = t.pos;
-                t.buf[p] = acc / shared.out_ch as f32;
-                t.pos = (p + 1) % TAP;
-            }
-            acc = 0.;
         }
     }
+    drop(dsp);
     drop(tap);
     r.played += (got / shared.out_ch) as u64;
     let crossed = r.pending.as_ref().is_some_and(|b| r.played >= b.at);
@@ -948,6 +953,7 @@ impl Engine {
                 advances: 0,
             }),
             tap: Mutex::new(Tap { buf: [0.; TAP], pos: 0 }),
+            dsp: Mutex::new(crate::eq::Dsp::new(out_rate, out_ch)),
             events: Mutex::new(Vec::new()),
             playing: AtomicBool::new(false),
             volume: AtomicU32::new(1f32.to_bits()),
@@ -1076,6 +1082,10 @@ impl Engine {
 
     pub fn clear_next(&self) {
         *self.shared.next.lock().unwrap() = None;
+    }
+
+    pub fn set_eq(&self, eq: crate::eq::Eq) {
+        self.shared.dsp.lock().unwrap().set(eq);
     }
 
     pub fn set_normalize(&self, on: bool) {
@@ -1209,6 +1219,7 @@ mod tests {
             out_ch: 1,
             lost: AtomicBool::new(false),
             tap: Mutex::new(Tap { buf: [0.; TAP], pos: 0 }),
+            dsp: Mutex::new(crate::eq::Dsp::new(4, 1)),
             wake: Arc::new(|| {}),
         };
         let mut mix = Mix { left: 4, total: 4, ch: 1 };
