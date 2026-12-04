@@ -89,6 +89,8 @@ pub struct Opts {
     pub cache_mb: u16,
     /// Folders Local Music reads.
     pub local_dirs: Vec<String>,
+    /// "Shuffle your library" also draws from the local music folders.
+    pub shuffle_local: bool,
     /// Hide explicit songs / music-video versions from lists and search (daemon flags, filtered on arrival).
     pub hide_explicit: bool,
     pub hide_video: bool,
@@ -195,7 +197,7 @@ pub struct Opts {
 
 impl Default for Opts {
     fn default() -> Self {
-        Opts { compact: false, hide_off: false, home_layout: 0, tint: true, mode: 0, colours: Colours::Artwork, custom: false, auto_theme: true, accent: 0, spotify_direct: false, spotify_connect: false, crossfade: 0, gapless: true, endless: false, video: true, video_h: VIDEO_HEIGHTS[0], discord: true, discord_paused: false, discord_party: true, discord_join: false, discord_type: 0, discord_status: 0, discord_link: 0, discord_link2: 0, party_auto_accept: false, party_auto_sync: true, party_fallback: true, notify_requests: true, notify_people: false, notify_ended: true, notify_background: true, cache_mb: 512, local_dirs: Vec::new(), hide_explicit: false, hide_video: false, show_bio: true, show_subs: true, show_monthly: true, artist_banner: true, pure_black: false, normalize: true, font: String::new(), romaji: false, lyrics_size: 100, lyrics_center: false, lyrics_follow: true, lyrics_tap_seek: true, reduce_motion: false, close_tray: true, start_minimized: false, autostart: false, seek_step: 5, vol_step: 5, no_dupes: false, add_top: false, keep_search: true, ui_scale: 100, opacity: 100, scroll_speed: 100, target_lufs: -14, eq: Default::default(), eq_presets: Vec::new(), remember_modes: false, sleep_fade: false, progressive_seek: false, image_cache: 96, hide_recents: false, hide_moods: false, hide_top_picks: false, hide_shorts: false, music_only: false, auto_playlists: true, auto_update: true, restore_queue: true, skip_on_error: false, output: String::new(), viz_style: 1, viz_logo: true, logo: 1, viz_ambient: false, viz_wave: false, viz_fps: 60, cover_style: 0, immersive_style: 0, immersive_window: false, sync_player_theme: false, crop_videos: false, custom_titlebar: true }
+        Opts { compact: false, hide_off: false, home_layout: 0, tint: true, mode: 0, colours: Colours::Artwork, custom: false, auto_theme: true, accent: 0, spotify_direct: false, spotify_connect: false, crossfade: 0, gapless: true, endless: false, video: true, video_h: VIDEO_HEIGHTS[0], discord: true, discord_paused: false, discord_party: true, discord_join: false, discord_type: 0, discord_status: 0, discord_link: 0, discord_link2: 0, party_auto_accept: false, party_auto_sync: true, party_fallback: true, notify_requests: true, notify_people: false, notify_ended: true, notify_background: true, cache_mb: 512, local_dirs: Vec::new(), shuffle_local: false, hide_explicit: false, hide_video: false, show_bio: true, show_subs: true, show_monthly: true, artist_banner: true, pure_black: false, normalize: true, font: String::new(), romaji: false, lyrics_size: 100, lyrics_center: false, lyrics_follow: true, lyrics_tap_seek: true, reduce_motion: false, close_tray: true, start_minimized: false, autostart: false, seek_step: 5, vol_step: 5, no_dupes: false, add_top: false, keep_search: true, ui_scale: 100, opacity: 100, scroll_speed: 100, target_lufs: -14, eq: Default::default(), eq_presets: Vec::new(), remember_modes: false, sleep_fade: false, progressive_seek: false, image_cache: 96, hide_recents: false, hide_moods: false, hide_top_picks: false, hide_shorts: false, music_only: false, auto_playlists: true, auto_update: true, restore_queue: true, skip_on_error: false, output: String::new(), viz_style: 1, viz_logo: true, logo: 1, viz_ambient: false, viz_wave: false, viz_fps: 60, cover_style: 0, immersive_style: 0, immersive_window: false, sync_player_theme: false, crop_videos: false, custom_titlebar: true }
     }
 }
 
@@ -1358,6 +1360,10 @@ impl App {
             }
         }
         if !self.opts.local_dirs.is_empty() {
+            if let Some(cy) = self.row(ui, pg, "Include in library shuffle", "") {
+                self.revert(ui, pg, |o, d| o.shuffle_local = d.shuffle_local);
+                toggle(ui, &self.t, "local-shuffle", right, cy, &mut self.opts.shuffle_local);
+            }
             if let Some(cy) = self.row(ui, pg, "Rescan", "Picks up songs added, changed or removed") {
                 if button(ui, &self.t, "local-rescan", right, cy, "Rescan") {
                     crate::local::rescan();
@@ -1688,6 +1694,14 @@ impl App {
                 let mut on = s.search;
                 if toggle(ui, &t, &format!("src-search-{}", s.id), right, cy, &mut on) {
                     self.sources.patch(&ctx, &s.id, json!({ "search": on }), false, |s| s.search = on);
+                }
+            }
+        }
+        if has("library") {
+            if let Some(cy) = self.row(ui, pg, "Include in library shuffle", "") {
+                let mut on = s.shuffle;
+                if toggle(ui, &t, &format!("src-shuffle-{}", s.id), right, cy, &mut on) {
+                    self.sources.patch(&ctx, &s.id, json!({ "shuffle": on }), false, |s| s.shuffle = on);
                 }
             }
         }

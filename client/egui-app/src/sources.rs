@@ -28,6 +28,9 @@ pub struct Source {
     /// Included in search; a missing field counts as included.
     #[serde(default = "yes")]
     pub search: bool,
+    /// Included in the library shuffle; a missing field counts as included.
+    #[serde(default = "yes")]
+    pub shuffle: bool,
     /// YouTube Music: always there, only turned on or off.
     pub builtin: bool,
     /// SoundCloud, Bandcamp: always listed, only turned on or off.
@@ -491,6 +494,15 @@ impl Sources {
     pub fn names_for(&self, cap: &str) -> Vec<String> {
         let on = |s: &Source| s.enabled && if cap == "home" { s.home } else { s.search } && s.caps.iter().any(|c| c == cap);
         self.lock().list.as_ref().and_then(|l| l.as_ref().ok()).map(|l| l.iter().filter(|s| on(s)).map(|s| s.name.clone()).collect()).unwrap_or_default()
+    }
+
+    /// Sources "Shuffle your library" draws from: those the server picks random songs from, and those whose library is gathered.
+    pub fn shuffle_pools(&self) -> (Vec<String>, Vec<String>) {
+        let on = |s: &&Source| s.enabled && s.shuffle && s.caps.iter().any(|c| c == "library");
+        let lock = self.lock();
+        let list = lock.list.as_ref().and_then(|l| l.as_ref().ok()).map(Vec::as_slice).unwrap_or_default();
+        let (random, gather) = list.iter().filter(on).partition::<Vec<_>, _>(|s| s.caps.iter().any(|c| c == "random"));
+        (random.iter().map(|s| s.id.clone()).collect(), gather.iter().map(|s| s.id.clone()).collect())
     }
 
     /// The first enabled source, whose account the greeting uses.

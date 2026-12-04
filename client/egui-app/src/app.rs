@@ -1084,40 +1084,37 @@ impl App {
         }
     }
 
-    /// Starts shuffling on the first batch of library songs and mixes the later ones into what is still to come.
+    /// Starts shuffling on the first batch of library songs, then adds a batch whenever the queue runs low.
     fn take_library_batches(&mut self, ctx: &egui::Context) {
         use std::sync::mpsc::TryRecvError;
+        /// Songs kept queued ahead of the current one.
+        const STOCK: usize = 25;
         let Some((starts, started, rx)) = &mut self.lib_shuffle else { return };
-        let (mut songs, mut error) = (vec![], None);
-        let done = loop {
-            match rx.try_recv() {
-                Ok(Ok(batch)) => songs.extend(batch),
-                Ok(Err(e)) => error = Some(e),
-                Err(TryRecvError::Empty) => break false,
-                Err(TryRecvError::Disconnected) => break true,
-            }
-        };
-        // Something else was started (or the queue cleared) while gathering; leave it be and stop.
+        // Something else was started (or the queue cleared) while shuffling; leave it be and stop.
         if *starts != self.pl.starts {
             self.lib_shuffle = None;
             return;
         }
-        if !songs.is_empty() {
-            if *started {
-                self.pl.mix_in(&songs);
-            } else {
+        if *started && self.pl.left() >= STOCK {
+            return;
+        }
+        match rx.try_recv() {
+            Ok(Ok(songs)) if !*started => {
                 self.pl.play_tracks(ctx, &songs, 0, true);
                 (*starts, *started) = (self.pl.starts, true);
             }
-        }
-        if done {
-            if !*started {
-                match error {
-                    Some(e) => crate::toast::error(format!("Couldn't load your library: {e}")),
-                    None => crate::toast::error("Nothing to play in your library"),
-                }
+            Ok(Ok(songs)) => self.pl.append_auto(&songs),
+            Ok(Err(e)) => {
+                crate::toast::error(format!("Couldn't load your library: {e}"));
+                self.lib_shuffle = None;
             }
-            self.lib_shuffle = None;
+            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Disconnected) => {
+                if !*started {
+                    crate::toast::error("Nothing to play in your library");
+                }
+                self.lib_shuffle = None;
+            }
         }
     }
 

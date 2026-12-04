@@ -14,7 +14,7 @@ import kotlinx.serialization.Serializable
 /** `spDc` is always written, empty: releases from before [login] require it and set the whole file aside without it. */
 @Serializable data class SpotifyCreds(val login: SpotifyLogin? = null, val spDc: String = "")
 
-@Serializable data class StoredCreds(val youtube: YouTubeCreds? = null, val spotify: SpotifyCreds? = null, val lastfm: LastFmCreds? = null, val lastfmApp: LastFmAppKey? = null, val listenbrainz: ListenBrainzCreds? = null, val sources: List<SourceConfig> = emptyList(), val sourceOrder: List<String> = emptyList(), val youtubeEnabled: Boolean = true, val youtubeHome: Boolean = true, val youtubeSearch: Boolean = true)
+@Serializable data class StoredCreds(val youtube: YouTubeCreds? = null, val spotify: SpotifyCreds? = null, val lastfm: LastFmCreds? = null, val lastfmApp: LastFmAppKey? = null, val listenbrainz: ListenBrainzCreds? = null, val sources: List<SourceConfig> = emptyList(), val sourceOrder: List<String> = emptyList(), val youtubeEnabled: Boolean = true, val youtubeHome: Boolean = true, val youtubeSearch: Boolean = true, val youtubeShuffle: Boolean = true)
 
 @Serializable
 data class TrackDto(

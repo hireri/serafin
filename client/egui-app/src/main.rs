@@ -34,6 +34,7 @@ mod party;
 mod party_bubbles;
 mod player;
 mod settings;
+mod shuffle;
 mod sources;
 mod spotify;
 mod syncplay;

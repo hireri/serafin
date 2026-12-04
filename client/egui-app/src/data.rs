@@ -214,7 +214,7 @@ pub struct Item {
 pub static HIDE_EXPLICIT: AtomicBool = AtomicBool::new(false);
 pub static HIDE_VIDEO: AtomicBool = AtomicBool::new(false);
 
-fn hidden(explicit: bool, video: bool) -> bool {
+pub(crate) fn hidden(explicit: bool, video: bool) -> bool {
     explicit && HIDE_EXPLICIT.load(Ordering::Relaxed) || video && HIDE_VIDEO.load(Ordering::Relaxed)
 }
 
@@ -589,32 +589,34 @@ fn shuffled_playlist(i: &Item) -> bool {
     !i.unavailable && (i.editable || i.mine || (i.id == YT_LIKED && from_youtube(i)))
 }
 
-/// Blocking: the user's liked songs, then the tracks of the playlists they made, once each, handed to `emit` in
-/// batches as they arrive so playback needn't wait for all of it. `emit` returning false stops the gathering.
-/// A playlist that fails to load is skipped; `Err` only when there is nothing at all.
-pub fn library_songs(emit: impl Fn(Vec<Track>) -> bool + Sync) -> Result<(), String> {
+/// Blocking: one source's liked songs, the tracks of the playlists they made and of their saved albums, once each, handed
+/// to `emit` in batches as they arrive so drawing from them needn't wait for all of it. `emit` returning false stops the
+/// gathering. A playlist or album that fails to load is skipped; `Err` only when there is nothing at all.
+pub fn gather_library(source: &str, emit: impl Fn(Vec<Track>) -> bool + Sync) -> Result<(), String> {
     let (seen, stop) = (Mutex::new(std::collections::HashSet::new()), AtomicBool::new(false));
     let send = |mut songs: Vec<Track>| {
         {
             let mut seen = seen.lock().unwrap();
-            songs.retain(|t| !t.unavailable && seen.insert(t.id.clone()));
+            songs.retain(|t| !t.unavailable && !hidden(t.explicit, t.video) && seen.insert(t.id.clone()));
         }
         if !songs.is_empty() && !emit(songs) {
             stop.store(true, Ordering::Relaxed);
         }
     };
     let (mut pages, mut error) = (vec![], None);
-    match backend::get::<Vec<Item>>("/mix/library/songs") {
-        Ok(v) => send(v.iter().filter(|i| !i.unavailable && !from_youtube(i) && !hidden(i.explicit, i.video)).map(|i| i.track()).collect()),
-        Err(e) => error = Some(e),
-    }
-    match backend::get::<Vec<Item>>("/mix/library/playlists") {
-        Ok(v) => pages.extend(v.iter().filter(|i| shuffled_playlist(i)).map(|i| format!("/music/playlist/{}", i.id))),
-        Err(e) => error = Some(e),
-    }
+    let mut list = |kind: &str| match backend::get::<Vec<Item>>(&format!("/source/{source}/library/{kind}")) {
+        Ok(v) => v.into_iter().filter(|i| !i.unavailable).collect(),
+        Err(e) => {
+            error = Some(e);
+            vec![]
+        }
+    };
+    send(list("songs").iter().filter(|i| !from_youtube(i)).map(|i| i.track()).collect());
+    pages.extend(list("playlists").iter().filter(|i| shuffled_playlist(i)).map(|i| format!("/music/playlist/{}", i.id)));
     // YouTube's likes first: they are what starts playing when it is the only source.
     pages.sort_by_key(|p| !p.ends_with("/LM"));
-    // Four at a time, so a big library doesn't flood the sources.
+    pages.extend(list("albums").iter().map(|i| format!("/music/album/{}", i.id)));
+    // Four at a time, so a big library doesn't flood the source.
     let next = std::sync::atomic::AtomicUsize::new(0);
     std::thread::scope(|s| {
         for _ in 0..4 {

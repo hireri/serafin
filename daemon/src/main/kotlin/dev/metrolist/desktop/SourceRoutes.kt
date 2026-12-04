@@ -94,6 +94,7 @@ fun Route.sourceRoutes() {
 
     get("/source/{src}/search") { val s = call.parameters["src"]!!; call.respond(Sources.use(s).search(call.request.queryParameters["q"] ?: "", call.request.queryParameters["type"] ?: "song").map { it.ns(s) }) }
     get("/source/{src}/home") { val s = call.parameters["src"]!!; call.respond(Sources.use(s).home().map { it.ns(s) }) }
+    get("/source/{src}/random") { val s = call.parameters["src"]!!; call.respond(Sources.use(s).random().map { it.ns(s) }) }
     get("/source/{src}/library/{kind}") { val s = call.parameters["src"]!!; call.respond(Sources.use(s).library(call.parameters["kind"]!!).map { it.ns(s) }) }
 
     get("/music/syncplay/{src}/groups") { call.respond(syncPlay().groups()) }

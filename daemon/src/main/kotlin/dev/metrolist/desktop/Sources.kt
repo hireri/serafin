@@ -22,7 +22,7 @@ object Sources {
     private val live = ConcurrentHashMap<String, MusicSource>()
     private val results = ConcurrentHashMap<String, TestResultDto>()
 
-    private fun ytConfig() = store.load().let { YouTubeSource.config.copy(enabled = it.youtubeEnabled, home = it.youtubeHome, search = it.youtubeSearch) }
+    private fun ytConfig() = store.load().let { YouTubeSource.config.copy(enabled = it.youtubeEnabled, home = it.youtubeHome, search = it.youtubeSearch, shuffle = it.youtubeShuffle) }
 
     /** Every source config in priority order; YouTube is always present. */
     fun configs(): List<SourceConfig> {
@@ -71,7 +71,7 @@ object Sources {
             caps = src?.caps.orEmpty().map { it.name.lowercase() }.sorted(), enabled = cfg.enabled, builtin = cfg.id == "yt",
             status = when { r == null -> "unchecked"; r.ok -> "ok"; else -> "error" }, error = r?.error, detail = r?.detail,
             url = cfg.url, username = cfg.username, scrobbleVia = cfg.scrobbleVia, home = cfg.home,
-            search = cfg.search, singleton = isSingleton(cfg.type), secretSet = !cfg.secret.isNullOrEmpty(), avatarUrl = r?.avatar,
+            search = cfg.search, shuffle = cfg.shuffle, singleton = isSingleton(cfg.type), secretSet = !cfg.secret.isNullOrEmpty(), avatarUrl = r?.avatar,
         )
     }
 
@@ -91,7 +91,7 @@ object Sources {
     }
 
     fun patch(id: String, req: SourceReq) {
-        if (id == "yt") { store.update { c -> c.copy(youtubeEnabled = req.enabled ?: c.youtubeEnabled, youtubeHome = req.home ?: c.youtubeHome, youtubeSearch = req.search ?: c.youtubeSearch) }; return }
+        if (id == "yt") { store.update { c -> c.copy(youtubeEnabled = req.enabled ?: c.youtubeEnabled, youtubeHome = req.home ?: c.youtubeHome, youtubeSearch = req.search ?: c.youtubeSearch, youtubeShuffle = req.shuffle ?: c.youtubeShuffle) }; return }
         req.scrobbleVia?.let { require(it == "serafin" || it == "server") { "scrobbleVia must be serafin or server" } }
         // A built-in provider is stored the first time it is changed.
         configs().firstOrNull { it.id == id }?.let { cfg -> store.update { c -> if (c.sources.any { it.id == id }) c else c.copy(sources = c.sources + cfg) } }
@@ -99,7 +99,7 @@ object Sources {
             c.copy(sources = c.sources.map { s ->
                 if (s.id != id) s else s.copy(
                     name = req.name?.takeIf { it.isNotBlank() } ?: s.name, url = req.url?.trim()?.trimEnd('/') ?: s.url, username = req.username ?: s.username,
-                    secret = if (req.secret == "" && isSingleton(s.type)) null else req.secret?.takeIf { it.isNotEmpty() } ?: s.secret, enabled = req.enabled ?: s.enabled, scrobbleVia = req.scrobbleVia ?: s.scrobbleVia, home = req.home ?: s.home, search = req.search ?: s.search,
+                    secret = if (req.secret == "" && isSingleton(s.type)) null else req.secret?.takeIf { it.isNotEmpty() } ?: s.secret, enabled = req.enabled ?: s.enabled, scrobbleVia = req.scrobbleVia ?: s.scrobbleVia, home = req.home ?: s.home, search = req.search ?: s.search, shuffle = req.shuffle ?: s.shuffle,
                 )
             })
         }

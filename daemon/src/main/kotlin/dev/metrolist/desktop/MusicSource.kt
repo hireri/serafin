@@ -9,7 +9,7 @@ import kotlinx.serialization.Serializable
 
 enum class Kind { CATALOG, LIBRARY }
 
-enum class Cap { SEARCH, HOME, LIBRARY, LIKE, PLAYLIST_WRITE, RADIO, VIDEO, HISTORY, SCROBBLE, IMAGE, SYNCPLAY }
+enum class Cap { SEARCH, HOME, LIBRARY, LIKE, PLAYLIST_WRITE, RADIO, VIDEO, HISTORY, SCROBBLE, IMAGE, SYNCPLAY, RANDOM }
 
 enum class Seed { SONG, ALBUM, ARTIST, PLAYLIST }
 
@@ -30,6 +30,8 @@ data class SourceConfig(
     val home: Boolean = true,
     /** Include this source in search. */
     val search: Boolean = true,
+    /** Include this source in "Shuffle your library". */
+    val shuffle: Boolean = true,
 )
 
 @Serializable data class TestResultDto(val ok: Boolean, val error: String? = null, val detail: String? = null, val avatar: String? = null)
@@ -53,6 +55,7 @@ data class SourceStatusDto(
     val scrobbleVia: String,
     val home: Boolean,
     val search: Boolean = true,
+    val shuffle: Boolean = true,
     /** One per install (SoundCloud, Bandcamp): always listed, turned on or off, never added or removed. */
     val singleton: Boolean = false,
     /** A token or password is saved (never sent back). */
@@ -73,6 +76,7 @@ data class SourceReq(
     val scrobbleVia: String? = null,
     val home: Boolean? = null,
     val search: Boolean? = null,
+    val shuffle: Boolean? = null,
 )
 
 @Serializable data class PlaylistCreateReq(val source: String, val title: String, val trackIds: List<String> = emptyList())
@@ -128,7 +132,7 @@ interface MusicSource {
     }
     /** This source's own radio for a seed; null when it has none for that kind, so [Radio] makes one up. */
     suspend fun radio(kind: Seed, id: String): List<TrackDto>? = null
-    /** Something to keep Endless going when there is nothing similar. */
+    /** Random songs from the whole collection, for sources with [Cap.RANDOM]: Endless's filler and the library shuffle's draw. */
     suspend fun random(): List<TrackDto> = emptyList()
     suspend fun like(id: String, on: Boolean): Unit = unsupported()
     // Playlist and image writes, for sources with [Cap.PLAYLIST_WRITE] / [Cap.IMAGE]. Ids are the source's raw ids; a refusal

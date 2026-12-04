@@ -307,7 +307,7 @@ struct Queued {
 }
 
 /// A time-seeded xorshift64: `below(n)` is a number under `n`.
-fn rng() -> impl FnMut(usize) -> usize {
+pub(crate) fn rng() -> impl FnMut(usize) -> usize {
     let mut x = SystemTime::now().duration_since(UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64) | 1;
     move |n| {
         x ^= x << 13;
@@ -322,19 +322,6 @@ fn shuffle_in_place<T>(songs: &mut [T]) {
     for i in (1..songs.len()).rev() {
         songs.swap(i, below(i + 1));
     }
-}
-
-/// Spreads `new` randomly through `old`, which keeps its own order.
-fn interleave<T>(old: Vec<T>, mut new: Vec<T>) -> Vec<T> {
-    shuffle_in_place(&mut new);
-    let mut below = rng();
-    let mut out = Vec::with_capacity(old.len() + new.len());
-    let (mut old, mut new) = (old.into_iter(), new.into_iter());
-    while old.len() + new.len() > 0 {
-        let take_new = below(old.len() + new.len()) < new.len();
-        out.extend(if take_new { new.next() } else { old.next() });
-    }
-    out
 }
 
 const NO_COPY: &str = "No other source has this song";
@@ -584,6 +571,16 @@ impl Player {
         }
     }
 
+    /// How many songs are queued after the current one.
+    pub fn left(&self) -> usize {
+        self.queue.len().saturating_sub(self.cur + 1)
+    }
+
+    /// Adds songs at the end as autoplay ones: songs the user queues by hand still go ahead of them.
+    pub fn append_auto(&mut self, tracks: &[Track]) {
+        self.queue.extend(tracks.iter().map(|t| Song { auto: true, ..song_of(t) }));
+    }
+
     /// The `n`th song after the current one.
     pub fn upcoming(&self, n: usize) -> Option<Track> {
         self.track_at(self.cur + n)
@@ -610,17 +607,6 @@ impl Player {
         // "Add to queue" goes ahead of endless mode's songs, which stay last.
         let at = if next { self.cur + 1 } else { (self.cur + 1..self.queue.len()).find(|&i| self.queue[i].auto).unwrap_or(self.queue.len()) };
         self.queue.splice(at..at, fresh);
-    }
-
-    /// Shuffles more songs into those still to come. The next one stays (its stream may already be loading), and
-    /// endless mode's songs stay last.
-    pub fn mix_in(&mut self, tracks: &[Track]) {
-        let from = (self.cur + 2).min(self.queue.len());
-        let (auto, old): (Vec<Song>, Vec<Song>) = self.queue.split_off(from).into_iter().partition(|s| s.auto);
-        self.queue.extend(interleave(old, tracks.iter().map(song_of).collect()));
-        self.queue.extend(auto);
-        self.qdrag = None;
-        self.qgen += 1;
     }
 
     /// Drops queue item `i`; the current song is not removable.
@@ -2492,17 +2478,5 @@ mod private_host_tests {
         for u in ["https://jf.example.com/Items/x?a=1", "http://8.8.8.8:8096/a", "https://u@media.example.org:443/a"] {
             assert!(!private_host(u), "{u}");
         }
-    }
-}
-
-#[cfg(test)]
-mod mix_tests {
-    #[test]
-    fn interleave_keeps_the_old_order_and_loses_nothing() {
-        let out = super::interleave((0..50).collect(), (100..200).collect());
-        assert_eq!(out.iter().copied().filter(|&v| v < 50).collect::<Vec<_>>(), (0..50).collect::<Vec<_>>());
-        let mut all = out;
-        all.sort();
-        assert_eq!(all, (0..50).chain(100..200).collect::<Vec<_>>());
     }
 }

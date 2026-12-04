@@ -142,6 +142,14 @@ class JellyfinSourceTest {
         assertTrue(seen.any { it.contains("Filters=IsFavorite") })
     }
 
+    @Test fun randomDrawsFromTheWholeServerNotJustFavorites() = runBlocking {
+        val s = source()
+        assertTrue(Cap.RANDOM in s.caps)
+        assertEquals(listOf("s1"), s.random().map { it.id })
+        val q = seen.last { it.startsWith("GET /Items?") }
+        assertTrue("SortBy=Random" in q && "IsFavorite" !in q)
+    }
+
     @Test fun tracksByIdsKeepsRequestedOrderAndSkipsUnknown() = runBlocking {
         val r = source().tracksByIds(listOf("jellyfin-t:s1", "jellyfin-t:nope", "jellyfin-t:s2"))
         assertEquals(listOf("s1", "s2"), r.map { it.id })

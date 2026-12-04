@@ -186,25 +186,15 @@ impl App {
         }
     }
 
-    /// Gathers the library on a worker thread; `resolve_play` starts it once it is in.
+    /// Starts dealing songs from every source included in the shuffle; `resolve_play` plays the first batch as it comes and
+    /// keeps the queue stocked from then on.
     pub(crate) fn shuffle_library(&mut self, ctx: &egui::Context) {
         if self.lib_shuffle.is_some() {
             return;
         }
-        let (tx, rx) = std::sync::mpsc::channel();
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
-            let result = crate::data::library_songs(|batch| {
-                let sent = tx.send(Ok(batch)).is_ok();
-                ctx.request_repaint();
-                sent
-            });
-            if let Err(e) = result {
-                let _ = tx.send(Err(e));
-            }
-            drop(tx);
-            ctx.request_repaint();
-        });
+        let (servers, gathered) = self.sources.shuffle_pools();
+        let local = self.opts.shuffle_local.then(|| crate::local::list().to_vec());
+        let rx = crate::shuffle::start(ctx, servers, gathered, local);
         self.lib_shuffle = Some((self.pl.starts, false, rx));
         crate::toast::info("Gathering your library…");
     }

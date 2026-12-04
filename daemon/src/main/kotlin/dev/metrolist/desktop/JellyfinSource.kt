@@ -37,7 +37,7 @@ import java.util.concurrent.CancellationException
 
 class JellyfinSource(override val config: SourceConfig) : MusicSource {
     override val kind = Kind.LIBRARY
-    override val caps = setOf(Cap.SEARCH, Cap.HOME, Cap.LIBRARY, Cap.LIKE, Cap.RADIO, Cap.SCROBBLE, Cap.PLAYLIST_WRITE, Cap.IMAGE, Cap.SYNCPLAY)
+    override val caps = setOf(Cap.SEARCH, Cap.HOME, Cap.LIBRARY, Cap.LIKE, Cap.RADIO, Cap.SCROBBLE, Cap.PLAYLIST_WRITE, Cap.IMAGE, Cap.SYNCPLAY, Cap.RANDOM)
 
     private class Failure(message: String) : Exception(message)
 
@@ -272,6 +272,9 @@ class JellyfinSource(override val config: SourceConfig) : MusicSource {
     }
 
     private suspend fun mix(id: String) = list("/Items/${enc(id)}/InstantMix", mapOf("userId" to uid(), "Limit" to "50"))
+
+    override suspend fun random() =
+        tracks(list("/Items", mapOf("userId" to uid(), "IncludeItemTypes" to "Audio", "Recursive" to "true", "SortBy" to "Random", "Limit" to "50")))
 
     override suspend fun radio(kind: Seed, id: String) = if (id == FAVORITES) null else tracks(mix(id))
 

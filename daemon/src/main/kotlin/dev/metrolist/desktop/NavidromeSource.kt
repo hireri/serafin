@@ -35,7 +35,7 @@ import java.security.SecureRandom
 /** Navidrome / any OpenSubsonic server, Subsonic API 1.16.1 with token auth. */
 class NavidromeSource(override val config: SourceConfig) : MusicSource {
     override val kind = Kind.LIBRARY
-    override val caps = setOf(Cap.SEARCH, Cap.HOME, Cap.LIBRARY, Cap.LIKE, Cap.RADIO, Cap.SCROBBLE, Cap.PLAYLIST_WRITE, Cap.IMAGE)
+    override val caps = setOf(Cap.SEARCH, Cap.HOME, Cap.LIBRARY, Cap.LIKE, Cap.RADIO, Cap.SCROBBLE, Cap.PLAYLIST_WRITE, Cap.IMAGE, Cap.RANDOM)
 
     private class SubsonicError(val code: Int, message: String) : Exception(message)
 
