@@ -127,6 +127,8 @@ impl<T: Send + Sync + serde::de::DeserializeOwned + 'static> Remote<T> {
 }
 
 /// Bumped by `reset_content`, so a load that started before it cannot write the old account's page back.
+/// Mirrors `Opts::add_top` for playlist writes, which run off the UI thread.
+pub static ADD_TOP: AtomicBool = AtomicBool::new(false);
 static PAGES_GEN: AtomicU64 = AtomicU64::new(0);
 /// Oldest pages beyond this are dropped as new ones are written.
 const MAX_PAGES: usize = 200;
@@ -1137,12 +1139,13 @@ impl Data {
         let key = format!("playlists/{id}");
         // ponytail: removal drops every copy of the track from the cached page until the refresh corrects it.
         let prev = self.patch_detail(&key, |d| match op {
+            "add" if ADD_TOP.load(Ordering::Relaxed) => d.tracks.splice(0..0, tracks.iter().cloned()).for_each(drop),
             "add" => d.tracks.extend(tracks.iter().cloned()),
             _ => d.tracks.retain(|t| !tracks.iter().any(|r| r.id == t.id)),
         });
         let (me, ctx, id) = (self.clone(), ctx.clone(), id.to_string());
         std::thread::spawn(move || {
-            let body = serde_json::json!({ "trackIds": tracks.iter().map(|t| t.id.clone()).collect::<Vec<_>>() });
+            let body = serde_json::json!({ "trackIds": tracks.iter().map(|t| t.id.clone()).collect::<Vec<_>>(), "top": op == "add" && ADD_TOP.load(Ordering::Relaxed) });
             match backend::send_json_ok("POST", &format!("/music/playlist/{}/{op}", backend::enc(&id)), &body) {
                 Ok(()) => {
                     crate::toast::info(done);
@@ -1264,6 +1267,11 @@ impl Data {
             s
         }));
         r
+    }
+
+    /// Starts loading the play log behind History & stats, if it hasn't.
+    pub fn ensure_history(&self, ctx: &Context) {
+        self.history.ensure(ctx, || Ok(Log::load(backend::get("/history/plays")?)));
     }
 
     /// Spotify rows still being matched to YouTube Music, and how many finished since `import_collect`.

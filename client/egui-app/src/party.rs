@@ -814,6 +814,11 @@ impl App {
         FALLBACK.store(self.opts.party_fallback && self.party.inbox.is_some(), Ordering::Relaxed);
         // Endless is shared, but only the host fetches the radio: its songs reach the others through the queue.
         self.pl.radio_off = self.party.room.as_ref().is_some_and(|r| !r.is_host());
+        if let Some(code) = self.discord.take_join().filter(|_| self.party.idle()) {
+            let (name, avatar) = (self.party_name(), self.my_avatar());
+            self.party.join(ctx, &code, &name, &avatar);
+            self.party_open = Some(ctx.input(|i| i.time));
+        }
         let Some(inbox) = &self.party.inbox else { return };
         let mut msgs = vec![];
         loop {

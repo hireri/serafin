@@ -1,9 +1,10 @@
-//! Command palette (Ctrl K, "/" or the titlebar pill): the app's search box and a launcher for pages and player commands.
+//! The search overlay (Ctrl K, "/" or the titlebar pill) and the command palette (Ctrl Shift P or the button beside the pill): one overlay in two modes.
 //! `App::palette` draws it and runs the pick.
 
 use crate::app::{App, PlayerView, Route};
-use crate::data::{Item, Suggest};
+use crate::data::{Item, Log, Range, State as Load, Suggest};
 use crate::gfx::*;
+use crate::tip::Tip;
 use eframe::egui::{
     self, emath::TSTransform, pos2, scroll_area::ScrollBarVisibility, text::LayoutJob, vec2, Align2, Area, Color32, Context, FontId, Id, Key, LayerId, Modifiers, Order, Painter, Rect,
     ScrollArea, Sense, Stroke, StrokeKind, TextFormat,
@@ -24,6 +25,15 @@ enum Act {
     Repeat,
     Like,
     View(PlayerView),
+    /// The current song's artist page; only listed while the song has one.
+    Artist,
+    SleepIn(u64),
+    SleepEnd,
+    SleepOff,
+    /// Light/dark setting: 0 system, 1 light, 2 dark (`Opts::mode`).
+    Theme(u8),
+    LyricsFull,
+    Float,
 }
 
 struct Entry {
@@ -58,10 +68,30 @@ const ENTRIES: &[Entry] = &[
     e(CMD, "Show lyrics", "Ctrl 2", icon!("lyrf"), Act::View(PlayerView::Lyrics)),
     e(CMD, "Show queue", "Ctrl 3", icon!("quef"), Act::View(PlayerView::Queue)),
     e(CMD, "Show visualizer", "Ctrl 4", icon!("viz"), Act::View(PlayerView::Viz)),
+    e(CMD, "Open lyrics fullscreen", "", icon!("lyrf"), Act::LyricsFull),
+    e(CMD, "Go to artist of current song", "", icon!("star"), Act::Artist),
+    e(CMD, "Open mini player", "", icon!("colr"), Act::Float),
+    e(CMD, "Sleep in 15 min", "", icon!("play"), Act::SleepIn(15)),
+    e(CMD, "Sleep in 30 min", "", icon!("play"), Act::SleepIn(30)),
+    e(CMD, "Sleep in 60 min", "", icon!("play"), Act::SleepIn(60)),
+    e(CMD, "Sleep at end of song", "", icon!("play"), Act::SleepEnd),
+    e(CMD, "Cancel sleep timer", "", icon!("play"), Act::SleepOff),
+    e(CMD, "Switch theme: system", "", icon!("gear"), Act::Theme(0)),
+    e(CMD, "Switch theme: light", "", icon!("gear"), Act::Theme(1)),
+    e(CMD, "Switch theme: dark", "", icon!("gear"), Act::Theme(2)),
 ];
 
 /// Open palette: the text typed, the highlighted row and what is animating.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Mode {
+    Search,
+    Command,
+}
+
 pub struct State {
+    mode: Mode,
+    /// Most played songs shown while the search box is empty; filled once the play log has loaded.
+    grid: Option<Vec<Item>>,
     /// What the input shows; differs from `base` while an arrow-key highlight previews a recent search or completion.
     query: String,
     /// What the user typed: the list is built and fetched from this.
@@ -76,13 +106,11 @@ pub struct State {
     typed: f64,
     /// Newest suggestions that arrived, shown while those for the current text load.
     last: Option<Arc<Suggest>>,
-    /// A recent search being removed, and when that began.
-    gone: Option<(String, f64)>,
 }
 
 impl State {
-    fn new(now: f64, query: String) -> Self {
-        State { base: query.clone(), query, sel: 0, moved: false, opened: now, closing: None, typed: now, last: None, gone: None }
+    fn new(now: f64, query: String, mode: Mode) -> Self {
+        State { mode, grid: None, base: query.clone(), query, sel: 0, moved: false, opened: now, closing: None, typed: now, last: None }
     }
 }
 
@@ -96,6 +124,10 @@ enum Kind {
     /// A completion YouTube Music suggested for the typed text.
     Complete(String),
     Entity(Item),
+    /// The best match for the typed text, as a larger card.
+    Top(Item),
+    /// One of the most played songs; four to a row.
+    Tile(Item, usize),
     Entry(&'static Entry),
 }
 
@@ -105,10 +137,10 @@ enum Line {
 }
 
 /// Entries whose label contains every query word (any order), those starting with the first word ahead of the rest.
-fn filter(q: &str) -> Vec<&'static Entry> {
+fn filter(q: &str, artist: bool) -> Vec<&'static Entry> {
     let q = q.to_lowercase();
     let words: Vec<&str> = q.split_whitespace().collect();
-    let mut v: Vec<_> = ENTRIES.iter().filter(|e| { let l = e.label.to_lowercase(); words.iter().all(|w| l.contains(w)) }).collect();
+    let mut v: Vec<_> = ENTRIES.iter().filter(|e| (artist || !matches!(e.act, Act::Artist)) && { let l = e.label.to_lowercase(); words.iter().all(|w| l.contains(w)) }).collect();
     if let Some(w) = words.first() {
         v.sort_by_key(|e| !e.label.to_lowercase().starts_with(w)); // stable: keeps the original order within each group
     }
@@ -124,20 +156,28 @@ fn push_entries(lines: &mut Vec<Line>, entries: Vec<&'static Entry>) {
     }
 }
 
-fn build(query: &str, recents: &[String], sugg: Option<&Suggest>) -> Vec<Line> {
+/// `artist`: the current song has an artist page to go to.
+fn build(mode: Mode, query: &str, recents: &[String], sugg: Option<&Suggest>, artist: bool, grid: &[Item]) -> Vec<Line> {
     let q = query.trim();
     let mut lines = vec![];
+    if mode == Mode::Command {
+        push_entries(&mut lines, filter(q, artist));
+        return lines;
+    }
     if q.is_empty() {
         if !recents.is_empty() {
             lines.push(Line::Head("Recent searches"));
-            lines.extend(recents.iter().take(3).map(|s| Line::Row(Kind::Recent(s.clone()))));
+            lines.extend(recents.iter().take(RECENTS).map(|s| Line::Row(Kind::Recent(s.clone()))));
         }
-        push_entries(&mut lines, ENTRIES.iter().collect());
+        if !grid.is_empty() {
+            lines.push(Line::Head("Most played"));
+            lines.extend(grid.iter().enumerate().map(|(i, it)| Line::Row(Kind::Tile(it.clone(), i))));
+        }
         return lines;
     }
-    if let Some(items) = sugg.map(|s| s.items.iter().take(5).collect::<Vec<_>>()).filter(|v| !v.is_empty()) {
-        lines.push(Line::Head("Songs, albums and artists"));
-        lines.extend(items.into_iter().map(|i| Line::Row(Kind::Entity(i.clone()))));
+    let items = sugg.map(|s| s.items.iter().take(5).collect::<Vec<_>>()).unwrap_or_default();
+    if let Some(top) = items.first() {
+        lines.push(Line::Row(Kind::Top((*top).clone())));
     }
     lines.push(Line::Head("Search"));
     lines.push(Line::Row(Kind::Search(q.to_string())));
@@ -145,17 +185,39 @@ fn build(query: &str, recents: &[String], sugg: Option<&Suggest>) -> Vec<Line> {
         let ql = q.to_lowercase();
         lines.extend(s.queries.iter().filter(|c| c.to_lowercase() != ql).take(3).map(|c| Line::Row(Kind::Complete(c.clone()))));
     }
-    push_entries(&mut lines, filter(q));
+    if items.len() > 1 {
+        lines.push(Line::Head("Songs, albums and artists"));
+        lines.extend(items.into_iter().skip(1).map(|i| Line::Row(Kind::Entity(i.clone()))));
+    }
     lines
+}
+
+/// This month's most played songs, topped up from all time to eight.
+fn top_played(log: &Log) -> Vec<Item> {
+    let mut v: Vec<Item> = log.stats(Range::Month, None).top_songs.into_iter().map(|(i, _)| i).collect();
+    for (i, _) in log.stats(Range::All, None).top_songs {
+        if v.len() < 8 && !v.iter().any(|x| x.id == i.id) {
+            v.push(i);
+        }
+    }
+    v.truncate(8);
+    v
 }
 
 const W: f32 = 560.;
 const TOP: f32 = 72.;
 const INPUT_H: f32 = 48.;
 const FOOT_H: f32 = 36.;
-const MAX_H: f32 = 480.;
+const MAX_H: f32 = 620.;
 const ROW: f32 = 36.;
 const ENT: f32 = 44.;
+const TOPC: f32 = 92.;
+/// Most played covers: square, four to a row.
+const TILE: f32 = 112.;
+const TILE_ROW: f32 = TILE + GAP;
+const GAP: f32 = 8.;
+/// Search is exactly as wide as the cover grid plus the list's 8px padding on each side.
+const SEARCH_W: f32 = 4. * TILE + 3. * GAP + 16.;
 const HEAD: f32 = 28.;
 const CLOSE: f64 = 0.12;
 /// Open timings in seconds: scrim fade, box scale and rise.
@@ -167,6 +229,8 @@ fn height(l: &Line) -> f32 {
     match l {
         Line::Head(_) => HEAD,
         Line::Row(Kind::Entity(_)) => ENT,
+        Line::Row(Kind::Top(_)) => TOPC,
+        Line::Row(Kind::Tile(_, i)) => if i % 4 == 0 { TILE_ROW } else { 0. },
         Line::Row(_) => ROW,
     }
 }
@@ -208,8 +272,8 @@ fn type_label(t: &str) -> &'static str {
 }
 
 impl App {
-    /// Opens the palette over everything else; any open menu or popover closes first.
-    pub fn open_palette(&mut self, ctx: &Context) {
+    /// Opens the overlay over everything else; any open menu or popover closes first.
+    pub fn open_palette(&mut self, ctx: &Context, mode: Mode) {
         if self.palette.as_ref().is_some_and(|s| s.closing.is_none()) {
             return;
         }
@@ -217,27 +281,32 @@ impl App {
         self.ctx_menu = None;
         self.lib_menu = false;
         self.vol_open = false;
-        // On the Search page it reopens on the query shown there, selected so typing replaces it.
-        let query = if self.route == Route::Search { self.submitted.clone() } else { String::new() };
+        // On the Search page search reopens on the query shown there, selected so typing replaces it.
+        let query = if mode == Mode::Search && self.route == Route::Search { self.submitted.clone() } else { String::new() };
         let id = Id::unique("palette-input");
         let mut edit = egui::text_edit::TextEditState::load(ctx, id).unwrap_or_default();
         edit.cursor.set_char_range(Some(egui::text::CCursorRange::select_all_str(&query)));
         edit.store(ctx, id);
-        self.palette = Some(State::new(ctx.input(|i| i.time), query));
+        self.palette = Some(State::new(ctx.input(|i| i.time), query, mode));
     }
 
-    /// Ctrl/Cmd+K opens or closes the palette. Runs before `keys`, so it also works while a text field has focus.
+    /// Ctrl/Cmd+K opens or closes search, Ctrl/Cmd+Shift+P the commands. Runs before `keys`, so it also works while a text field has focus.
     pub fn palette_toggle(&mut self, ctx: &Context) {
-        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::K)) {
-            match &mut self.palette {
-                Some(st) if st.closing.is_none() => st.closing = Some(ctx.input(|i| i.time)),
-                _ => self.open_palette(ctx),
+        for (m, k, mode) in [(Modifiers::COMMAND | Modifiers::SHIFT, Key::P, Mode::Command), (Modifiers::COMMAND, Key::K, Mode::Search)] {
+            if ctx.input_mut(|i| i.consume_key(m, k)) {
+                match &mut self.palette {
+                    Some(st) if st.closing.is_none() && st.mode == mode => st.closing = Some(ctx.input(|i| i.time)),
+                    _ => {
+                        self.palette = None;
+                        self.open_palette(ctx, mode);
+                    }
+                }
             }
         }
     }
 
     fn remember_search(&mut self, q: &str) {
-        if !self.opts.keep_search {
+        if !self.opts.keep_search || self.private.is_some() {
             return;
         }
         self.recents.retain(|s| s != q);
@@ -264,16 +333,9 @@ impl App {
         let live = st.closing.is_none();
         let [esc, enter, down, up] = ctx.input_mut(|i| [Key::Escape, Key::Enter, Key::ArrowDown, Key::ArrowUp].map(|k| i.consume_key(Modifiers::NONE, k)));
 
-        // A removed recent search stays as a collapsing row for 140ms, then leaves the store.
-        if let Some((s, at)) = st.gone.clone() {
-            if now - at >= 0.14 {
-                self.recents.retain(|r| *r != s);
-                st.gone = None;
-            }
-        }
         // Suggestions are asked for once typing pauses; until they arrive the previous ones stay up.
         let q = st.base.trim().to_string();
-        if q.is_empty() {
+        if q.is_empty() || st.mode == Mode::Command {
             st.last = None;
         } else if now - st.typed >= 0.15 {
             if let Some(s) = self.data.suggest(ctx, &q).ready() {
@@ -283,10 +345,28 @@ impl App {
             ctx.request_repaint_after(std::time::Duration::from_millis(160));
         }
 
-        let lines = build(&st.base, &self.recents, st.last.as_deref());
+        let artist = self.pl.song().is_some_and(|s| s.artist_id.is_some());
+        if st.mode == Mode::Search && st.grid.is_none() {
+            self.data.ensure_history(ctx);
+            if let Load::Ready(l) = &*self.data.history.lock() {
+                st.grid = Some(top_played(l));
+            }
+        }
+        let lines = build(st.mode, &st.base, &self.recents, st.last.as_deref(), artist, st.grid.as_deref().unwrap_or_default());
         let n = lines.iter().filter(|l| matches!(l, Line::Row(_))).count();
-        if live && n > 0 && (down || up) {
-            st.sel = (st.sel + if down { 1 } else { n - 1 }) % n;
+        // The covers are a grid at the end of the list: up and down move by row, left and right by cell.
+        let first = lines.iter().filter_map(|l| if let Line::Row(k) = l { Some(k) } else { None }).position(|k| matches!(k, Kind::Tile(..)));
+        let tiles = first.map_or(0, |f| n - f);
+        let tj = first.filter(|f| st.sel >= *f).map(|f| st.sel - f);
+        let [left, right] = if live && tj.is_some() { ctx.input_mut(|i| [Key::ArrowLeft, Key::ArrowRight].map(|k| i.consume_key(Modifiers::NONE, k))) } else { [false; 2] };
+        if live && n > 0 && (down || up || left || right) {
+            st.sel = match (tj, first) {
+                (Some(j), Some(_)) if down => if j + 4 < tiles { st.sel + 4 } else { 0 },
+                (Some(j), Some(f)) if up => if j >= 4 { st.sel - 4 } else if f > 0 { f - 1 } else { n - 1 },
+                (Some(j), _) if left => st.sel - (j > 0) as usize,
+                (Some(j), _) if right => st.sel + (j + 1 < tiles) as usize,
+                _ => (st.sel + if down { 1 } else { n - 1 }) % n,
+            };
             st.moved = true;
         }
         if !st.moved {
@@ -313,20 +393,21 @@ impl App {
         }
 
         let scr = ctx.content_rect();
-        let w = W.min(scr.width() - 48.);
+        let search = st.mode == Mode::Search;
+        let w = (if search { SEARCH_W } else { W }).min(scr.width() - 48.);
         let x0 = scr.center().x - w / 2.;
-        let top = scr.min.y + TOP;
-        let content_h: f32 = lines.iter().map(|l| match l {
-            Line::Row(Kind::Recent(s)) => match &st.gone {
-                Some((g, at)) if g == s => ROW * (1. - ((now - at) / 0.14) as f32).clamp(0., 1.),
-                _ => ROW,
-            },
-            l => height(l),
-        }).sum();
-        let max_h = MAX_H.min(scr.height() - TOP - 16.).max(INPUT_H + FOOT_H + 80.);
-        let res_h = (content_h + 8.).min(max_h - INPUT_H - FOOT_H);
-        let boxr = Rect::from_min_size(pos2(x0, top), vec2(w, INPUT_H + res_h + FOOT_H));
-        let list_r = Rect::from_min_size(pos2(x0 + 8., top + INPUT_H), vec2(w - 16., res_h - 8.));
+        // Search grows out of the titlebar pill; commands open as a popup below it.
+        let top = if search { self.search_bar.min.y } else { scr.min.y + TOP };
+        // Search keeps the pill's own height for the input, with a little room under it; its row centre is the pill's.
+        let (inp_h, ic) = if search { (40., top + 16.) } else { (INPUT_H, top + INPUT_H / 2.) };
+        let hot0 = self.search_hot;
+        let content_h: f32 = lines.iter().map(height).sum();
+        let max_h = MAX_H.min(scr.height() - (top - scr.min.y) - 16.).max(inp_h + FOOT_H + 80.);
+        let res_h = (content_h + 8.).min(max_h - inp_h - FOOT_H);
+        let boxr = Rect::from_min_size(pos2(x0, top), vec2(w, inp_h + res_h + FOOT_H));
+        // Search reveals its box from the bar it grew out of; the contents stay at their final place and are clipped to it.
+        let shown = if search { Rect::from_min_max(self.search_bar.min.lerp(boxr.min, rise), self.search_bar.max.lerp(boxr.max, rise)) } else { boxr };
+        let list_r = Rect::from_min_size(pos2(x0 + 8., top + inp_h), vec2(w - 16., res_h - 8.));
         let foot_r = Rect::from_min_size(pos2(x0, boxr.max.y - FOOT_H), vec2(w, FOOT_H));
 
         let input_id = Id::unique("palette-input");
@@ -343,7 +424,7 @@ impl App {
                 st.query = shown;
             }
         }
-        let (mut run, mut close) = (None::<Kind>, esc && live);
+        let (mut run, mut close, mut clear, mut rm) = (None::<Kind>, esc && live, false, None::<String>);
         Area::new(Id::unique("palette-scrim")).order(Order::Foreground).fixed_pos(scr.min).show(ctx, |ui| {
             let r = ui.allocate_rect(scr, Sense::click());
             close |= r.clicked() && live;
@@ -351,35 +432,38 @@ impl App {
         });
         let box_layer = LayerId::new(Order::Tooltip, Id::unique("palette-box"));
         Area::new(box_layer.id).order(Order::Tooltip).fixed_pos(boxr.min).show(ctx, |ui| {
-            ui.set_opacity(veil);
-            ui.allocate_rect(boxr, Sense::click()); // clicks on the box must not count as outside
+            ui.set_opacity(if search { 1. } else { veil });
+            ui.allocate_rect(shown, Sense::click()); // clicks on the box must not count as outside
             let p = ui.painter().clone().with_clip_rect(scr.expand(80.));
-            shadow(&p, boxr, 12., 24, 64, 115);
-            p.rect_filled(boxr, rad(12.), t.s2);
-            p.rect_stroke(boxr, rad(12.), Stroke::new(1., t.s3), StrokeKind::Outside);
+            let cr = if search { 16. - 4. * rise } else { 12. };
+            shadow(&p, shown, cr, 24, 64, 115);
+            p.rect_filled(shown, rad(cr), if search { t.s2.lerp_to_gamma(t.s3, hot0 * (1. - rise)) } else { t.s2 });
+            p.rect_stroke(shown, rad(cr), Stroke::new(1., t.s3), StrokeKind::Outside);
+            ui.set_clip_rect(shown);
 
             // Input row.
-            let mid = pos2(x0 + 16. + 8., top + INPUT_H / 2.);
-            icon(ui, icon!("search"), mid, 16., t.tm);
-            let edit = Rect::from_min_max(pos2(x0 + 42., top), pos2(boxr.max.x - 16., top + INPUT_H));
+            let (lx, ex) = if search { (shown.min.x + 20., shown.min.x + 36.) } else { (x0 + 24., x0 + 42.) };
+            icon(ui, icon!("search"), pos2(lx, ic), 16., t.tm);
+            let edit = Rect::from_min_max(pos2(ex, ic - 16.), pos2((if search { shown.max.x } else { boxr.max.x }) - 16., ic + 16.));
             if live {
                 ui.memory_mut(|m| m.request_focus(input_id)); // modal: typing always goes to the palette
             }
-            let te = ui.put(edit, egui::TextEdit::singleline(&mut st.query).id(input_id).frame(egui::Frame::NONE).font(font(15.)).align(Align2::LEFT_CENTER)
-                .hint_text(egui::RichText::new("Search or type a command").color(t.tm)).desired_width(edit.width()));
+            let te = ui.put(edit, egui::TextEdit::singleline(&mut st.query).id(input_id).frame(egui::Frame::NONE).font(font(if search { 13. } else { 15. })).align(Align2::LEFT_CENTER)
+                .hint_text(egui::RichText::new(if search { "Search" } else { "Type a command" }).color(t.tm)).desired_width(edit.width()));
             if te.changed() {
                 (st.sel, st.typed, st.moved, st.base) = (0, now, false, st.query.clone());
                 ctx.request_repaint(); // the list below was built from the previous text
             }
 
             // Rows.
-            let moved = down || up;
+            let moved = down || up || left || right;
             let mut lui = App::region(ui, list_r);
             lui.spacing_mut().item_spacing = vec2(0., 0.);
             let out = ScrollArea::vertical().id_salt("palette-list").auto_shrink(false).scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden).show(&mut lui, |ui| {
                 let mut k = 0;
+                let mut tile_row = Rect::NOTHING;
                 for (i, line) in lines.iter().enumerate() {
-                    let mut p = ui.painter().clone();
+                    let p = ui.painter().clone();
                     match line {
                         Line::Head(s) => {
                             let (r, _) = ui.allocate_exact_size(vec2(list_r.width(), HEAD), Sense::hover());
@@ -387,24 +471,37 @@ impl App {
                             job.wrap.max_width = r.width() - 20.;
                             let g = p.layout_job(job);
                             p.galley(pos2(r.min.x + 10., r.max.y - 4. - g.size().y), g, t.tf);
+                            if *s == "Recent searches" && live {
+                                let cr = Rect::from_min_max(pos2(r.max.x - 56., r.min.y + 4.), pos2(r.max.x - 6., r.max.y));
+                                let ch = ui.interact(cr, ui.scope_id().with("palette-clear"), Sense::click());
+                                if ch.hovered() {
+                                    ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
+                                p.text(pos2(cr.max.x - 4., cr.center().y), Align2::RIGHT_CENTER, "Clear", font(12.), if ch.hovered() { t.tx } else { t.tm });
+                                clear |= ch.clicked();
+                            }
                         }
                         Line::Row(kind) => {
                             let this = k;
                             k += 1;
-                            let gone = matches!((kind, &st.gone), (Kind::Recent(s), Some((g, _))) if g == s);
-                            let collapse = match &st.gone {
-                                Some((_, at)) if gone => (1. - ((now - at) / 0.14) as f32).clamp(0., 1.),
-                                _ => 1.,
+                            let h = height(line);
+                            let (r, resp) = if let Kind::Tile(_, j) = kind {
+                                if j % 4 == 0 {
+                                    tile_row = ui.allocate_exact_size(vec2(list_r.width(), h), Sense::hover()).0;
+                                }
+                                let cell = Rect::from_min_size(pos2(tile_row.min.x + (j % 4) as f32 * (TILE + GAP), tile_row.min.y), vec2(TILE, TILE));
+                                (cell, ui.interact(cell, ui.scope_id().with(("palette-tile", j)), Sense::click()))
+                            } else {
+                                ui.allocate_exact_size(vec2(list_r.width(), h), Sense::click())
                             };
-                            let h = height(line) * collapse;
-                            let (r, resp) = ui.allocate_exact_size(vec2(list_r.width(), h), Sense::click());
-                            if collapse < 1. {
-                                p.multiply_opacity((collapse * 2.).min(1.)); // opacity runs out within the first 100 of the 140ms
-                            }
                             let p = p.with_clip_rect(r.intersect(p.clip_rect()));
-                            let vr = Rect::from_min_size(r.min, vec2(r.width(), height(line)));
+                            let vr = match kind {
+                                Kind::Tile(..) => r,
+                                Kind::Top(_) => r.shrink2(vec2(0., 4.)),
+                                _ => Rect::from_min_size(r.min, vec2(r.width(), height(line))),
+                            };
                             let on = this == st.sel;
-                            if live && !gone && resp.hovered() && ctx.input(|i| i.pointer.delta() != egui::Vec2::ZERO) {
+                            if live && resp.hovered() && ctx.input(|i| i.pointer.delta() != egui::Vec2::ZERO) {
                                 (st.sel, st.moved) = (this, true); // moved keeps the default-selection reset above from undoing it next frame
                             }
                             if resp.hovered() && live {
@@ -414,7 +511,11 @@ impl App {
                                 if moved {
                                     ui.scroll_to_rect(r, None);
                                 }
-                                p.rect_filled(vr, rad(8.), t.s3);
+                                if !matches!(kind, Kind::Tile(..)) {
+                                    p.rect_filled(vr, rad(if matches!(kind, Kind::Top(_)) { 12. } else { 8. }), t.s3);
+                                }
+                            } else if matches!(kind, Kind::Top(_)) {
+                                p.rect_filled(vr, rad(12.), t.s1);
                             }
                             let cy = vr.center().y;
                             let (icx, tx) = (vr.min.x + 10. + 9., vr.min.x + 10. + 18. + 12.);
@@ -425,7 +526,7 @@ impl App {
                                     // The x shows on hover or selection and takes its own clicks.
                                     let xr = Rect::from_center_size(pos2(vr.max.x - 10. - 12., cy), vec2(24., 24.));
                                     let xh = ui.interact(xr, ui.scope_id().with(("palette-rm", i)), Sense::click());
-                                    if !gone && live && (on || resp.hovered() || xh.hovered()) {
+                                    if live && (on || resp.hovered() || xh.hovered()) {
                                         if xh.hovered() {
                                             p.circle_filled(xr.center(), 12., t.s1);
                                             ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -433,10 +534,9 @@ impl App {
                                         icon(ui, icon!("x"), xr.center(), 14., if xh.hovered() { t.tx } else { t.tf });
                                     }
                                     trunc(&p, pos2(tx, cy), vr.max.x - 10. - 24. - 8. - tx, s, reg, t.tx);
-                                    if xh.clicked() && live && st.gone.is_none() {
-                                        st.gone = Some((s.clone(), now));
-                                        ctx.request_repaint();
-                                    } else if resp.clicked() && !xh.hovered() && !gone {
+                                    if xh.clicked() && live {
+                                        rm = Some(s.clone());
+                                    } else if resp.clicked() && !xh.hovered() {
                                         run = Some(kind.clone());
                                     }
                                     continue;
@@ -464,6 +564,30 @@ impl App {
                                     rich(&p, pos2(tx, cy - 8.), vr.max.x - 10. - tx, &[(pre, reg.clone(), t.tx), (m, reg.clone(), t.ax), (post, reg, t.tx)]);
                                     let sub = [Some(type_label(&it.r#type)).filter(|s| !s.is_empty()), Some(it.sub()).filter(|s| !s.is_empty())].into_iter().flatten().collect::<Vec<_>>().join(" · ");
                                     trunc(&p, pos2(tx, cy + 8.), vr.max.x - 10. - tx, &sub, font(12.), t.tm);
+                                }
+                                Kind::Tile(it, _) => {
+                                    p.rect_filled(vr, rad(10.), t.s3);
+                                    if let Some(u) = &it.thumbnail {
+                                        paint_cover(ui, &sized_url(u, 256), vr, rad(10.), Color32::WHITE);
+                                    }
+                                    if on {
+                                        p.rect_stroke(vr, rad(10.), Stroke::new(2.5, t.ax), StrokeKind::Inside);
+                                    }
+                                    resp.clone().tip(&t, &it.title);
+                                }
+                                Kind::Top(it) => {
+                                    let cover = Rect::from_min_size(pos2(vr.min.x + 14., cy - 32.), vec2(64., 64.));
+                                    let cr = if it.r#type == "artist" { 32. } else { 8. };
+                                    p.rect_filled(cover, rad(cr), t.s3);
+                                    if let Some(u) = &it.thumbnail {
+                                        paint_cover(ui, &sized_url(u, 192), cover, rad(cr), Color32::WHITE);
+                                    }
+                                    let tx = cover.max.x + 16.;
+                                    let w = vr.max.x - 12. - tx;
+                                    let sub = [Some(type_label(&it.r#type)).filter(|s| !s.is_empty()), Some(it.sub()).filter(|s| !s.is_empty())].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+                                    p.text(pos2(tx, cy - 22.), Align2::LEFT_CENTER, "TOP RESULT", font_w(10.5, Weight::Semi), t.tf);
+                                    trunc(&p, pos2(tx, cy - 2.), w, &it.title, font_w(17., Weight::Semi), t.tx);
+                                    trunc(&p, pos2(tx, cy + 18.), w, &sub, font(12.), t.tm);
                                 }
                                 Kind::Entry(en) => {
                                     icon(ui, en.icon, pos2(icx, cy), 18., t.tm);
@@ -493,7 +617,7 @@ impl App {
             }
         });
         // Scale 0.97 → 1 about the box's top centre while it rises 8px; shapes only, so input keeps its coordinates.
-        if rise < 1. {
+        if rise < 1. && !search {
             let s = 0.97 + 0.03 * rise;
             let pivot = vec2(boxr.center().x, boxr.min.y);
             ctx.transform_layer_shapes_after_rounding(box_layer, TSTransform::new(pivot * (1. - s) + vec2(0., -8. * (1. - rise)), s));
@@ -509,14 +633,21 @@ impl App {
         if close && st.closing.is_none() {
             st.closing = Some(now);
         }
+        if clear {
+            self.recents.clear();
+        }
+        if let Some(s) = rm {
+            self.recents.retain(|r| *r != s);
+        }
         self.palette = Some(st);
         if let Some(kind) = run {
             match kind {
                 Kind::Recent(s) | Kind::Search(s) | Kind::Complete(s) => self.run_search(&s),
-                Kind::Entity(it) => {
+                Kind::Entity(it) | Kind::Top(it) => {
                     self.remember_search(&it.title);
                     self.open_item(ctx, &it);
                 }
+                Kind::Tile(it, _) => self.open_item(ctx, &it),
                 Kind::Entry(en) => self.run_act(ctx, en.act),
             }
         }
@@ -539,22 +670,52 @@ impl App {
             Act::Repeat => self.pl.toggle_repeat(),
             Act::Like => self.pl.set_like(ctx),
             Act::View(v) => self.set_player(Some(v)),
+            Act::Artist => {
+                if let Some(id) = self.pl.song().and_then(|s| s.artist_id.clone()) {
+                    self.open_artist(&id);
+                }
+            }
+            Act::SleepIn(m) => {
+                self.sleep = crate::sleep::Sleep::minutes(m);
+                crate::toast::info(format!("Pausing in {m} min"));
+            }
+            Act::SleepEnd => match self.pl.song() {
+                Some(s) => {
+                    self.sleep = crate::sleep::Sleep::EndOfSong(s.title.clone(), s.artist.clone());
+                    crate::toast::info("Pausing when this song ends");
+                }
+                None => crate::toast::info("Nothing is playing"),
+            },
+            Act::SleepOff => {
+                self.sleep = Default::default();
+                crate::toast::info("Sleep timer off");
+            }
+            Act::Theme(m) => self.opts.mode = m,
+            Act::LyricsFull => {
+                self.set_player(Some(PlayerView::Lyrics));
+                self.set_immersive(ctx, true);
+            }
+            Act::Float => {
+                self.float = true;
+                crate::tray::destroy(ctx);
+            }
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{build, filter, split, Kind, Line};
+    use super::{build, filter, split, Act, Kind, Line, Mode, ENTRIES};
     use crate::data::{Item, Suggest};
 
     fn labels(q: &str) -> Vec<&'static str> {
-        filter(q).iter().map(|e| e.label).collect()
+        filter(q, true).iter().map(|e| e.label).collect()
     }
 
     #[test]
     fn filter_matches_words_in_any_order_and_ranks_prefix_first() {
-        assert_eq!(labels("").len(), 17);
+        assert_eq!(labels("").len(), ENTRIES.len());
+        assert!(!filter("artist", false).iter().any(|e| matches!(e.act, Act::Artist)));
         assert_eq!(labels("NEXT"), ["Next song"]);
         assert_eq!(labels("song next"), ["Next song"]);
         assert!(labels("zzz").is_empty());
@@ -572,23 +733,27 @@ mod tests {
     }
 
     #[test]
-    fn rows_follow_the_typing_state() {
+    fn rows_follow_the_mode_and_typing_state() {
         let rows = |lines: &[Line]| lines.iter().filter_map(|l| if let Line::Row(k) = l { Some(k.clone()) } else { None }).collect::<Vec<_>>();
-        // Empty box: at most three recents, then every page and command.
-        let recents: Vec<String> = ["a", "b", "c", "d"].map(String::from).into();
-        let empty = rows(&build("", &recents, None));
-        assert!(matches!(&empty[..4], [Kind::Recent(_), Kind::Recent(_), Kind::Recent(_), Kind::Entry(_)]));
-        assert_eq!(empty.len(), 3 + 17);
-        // Typing: "Search for" comes first, completions skip the typed text itself, entities cap at five.
+        let song = |t: String| Item { r#type: "song".into(), title: t, ..Default::default() };
+        let recents: Vec<String> = ["a", "b", "c", "d", "e", "f"].map(String::from).into();
+        let grid: Vec<Item> = (0..8).map(|i| song(format!("Top {i}"))).collect();
+        // Empty search box: up to five recents, then the eight most played; no commands.
+        let empty = rows(&build(Mode::Search, "", &recents, None, false, &grid));
+        assert!(matches!(&empty[..6], [Kind::Recent(_), Kind::Recent(_), Kind::Recent(_), Kind::Recent(_), Kind::Recent(_), Kind::Tile(_, 0)]));
+        assert_eq!(empty.len(), 13);
+        // Commands: only entries, never search rows.
+        let cmds = rows(&build(Mode::Command, "next", &recents, None, false, &grid));
+        assert!(matches!(&cmds[..], [Kind::Entry(_)]));
+        // Typing: the best match as a card, then "Search for", completions without the typed text, the other entities.
         let sugg = Suggest {
             queries: ["night", "night bus", "night shift", "night drive", "night owl"].map(String::from).into(),
-            items: (0..5).map(|i| Item { r#type: "song".into(), title: format!("Night {i}"), ..Default::default() }).collect(),
+            items: (0..5).map(|i| song(format!("Night {i}"))).collect(),
         };
-        let typed = rows(&build(" night ", &recents, Some(&sugg)));
-        // Results come first, then "Search for", then the completions.
-        assert!(matches!(&typed[..7], [Kind::Entity(_), Kind::Entity(_), Kind::Entity(_), Kind::Entity(_), Kind::Entity(_), Kind::Search(q), Kind::Complete(_)] if q == "night"));
+        let typed = rows(&build(Mode::Search, " night ", &recents, Some(&sugg), false, &grid));
+        assert!(matches!(&typed[..3], [Kind::Top(_), Kind::Search(q), Kind::Complete(_)] if q == "night"));
         assert_eq!(typed.iter().filter(|k| matches!(k, Kind::Complete(_))).count(), 3);
         assert!(!typed.iter().any(|k| matches!(k, Kind::Complete(c) if c == "night")));
-        assert_eq!(typed.iter().filter(|k| matches!(k, Kind::Entity(_))).count(), 5);
+        assert_eq!(typed.iter().filter(|k| matches!(k, Kind::Entity(_))).count(), 4);
     }
 }

@@ -3,7 +3,7 @@
 //! window is destroyed instead and `main` recreates it on "show".
 
 use eframe::egui::{Context, ViewportCommand};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -15,6 +15,7 @@ const LOCK_ADDR: &str = "127.0.0.1:47613";
 
 static HAS_TRAY: AtomicBool = AtomicBool::new(false);
 static DARK: AtomicBool = AtomicBool::new(true);
+static MINI: AtomicBool = AtomicBool::new(false);
 static QUITTING: AtomicBool = AtomicBool::new(false);
 /// The window was closed to the tray and no longer exists; `main` keeps the player running until `show`.
 static HIDDEN: AtomicBool = AtomicBool::new(false);
@@ -59,17 +60,60 @@ pub fn take_show() -> bool {
     WANT_SHOW.swap(false, Ordering::Relaxed)
 }
 
-/// Takes the instance lock. If another instance holds it, asks that one to show its window and exits.
+/// Commands `serafin --cmd <name>` can send to the running instance (for a compositor or desktop shortcut to call).
+fn parse_cmd(name: &str) -> Option<Cmd> {
+    Some(match name {
+        "toggle" => Cmd::Toggle,
+        "play" => Cmd::Play,
+        "pause" => Cmd::Pause,
+        "next" => Cmd::Next,
+        "prev" => Cmd::Prev,
+        "like" => Cmd::Like,
+        "volup" => Cmd::VolumeStep(1),
+        "voldown" => Cmd::VolumeStep(-1),
+        _ => return None,
+    })
+}
+
+/// Takes the instance lock. If another instance holds it, asks that one to show its window (or, with `--cmd <name>`, to run
+/// that command) and exits.
 pub fn acquire() -> Option<TcpListener> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let msg = match args.as_slice() {
+        [flag, name] if flag == "--cmd" => {
+            if parse_cmd(name).is_none() {
+                eprintln!("unknown command {name:?}; try toggle, play, pause, next, prev, like, volup, voldown");
+                std::process::exit(2);
+            }
+            name.as_str()
+        }
+        _ => "show",
+    };
     match TcpListener::bind(LOCK_ADDR) {
+        Ok(l) if msg != "show" => {
+            drop(l);
+            eprintln!("Serafin isn't running");
+            std::process::exit(1);
+        }
         Ok(l) => Some(l),
         Err(_) => {
             if let Ok(mut s) = TcpStream::connect(LOCK_ADDR) {
-                let _ = s.write_all(b"show");
+                let _ = s.write_all(msg.as_bytes());
                 std::process::exit(0);
             }
             None // something else owns the port: run anyway rather than refuse to start
         }
+    }
+}
+
+/// Handles one connection to the lock port: a command name, or anything else (including nothing) to show the window.
+fn handle(mut s: TcpStream) {
+    let mut buf = String::new();
+    let _ = s.set_read_timeout(Some(std::time::Duration::from_millis(200)));
+    let _ = std::io::Read::take(&mut s, 32).read_to_string(&mut buf);
+    match parse_cmd(buf.trim()) {
+        Some(c) => send(c),
+        None => show(),
     }
 }
 
@@ -97,12 +141,22 @@ pub fn set_autostart(on: bool) {
     }
 }
 
+/// Closes the window and has `main` keep the player running without it (headless, or in the mini player).
+pub fn destroy(ctx: &Context) {
+    HIDDEN.store(true, Ordering::Relaxed);
+    ctx.send_viewport_cmd(ViewportCommand::Close); // already closing when called from the close button; needed at startup
+}
+
+/// Set while the mini player is the only window: a show request then goes to `main` instead of focusing it.
+pub fn set_mini(on: bool) {
+    MINI.store(on, Ordering::Relaxed);
+}
+
 /// Hides the window. Wayland can't hide one (winit ignores `Visible(false)`), so there the close goes through and the
 /// window is destroyed; `main` notices `hidden()` and recreates it on `show`.
 pub fn hide(ctx: &Context) {
     if cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty()) {
-        HIDDEN.store(true, Ordering::Relaxed);
-        ctx.send_viewport_cmd(ViewportCommand::Close); // already closing when called from the close button; needed at startup
+        destroy(ctx);
         return;
     }
     ctx.send_viewport_cmd(ViewportCommand::CancelClose);
@@ -111,8 +165,9 @@ pub fn hide(ctx: &Context) {
 
 fn show() {
     let ctx = CTX.lock().unwrap().clone();
-    let Some(ctx) = ctx else {
+    let Some(ctx) = ctx.filter(|_| !MINI.load(Ordering::Relaxed)) else {
         WANT_SHOW.store(true, Ordering::Relaxed);
+        wake();
         return;
     };
     ctx.send_viewport_cmd(ViewportCommand::Visible(true));
@@ -151,7 +206,7 @@ pub fn set_dark(dark: bool) {
 
 pub fn start(lock: Option<TcpListener>) {
     if let Some(l) = lock {
-        std::thread::spawn(move || l.incoming().flatten().for_each(|_| show()));
+        std::thread::spawn(move || l.incoming().flatten().for_each(handle));
     }
     platform::tray();
 }
@@ -261,4 +316,16 @@ mod platform {
 mod platform {
     pub fn tray() {}
     pub fn update(_: bool) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cli_names_map_to_commands() {
+        assert_eq!(parse_cmd("like"), Some(Cmd::Like));
+        assert_eq!(parse_cmd("voldown"), Some(Cmd::VolumeStep(-1)));
+        assert_eq!(parse_cmd("show"), None);
+    }
 }

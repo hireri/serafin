@@ -1,0 +1,373 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Serafin mini player prototype</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;650;700&display=swap">
+<style>
+:root {
+  --sans: "Inter", system-ui, sans-serif;
+  --pbg: #0b0d11; --pfg: #e8eaee; --pmu: #8d95a3; --pline: #1f242d;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--pbg); color: var(--pfg); font: 400 15px/1.55 var(--sans); padding: 48px 20px 96px; }
+main { max-width: 1120px; margin: 0 auto; display: flex; flex-direction: column; gap: 56px; }
+h1 { font-size: clamp(28px, 4vw, 40px); line-height: 1.05; letter-spacing: -.03em; font-weight: 650; margin: 0 0 10px; }
+h2 { font-size: 20px; letter-spacing: -.01em; font-weight: 650; margin: 0 0 6px; }
+p { margin: 0; color: var(--pmu); max-width: 64ch; }
+.eyebrow { font-size: 11px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--pmu); margin-bottom: 10px; }
+kbd { font: 500 11.5px var(--sans); background: #181c23; border: 1px solid var(--pline); border-radius: 5px; padding: 1px 6px; color: var(--pfg); }
+
+.stage { display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: 24px; align-items: stretch; }
+@media (max-width: 860px) { .stage { grid-template-columns: 1fr; } }
+.wall { min-height: 520px; border-radius: 20px; border: 1px solid var(--pline); display: grid; place-items: center; padding: 40px 20px; position: relative; overflow: hidden;
+  background: radial-gradient(900px 500px at 15% 10%, #26305c 0%, transparent 60%), radial-gradient(700px 500px at 90% 90%, #4a2a52 0%, transparent 60%), #10131a; }
+.wall.light { background: radial-gradient(900px 500px at 15% 10%, #cfd9ff 0%, transparent 60%), radial-gradient(700px 500px at 90% 90%, #ffd9e6 0%, transparent 60%), #e9ecf3; }
+.panel { display: flex; flex-direction: column; gap: 22px; padding: 4px 2px; }
+.panel .ph { margin: 0 0 8px; font-size: 11px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--pmu); }
+.seg { display: flex; background: #151920; border: 1px solid var(--pline); border-radius: 10px; padding: 3px; gap: 2px; }
+.seg button { flex: 1; font: 500 12.5px var(--sans); color: var(--pmu); background: none; border: 0; border-radius: 7px; padding: 6px 8px; cursor: pointer; }
+.seg button[aria-pressed=true] { background: #262c38; color: var(--pfg); }
+.tips { display: flex; flex-direction: column; gap: 9px; font-size: 13px; color: var(--pmu); }
+.tips b { color: var(--pfg); font-weight: 550; }
+.gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(400px, 1fr)); gap: 20px; margin-top: 18px; }
+.cell { justify-content: center; border-radius: 18px; border: 1px solid var(--pline); padding: 28px 20px 18px; display: flex; flex-direction: column; align-items: center; gap: 16px;
+  background: #10131a; }
+.cell span { font-size: 12px; color: var(--pmu); }
+
+/* ---------- the window ---------- */
+.mp { --s0: #0d0f13; --s1: #14171d; --s2: #1c2028; --s3: #272c37; --tx: #eef0f4; --tm: #a0a8b6; --tf: #636b7a;
+  --ax: oklch(.82 .12 var(--h)); --on: oklch(.2 .04 var(--h)); --edge: rgba(255,255,255,.08); --veil: rgba(14,16,21,.72);
+  position: relative; width: 360px; color: var(--tx); font-family: var(--sans); border-radius: 18px; user-select: none; -webkit-user-select: none;
+  height: var(--ht); transition: height .32s cubic-bezier(.2,.8,.2,1); box-shadow: 0 0 0 1px var(--edge), 0 24px 60px -12px rgba(0,0,0,.6), 0 6px 18px rgba(0,0,0,.35); }
+.mp.light { --s0: #f6f7fa; --s1: #ffffff; --s2: #eef0f5; --s3: #dfe3ec; --tx: #15181e; --tm: #525a69; --tf: #8a92a1;
+  --ax: oklch(.5 .16 var(--h)); --on: #fff; --edge: rgba(0,0,0,.08); --veil: rgba(255,255,255,.74);
+  box-shadow: 0 0 0 1px var(--edge), 0 24px 50px -14px rgba(30,40,80,.35), 0 6px 16px rgba(30,40,80,.15); }
+.bd { position: absolute; inset: 0; border-radius: inherit; overflow: hidden; background: var(--s1); }
+.bd i { position: absolute; inset: -40px; background: var(--cv); filter: blur(34px) saturate(1.4); transform: scale(1.2); opacity: .9; transition: opacity .3s; }
+.bd b { position: absolute; inset: 0; background: var(--veil); }
+.mp.flat .bd i { opacity: 0; } .mp.flat .bd b { background: var(--s1); }
+.bd canvas { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; transition: opacity .3s; }
+.mp[data-mode=viz] .bd canvas { opacity: 1; }
+.mp[data-mode=viz] .bd b { background: linear-gradient(180deg, rgba(8,9,12,.35), rgba(8,9,12,.15) 40%, rgba(8,9,12,.78)); }
+.mp[data-mode=viz]:not(.light) { --tx: #f2f4f8; --tm: #c0c6d2; --tf: #9aa2b2; }
+
+.hd { position: absolute; left: 0; right: 0; top: 0; height: 34px; padding: 6px 8px 0 10px; display: flex; align-items: center; justify-content: space-between; z-index: 3; transition: opacity .2s; }
+.mp[data-mode=shade] .hd { display: none; }
+.modes { display: flex; gap: 1px; padding: 2px; border-radius: 9px; background: color-mix(in oklab, var(--tx) 7%, transparent); }
+.hd button, .ctl button, button.like, .shade button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; padding: 0; display: grid; place-items: center; }
+.modes button { width: 28px; height: 22px; border-radius: 7px; color: var(--tf); transition: background .15s, color .15s; }
+.modes button:hover { color: var(--tx); }
+.modes button[aria-pressed=true] { background: color-mix(in oklab, var(--tx) 14%, transparent); color: var(--tx); }
+.acts { display: flex; gap: 0; }
+.acts button { width: 26px; height: 26px; border-radius: 8px; color: var(--tf); transition: background .15s, color .15s; }
+.acts button:hover { background: color-mix(in oklab, var(--tx) 10%, transparent); color: var(--tx); }
+.acts button[aria-pressed=true] { color: var(--ax); }
+svg.i { width: 16px; height: 16px; fill: currentColor; display: block; }
+svg.i.s { width: 14px; height: 14px; }
+svg.i.l { width: 22px; height: 22px; }
+svg.i.st { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+
+.body { position: absolute; inset: 34px 0 0; padding: 0 14px 14px; z-index: 2; animation: in .28s cubic-bezier(.2,.8,.2,1); display: flex; flex-direction: column; }
+@keyframes in { from { opacity: 0; transform: translateY(5px); } }
+.cover { flex: none; border-radius: 12px; background: var(--cv); box-shadow: 0 6px 18px rgba(0,0,0,.35), inset 0 0 0 1px rgba(255,255,255,.1); position: relative; overflow: hidden; }
+.cover::after { content: ""; position: absolute; inset: 0; background: radial-gradient(circle at 70% 78%, rgba(255,255,255,.22) 0 14%, transparent 15%); }
+.ttl { font-size: 15px; font-weight: 650; letter-spacing: -.01em; line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.art { font-size: 12.5px; color: var(--tm); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.col { min-width: 0; display: flex; flex-direction: column; }
+.ctl { display: flex; align-items: center; gap: 2px; }
+.ctl button, button.like { width: 34px; height: 34px; border-radius: 50%; transition: background .15s, transform .1s, color .15s; }
+.ctl button:hover, button.like:hover { background: color-mix(in oklab, var(--tx) 10%, transparent); }
+.ctl button:active { transform: scale(.92); }
+.ctl .play, .shade .play { width: 44px; height: 44px; border-radius: 50%; background: var(--ax); color: var(--on); }
+.ctl .play:hover, .shade .play:hover { background: color-mix(in oklab, var(--ax) 88%, var(--tx)); }
+.like[aria-pressed=true] { color: var(--ax); }
+.like.pop svg { animation: pop .4s cubic-bezier(.3,1.6,.5,1); }
+@keyframes pop { 40% { transform: scale(1.35); } }
+.sp { flex: 1; }
+button.like { border-radius: 50%; height: 34px; flex: none; }
+
+.sk { display: flex; align-items: center; gap: 9px; font-size: 11px; font-variant-numeric: tabular-nums; color: var(--tm); }
+.sk button { font: inherit; color: inherit; background: none; border: 0; padding: 2px 0; cursor: pointer; min-width: 34px; }
+.sk button:hover { color: var(--tx); }
+.sk button:last-child { text-align: right; }
+.seek { flex: 1; height: 14px; display: flex; align-items: center; cursor: pointer; touch-action: none; position: relative; }
+.seek::before { content: ""; position: absolute; left: 0; right: 0; height: 3px; border-radius: 2px; background: color-mix(in oklab, var(--tx) 16%, transparent); transition: height .15s; }
+.seek .fill { position: absolute; left: 0; height: 3px; border-radius: 2px; background: var(--tx); transition: height .15s; }
+.seek .knob { position: absolute; width: 11px; height: 11px; margin-left: -5.5px; border-radius: 50%; background: var(--tx); transform: scale(0); transition: transform .15s; box-shadow: 0 1px 4px rgba(0,0,0,.4); }
+.seek:hover::before, .seek:hover .fill { height: 5px; } .seek:hover .knob, .seek.drag .knob { transform: scale(1); }
+
+/* lyrics */
+.lyr { position: relative; height: 138px; overflow: hidden; margin: 10px -14px 0; -webkit-mask: linear-gradient(transparent, #000 24%, #000 76%, transparent); mask: linear-gradient(transparent, #000 24%, #000 76%, transparent); }
+.lyr ol { list-style: none; margin: 0; padding: 0 22px; position: absolute; left: 0; right: 0; top: 0; transition: transform .55s cubic-bezier(.3,.8,.2,1); }
+.lyr li { height: 34px; display: flex; align-items: center; font-size: 15px; font-weight: 600; color: var(--tm); opacity: .5; cursor: pointer; transform-origin: left center; transition: opacity .4s, transform .4s, color .4s; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lyr li:hover { opacity: .85; }
+.lyr li.on { opacity: 1; color: var(--tx); transform: scale(1.2); font-weight: 700; }
+.lyr li.past { opacity: .3; }
+
+/* queue */
+.qh { display: flex; justify-content: space-between; align-items: center; margin: 12px 0 4px; font-size: 11px; font-weight: 600; letter-spacing: .07em; text-transform: uppercase; color: var(--tf); }
+.qh button { font: 500 11px var(--sans); letter-spacing: 0; text-transform: none; color: var(--tm); background: none; border: 0; cursor: pointer; }
+.qh button:hover { color: var(--tx); }
+.q { margin: 0 -8px; display: flex; flex-direction: column; }
+.row { display: flex; align-items: center; gap: 10px; padding: 5px 8px; border-radius: 10px; cursor: pointer; transition: background .15s; }
+.row:hover { background: color-mix(in oklab, var(--tx) 9%, transparent); }
+.row .cover { width: 34px; height: 34px; border-radius: 7px; box-shadow: none; display: grid; place-items: center; }
+.row .cover svg { opacity: 0; color: #fff; transition: opacity .15s; z-index: 1; filter: drop-shadow(0 1px 3px rgba(0,0,0,.6)); }
+.row:hover .cover svg { opacity: 1; }
+.row .ttl { font-size: 13px; font-weight: 600; } .row .art { font-size: 11.5px; }
+.row time { font-size: 11.5px; color: var(--tf); font-variant-numeric: tabular-nums; }
+.drag { color: var(--tf); opacity: 0; } .row:hover .drag { opacity: 1; }
+
+/* shade */
+.mp[data-mode=shade] .body { inset: 0; padding: 8px 10px; flex-direction: row; align-items: center; gap: 10px; }
+.shade .ttl { font-size: 13px; } .shade .art { font-size: 11.5px; }
+.shade .vz { width: 60px; height: 26px; flex: none; opacity: .9; }
+.shade .ring { position: relative; width: 34px; height: 34px; flex: none; }
+.shade .ring svg.r { position: absolute; inset: 0; transform: rotate(-90deg); }
+.shade .ring .play { position: absolute; inset: 4px; width: auto; height: auto; }
+.shade .ring .play svg { width: 14px; height: 14px; }
+.shade .acts button { width: 26px; height: 26px; border-radius: 8px; }
+.shade .ring circle { fill: none; stroke-width: 2; }
+
+/* hud, menu, toast */
+.hud { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%) scale(.96); z-index: 6; opacity: 0; pointer-events: none; transition: opacity .2s, transform .2s;
+  display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-radius: 14px; background: color-mix(in oklab, var(--s0) 78%, transparent); backdrop-filter: blur(14px); box-shadow: 0 0 0 1px var(--edge), 0 8px 24px rgba(0,0,0,.35); font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.hud.on { opacity: 1; transform: translate(-50%, -50%); }
+.hud .vb { width: 110px; height: 4px; border-radius: 2px; background: color-mix(in oklab, var(--tx) 18%, transparent); overflow: hidden; }
+.hud .vb i { display: block; height: 100%; background: var(--tx); border-radius: 2px; }
+.toast { position: absolute; left: 50%; bottom: -34px; transform: translateX(-50%) translateY(6px); opacity: 0; transition: .25s; font: 500 12px var(--sans); color: #e8eaee; background: #20252f; border: 1px solid #2d3340; border-radius: 9px; padding: 6px 11px; white-space: nowrap; pointer-events: none; z-index: 8; }
+.toast.on { opacity: 1; transform: translateX(-50%); }
+.menu { position: absolute; z-index: 9; min-width: 214px; padding: 5px; border-radius: 13px; background: color-mix(in oklab, var(--s2) 94%, transparent); backdrop-filter: blur(18px); box-shadow: 0 0 0 1px var(--edge), 0 16px 40px rgba(0,0,0,.45); font-size: 13px; animation: in .15s; }
+.menu button { width: 100%; display: flex; align-items: center; gap: 10px; text-align: left; font: inherit; color: var(--tx); background: none; border: 0; border-radius: 8px; padding: 7px 10px; cursor: pointer; }
+.menu button:hover { background: color-mix(in oklab, var(--tx) 10%, transparent); }
+.menu .ck { width: 14px; color: var(--ax); font-size: 12px; text-align: center; }
+.menu em { margin-left: auto; font-style: normal; color: var(--tf); font-size: 11.5px; }
+.menu hr { border: 0; border-top: 1px solid var(--edge); margin: 4px 6px; }
+.menu .lab { padding: 6px 10px 3px; font-size: 10.5px; font-weight: 600; letter-spacing: .07em; text-transform: uppercase; color: var(--tf); }
+.menu .sz { display: flex; gap: 3px; padding: 2px 5px 5px; }
+.menu .sz button { justify-content: center; padding: 5px 0; flex: 1; background: color-mix(in oklab, var(--tx) 7%, transparent); }
+.menu .sz button[aria-checked=true] { background: var(--ax); color: var(--on); }
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+</style>
+
+<main>
+  <header>
+    <h1>Serafin mini player: one small window, four ways to use it</h1>
+    <p>Everything below is live. Switch modes with the icons in the title strip, scroll over the window for volume, middle-click to like, double-click to roll it into a shade bar, and right-click for the menu.</p>
+  </header>
+
+  <section class="stage">
+    <div class="wall" id="wall"><div id="hero"></div></div>
+    <aside class="panel">
+      <div><h2 class="ph">Theme</h2><div class="seg" id="thm"><button aria-pressed="true" data-v="dark">Dark</button><button data-v="light">Light</button></div></div>
+      <div><h2 class="ph">Backdrop</h2><div class="seg" id="bdk"><button aria-pressed="true" data-v="blur">Blurred cover</button><button data-v="flat">Flat</button></div></div>
+      <div><h2 class="ph">Size</h2><div class="seg" id="szs"><button aria-pressed="true" data-v="1">1×</button><button data-v="1.25">1.25×</button><button data-v="1.5">1.5×</button><button data-v="2">2×</button></div></div>
+      <div><h2 class="ph">Gestures</h2>
+        <div class="tips">
+          <span><b>Scroll</b> over the window · volume</span>
+          <span><b>Middle-click</b> · like</span>
+          <span><b>Double-click</b> · shade bar</span>
+          <span><b>Right-click</b> · menu</span>
+          <span><b>Click a time</b> · elapsed ↔ remaining</span>
+          <span><b>Click a lyric / queue row</b> · jump there</span>
+          <span><kbd>1</kbd>–<kbd>4</kbd> modes · <kbd>Space</kbd> play · <kbd>←</kbd><kbd>→</kbd> skip</span>
+        </div>
+      </div>
+    </aside>
+  </section>
+
+  <section>
+    <h2>All states</h2>
+    <p>Each is a separate live window, so you can compare spacing and hierarchy side by side.</p>
+    <div class="gallery" id="gal"></div>
+  </section>
+</main>
+
+<script>
+const SONGS = [
+  { t: 'Night Bus Home', a: 'Mira Vale', d: 214, h: 265 },
+  { t: 'Paper Lanterns', a: 'The Quiet Ferry', d: 187, h: 20 },
+  { t: 'Salt & Static', a: 'Okonkwo', d: 241, h: 175 },
+  { t: 'Glasshouse', a: 'Lune Parade', d: 203, h: 330 },
+  { t: 'Low Tide, Late', a: 'Mira Vale', d: 226, h: 80 },
+];
+const LYR = ['·', 'Streetlights fold into the rain', 'Every window hums a name', 'I keep the radio low', 'So the quiet can come along', 'Past the closed-up bakery', 'Past the bridge we never crossed', 'Count the stops by memory', 'Nobody gets off but me', 'Hold the line, hold the light', 'Take the long way, take the night', 'Fold the map, lose the street', 'Let the engine keep the beat', 'Home is only where we stop', 'Home is only where we stop', '·', '·'];
+const lyrT = (i, d) => i === 0 ? 0 : 8 + (i - 1) * ((d - 16) / (LYR.length - 2));
+
+const P = (d, x = '') => `<svg class="i ${x}" viewBox="0 0 24 24">${d}</svg>`;
+const IC = {
+  play: P('<path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5z"/>', 'l'),
+  pause: P('<rect x="6.5" y="5" width="4" height="14" rx="1.3"/><rect x="13.5" y="5" width="4" height="14" rx="1.3"/>', 'l'),
+  prev: P('<path d="M6 5.5a1 1 0 0 1 2 0v13a1 1 0 0 1-2 0zM20 6.3v11.4a1 1 0 0 1-1.6.8l-8-5.7a1 1 0 0 1 0-1.6l8-5.7a1 1 0 0 1 1.6.8z"/>'),
+  next: P('<path d="M16 5.5a1 1 0 0 1 2 0v13a1 1 0 0 1-2 0zM4 6.3v11.4a1 1 0 0 0 1.6.8l8-5.7a1 1 0 0 0 0-1.6l-8-5.7A1 1 0 0 0 4 6.3z"/>'),
+  star: P('<path d="M12 3.6l2.6 5.3 5.8.8-4.2 4.1 1 5.8L12 16.8l-5.2 2.8 1-5.8-4.2-4.1 5.8-.8z"/>', 'st l'),
+  starf: P('<path d="M12 3.6l2.6 5.3 5.8.8-4.2 4.1 1 5.8L12 16.8l-5.2 2.8 1-5.8-4.2-4.1 5.8-.8z"/>', 'l'),
+  compact: P('<rect x="3.5" y="6" width="17" height="12" rx="3.2"/><rect x="6.6" y="9.2" width="4" height="5.6" rx="1.2" fill="currentColor" stroke="none"/>', 'st'),
+  lyrics: P('<path d="M5 6.5h14M5 12h9M5 17.5h12"/>', 'st'),
+  queue: P('<path d="M4 7h11M4 12h11M4 17h6M18 11.5v6m0 0l-2.2-2.2M18 17.5l2.2-2.2" opacity="0"/><path d="M4 7h12M4 12h12M4 17h7"/><path d="M17.5 14.2v5.6l4-2.8z" fill="currentColor"/>', 'st'),
+  viz: P('<path d="M5 14v3M9 8v9M13 5v12M17 10v7M21 13v1" transform="translate(-1.5 .5)"/>', 'st'),
+  pin: P('<path d="M9 4h6l-1 6 3 3v1.5H7V13l3-3zM12 14.5V20"/>', 'st s'),
+  expand: P('<path d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7"/>', 'st s'),
+  close: P('<path d="M6 6l12 12M18 6L6 18"/>', 'st s'),
+  down: P('<path d="M6 9l6 6 6-6"/>', 'st s'),
+  grip: P('<circle cx="9" cy="7" r="1.3"/><circle cx="15" cy="7" r="1.3"/><circle cx="9" cy="12" r="1.3"/><circle cx="15" cy="12" r="1.3"/><circle cx="9" cy="17" r="1.3"/><circle cx="15" cy="17" r="1.3"/>', 's'),
+  vol: P('<path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5zM15.5 9a4 4 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>', 's'),
+};
+const HEIGHT = { compact: 156, lyrics: 318, queue: 342, viz: 236, shade: 48 };
+const fmt = s => { s = Math.max(0, Math.floor(s)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
+const cov = h => `radial-gradient(circle at 28% 24%, oklch(.88 .13 ${h}) 0, transparent 52%), linear-gradient(150deg, oklch(.62 .17 ${h + 28}), oklch(.3 .09 ${h - 22}))`;
+
+const all = [];
+function mount(root, o = {}) {
+  const S = { mode: o.mode || 'compact', prev: o.mode || 'compact', i: o.song ?? 0, t: o.t ?? 52, playing: o.playing ?? true, liked: new Set(o.liked || []), vol: .7, rem: false, pin: true, light: false, flat: false, size: 1, hold: 0 };
+  root.innerHTML = `<div class="mp"><div class="bd"><i></i><canvas></canvas><b></b></div><div class="hd"></div><div class="body"></div><div class="hud">${IC.vol}<div class="vb"><i></i></div><span></span></div><div class="toast"></div></div>`;
+  const mp = root.firstElementChild, $ = s => mp.querySelector(s), song = () => SONGS[S.i];
+  let hudT, toastT;
+
+  const header = () => `<div class="modes">${[['compact', 'Compact'], ['lyrics', 'Lyrics'], ['queue', 'Queue'], ['viz', 'Visualizer']].map(([m, n]) => `<button data-act="mode:${m}" aria-pressed="${S.mode === m}" title="${n}">${IC[m]}</button>`).join('')}</div>
+    <div class="acts">${S.mode === 'viz' ? like() : ''}<button data-act="pin" aria-pressed="${S.pin}" title="Always on top">${IC.pin}</button><button data-act="shade" title="Roll up (double-click)">${IC.down}</button><button data-act="expand" title="Open main window">${IC.expand}</button><button data-act="close" title="Close">${IC.close}</button></div>`;
+  const prevNext = (big) => `<button data-act="prev" title="Previous">${IC.prev}</button><button class="play" data-act="play" data-el="play" title="Play / pause">${S.playing ? IC.pause : IC.play}</button><button data-act="next" title="Next">${IC.next}</button>`;
+  const like = () => `<button class="like" data-act="like" data-el="like" aria-pressed="${S.liked.has(S.i)}" title="Like (middle-click)">${S.liked.has(S.i) ? IC.starf : IC.star}</button>`;
+  const seekRow = () => `<div class="sk"><button data-act="rem" data-el="el" title="Toggle elapsed / remaining"></button><div class="seek" data-el="seek"><div class="fill"></div><div class="knob"></div></div><button data-act="rem" data-el="left"></button></div>`;
+
+  function render() {
+    const s = song(), m = S.mode;
+    mp.dataset.mode = m;
+    mp.style.setProperty('--h', s.h); mp.style.setProperty('--cv', cov(s.h)); mp.style.setProperty('--ht', HEIGHT[m] + 'px');
+    mp.classList.toggle('light', S.light); mp.classList.toggle('flat', S.flat);
+    $('.hd').innerHTML = header();
+    let h = '';
+    if (m === 'compact') h = `<div style="display:flex;gap:14px;height:84px"><div class="cover" style="width:84px;height:84px"></div>
+        <div class="col" style="flex:1;justify-content:space-between"><div><div class="ttl">${s.t}</div><div class="art">${s.a}</div></div><div class="ctl" style="margin-left:-6px">${prevNext()}<span class="sp"></span>${like()}</div></div></div>
+        <div style="margin-top:auto">${seekRow()}</div>`;
+    if (m === 'lyrics') h = `<div style="display:flex;gap:11px;align-items:center"><div class="cover" style="width:44px;height:44px;border-radius:9px"></div><div class="col" style="flex:1"><div class="ttl">${s.t}</div><div class="art">${s.a}</div></div>${like()}</div>
+        <div class="lyr"><ol data-el="lyr">${LYR.map((l, i) => `<li data-act="line:${i}">${l}</li>`).join('')}</ol></div>
+        <div class="ctl" style="justify-content:center;margin-top:8px">${prevNext()}</div><div style="margin-top:auto">${seekRow()}</div>`;
+    if (m === 'queue') h = `<div style="display:flex;gap:12px;align-items:center"><div class="cover" style="width:54px;height:54px;border-radius:10px"></div><div class="col" style="flex:1"><div class="ttl">${s.t}</div><div class="art">${s.a}</div></div><div class="ctl">${like()}<button class="play" data-act="play" data-el="play" style="width:40px;height:40px">${S.playing ? IC.pause : IC.play}</button></div></div>
+        <div class="qh"><span>Up next</span><button data-act="clear">Clear</button></div>
+        <div class="q">${[1, 2, 3, 4].map(k => { const j = (S.i + k) % SONGS.length, q = SONGS[j]; return `<div class="row" data-act="song:${j}"><div class="cover" style="background:${cov(q.h)}">${IC.play}</div><div class="col" style="flex:1"><div class="ttl">${q.t}</div><div class="art">${q.a}</div></div><time>${fmt(q.d)}</time><span class="drag">${IC.grip}</span></div>`; }).join('')}</div>
+        <div style="margin-top:auto">${seekRow()}</div>`;
+    if (m === 'viz') h = `<div style="margin-top:auto;display:flex;gap:12px;align-items:center"><div class="cover" style="width:56px;height:56px;border-radius:11px"></div><div class="col" style="flex:1"><div class="ttl">${s.t}</div><div class="art">${s.a}</div></div><div class="ctl">${prevNext()}</div></div>
+        <div style="margin-top:10px">${seekRow()}</div>`;
+    if (m === 'shade') h = `<div class="shade" style="display:contents"><div class="cover" style="width:32px;height:32px;border-radius:8px"></div><div class="col" style="flex:1"><div class="ttl">${s.t}</div><div class="art">${s.a}</div></div><canvas class="vz"></canvas>
+        <div class="ring"><svg class="r" viewBox="0 0 34 34"><circle cx="17" cy="17" r="15.5" stroke="color-mix(in oklab, var(--tx) 16%, transparent)"/><circle data-el="ring" cx="17" cy="17" r="15.5" stroke="var(--ax)" stroke-linecap="round" stroke-dasharray="97.4" stroke-dashoffset="97.4"/></svg><button class="play" data-act="play" data-el="play">${S.playing ? IC.pause : IC.play}</button></div>
+        <div class="acts"><button data-act="shade" title="Unroll" style="transform:rotate(180deg)">${IC.down}</button></div></div>`;
+    const b = $('.body'); b.innerHTML = h; b.style.animation = 'none'; b.offsetHeight; b.style.animation = '';
+    paint();
+  }
+
+  function paint() {
+    const s = song(), t = S.t;
+    mp.querySelectorAll('[data-el=el]').forEach(e => e.textContent = fmt(t));
+    mp.querySelectorAll('[data-el=left]').forEach(e => e.textContent = S.rem ? fmt(s.d) : '−' + fmt(s.d - t));
+    mp.querySelectorAll('[data-el=el]').forEach(e => e.textContent = S.rem ? '−' + fmt(s.d - t) : fmt(t));
+    const f = t / s.d;
+    mp.querySelectorAll('[data-el=seek]').forEach(e => { e.firstElementChild.style.width = f * 100 + '%'; e.lastElementChild.style.left = f * 100 + '%'; });
+    const ring = $('[data-el=ring]'); if (ring) ring.style.strokeDashoffset = 97.4 * (1 - f);
+    mp.querySelectorAll('[data-el=play]').forEach(e => e.innerHTML = S.playing ? IC.pause : IC.play);
+    const ol = $('[data-el=lyr]');
+    if (ol) {
+      let a = 0; LYR.forEach((_, i) => { if (t >= lyrT(i, s.d)) a = i; });
+      ol.style.transform = `translateY(${52 - (a * 34)}px)`;
+      [...ol.children].forEach((li, i) => { li.classList.toggle('on', i === a); li.classList.toggle('past', i < a); });
+    }
+  }
+
+  function hud() { const h = $('.hud'); h.classList.add('on'); h.querySelector('i').style.width = S.vol * 100 + '%'; h.querySelector('span').textContent = Math.round(S.vol * 100) + '%'; clearTimeout(hudT); hudT = setTimeout(() => h.classList.remove('on'), 900); }
+  function toast(m) { const e = $('.toast'); e.textContent = m; e.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => e.classList.remove('on'), 1500); }
+  function setLike() { S.liked.has(S.i) ? S.liked.delete(S.i) : S.liked.add(S.i); const e = $('[data-el=like]'); if (e) { e.setAttribute('aria-pressed', S.liked.has(S.i)); e.innerHTML = S.liked.has(S.i) ? IC.starf : IC.star; e.classList.remove('pop'); e.offsetHeight; e.classList.add('pop'); } toast(S.liked.has(S.i) ? 'Added to liked songs' : 'Removed from liked songs'); }
+  function go(i) { S.i = (i + SONGS.length) % SONGS.length; S.t = 0; render(); }
+  function setMode(m) { if (m !== 'shade') S.prev = m; S.mode = m; closeMenu(); render(); }
+  function closeMenu() { mp.querySelector('.menu')?.remove(); }
+
+  function act(a) {
+    const [k, v] = a.split(':');
+    if (k === 'mode') setMode(v);
+    else if (k === 'play') { S.playing = !S.playing; paint(); }
+    else if (k === 'next') go(S.i + 1);
+    else if (k === 'prev') S.t > 3 ? (S.t = 0, paint()) : go(S.i - 1);
+    else if (k === 'like') setLike();
+    else if (k === 'rem') { S.rem = !S.rem; paint(); }
+    else if (k === 'pin') { S.pin = !S.pin; $('.hd').innerHTML = header(); toast(S.pin ? 'Always on top' : 'Not on top'); }
+    else if (k === 'shade') setMode(S.mode === 'shade' ? S.prev : 'shade');
+    else if (k === 'expand') toast('Opens the main window');
+    else if (k === 'close') toast('Closes the mini player');
+    else if (k === 'song') { S.i = +v; S.t = 0; S.playing = true; render(); }
+    else if (k === 'line') { S.t = lyrT(+v, song().d); paint(); }
+    else if (k === 'clear') toast('Queue cleared');
+    else if (k === 'size') { S.size = +v; root.style.zoom = S.size; closeMenu(); }
+    else if (k === 'bd') { S.flat = v === 'flat'; closeMenu(); render(); }
+  }
+
+  mp.addEventListener('click', e => { const b = e.target.closest('[data-act]'); if (b) act(b.dataset.act); else closeMenu(); });
+  mp.addEventListener('dblclick', e => { if (!e.target.closest('button,.seek,.row,li,.menu')) act('shade'); });
+  mp.addEventListener('auxclick', e => { if (e.button === 1) { e.preventDefault(); setLike(); } });
+  mp.addEventListener('mousedown', e => { if (e.button === 1) e.preventDefault(); });
+  mp.addEventListener('wheel', e => { e.preventDefault(); S.vol = Math.min(1, Math.max(0, S.vol - e.deltaY * .0007)); hud(); }, { passive: false });
+  mp.addEventListener('contextmenu', e => {
+    e.preventDefault(); closeMenu();
+    const r = mp.getBoundingClientRect(), z = S.size, m = document.createElement('div'); m.className = 'menu';
+    const ck = on => `<span class="ck">${on ? '✓' : ''}</span>`;
+    m.innerHTML = `<button data-act="pin">${ck(S.pin)}Always on top<em>A</em></button><div class="lab">Size</div><div class="sz" role="radiogroup">${[1, 1.25, 1.5, 2].map(z => `<button role="radio" aria-checked="${S.size === z}" data-act="size:${z}">${z}×</button>`).join('')}</div><hr>
+      <div class="lab">Mode</div>${[['compact', 'Compact', 1], ['lyrics', 'Lyrics', 2], ['queue', 'Queue', 3], ['viz', 'Visualizer', 4]].map(([k, n, x]) => `<button data-act="mode:${k}">${ck(S.mode === k)}${n}<em>${x}</em></button>`).join('')}<button data-act="shade">${ck(S.mode === 'shade')}Shade bar<em>dbl-click</em></button><hr>
+      <button data-act="bd:${S.flat ? 'blur' : 'flat'}">${ck(!S.flat)}Blurred cover backdrop</button><button data-act="rem">${ck(S.rem)}Show time remaining</button><hr>
+      <button data-act="expand">${ck(0)}Open main window</button><button data-act="close">${ck(0)}Close mini player<em>Esc</em></button>`;
+    mp.appendChild(m);
+    m.style.left = Math.min((e.clientX - r.left) / z, 360 - 222) + 'px'; m.style.top = Math.min((e.clientY - r.top) / z, HEIGHT[S.mode] - 24) + 'px';
+    const mr = m.getBoundingClientRect(); if (mr.bottom > innerHeight - 8) m.style.top = Math.max(4, (e.clientY - r.top) / z - (mr.bottom - innerHeight + 8) / z) + 'px';
+  });
+  let drag = false;
+  const seekTo = e => { const sk = e.target.closest?.('.seek') || mp.querySelector('.seek.drag'); if (!sk) return; const r = sk.getBoundingClientRect(); S.t = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)) * song().d; paint(); };
+  mp.addEventListener('pointerdown', e => { const sk = e.target.closest('.seek'); if (sk && e.button === 0) { drag = true; sk.classList.add('drag'); sk.setPointerCapture(e.pointerId); seekTo(e); } });
+  mp.addEventListener('pointermove', e => { if (drag) seekTo(e); });
+  mp.addEventListener('pointerup', () => { drag = false; mp.querySelectorAll('.seek.drag').forEach(s => s.classList.remove('drag')); });
+  if (o.keys) addEventListener('keydown', e => {
+    if (e.target.closest?.('input,textarea,select')) return;
+    const m = { 1: 'compact', 2: 'lyrics', 3: 'queue', 4: 'viz' }[e.key];
+    if (m) setMode(m); else if (e.key === ' ') { e.preventDefault(); act('play'); } else if (e.key === 'ArrowRight') act('next'); else if (e.key === 'ArrowLeft') act('prev'); else if (e.key === 'Escape') closeMenu();
+  });
+
+  const api = {
+    S, mp, tick(dt) { if (S.playing) { S.t += dt; if (S.t >= song().d) { go(S.i + 1); } else paint(); } },
+    set(k, v) { if (k === 'light') S.light = v; if (k === 'flat') S.flat = v; if (k === 'size') { S.size = v; root.style.zoom = v; } render(); },
+  };
+  all.push(api); render(); return api;
+}
+
+/* visualizer: one loop for every window */
+const bars = 40, ph = Array.from({ length: bars }, (_, i) => Math.random() * 6 + i * .35);
+function frame(ts) {
+  const t = ts / 1000;
+  for (const a of all) {
+    const cv = a.S.mode === 'viz' ? a.mp.querySelector('.bd canvas') : a.S.mode === 'shade' ? a.mp.querySelector('canvas.vz') : null;
+    if (!cv) continue;
+    const dpr = devicePixelRatio || 1, w = cv.clientWidth, h = cv.clientHeight;
+    if (cv.width !== w * dpr) { cv.width = w * dpr; cv.height = h * dpr; }
+    const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, h);
+    const hue = SONGS[a.S.i].h, on = a.S.playing, shade = a.S.mode === 'shade', n = shade ? 12 : bars;
+    a.lvl = (a.lvl ?? 0) + ((on ? 1 : 0) - (a.lvl ?? 0)) * .06;
+    const bw = w / n;
+    for (let i = 0; i < n; i++) {
+      const p = ph[i % bars], env = .5 + .5 * Math.sin(i / n * Math.PI), beat = .55 + .45 * Math.sin(t * 2.6 + p) ** 2;
+      const v = (.18 + .82 * Math.abs(Math.sin(t * (1.4 + p * .13) + p * 2.1) * Math.sin(t * .7 + i * .5))) * env * beat * a.lvl + .04;
+      const bh = shade ? v * h : v * h * .78, x = i * bw + bw * .18, ww = bw * .64;
+      if (shade) { g.fillStyle = `oklch(.82 .12 ${hue})`; g.beginPath(); g.roundRect(x, (h - bh) / 2, ww, Math.max(2, bh), 2); g.fill(); }
+      else { const gr = g.createLinearGradient(0, h, 0, h - bh); gr.addColorStop(0, `oklch(.7 .16 ${hue} / .0)`); gr.addColorStop(.5, `oklch(.75 .15 ${hue} / .55)`); gr.addColorStop(1, `oklch(.9 .1 ${hue + 20} / .95)`); g.fillStyle = gr; g.beginPath(); g.roundRect(x, h - bh, ww, bh, [ww / 2, ww / 2, 0, 0]); g.fill(); }
+    }
+  }
+  requestAnimationFrame(frame);
+}
+let last = performance.now();
+setInterval(() => { const n = performance.now(), dt = (n - last) / 1000; last = n; all.forEach(a => a.tick(dt)); }, 250);
+requestAnimationFrame(frame);
+
+const hero = mount(document.getElementById('hero'), { mode: 'compact', t: 61, keys: true });
+[['Compact', { mode: 'compact', t: 61 }], ['Lyrics', { mode: 'lyrics', song: 2, t: 58, liked: [2] }], ['Queue', { mode: 'queue', song: 1, t: 33 }], ['Visualizer', { mode: 'viz', song: 3, t: 90 }], ['Shade bar', { mode: 'shade', song: 4, t: 120 }], ['Compact · paused · liked', { mode: 'compact', song: 0, t: 140, playing: false, liked: [0] }]]
+  .forEach(([n, o]) => { const c = document.createElement('div'); c.className = 'cell'; c.innerHTML = '<div></div><span></span>'; c.lastChild.textContent = n; document.getElementById('gal').appendChild(c); mount(c.firstChild, o); });
+
+const wire = (id, fn) => document.querySelectorAll(`#${id} button`).forEach(b => b.onclick = () => { document.querySelectorAll(`#${id} button`).forEach(x => x.setAttribute('aria-pressed', x === b)); fn(b.dataset.v); });
+const wall = document.getElementById('wall');
+wire('thm', v => { wall.classList.toggle('light', v === 'light'); all.forEach(a => a.set('light', v === 'light')); });
+wire('bdk', v => all.forEach(a => a.set('flat', v === 'flat')));
+wire('szs', v => hero.set('size', +v));
+</script>

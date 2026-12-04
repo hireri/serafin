@@ -1,11 +1,11 @@
 // Discord Rich Presence over the local Discord client's IPC socket (no OAuth: the desktop client is already signed in).
 
-use std::collections::HashMap;
-use std::sync::mpsc::{channel, Receiver, TryRecvError};
+use std::sync::mpsc::{channel, Receiver};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use discord_rich_presence::{
-    activity::{Activity, ActivityType, Assets, Button, Party, StatusDisplayType, Timestamps},
+    activity::{Activity, ActivityType, Assets, Button, Party, Secrets, StatusDisplayType, Timestamps},
     DiscordIpc, DiscordIpcClient,
 };
 
@@ -22,31 +22,47 @@ struct Shown {
     cover: Option<String>,
     title: String,
     artist: String,
+    album: String,
+    /// Settings: playing instead of listening, and what the members list shows.
+    kind: u8,
+    status: u8,
     playing: bool,
     dur: u32,
-    /// Party code and how many listeners are connected, while sharing a party.
-    party: Option<(String, i32)>,
+    /// Party code, how many listeners are connected, and whether Discord may offer joining it.
+    party: Option<(String, i32, bool)>,
     links: Vec<(&'static str, String)>,
 }
 
+/// The signed-in Discord user, from the READY message of the IPC handshake (no OAuth needed).
+#[derive(Clone)]
+pub struct Profile {
+    pub name: String,
+    pub avatar: String,
+}
+
+fn profile(user: &serde_json::Value) -> Option<Profile> {
+    let id = user["id"].as_str()?;
+    let name = user["global_name"].as_str().filter(|n| !n.is_empty()).or(user["username"].as_str())?.to_owned();
+    let avatar = match user["avatar"].as_str() {
+        Some(h) => format!("https://cdn.discordapp.com/avatars/{id}/{h}.png?size=128"),
+        // Accounts without a picture get one of six defaults, picked by id.
+        None => format!("https://cdn.discordapp.com/embed/avatars/{}.png", (id.parse::<u64>().unwrap_or(0) >> 22) % 6),
+    };
+    Some(Profile { name, avatar })
+}
+
 pub struct Discord {
+    profile: Arc<Mutex<Option<Profile>>>,
     client: DiscordIpcClient,
     connected: bool,
     next_try: Instant,
     shown: Option<Shown>,
     /// Position and time of the last push, to detect seeks.
     last: (f32, Instant),
-    covers: HashMap<String, Option<String>>,
-    lookup: Option<(String, Receiver<Option<Option<String>>>)>,
-    /// No new lookup before this (after a failed request).
-    lookup_after: Instant,
     /// When the last update or clear was sent.
     sent: Instant,
-}
-
-#[derive(serde::Deserialize)]
-struct CoverReply {
-    url: Option<String>,
+    /// Party codes from Discord's Join button or chat invites, once the listener is running.
+    joins: Option<Receiver<String>>,
 }
 
 /// Discord rejects text under 2 or over 128 characters: cut long text, pad short with trailing spaces.
@@ -58,13 +74,101 @@ fn field(s: &str) -> String {
     t
 }
 
+/// Second connection that only listens: the presence client can't read without blocking, and Discord sends ACTIVITY_JOIN to whichever connection subscribed.
+/// Runs for the life of the app, reconnecting after Discord restarts.
+fn listen(tx: std::sync::mpsc::Sender<String>, ctx: eframe::egui::Context, me: Arc<Mutex<Option<Profile>>>) {
+    use serde_json::json;
+    loop {
+        let mut c = DiscordIpcClient::new(APP_ID);
+        // The handshake is done by hand because `connect` throws away the READY reply, which carries the user.
+        let ready = c.connect_ipc().ok().and_then(|()| c.send(json!({ "v": 1, "client_id": APP_ID }), 0).ok()).and_then(|()| c.recv().ok());
+        if let Some((_, v)) = ready {
+            if let Some(p) = profile(&v["data"]["user"]) {
+                *me.lock().unwrap() = Some(p);
+                ctx.request_repaint();
+            }
+            if c.send(json!({ "cmd": "SUBSCRIBE", "evt": "ACTIVITY_JOIN", "nonce": "join", "args": {} }), 1).is_ok() {
+            while let Ok((op, v)) = c.recv() {
+                match op {
+                    2 => break,
+                    3 => drop(c.send(v, 4)),
+                    _ if v["evt"] == "ACTIVITY_JOIN" => {
+                        let code = v["data"]["secret"].as_str().unwrap_or("");
+                        if !code.is_empty() && code.len() <= 16 && code.bytes().all(|b| b.is_ascii_alphanumeric()) {
+                            if tx.send(code.into()).is_err() {
+                                return;
+                            }
+                            ctx.request_repaint();
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            }
+        }
+        std::thread::sleep(RETRY);
+    }
+}
+
+/// Discord offers an app in the invite picker only if it can launch it through a `discord-<id>://` handler, as it does for games.
+/// A launch carries no party code (that arrives as ACTIVITY_JOIN once running), so the instance lock just shows the window.
+#[cfg(target_os = "linux")]
+fn register_launch() {
+    let Some(data) = std::env::var_os("XDG_DATA_HOME").map(std::path::PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(".local/share"))) else { return };
+    let Some(exe) = std::env::var_os("APPIMAGE").map(std::path::PathBuf::from).or_else(|| std::env::current_exe().ok()) else { return };
+    let scheme = format!("discord-{APP_ID}");
+    let exec = exe.display().to_string().replace('\\', "\\\\").replace('"', "\\\"");
+    let entry = format!("[Desktop Entry]\nName=Serafin\nExec=\"{exec}\" %u\nType=Application\nNoDisplay=true\nCategories=Discord;\nMimeType=x-scheme-handler/{scheme};\n");
+    let file = data.join("applications").join(format!("{scheme}.desktop"));
+    if std::fs::read_to_string(&file).is_ok_and(|old| old == entry) {
+        return;
+    }
+    if std::fs::create_dir_all(file.parent().unwrap()).and_then(|_| std::fs::write(&file, entry)).is_ok() {
+        let _ = std::process::Command::new("xdg-mime").args(["default", &format!("{scheme}.desktop"), &format!("x-scheme-handler/{scheme}")]).output();
+        let _ = std::process::Command::new("update-desktop-database").arg(file.parent().unwrap()).output();
+    }
+}
+
+/// Same for Windows: the per-user URL protocol key Discord's own SDK writes. `reg add` overwrites, so it just runs each start.
+#[cfg(windows)]
+fn register_launch() {
+    use std::os::windows::process::CommandExt;
+    let Ok(exe) = std::env::current_exe() else { return };
+    let key = format!("HKCU\\Software\\Classes\\discord-{APP_ID}");
+    let reg = |sub: &str, name: &str, val: &str| {
+        let mut c = std::process::Command::new("reg");
+        c.args(["add", &format!("{key}{sub}")]);
+        if name.is_empty() { c.arg("/ve"); } else { c.args(["/v", name]); }
+        let _ = c.args(["/d", val, "/f"]).creation_flags(0x0800_0000).output();
+    };
+    reg("", "", &format!("URL:Run game {APP_ID} protocol"));
+    reg("", "URL Protocol", "");
+    reg("\\shell\\open\\command", "", &format!("\"{}\" \"%1\"", exe.display()));
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
+fn register_launch() {}
+
 /// First artist of a joined credit.
 fn first_artist(a: &str) -> &str {
     // ponytail: splits on common separators, so a band named "A, B" loses its tail; harmless for a search.
     a.split([',', '&', ';']).next().unwrap_or(a).trim()
 }
 
-/// Public search/page link for a server song, built from metadata only. `kind`: 1 Last.fm, 2 MusicBrainz.
+/// The song on the service it plays from; SoundCloud and Bandcamp ids aren't links, so those open a search. None for self-hosted servers.
+pub fn service_link(source: &str, id: &str, vid: &str, artist: &str, title: &str) -> Option<(&'static str, String)> {
+    use crate::backend::enc;
+    let q = enc(&format!("{} {title}", first_artist(artist)));
+    match source.split('-').next()? {
+        "yt" if !vid.is_empty() => Some(("Listen on YouTube Music", format!("https://music.youtube.com/watch?v={vid}"))),
+        "spotify" => Some(("Listen on Spotify", format!("https://open.spotify.com/track/{}", id.trim_start_matches("spotify:")))),
+        "soundcloud" => Some(("Search on SoundCloud", format!("https://soundcloud.com/search?q={q}"))),
+        "bandcamp" => Some(("Search on Bandcamp", format!("https://bandcamp.com/search?q={q}"))),
+        _ => None,
+    }
+}
+
+/// Public search/page link built from metadata only. `kind`: 1 Last.fm, 2 MusicBrainz.
 pub fn meta_link(kind: u8, artist: &str, title: &str) -> Option<(&'static str, String)> {
     use crate::backend::enc;
     let artist = first_artist(artist);
@@ -75,57 +179,52 @@ pub fn meta_link(kind: u8, artist: &str, title: &str) -> Option<(&'static str, S
     }
 }
 
+/// What a button slot can show, in the order of the settings dropdown; the stored value is the index into `KINDS`.
+pub const KINDS: [&str; 5] = ["None", "Last.fm", "MusicBrainz", "Listen on source", "Get Serafin"];
+
+/// The buttons a song gets under the current settings: the two slots in order, skipping empty ones and repeats. A slot that
+/// can't apply (Listen on source for a self-hosted song) is left out, so the other one moves up.
+/// Shared by the presence and the settings preview, so the two can't disagree.
+pub fn buttons(o: &crate::settings::Opts, source: &str, id: &str, vid: &str, artist: &str, title: &str) -> Vec<(&'static str, String)> {
+    let mut links: Vec<(&'static str, String)> = Vec::new();
+    for kind in [o.discord_link, o.discord_link2] {
+        let l = match kind {
+            3 => service_link(source, id, vid, artist, title),
+            4 => Some(("Get Serafin", "https://github.com/hireri/serafin".to_string())),
+            k => meta_link(k, artist, title),
+        };
+        if let Some(l) = l.filter(|l| links.iter().all(|x| x.0 != l.0)) {
+            links.push(l);
+        }
+    }
+    links
+}
+
+/// What the members list shows after "Listening to" / "Playing" for the status setting; also the card's header name.
+pub fn status_text<'a>(status: u8, title: &'a str, artist: &'a str, album: &'a str) -> &'a str {
+    match status {
+        1 => artist,
+        2 if !album.is_empty() => album,
+        3 => "Serafin",
+        _ => title,
+    }
+}
+
 impl Discord {
     pub fn new() -> Self {
         Discord {
             client: DiscordIpcClient::new(APP_ID),
             connected: false,
             next_try: Instant::now(),
+            profile: Arc::default(),
             shown: None,
             last: (0., Instant::now()),
-            covers: HashMap::new(),
-            lookup: None,
-            lookup_after: Instant::now(),
             sent: Instant::now().checked_sub(GAP).unwrap_or_else(Instant::now),
+            joins: None,
         }
     }
 
-    /// Cover for a server song from the daemon's MusicBrainz lookup: the cached answer, or None while it is fetched (one request at a time; the repaint on arrival refreshes the presence).
-    pub fn lookup_cover(&mut self, ctx: &eframe::egui::Context, artist: &str, album: &str, title: &str) -> Option<String> {
-        let artist = first_artist(artist);
-        // Without an album the title is the key, so singles don't share one answer.
-        let key = format!("{artist}\0{album}\0{}", if album.is_empty() { title } else { "" });
-        if let Some((k, rx)) = &self.lookup {
-            match rx.try_recv() {
-                Ok(r) => {
-                    match r {
-                        Some(url) => drop(self.covers.insert(k.clone(), url)),
-                        None => self.lookup_after = Instant::now() + RETRY * 4,
-                    }
-                    self.lookup = None;
-                }
-                Err(TryRecvError::Disconnected) => self.lookup = None,
-                Err(TryRecvError::Empty) => {}
-            }
-        }
-        if let Some(c) = self.covers.get(&key) {
-            return c.clone();
-        }
-        if self.lookup.is_none() && !artist.is_empty() && Instant::now() >= self.lookup_after {
-            let (tx, rx) = channel();
-            let path = format!("/cover?artist={}&album={}&title={}", crate::backend::enc(artist), crate::backend::enc(album), crate::backend::enc(title));
-            let ctx = ctx.clone();
-            std::thread::spawn(move || {
-                // Err (daemon unreachable) is reported as None so the miss isn't cached.
-                let _ = tx.send(crate::backend::get::<CoverReply>(&path).ok().map(|r| r.url.filter(|u| u.starts_with("https://"))));
-                ctx.request_repaint();
-            });
-            self.lookup = Some((key, rx));
-        }
-        None
-    }
-
-    fn ensure(&mut self) -> bool {
+    fn ensure(&mut self, ctx: &eframe::egui::Context) -> bool {
         if !self.connected {
             if Instant::now() < self.next_try {
                 return false;
@@ -142,8 +241,29 @@ impl Discord {
                 return false;
             }
             self.shown = None;
+            self.start(ctx);
         }
         true
+    }
+
+    /// Starts the listener (join requests and the user's profile) once; it keeps reconnecting by itself.
+    pub fn start(&mut self, ctx: &eframe::egui::Context) {
+        if self.joins.is_none() {
+            std::thread::spawn(register_launch);
+            let (tx, rx) = channel();
+            let (ctx, me) = (ctx.clone(), self.profile.clone());
+            std::thread::spawn(move || listen(tx, ctx, me));
+            self.joins = Some(rx);
+        }
+    }
+
+    pub fn profile(&self) -> Option<Profile> {
+        self.profile.lock().unwrap().clone()
+    }
+
+    /// The party code of a Join or invite someone accepted in Discord.
+    pub fn take_join(&self) -> Option<String> {
+        self.joins.as_ref()?.try_recv().ok()
     }
 
     fn drop_conn(&mut self) {
@@ -153,10 +273,11 @@ impl Discord {
         self.next_try = Instant::now() + RETRY;
     }
 
-    /// `song` is (title, artist, cover url); `party` the code and listener count to show instead of the progress bar.
+    /// `song` is (title, artist, album, cover url); `party` the code and listener count to show instead of the progress bar.
+    /// `kind`: 0 listening, 1 playing. `status` is what the members list shows: 0 track, 1 artist, 2 album, 3 Serafin.
     /// Pushes only when something Discord displays changed. Paused drops the presence unless `keep_paused`.
-    pub fn update(&mut self, ctx: &eframe::egui::Context, song: Option<(&str, &str, Option<&str>)>, playing: bool, pos: f32, dur: f32, keep_paused: bool, party: Option<(&str, i32)>, links: Vec<(&'static str, String)>) {
-        let Some((title, artist, cover)) = song else {
+    pub fn update(&mut self, ctx: &eframe::egui::Context, song: Option<(&str, &str, &str, Option<&str>)>, kind: u8, status: u8, playing: bool, pos: f32, dur: f32, keep_paused: bool, party: Option<(&str, i32, bool)>, links: Vec<(&'static str, String)>) {
+        let Some((title, artist, album, cover)) = song else {
             return self.clear(ctx);
         };
         if !playing && !keep_paused {
@@ -165,18 +286,25 @@ impl Discord {
         let now = Instant::now();
         let expected = self.last.0 + (now - self.last.1).as_secs_f32();
         let cover = cover.map(str::to_owned);
-        let want = Shown { cover, title: title.into(), artist: artist.into(), playing, dur: dur as u32, party: party.map(|(c, n)| (c.into(), n)), links };
+        let want = Shown { cover, title: title.into(), artist: artist.into(), album: album.into(), kind, status, playing, dur: dur as u32, party: party.map(|(c, n, j)| (c.into(), n, j)), links };
         let jumped = playing && (pos - expected).abs() > JUMP_SECS;
         if self.shown.as_ref() == Some(&want) && !jumped {
             return;
         }
-        if self.wait(ctx) || !self.ensure() {
+        if self.wait(ctx) || !self.ensure(ctx) {
             return;
         }
+        // Discord only lets the members list show the name, state or details line, so an album is shown by naming the activity after it.
+        let (name, display) = match status {
+            1 => ("Serafin", StatusDisplayType::State),
+            2 if !album.is_empty() => (album, StatusDisplayType::Name),
+            3 => ("Serafin", StatusDisplayType::Name),
+            _ => ("Serafin", StatusDisplayType::Details),
+        };
         let mut act = Activity::new()
-            .activity_type(ActivityType::Listening)
-            .name("Serafin")
-            .status_display_type(StatusDisplayType::Details)
+            .activity_type(if kind == 1 { ActivityType::Playing } else { ActivityType::Listening })
+            .name(name)
+            .status_display_type(display)
             .details(field(title));
         if playing {
             let start = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64) - (pos * 1000.) as i64;
@@ -193,8 +321,11 @@ impl Discord {
             // No timestamps, so nothing ticks while paused.
             act = act.state(field(&if artist.is_empty() { "Paused".to_string() } else { format!("{artist} · Paused") }));
         }
-        if let Some((code, n)) = &want.party {
-            act = act.party(Party::new().id(code).size([(*n).clamp(1, crate::party::MAX), crate::party::MAX]));
+        if let Some((code, n, joinable)) = &want.party {
+            act = act.party(Party::new().id(format!("serafin-{code}")).size([(*n).clamp(1, crate::party::MAX), crate::party::MAX]));
+            if *joinable {
+                act = act.secrets(Secrets::new().join(code));
+            }
         }
         if !want.links.is_empty() {
             act = act.buttons(want.links.iter().map(|(label, url)| Button::new(*label, url.as_str())).collect());
@@ -203,11 +334,12 @@ impl Discord {
         if let Some(c) = want.cover.as_deref() {
             assets = assets.large_image(c);
         }
-        if let Some((_, n)) = &want.party {
+        // A playing card shows the party size itself.
+        if let Some((_, n, _)) = want.party.as_ref().filter(|_| kind != 1) {
             // On a listening card this is the line under the artist, where Spotify shows the album.
             assets = assets.large_text(format!("In a party ({n} of {})", crate::party::MAX));
         }
-        if want.cover.is_some() || want.party.is_some() {
+        if want.cover.is_some() || (want.party.is_some() && kind != 1) {
             act = act.assets(assets);
         }
         match self.client.set_activity(act) {
@@ -262,5 +394,8 @@ mod tests {
         assert_eq!(meta_link(1, "A & B", "x y").unwrap().1, "https://www.last.fm/music/A/_/x%20y");
         assert_eq!(meta_link(2, "A", "x").unwrap().1, "https://musicbrainz.org/search?query=A%20x&type=recording");
         assert!(meta_link(0, "A", "x").is_none());
+        assert!(service_link("jellyfin-2", "1", "", "A", "x").is_none());
+        assert_eq!(service_link("soundcloud", "9", "", "A", "x y").unwrap().1, "https://soundcloud.com/search?q=A%20x%20y");
+        assert!(service_link("yt", "1", "", "A", "x").is_none());
     }
 }

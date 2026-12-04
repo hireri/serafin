@@ -186,6 +186,9 @@ pub struct App {
     /// Equalizer popup: when it opened, while it is open. Drawn by `App::eq_popup`.
     pub(crate) eq_open: Option<f64>,
     pub(crate) eq_btn: Rect,
+    /// The titlebar search pill and the commands button beside it; the search overlay grows out of them.
+    pub(crate) search_bar: Rect,
+    pub(crate) search_hot: f32,
     /// Name being typed in the save-preset dialog.
     pub(crate) eq_name: Option<String>,
     /// Items of the carousel whose "Show all" opened the shelf page, with its subtitle.
@@ -198,6 +201,8 @@ pub struct App {
     pub vol_open: bool,
     pub im: crate::player::Immersive,
     mini_wheel: f32,
+    /// The mini player window is open (see `float.rs`).
+    pub float: bool,
     vol_wheel_at: f64,
     pub opts: Opts,
     /// Category shown on the Settings page.
@@ -216,7 +221,7 @@ pub struct App {
     pub video: Option<crate::video::Video>,
     /// OS media controls (MPRIS/SMTC); `None` when the platform backend is unavailable.
     media: Option<Media>,
-    discord: crate::discord::Discord,
+    pub(crate) discord: crate::discord::Discord,
     pub scrobbler: crate::scrobble::Scrobbler,
     pub sources: crate::sources::Sources,
     history: crate::history::History,
@@ -343,6 +348,7 @@ impl App {
         pl.engine.set_volume(volume);
         pl.endless = prefs.opts.endless;
         pl.no_dupes = prefs.opts.no_dupes;
+        crate::data::ADD_TOP.store(prefs.opts.add_top, std::sync::atomic::Ordering::Relaxed);
         pl.skip_on_error = prefs.opts.skip_on_error;
         crate::spotify::set_direct(prefs.opts.spotify_direct);
         if prefs.opts.restore_queue {
@@ -426,6 +432,8 @@ impl App {
             me_btn: Rect::NOTHING,
             eq_open: None,
             eq_btn: Rect::NOTHING,
+            search_bar: Rect::NOTHING,
+            search_hot: 0.,
             eq_name: None,
             shelf: None,
             isl: Isl::default(),
@@ -434,6 +442,7 @@ impl App {
             volume,
             vol_open: false,
             mini_wheel: 0.,
+            float: false,
             vol_wheel_at: f64::NEG_INFINITY,
             opts: prefs.opts.clone(),
             settings_tab: 0,
@@ -632,23 +641,34 @@ impl App {
         let party_w = self.party_button(ui, eqb.min.x - 6., cy, false);
         self.island(ui, eqb.min.x - 6. - party_w - 4., cy);
 
-        // Middle: a search pill centred on the window whatever the clusters beside it do. It only opens the palette.
-        let w = (tb.width() - 680. - 2. * off).clamp(140., 300.);
-        let pill = Rect::from_center_size(pos2(tb.center().x, cy), vec2(w, 32.));
+        // Middle: a search pill and the commands button, centred as one on the window whatever the clusters beside it do.
+        let w = (tb.width() - 680. - 2. * off - 40.).clamp(140., 260.);
+        let both = Rect::from_center_size(pos2(tb.center().x, cy), vec2(w + 40., 32.));
+        self.search_bar = both;
+        let pill = Rect::from_min_size(both.min, vec2(w, 32.));
+        let cmdb = Rect::from_min_size(pos2(pill.max.x + 8., both.min.y), vec2(32., 32.));
+        let rc = tonal(ui, &t, "commands", cmdb, 16., Some(t.s2));
+        icon(ui, icon!("menu"), cmdb.center(), 16., t.tm);
+        let clicked = rc.clicked();
+        rc.tip(&t, "Commands (Ctrl Shift P)");
+        if clicked {
+            self.open_palette(&ctx, crate::palette::Mode::Command);
+        }
         let r = ui.interact(pill, ui.scope_id().with("pill"), egui::Sense::click());
         if r.hovered() {
             ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         let hot = ctx.calm_bool(r.id.with("hot"), r.hovered(), 0.09);
+        self.search_hot = hot;
         p.rect_filled(pill, rad(16.), t.s2.lerp_to_gamma(t.s3, hot));
         icon(ui, icon!("search"), pos2(pill.min.x + 20., cy), 16., t.tm);
         let (kbd, kf) = ("Ctrl K", egui::FontId::monospace(10.5));
         let searched = self.route == Route::Search && !self.submitted.is_empty();
         let kw = text_w(&p, kbd, kf.clone());
         p.text(pos2(pill.max.x - 12., cy), egui::Align2::RIGHT_CENTER, kbd, kf, t.tf);
-        trunc(&p, pos2(pill.min.x + 36., cy), pill.max.x - 12. - kw - 8. - (pill.min.x + 36.), if searched { &self.submitted } else { "Search or run a command" }, font(13.), if searched { t.tx } else { t.tm });
+        trunc(&p, pos2(pill.min.x + 36., cy), pill.max.x - 12. - kw - 8. - (pill.min.x + 36.), if searched { &self.submitted } else { "Search" }, font(13.), if searched { t.tx } else { t.tm });
         if r.clicked() {
-            self.open_palette(&ctx);
+            self.open_palette(&ctx, crate::palette::Mode::Search);
         }
     }
 
@@ -1312,30 +1332,23 @@ impl App {
             self.faded = fade < 1.;
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
-        let mut cover = self.pl.song().filter(|s| s.public_cover()).and_then(|s| match s.thumbnail.as_deref() {
+        // Discord fetches the cover itself, so a LAN address can't work.
+        let cover = self.pl.song().and_then(|s| match s.thumbnail.as_deref() {
             // A downloaded song's cover is a local file: Discord needs the original URL.
-            Some(u) if u.starts_with("file://") => crate::downloads::remote_cover(&s.track()).map(|u| sized_url(&u, 544)),
-            Some(u) => Some(sized_url(u, 544)),
-            None => None,
-        });
-        if cover.is_none() && self.opts.discord && !private && self.opts.discord_cover {
-            if let Some(s) = self.pl.song().filter(|s| !s.public_cover()) {
-                cover = self.discord.lookup_cover(ctx, &s.artist, &s.album, &s.title);
-            }
+            Some(u) if u.starts_with("file://") => crate::downloads::remote_cover(&s.track()),
+            u => u.map(str::to_owned),
+        }).filter(|u| u.starts_with("http") && !crate::player::private_host(u)).map(|u| sized_url(&u, 544));
+        let song = self.pl.song().map(|s| (s.title.as_str(), s.artist.as_str(), s.album.as_str(), cover.as_deref()));
+        if self.opts.discord {
+            self.discord.start(ctx);
         }
-        let song = self.pl.song().map(|s| (s.title.as_str(), s.artist.as_str(), cover.as_deref()));
         if self.opts.discord && !private {
-            let party = self.party.room.as_ref().filter(|_| self.opts.discord_party).map(|r| (r.code.as_str(), r.members.iter().filter(|m| m.connected).count() as i32));
-            let mut links = Vec::new();
-            if let Some(l) = self.pl.song().filter(|s| !s.public_cover()).and_then(|s| crate::discord::meta_link(self.opts.discord_link, &s.artist, &s.title)) {
-                links.push(l);
-            } else if let Some(s) = self.pl.song().filter(|s| self.opts.discord_listen && matches!(s.source(), "yt" | "spotify") && !s.vid().is_empty()) {
-                links.push(("Listen on YouTube Music", format!("https://music.youtube.com/watch?v={}", s.vid())));
-            }
-            if self.opts.discord_get {
-                links.push(("Get Serafin", "https://github.com/hireri/serafin".to_string()));
-            }
-            self.discord.update(ctx, song, self.pl.playing, self.pl.pos, self.pl.dur(), self.opts.discord_paused, party, links);
+            let party = self.party.room.as_ref().filter(|_| self.opts.discord_party).map(|r| {
+                let n = r.members.iter().filter(|m| m.connected).count() as i32;
+                (r.code.as_str(), n, self.opts.discord_join && r.is_host() && n < crate::party::MAX)
+            });
+            let links = self.pl.song().map(|s| crate::discord::buttons(&self.opts, s.source(), s.id(), s.vid(), &s.artist, &s.title)).unwrap_or_default();
+            self.discord.update(ctx, song, self.opts.discord_type, self.opts.discord_status, self.pl.playing, self.pl.pos, self.pl.dur(), self.opts.discord_paused, party, links);
         } else {
             self.discord.clear(ctx);
         }
@@ -1361,6 +1374,11 @@ impl App {
                 Cmd::Prev => self.pl.prev(ctx),
                 Cmd::Seek(secs) => self.pl.seek(secs),
                 Cmd::SeekBy(by) => self.pl.seek((self.pl.pos + by).max(0.)),
+                Cmd::Like => self.pl.set_like(ctx),
+                Cmd::VolumeStep(d) => {
+                    self.volume = (self.volume + d as f32 * self.opts.vol_step as f32 / 100.).clamp(0., 1.);
+                    self.push_volume();
+                }
                 Cmd::SetVolume(v) => {
                     self.volume = v.clamp(0., 1.);
                     self.push_volume();
@@ -1389,7 +1407,7 @@ impl App {
     }
 
     /// Fetches the current and next covers (backdrop + tone) and lyrics ahead of use, and eases the theme toward the current cover's tone.
-    fn follow_track(&mut self, ctx: &Context) {
+    pub(crate) fn follow_track(&mut self, ctx: &Context) {
         self.pl.poll_lyrics(ctx);
         crate::tray::set_dark(ctx.system_theme() != Some(egui::Theme::Light));
         let cur = self.pl.song().and_then(|s| s.thumbnail.clone());
@@ -1443,7 +1461,7 @@ impl App {
         if hit(Modifiers::NONE, Key::Slash) {
             // The slash is also a text event; drop it so it doesn't land in the box the palette is about to focus.
             ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Text(s) if s == "/")));
-            self.open_palette(ctx);
+            self.open_palette(ctx, crate::palette::Mode::Search);
         }
         if hit(Modifiers::NONE, Key::F) {
             self.set_immersive(ctx, !self.im.on);
@@ -1532,6 +1550,7 @@ impl eframe::App for App {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.sp.close();
+        crate::history::flush(&mut self.history);
         crate::backend::stop();
     }
 

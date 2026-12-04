@@ -25,6 +25,9 @@ pub enum Cmd {
     Seek(f32),
     SeekBy(f32),
     SetVolume(f32),
+    /// Raise (1) or lower (-1) the volume by the volume step setting.
+    VolumeStep(i8),
+    Like,
 }
 
 #[derive(Debug, Clone, PartialEq)]

@@ -28,6 +28,7 @@ mod media;
 mod menu;
 mod modal;
 mod page;
+mod float;
 mod palette;
 mod party;
 mod party_bubbles;
@@ -50,7 +51,7 @@ mod viz_gl;
 mod viz_pm;
 
 use eframe::egui;
-use std::{cell::RefCell, rc::Rc, time::Duration};
+use std::{cell::{Cell, RefCell}, rc::Rc, time::Duration};
 
 type Shared = Rc<RefCell<Option<app::App>>>;
 
@@ -86,7 +87,7 @@ fn main() -> eframe::Result {
     let app: Shared = Rc::default();
     let icon = image::load_from_memory(include_bytes!("../assets/logo/serafin-app-icon.png")).expect("bundled app icon").into_rgba8();
     let icon = egui::IconData { width: icon.width(), height: icon.height(), rgba: icon.into_raw() };
-    loop {
+    'main: loop {
         let opts = eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default()
                 .with_icon(icon.clone())
@@ -118,14 +119,43 @@ fn main() -> eframe::Result {
         }
         // Window closed to the tray: keep playing until it is asked for again or the tray quits.
         let ctx = egui::Context::default();
-        while !tray::take_show() && !tray::quitting() {
+        loop {
+            if tray::quitting() {
+                break 'main;
+            }
+            if tray::take_show() {
+                continue 'main;
+            }
+            if app.borrow().as_ref().is_some_and(|a| a.float) {
+                let show = Rc::new(Cell::new(false));
+                let (shared, flag) = (app.clone(), show.clone());
+                tray::set_mini(true);
+                let opts = eframe::NativeOptions { viewport: float::viewport(), ..Default::default() };
+                eframe::run_native("Serafin mini", opts, Box::new(move |cc| {
+                    if let Some(a) = shared.borrow_mut().as_mut() {
+                        a.rebind(cc);
+                    }
+                    toast::init(&cc.egui_ctx);
+                    tray::set_ctx(Some(cc.egui_ctx.clone()));
+                    Ok(Box::new(float::Mini::new(shared.clone(), flag)))
+                }))?;
+                tray::set_mini(false);
+                tray::set_ctx(None);
+                if let Some(a) = app.borrow_mut().as_mut() {
+                    a.float = false;
+                }
+                if tray::quitting() || (!show.get() && !tray::hide_on_close()) {
+                    break 'main; // closed the mini player with no tray to bring anything back
+                }
+                if show.get() {
+                    continue 'main;
+                }
+                continue;
+            }
             if let Some(a) = app.borrow_mut().as_mut() {
                 a.headless(&ctx);
             }
             std::thread::sleep(Duration::from_millis(150));
-        }
-        if tray::quitting() {
-            break;
         }
     }
     backend::stop();

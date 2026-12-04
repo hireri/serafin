@@ -3,7 +3,6 @@
 //! daemon's play log (every source); the range and source chips scope all of it.
 
 use crate::app::App;
-use crate::backend;
 use crate::data::{Bar, Item, Log, Range, State, Stats, Track};
 use crate::gfx::*;
 use crate::menu::Target;
@@ -186,7 +185,7 @@ impl App {
         let p = ui.painter().clone();
         let (l, w) = (card.min.x + 22., card.width() - 44.);
         let top = card.min.y + 74.;
-        d.history.ensure(ui.ctx(), || Ok(Log::load(backend::get("/history/plays")?)));
+        d.ensure_history(ui.ctx());
         let log = match &*d.history.lock() {
             State::Ready(l) => l.clone(),
             State::Failed(e) => return self.note(ui, card, top, e),

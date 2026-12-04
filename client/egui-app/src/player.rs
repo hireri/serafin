@@ -113,7 +113,7 @@ fn song_of(t: &Track) -> Song {
 }
 
 /// Whether the URL's host is one Discord can't reach: loopback, a private or link-local IP, a dotless name, or `.local`/`.lan`.
-fn private_host(url: &str) -> bool {
+pub fn private_host(url: &str) -> bool {
     let host = url.split("://").nth(1).unwrap_or(url).split(['/', '?']).next().unwrap_or("");
     let host = host.rsplit('@').next().unwrap_or(host);
     let host = match host.strip_prefix('[') {
@@ -218,6 +218,10 @@ pub struct Player {
     pub quality: Option<(String, u32)>,
     queue: Vec<Song>,
     cur: usize,
+    /// The queue view shows played songs (its History tab) instead of upcoming ones.
+    pub hist: bool,
+    /// Songs dropped by the last clear, with the id of the song they followed, for undo.
+    cleared: Option<(String, Vec<Song>)>,
     pub playing: bool,
     /// Playhead in seconds. Read from the engine while a stream is loaded; while resolving, where playback will start.
     pub pos: f32,
@@ -392,7 +396,7 @@ fn own_copy(t: &Track) -> Option<audio::StreamInfo> {
 
 impl Player {
     pub fn new(engine: audio::Engine) -> Self {
-        Player { engine, quality: None, queue: vec![], cur: 0, playing: false, pos: 0., loaded: false, scrub: false, seeks: 0, ends: 0, pending: None, req: 0, retried: false, error: None, shuffle: false, repeat: 0, endless: false, radio_off: false, no_dupes: false, skip_on_error: false, off: vec![], alts: Default::default(), alt_job: None, alt_wait: None, fails: 0, qdrag: None, qgen: 0, starts: 0, qgrab: 26., qjump: None, qsettle: None, more: None, seeded: String::new(), radio_job: None, liked: false, like: None, like_event: None, scroll: 0., lyr_anim: LyrAnim::default(), card_scroll: 0., lyr: Lyr::Idle, romaji: false, lyr_size: 1., shown: (PlayerView::Art, f64::NEG_INFINITY), ahead: None, queued: None }
+        Player { engine, quality: None, queue: vec![], cur: 0, hist: false, cleared: None, playing: false, pos: 0., loaded: false, scrub: false, seeks: 0, ends: 0, pending: None, req: 0, retried: false, error: None, shuffle: false, repeat: 0, endless: false, radio_off: false, no_dupes: false, skip_on_error: false, off: vec![], alts: Default::default(), alt_job: None, alt_wait: None, fails: 0, qdrag: None, qgen: 0, starts: 0, qgrab: 26., qjump: None, qsettle: None, more: None, seeded: String::new(), radio_job: None, liked: false, like: None, like_event: None, scroll: 0., lyr_anim: LyrAnim::default(), card_scroll: 0., lyr: Lyr::Idle, romaji: false, lyr_size: 1., shown: (PlayerView::Art, f64::NEG_INFINITY), ahead: None, queued: None }
     }
 
     /// Drops every stored egui timestamp. A new window's `Context` restarts its clock near zero, so times taken from the
@@ -413,6 +417,26 @@ impl Player {
 
     pub fn song(&self) -> Option<&Song> {
         self.queue.get(self.cur)
+    }
+
+    /// Plays the `n`th song after the current one (1 is the next).
+    pub fn play_upcoming(&mut self, ctx: &egui::Context, n: usize) {
+        self.play_index(ctx, self.cur + n);
+    }
+
+    /// The current song's lyrics, or why there are none (and whether they are still loading).
+    pub fn lyrics_now(&self) -> Result<&crate::backend::Lyrics, (&'static str, bool)> {
+        match &self.lyr {
+            Lyr::Done(Some(l)) if !l.lines.is_empty() => Ok(l),
+            Lyr::Done(_) => Err(("No lyrics for this song", false)),
+            Lyr::Failed(_) => Err(("Lyrics unavailable", false)),
+            _ => Err(("Loading lyrics", true)),
+        }
+    }
+
+    /// Position of the current song in the queue.
+    pub fn cur_index(&self) -> usize {
+        self.cur
     }
 
     /// The next song that can play: songs from a source that is turned off stay queued but are passed over.
@@ -635,7 +659,24 @@ impl Player {
     pub fn clear_upcoming(&mut self) {
         // Also stops a library shuffle still adding songs.
         self.starts += 1;
-        self.queue.truncate(self.cur + 1);
+        if self.cur + 1 < self.queue.len() {
+            let id = self.song().map(|s| s.id.clone());
+            let tail = self.queue.split_off(self.cur + 1);
+            self.cleared = id.map(|id| (id, tail));
+        }
+    }
+
+    /// Whether the last clear can still be undone: only while the song it followed is playing.
+    pub fn can_undo(&self) -> bool {
+        self.cleared.as_ref().is_some_and(|(id, _)| self.song().is_some_and(|s| &s.id == id))
+    }
+
+    pub fn undo_clear(&mut self) {
+        if let Some((_, tail)) = self.cleared.take().filter(|_| self.can_undo()) {
+            self.queue.truncate(self.cur + 1);
+            self.queue.extend(tail);
+            self.qgen += 1;
+        }
     }
 
     /// Moves queue item `i` to play right after the current song.
@@ -1492,18 +1533,14 @@ impl App {
         let in_queue = view == PlayerView::Queue && va > 0.99 && !empty;
         let flying = in_queue && self.pl.qflight(ui.input(|i| i.time)).is_some();
         let (f, vf) = if flying { (0., 0.) } else if in_queue { (1., vf) } else { (f, vf) };
-        if in_queue {
-            // Kept for the next frame, so leaving the queue doesn't crossfade from a song that is long gone.
-            (st.shown, st.prev) = (url.clone(), None);
-            ctx.data_mut(|d| d.insert_temp(id, st.clone()));
-        }
         if fl > 0. {
             shadow(ui.painter(), cr, 12., 8, 28, (90. * fl * (1. - va)) as u8);
         }
         if let Some(p) = st.prev.as_deref().filter(|_| f < 1. && !in_queue) {
             paint_cover(ui, p, cr, cr_corners, tint);
         }
-        match st.shown.as_deref() {
+        // In the queue the header shows the playing song's own cover; the backdrop keeps the old one until the new has loaded.
+        match if in_queue { url.as_deref() } else { st.shown.as_deref() } {
             Some(u) => paint_cover(ui, u, cr, cr_corners, tint.gamma_multiply(f)),
             None if url.is_none() && empty => icon(ui, icon!("song"), square.center(), 72., it.tf.gamma_multiply(1. - va)),
             None if url.is_none() && !flying => {
@@ -1548,6 +1585,7 @@ impl App {
 
         // Right-click on the cover in the art view opens the track menu; applied once the drawing borrows end.
         let mut pending_menu: Option<(egui::Pos2, Target)> = None;
+        let mut pending_save: Option<(egui::Pos2, Vec<Track>)> = None;
         let mut menu_btn = None;
         if va < 0.5 {
             let hit = ui.interact(cr, ui.scope_id().with("pl-cover"), Sense::click());
@@ -1803,20 +1841,38 @@ impl App {
                 b.painter().text(pos2(x0, body.min.y + 12.), Align2::LEFT_CENTER, "Nothing in the queue", font(14.), it.tm);
             }
             PlayerView::Queue => {
+                // Top of a played song's row in the History tab, `c` being the current song's index.
+                let hist_row = |j: usize, c: usize| 4. + (c as f32 - 1. - j as f32) * 54.;
                 // How far a held row's highlight reaches left of the text column, so the grip sits as far in as the remove button.
                 const BLEED: f32 = 10.;
                 let mut b = App::region(ui, body.expand2(vec2(BLEED, 0.)));
                 b.set_clip_rect(b.clip_rect().intersect(below));
                 b.set_opacity(op);
                 let bp = b.painter().clone();
-                bp.text(pos2(x0, body.min.y + 12.), Align2::LEFT_CENTER, "Queue", font_w(20., Weight::Bold), it.tx);
+                // Spotify-style tabs: the queue itself, and what already played.
+                let tabs = font_w(20., Weight::Bold);
+                let hist = pl.hist && pl.cur > 0;
+                let qw = crate::gfx::text_w(&bp, "Queue", tabs.clone());
+                let hw = crate::gfx::text_w(&bp, "History", tabs.clone());
+                let tab = |label: &str, x: f32, w: f32, on: bool| {
+                    let hit = press(&b, label, Rect::from_min_size(pos2(x - 4., body.min.y), vec2(w + 8., 26.)));
+                    bp.text(pos2(x, body.min.y + 12.), Align2::LEFT_CENTER, label, tabs.clone(), if on { it.tx } else if hit.hovered() { it.tm } else { it.tf });
+                    hit.clicked() && !on
+                };
+                let to_queue = tab("Queue", x0, qw, !hist);
+                let to_hist = pl.cur > 0 && tab("History", x0 + qw + 16., hw, hist);
+                if to_queue || to_hist {
+                    pl.hist = to_hist;
+                    pl.scroll = 0.;
+                }
+                let hist = pl.hist && pl.cur > 0;
                 let list = Rect::from_min_max(pos2(x0 - BLEED, body.min.y + 30.), body.max);
-                let upcoming = pl.queue.len() - pl.cur - 1;
+                let upcoming = if hist { pl.cur } else { pl.queue.len() - pl.cur - 1 };
                 // Endless mode's songs sit under their own heading, which replaces "NEXT UP" when no queued song is left.
                 let auto_at = first_auto(&pl.queue, pl.cur);
-                let content = 28. + upcoming as f32 * 54. + if auto_at.is_some_and(|a| a > pl.cur + 1) { 26. } else { 0. };
+                let content = if hist { 4. } else { 28. } + upcoming as f32 * 54. + if !hist && auto_at.is_some_and(|a| a > pl.cur + 1) { 26. } else { 0. };
                 let max_scroll = (content - list.height()).max(0.);
-                if b.rect_contains_pointer(list) {
+                                if b.rect_contains_pointer(list) {
                     pl.scroll = (pl.scroll - ui.input(|i| i.smooth_scroll_delta.y)).clamp(0., max_scroll);
                 }
                 // Dragging near (or past) the list's top or bottom edge scrolls it, faster the further out.
@@ -1828,17 +1884,12 @@ impl App {
                         ui.ctx().request_repaint();
                     }
                 }
-                let mut clear = false;
-                if upcoming > 0 {
-                    let f = font_w(12., Weight::Semi);
-                    let cw = crate::gfx::text_w(&bp, "Clear", f.clone()) + 20.;
-                    let r = Rect::from_center_size(pos2(x1 - cw / 2., body.min.y + 12.), vec2(cw, 26.));
-                    let hit = press(&b, "q-clear", r);
-                    if hit.hovered() {
-                        bp.rect_filled(r, rad(13.), it.tx.gamma_multiply(0.12));
-                    }
-                    bp.text(r.center(), Align2::CENTER_CENTER, "Clear", f, if hit.hovered() { it.tx } else { it.tm });
-                    clear = hit.clicked();
+                let (mut clear, mut undo) = (false, false);
+                let mut save = false;
+                if !hist && pl.queue.len() > 1 {
+                    let r = glyph_button(&b, "q-save", pos2(x1 - 12., body.min.y + 12.), 28., icon!("pl"), 18., it.tm);
+                    crate::tip::tip(&r, &self.t, "Save queue as playlist", false);
+                    save = r.clicked();
                 }
                 let lp = bp.with_clip_rect(list);
                 let slot = list.min.y - pl.scroll;
@@ -1855,7 +1906,7 @@ impl App {
                 let shift = |j: usize| (qpos(auto_from, j, from) - qpos(auto_at, j, cur)) * (1. - e);
                 // Rows that can be on screen, padded for the slide after a skip (up to 8 rows) and the autoplay heading.
                 let top_row = cur + 1 + (pl.scroll / 54.) as usize;
-                let seen = top_row.saturating_sub(11).max(from.min(cur))..n.min(top_row + (list.height() / 54.) as usize + 11);
+                let seen = if hist { 0..0 } else { top_row.saturating_sub(11).max(from.min(cur))..n.min(top_row + (list.height() / 54.) as usize + 11) };
                 let clip = list;
                 let vp = bp.with_clip_rect(clip);
                 // Returns (clicked, removed, right-click position, drag handle). Only upcoming rows have a remove button and a handle.
@@ -1916,7 +1967,7 @@ impl App {
                 b.set_clip_rect(clip);
                 // Headings travel with the row below them.
                 let first = cur + 1;
-                if first < n {
+                if first < n && !hist {
                     let text = if auto_at == Some(first) {
                         "AUTOPLAY".to_string()
                     } else if album.is_empty() {
@@ -1927,10 +1978,29 @@ impl App {
                     // Fixed in place: the rows slide over the headings instead of carrying them along.
                     let y = slot + qpos(auto_at, first, cur) - 14.;
                     vp.text(pos2(x0, y), Align2::LEFT_CENTER, text, font_w(10.5, Weight::Semi), it.tf);
+                    // Clear sits on the heading, so it scrolls with the songs it clears.
+                    if flight.is_none() && y > list.min.y - 6. && y < list.max.y {
+                        let f = font_w(10.5, Weight::Semi);
+                        let cw = crate::gfx::text_w(&bp, "CLEAR", f.clone()) + 16.;
+                        let r = Rect::from_center_size(pos2(x1 - cw / 2., y), vec2(cw, 22.));
+                        let hit = press(&b, "q-clear", r);
+                        vp.text(pos2(x1 - 4., y), Align2::RIGHT_CENTER, "CLEAR", f, if hit.hovered() { it.tx } else { it.tf });
+                        clear = hit.clicked();
+                    }
                     if let Some(a) = auto_at.filter(|&a| a > first) {
                         let y = slot + qpos(auto_at, a, cur) - 14.;
                         vp.text(pos2(x0, y), Align2::LEFT_CENTER, "AUTOPLAY", font_w(10.5, Weight::Semi), it.tf);
                     }
+                }
+                if !hist && upcoming == 0 && flight.is_none() && pl.can_undo() {
+                    let y = slot + 28. + 22.;
+                    vp.text(pos2(x0, y), Align2::LEFT_CENTER, "Queue cleared", font(13.), it.tm);
+                    let f = font_w(13., Weight::Semi);
+                    let cw = crate::gfx::text_w(&bp, "Undo", f.clone()) + 20.;
+                    let r = Rect::from_center_size(pos2(x1 - cw / 2., y), vec2(cw, 26.));
+                    let hit = press(&b, "q-undo", r);
+                    vp.text(r.center(), Align2::CENTER_CENTER, "Undo", f, if hit.hovered() { it.tx } else { it.tm });
+                    undo = hit.clicked();
                 }
                 let (mut play, mut gone) = (None, None);
                 let ptr_y = ui.input(|i| i.pointer.interact_pos()).map(|p| p.y);
@@ -1981,6 +2051,29 @@ impl App {
                     if p_ { play = Some(j); }
                     if g_ { gone = Some(j); }
                 }
+                if hist {
+                    // Most recently played first. A skip slides the rows the way it does in the queue: the song leaving the header
+                    // travels down into the top row, and going back the top row travels up into the header.
+                    let at = |j: usize, c: usize| hist_row(j, c);
+                    let first_row = (pl.scroll / 54.) as usize;
+                    let (lo, hi) = (cur.saturating_sub(first_row + (list.height() / 54.) as usize + 11), from.max(cur));
+                    // The song in flight is drawn on its own.
+                    let flying = flight.map(|_| from.min(cur));
+                    for j in lo..hi {
+                        if flying == Some(j) {
+                            continue;
+                        }
+                        let y = slot + at(j, from) * (1. - e) + at(j, cur) * e;
+                        if y > list.max.y || y + 52. < clip.min.y {
+                            continue;
+                        }
+                        // Rows that join or leave the history while skipping several songs fade with the slide.
+                        let alpha = if j > cur { 1. - e } else if j >= from { e } else { 1. };
+                        if row(&mut b, j, &pl.queue[j], y, false, alpha).0 {
+                            play = Some(j);
+                        }
+                    }
+                }
                 let mut drop_to = None;
                 if let (Some(i), Some(py)) = (dragged, ptr_y) {
                     let y = (py - pl.qgrab).clamp(list.min.y, list.max.y - 52.);
@@ -2015,7 +2108,15 @@ impl App {
                         trunc(&p, pos2(at.tx, at.artist_y), tw, s.artist_line(), font(at.artist_size), it.tm.gamma_multiply(alpha));
                     };
                     let (new, old) = (&pl.queue[cur], &pl.queue[from]);
-                    if from < cur {
+                    if hist {
+                        if from < cur {
+                            draw(old, head(old).lerp(at_row(old, slot + hist_row(from, cur)), e), 1.);
+                            draw(new, head(new).up(30. * (1. - e)), e);
+                        } else {
+                            draw(new, at_row(new, slot + hist_row(cur, from)).lerp(head(new), e), 1.);
+                            draw(old, head(old).up(30. * e), 1. - e);
+                        }
+                    } else if from < cur {
                         draw(old, head(old).up(30. * e), 1. - e);
                         draw(new, at_row(new, slot + qpos(auto_from, cur, from)).lerp(head(new), e), 1.);
                     } else {
@@ -2031,7 +2132,11 @@ impl App {
                         fade_blur(&lp, tex, c, square, list.max.y - 40., list.max.y, op);
                     }
                 }
-                if clear {
+                if save {
+                    pending_save = Some((pos2(x1 - 80., body.min.y + 40.), pl.snapshot().0));
+                } else if undo {
+                    pl.undo_clear();
+                } else if clear {
                     pl.clear_upcoming();
                 } else if let Some((from, to, y)) = drop_to {
                     let id = pl.queue.get(from).map(|s| s.id.clone());
@@ -2076,6 +2181,9 @@ impl App {
         }
         if let Some(m) = pending_menu {
             self.toggle_menu(menu_btn, m);
+        }
+        if let Some((at, tracks)) = pending_save {
+            self.new_playlist(at, tracks);
         }
     }
 

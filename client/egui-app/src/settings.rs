@@ -7,7 +7,7 @@ use crate::app::{App, VIDEO_HEIGHTS};
 use crate::data::State;
 use crate::gfx::*;
 use crate::theme::PRESETS;
-use eframe::egui::{self, pos2, vec2, Align2, Rect, ScrollArea, Sense};
+use eframe::egui::{self, pos2, vec2, Align2, Color32, Rect, ScrollArea, Sense};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::HashMap;
@@ -65,13 +65,15 @@ pub struct Opts {
     pub discord_paused: bool,
     /// In a party: show the listener count and elapsed time instead of a progress bar.
     pub discord_party: bool,
-    pub discord_listen: bool,
-    pub discord_get: bool,
-    /// Look up covers of server songs online (the daemon asks MusicBrainz). On by default; the key is new so earlier saved settings pick the default up.
-    #[serde(rename = "discord_server_cover")]
-    pub discord_cover: bool,
-    /// Link button for server songs: 0 none, 1 Last.fm, 2 MusicBrainz.
+    /// As host of a party with room left: let Discord friends join from your profile or an invite in chat.
+    pub discord_join: bool,
+    /// 0 listening, 1 playing (a playing card shows the party size natively).
+    pub discord_type: u8,
+    /// What the members list shows: 0 track, 1 artist, 2 album, 3 Serafin.
+    pub discord_status: u8,
+    /// The two Discord buttons, each one of `discord::KINDS`.
     pub discord_link: u8,
+    pub discord_link2: u8,
     /// Host: let people in without asking.
     pub party_auto_accept: bool,
     /// Pull our player back to the party whenever it drifts; off leaves that to the Sync button.
@@ -127,6 +129,8 @@ pub struct Opts {
     pub vol_step: u8,
     /// Adding a song that is already queued does nothing.
     pub no_dupes: bool,
+    /// "Add to playlist" puts songs at the start of the playlist instead of the end.
+    pub add_top: bool,
     /// Keep recent searches for the command palette.
     pub keep_search: bool,
     /// Interface scale in percent, one of `SCALES`.
@@ -191,7 +195,7 @@ pub struct Opts {
 
 impl Default for Opts {
     fn default() -> Self {
-        Opts { compact: false, hide_off: false, home_layout: 0, tint: true, mode: 0, colours: Colours::Artwork, custom: false, auto_theme: true, accent: 0, spotify_direct: false, spotify_connect: false, crossfade: 0, gapless: true, endless: false, video: true, video_h: VIDEO_HEIGHTS[0], discord: true, discord_paused: false, discord_party: true, discord_listen: false, discord_get: false, discord_cover: true, discord_link: 0, party_auto_accept: false, party_auto_sync: true, party_fallback: true, notify_requests: true, notify_people: false, notify_ended: true, notify_background: true, cache_mb: 512, local_dirs: Vec::new(), hide_explicit: false, hide_video: false, show_bio: true, show_subs: true, show_monthly: true, artist_banner: true, pure_black: false, normalize: true, font: String::new(), romaji: false, lyrics_size: 100, lyrics_center: false, lyrics_follow: true, lyrics_tap_seek: true, reduce_motion: false, close_tray: true, start_minimized: false, autostart: false, seek_step: 5, vol_step: 5, no_dupes: false, keep_search: true, ui_scale: 100, opacity: 100, scroll_speed: 100, target_lufs: -14, eq: Default::default(), eq_presets: Vec::new(), remember_modes: false, sleep_fade: false, progressive_seek: false, image_cache: 96, hide_recents: false, hide_moods: false, hide_top_picks: false, hide_shorts: false, music_only: false, auto_playlists: true, auto_update: true, restore_queue: true, skip_on_error: false, output: String::new(), viz_style: 1, viz_logo: true, logo: 1, viz_ambient: false, viz_wave: false, viz_fps: 60, cover_style: 0, immersive_style: 0, immersive_window: false, sync_player_theme: false, crop_videos: false, custom_titlebar: true }
+        Opts { compact: false, hide_off: false, home_layout: 0, tint: true, mode: 0, colours: Colours::Artwork, custom: false, auto_theme: true, accent: 0, spotify_direct: false, spotify_connect: false, crossfade: 0, gapless: true, endless: false, video: true, video_h: VIDEO_HEIGHTS[0], discord: true, discord_paused: false, discord_party: true, discord_join: false, discord_type: 0, discord_status: 0, discord_link: 0, discord_link2: 0, party_auto_accept: false, party_auto_sync: true, party_fallback: true, notify_requests: true, notify_people: false, notify_ended: true, notify_background: true, cache_mb: 512, local_dirs: Vec::new(), hide_explicit: false, hide_video: false, show_bio: true, show_subs: true, show_monthly: true, artist_banner: true, pure_black: false, normalize: true, font: String::new(), romaji: false, lyrics_size: 100, lyrics_center: false, lyrics_follow: true, lyrics_tap_seek: true, reduce_motion: false, close_tray: true, start_minimized: false, autostart: false, seek_step: 5, vol_step: 5, no_dupes: false, add_top: false, keep_search: true, ui_scale: 100, opacity: 100, scroll_speed: 100, target_lufs: -14, eq: Default::default(), eq_presets: Vec::new(), remember_modes: false, sleep_fade: false, progressive_seek: false, image_cache: 96, hide_recents: false, hide_moods: false, hide_top_picks: false, hide_shorts: false, music_only: false, auto_playlists: true, auto_update: true, restore_queue: true, skip_on_error: false, output: String::new(), viz_style: 1, viz_logo: true, logo: 1, viz_ambient: false, viz_wave: false, viz_fps: 60, cover_style: 0, immersive_style: 0, immersive_window: false, sync_player_theme: false, crop_videos: false, custom_titlebar: true }
     }
 }
 
@@ -1038,6 +1042,12 @@ impl App {
                 self.pl.skip_on_error = self.opts.skip_on_error;
             }
         }
+        if let Some(cy) = self.row(ui, pg, "Add songs to the top of playlists", "Otherwise they go at the end") {
+            self.revert(ui, pg, |o, d| o.add_top = d.add_top);
+            if toggle(ui, &self.t, "add-top", right, cy, &mut self.opts.add_top) {
+                crate::data::ADD_TOP.store(self.opts.add_top, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
         self.sec(ui, pg, "Video");
         if let Some(cy) = self.row(ui, pg, "Play music videos by default", "Show video instead of the cover") {
             self.revert(ui, pg, |o, d| o.video = d.video);
@@ -1771,41 +1781,144 @@ impl App {
         }
     }
 
+    fn discord_settings(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
+        let t = self.t;
+        let off = (!self.opts.discord).then_some("Discord activity is off");
+        self.sec(ui, pg, "Discord");
+        if let Some(cy) = self.row(ui, pg, "Discord activity", "Current song on your Discord profile") {
+            self.revert(ui, pg, |o, d| o.discord = d.discord);
+            toggle(ui, &t, "discord", pg.right(), cy, &mut self.opts.discord);
+        }
+        self.discord_preview(ui, pg);
+        self.sec(ui, pg, "Discord presence");
+        if let Some(cy) = self.row(ui, pg, "Activity type", "Playing shows the party size on the card") {
+            self.revert(ui, pg, |o, d| o.discord_type = d.discord_type);
+            self.opts.discord_type = segmented(ui, &t, "discord-type", pg.right(), cy, &["Listening", "Playing"], (self.opts.discord_type as usize).min(1)) as u8;
+            self.gate(ui, pg, cy, "dc-type", off);
+        }
+        if let Some(cy) = self.row(ui, pg, "Status text", "Shown next to your name in the member list") {
+            self.revert(ui, pg, |o, d| o.discord_status = d.discord_status);
+            self.opts.discord_status = segmented(ui, &t, "discord-status", pg.right(), cy, &["Track", "Artist", "Album", "Serafin"], (self.opts.discord_status as usize).min(3)) as u8;
+            self.gate(ui, pg, cy, "dc-status", off);
+        }
+        if let Some(cy) = self.row(ui, pg, "Keep activity when paused", "Show as paused instead of clearing") {
+            self.revert(ui, pg, |o, d| o.discord_paused = d.discord_paused);
+            toggle(ui, &t, "discord-paused", pg.right(), cy, &mut self.opts.discord_paused);
+            self.gate(ui, pg, cy, "dc-paused", off);
+        }
+        self.sec(ui, pg, "Discord buttons");
+        // Same list for both; the stored value is the index into `KINDS`, the screen order puts the song links first.
+        const SHOW: [usize; 5] = [0, 3, 1, 2, 4];
+        let names: Vec<&str> = SHOW.iter().map(|&k| crate::discord::KINDS[k]).collect();
+        if let Some(cy) = self.row(ui, pg, "First button", "Listen on source opens the song on the service it plays from; your own server's songs have none") {
+            self.revert(ui, pg, |o, d| o.discord_link = d.discord_link);
+            let sel = SHOW.iter().position(|&k| k == self.opts.discord_link as usize).unwrap_or(0);
+            self.opts.discord_link = SHOW[dropdown(ui, &t, "discord-link", pg.right(), cy, &names, sel)] as u8;
+            self.gate(ui, pg, cy, "dc-link", off);
+        }
+        if let Some(cy) = self.row(ui, pg, "Second button", "Discord shows two at most") {
+            self.revert(ui, pg, |o, d| o.discord_link2 = d.discord_link2);
+            let sel = SHOW.iter().position(|&k| k == self.opts.discord_link2 as usize).unwrap_or(0);
+            self.opts.discord_link2 = SHOW[dropdown(ui, &t, "discord-link2", pg.right(), cy, &names, sel)] as u8;
+            self.gate(ui, pg, cy, "dc-link2", off);
+        }
+        self.sec(ui, pg, "Discord party");
+        if let Some(cy) = self.row(ui, pg, "Show listening party", "Party size instead of the progress bar") {
+            self.revert(ui, pg, |o, d| o.discord_party = d.discord_party);
+            toggle(ui, &t, "discord-party", pg.right(), cy, &mut self.opts.discord_party);
+            self.gate(ui, pg, cy, "dc-party", off);
+        }
+        if let Some(cy) = self.row(ui, pg, "Allow joining from Discord", "Join button and chat invites while you host; Discord only offers them on the Playing type") {
+            self.revert(ui, pg, |o, d| o.discord_join = d.discord_join);
+            toggle(ui, &t, "discord-join", pg.right(), cy, &mut self.opts.discord_join);
+            self.gate(ui, pg, cy, "dc-join", off.or((!self.opts.discord_party).then_some("Needs Show listening party")).or((self.opts.discord_type == 0).then_some("Discord only offers invites on the Playing activity type")));
+        }
+    }
+
+    /// The activity as Discord draws it (its dark theme, whatever Serafin's): the member-list line, and the profile card with
+    /// its header, cover, text lines, party size or progress bar, and buttons. Plays the current song, or a sample.
+    fn discord_preview(&self, ui: &egui::Ui, pg: &mut Page) {
+        let o = &self.opts;
+        let song = self.pl.song();
+        let (title, artist, album, thumb) = match song {
+            Some(s) => (s.title.as_str(), s.artist.as_str(), s.album.as_str(), s.thumbnail.as_deref()),
+            None => ("Midnight City", "M83", "Hurry Up, We're Dreaming", None),
+        };
+        let links = match song {
+            Some(s) => crate::discord::buttons(o, s.source(), s.id(), s.vid(), artist, title),
+            None => crate::discord::buttons(o, "yt", "", "x", artist, title),
+        };
+        let party = o.discord_party;
+        let playing = o.discord_type == 1;
+        let name = if o.discord_status == 2 && !album.is_empty() { album } else { "Serafin" };
+        let card_h = 106. + if links.is_empty() { 0. } else { 4. + links.len() as f32 * 40. };
+        let h = 8. + 64. + card_h + 14.;
+        let Some((_, body)) = self.block(ui, pg, "Preview", "How friends see it. Plays the current song", h) else { return };
+        let (p, on) = (ui.painter(), if self.opts.discord { 1. } else { 0.45 });
+        let a = |c: Color32| c.gamma_multiply(on);
+        let (panel_bg, card_bg, white, muted, btn) = (a(Color32::from_rgb(43, 45, 49)), a(Color32::from_rgb(30, 31, 34)), a(Color32::from_rgb(242, 243, 245)), a(Color32::from_rgb(181, 186, 193)), a(Color32::from_rgb(78, 80, 88)));
+        let w = body.width().min(380.);
+        let panel = Rect::from_min_size(body.min + vec2(0., 8.), vec2(w, h - 8.));
+        p.rect_filled(panel, rad(10.), panel_bg);
+        // Member list row: avatar, name, and the status line the setting picks.
+        let m = panel.min + vec2(14., 14.);
+        let me = self.discord.profile();
+        let (uname, avatar) = me.as_ref().map_or(("You", None), |m| (m.name.as_str(), Some(m.avatar.as_str())));
+        let ac = m + vec2(16., 16.);
+        p.circle_filled(ac, 16., a(self.t.ax));
+        p.text(ac, Align2::CENTER_CENTER, uname.chars().next().unwrap_or('Y').to_uppercase().to_string(), font_w(14., Weight::Bold), a(self.t.on_ax));
+        if let Some(u) = avatar.filter(|_| on == 1.) {
+            paint_cover(ui, u, Rect::from_center_size(ac, vec2(32., 32.)), rad(16.), Color32::WHITE);
+        }
+        let verb = if playing { "Playing" } else { "Listening to" };
+        p.text(m + vec2(44., 8.), Align2::LEFT_CENTER, uname, font_w(14., Weight::Semi), white);
+        trunc(p, m + vec2(44., 26.), w - 100., &format!("{verb} {}", crate::discord::status_text(o.discord_status, title, artist, album)), font(12.), muted);
+        // The card.
+        let card = Rect::from_min_size(pos2(panel.min.x + 12., panel.min.y + 64.), vec2(w - 24., card_h));
+        p.rect_filled(card, rad(8.), card_bg);
+        let c = card.min + vec2(12., 14.);
+        p.text(c + vec2(0., 6.), Align2::LEFT_CENTER, format!("{verb} {name}"), font_w(12., Weight::Bold), muted);
+        let img = Rect::from_min_size(c + vec2(0., 20.), vec2(60., 60.));
+        p.rect_filled(img, rad(8.), a(self.t.axc));
+        if let Some(u) = thumb.filter(|_| on == 1.) {
+            paint_cover(ui, u, img, rad(8.), Color32::WHITE);
+        }
+        let tx = img.max.x + 12.;
+        let tw = card.max.x - 12. - tx;
+        let n_party = 3;
+        let mut y = img.min.y + 9.;
+        trunc(p, pos2(tx, y), tw, title, font_w(14., Weight::Bold), white);
+        y += 17.;
+        let who = if party && playing { format!("{artist} ({n_party} of {})", crate::party::MAX) } else { artist.to_string() };
+        trunc(p, pos2(tx, y), tw, &who, font(13.), muted);
+        y += 17.;
+        if party {
+            // In a party the playheads differ, so we send no end time and Discord shows elapsed time instead of a bar. A listening card has no room for the size, so it rides on the cover's text.
+            let line = if playing { "0:42 elapsed".to_string() } else { format!("In a party ({n_party} of {})  ·  0:42 elapsed", crate::party::MAX) };
+            trunc(p, pos2(tx, y), tw, &line, font(12.), muted);
+        } else {
+            p.text(pos2(tx, y), Align2::LEFT_CENTER, "0:42", font(11.), muted);
+            let bar = Rect::from_min_max(pos2(tx + 28., y - 2.), pos2(tx + tw - 28., y + 2.));
+            p.rect_filled(bar, rad(2.), btn);
+            p.rect_filled(Rect::from_min_max(bar.min, pos2(bar.min.x + bar.width() * 0.2, bar.max.y)), rad(2.), white);
+            p.text(pos2(tx + tw, y), Align2::RIGHT_CENTER, "3:44", font(11.), muted);
+        }
+        let mut by = card.min.y + 20. + 60. + 14. + 12.;
+        for (label, _) in &links {
+            let r = Rect::from_min_size(pos2(card.min.x + 12., by), vec2(card.width() - 24., 32.));
+            p.rect_filled(r, rad(4.), btn);
+            p.text(r.center(), Align2::CENTER_CENTER, label, font_w(13., Weight::Semi), white);
+            by += 40.;
+        }
+    }
+
     fn accounts(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
         // The sign-in cards are laid out by `accounts_panel` with 16px of inset, so give it a rect 16px wider each side.
         let wide = Rect::from_min_max(pos2(pg.x0 - 16., pg.y), pos2(pg.x1 + 16., pg.y + 300.));
         pg.y += self.accounts_panel(ui, wide, pg.y - 16.);
         self.lastfm(ui, pg);
         self.listenbrainz(ui, pg);
-        self.sec(ui, pg, "Discord");
-        if let Some(cy) = self.row(ui, pg, "Discord activity", "Current song on your Discord profile") {
-            self.revert(ui, pg, |o, d| o.discord = d.discord);
-            toggle(ui, &self.t, "discord", pg.right(), cy, &mut self.opts.discord);
-        }
-        if let Some(cy) = self.row(ui, pg, "Keep activity when paused", "Show as paused instead of clearing") {
-            self.revert(ui, pg, |o, d| o.discord_paused = d.discord_paused);
-            toggle(ui, &self.t, "discord-paused", pg.right(), cy, &mut self.opts.discord_paused);
-        }
-        if let Some(cy) = self.row(ui, pg, "Show listening party", "Party size instead of progress bar") {
-            self.revert(ui, pg, |o, d| o.discord_party = d.discord_party);
-            toggle(ui, &self.t, "discord-party", pg.right(), cy, &mut self.opts.discord_party);
-        }
-        if let Some(cy) = self.row(ui, pg, "Listen button", "\"Listen on YouTube Music\" link on your activity") {
-            self.revert(ui, pg, |o, d| o.discord_listen = d.discord_listen);
-            toggle(ui, &self.t, "discord-listen", pg.right(), cy, &mut self.opts.discord_listen);
-        }
-        if let Some(cy) = self.row(ui, pg, "Get Serafin button", "Link to the Serafin repository on your activity") {
-            self.revert(ui, pg, |o, d| o.discord_get = d.discord_get);
-            toggle(ui, &self.t, "discord-get", pg.right(), cy, &mut self.opts.discord_get);
-        }
-        if let Some(cy) = self.row(ui, pg, "Cover art for server songs", "For Navidrome and LAN servers, a public cover from MusicBrainz. Never your server's link") {
-            self.revert(ui, pg, |o, d| o.discord_cover = d.discord_cover);
-            toggle(ui, &self.t, "discord-cover", pg.right(), cy, &mut self.opts.discord_cover);
-        }
-        if let Some(cy) = self.row(ui, pg, "Link button for server songs", "A public Last.fm or MusicBrainz link, never your server's") {
-            self.revert(ui, pg, |o, d| o.discord_link = d.discord_link);
-            self.opts.discord_link = segmented(ui, &self.t, "discord-link", pg.right(), cy, &["None", "Last.fm", "MusicBrainz"], (self.opts.discord_link as usize).min(2)) as u8;
-        }
+        self.discord_settings(ui, pg);
         self.sec(ui, pg, "Listening party");
         if let Some(cy) = self.row(ui, pg, "Let people in automatically", "Accept join requests without asking") {
             self.revert(ui, pg, |o, d| o.party_auto_accept = d.party_auto_accept);
@@ -2099,6 +2212,7 @@ impl App {
         }
         self.pl.endless = o.endless;
         self.pl.no_dupes = o.no_dupes;
+        crate::data::ADD_TOP.store(o.add_top, std::sync::atomic::Ordering::Relaxed);
         self.pl.skip_on_error = o.skip_on_error;
         self.pl.set_romaji(o.romaji);
         self.pl.lyr_size = o.lyrics_size as f32 / 100.;
