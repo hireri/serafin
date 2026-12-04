@@ -58,7 +58,7 @@ impl Eq {
     /// Pulls values from an old or hand-edited file back into range.
     pub fn sanitize(&mut self) {
         let ok = |v: f32, lo: f32, hi: f32| if v.is_finite() { v.clamp(lo, hi) } else { 0. };
-        self.bands.iter_mut().for_each(|b| *b = ok(*b, -RANGE, RANGE));
+        self.bands = clamp_bands(self.bands);
         self.preamp = ok(self.preamp, -RANGE, RANGE);
         self.bass = ok(self.bass, 0., RANGE);
         self.spatial = ok(self.spatial, 0., 1.);
@@ -102,6 +102,10 @@ impl Eq {
         let stages = self.stages(rate, INV.get_or_init(|| inverse(rate)));
         hz.iter().map(|h| stages.iter().flatten().map(|c| c.db(*h as f64, rate as f64)).sum::<f64>() as f32).collect()
     }
+}
+
+pub fn clamp_bands(b: [f32; BANDS]) -> [f32; BANDS] {
+    b.map(|v| if v.is_finite() { v.clamp(-RANGE, RANGE) } else { 0. })
 }
 
 type Mat = [[f64; BANDS]; BANDS];
@@ -347,5 +351,15 @@ mod tests {
         let mut buf = vec![0.4, 0.2];
         d.process(&mut buf);
         assert!((buf[0] + buf[1] - 0.6).abs() < 1e-6 && (buf[0] - buf[1] - 0.4).abs() < 1e-6);
+    }
+
+    #[test]
+    fn out_of_range_bands_stay_finite() {
+        let mut d = Dsp::new(48_000, 2);
+        d.set(Eq { bands: clamp_bands([1e30; BANDS]), ..Eq::default() });
+        let mut buf = vec![0.2; 256];
+        d.process(&mut buf);
+        assert!(buf.iter().all(|x| x.is_finite()));
+        assert_eq!(clamp_bands([f32::NAN; BANDS]), [0.; BANDS]);
     }
 }

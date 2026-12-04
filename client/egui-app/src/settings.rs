@@ -2276,6 +2276,7 @@ impl Opts {
         self.target_lufs = nearest(self.target_lufs, &LOUD);
         self.eq.sanitize();
         self.eq_presets.truncate(32);
+        self.eq_presets.iter_mut().for_each(|(_, b)| *b = crate::eq::clamp_bands(*b));
         self.seek_step = nearest(self.seek_step, &SEEK);
         self.vol_step = nearest(self.vol_step, &VOL);
         self.image_cache = nearest(self.image_cache, &IMAGE_CACHE);
