@@ -11,6 +11,7 @@ import android.webkit.WebViewClient
 import dev.metrolist.desktop.PoToken
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -77,5 +78,32 @@ class WebViewPage private constructor(private val webView: WebView) : PoToken.Js
             withTimeout(20_000) { loaded.await() }
             return page!!
         }
+    }
+}
+
+/** Android's [dev.metrolist.desktop.WebTask]: a throwaway WebView on the app's shared cookie jar, so it sees the sign-ins done in [Login]. */
+@SuppressLint("SetJavaScriptEnabled")
+suspend fun webTask(context: Context, url: String, script: String, repeatMs: Long, timeoutMs: Long): String? {
+    val main = Handler(Looper.getMainLooper())
+    val result = CompletableDeferred<String>()
+    var wv: WebView? = null
+    val tick = object : Runnable {
+        override fun run() { wv?.evaluateJavascript(script, null); if (repeatMs > 0) main.postDelayed(this, repeatMs) }
+    }
+    main.post {
+        runCatching {
+            val w = WebView(context).also { wv = it }
+            w.settings.javaScriptEnabled = true
+            w.settings.domStorageEnabled = true
+            w.addJavascriptInterface(object { @JavascriptInterface fun done(v: String) { result.complete(v) } }, "W")
+            w.webViewClient = object : WebViewClient() {
+                override fun onPageFinished(view: WebView, u: String?) { main.removeCallbacks(tick); tick.run() }
+                override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean { result.cancel(); return true }
+            }
+            w.loadUrl(url)
+        }.onFailure { result.cancel() }
+    }
+    return try { withTimeoutOrNull(timeoutMs) { result.await() } } catch (_: kotlinx.coroutines.CancellationException) { null } finally {
+        main.post { main.removeCallbacks(tick); wv?.destroy() }
     }
 }

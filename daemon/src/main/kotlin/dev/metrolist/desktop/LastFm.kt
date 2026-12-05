@@ -97,12 +97,19 @@ object LastFm {
 
     /** The API no longer serves profiles, and the profile page sits behind a browser challenge, so the login helper's webview reads the picture and the daemon keeps it until the next sign-in. */
     private fun refreshAvatar(user: String) {
-        val helper = System.getenv("SERAFIN_LOGIN_HELPER")?.takeIf { File(it).isFile } ?: return
+        val web = WebTask.run
+        val helper = System.getenv("SERAFIN_LOGIN_HELPER")?.takeIf { File(it).isFile }
+        if (web == null && helper == null) return
         avatarTried = true
         CoroutineScope(Dispatchers.IO).launch {
             runCatching {
-                val p = ProcessBuilder(helper, "lastfm-avatar", user).redirectErrorStream(true).start()
-                val url = p.inputStream.bufferedReader().readText().trim().takeIf { p.waitFor() == 0 && it.startsWith("https://") }
+                val url = if (web != null) {
+                    val page = "https://www.last.fm/user/" + user.filter { it.isLetterOrDigit() && it.code < 128 || it == '_' || it == '-' }
+                    web(page, "(()=>{const m=document.querySelector('meta[property=\"og:image\"]');if(m&&m.content)W.done(m.content)})()", 1000, 30_000)
+                } else {
+                    val p = ProcessBuilder(helper!!, "lastfm-avatar", user).redirectErrorStream(true).start()
+                    p.inputStream.bufferedReader().readText().trim().takeIf { p.waitFor() == 0 }
+                }?.takeIf { it.startsWith("https://") }
                 if (url != null) creds.update { c -> c.copy(lastfm = c.lastfm?.takeIf { it.username == user }?.copy(avatar = url) ?: c.lastfm) }
             }.onFailure { System.err.println("last.fm avatar: $it") }
         }

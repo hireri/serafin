@@ -185,6 +185,7 @@ class DaemonService : Service() {
                 AppContext.connectivity = getSystemService(ConnectivityManager::class.java)
                 timber.log.Timber.enabled = true // goes to logcat as System.err; debug builds only for now
                 PoToken.openPage = { html -> WebViewPage.open(applicationContext, html) }
+                dev.metrolist.desktop.WebTask.run = { u, s, r, t -> webTask(applicationContext, u, s, r, t) }
                 val (port, token) = startDaemon()
                 val tmp = File(dir, "daemon.json.tmp")
                 tmp.writeText("""{"port":$port,"token":"$token"}""")

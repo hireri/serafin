@@ -30,6 +30,9 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import java.io.File
 
 /**
@@ -209,9 +212,20 @@ class SoundCloudSource(override val config: SourceConfig) : MusicSource {
     override suspend fun like(id: String, on: Boolean) {
         if (token == null) unsupported()
         // DataDome, SoundCloud's bot protection, always answers plain HTTP clients with a captcha on likes, so go straight to a real browser session when there is one.
+        WebTask.run?.let { return likeInPage(it, id, on) }
         System.getenv("SERAFIN_LOGIN_HELPER")?.takeIf { File(it).isFile }?.let { return likeInBrowser(it, id, on) }
         val r = call(if (on) HttpMethod.Put else HttpMethod.Delete, "/users/${me()}/track_likes/$id", emptyMap())
         check(r.status.isSuccess()) { "SoundCloud like failed: HTTP ${r.status.value} ${r.bodyAsText().take(120)}" }
+    }
+
+    /** Same as [likeInBrowser] but in the host's own WebView, which shares the SoundCloud sign-in session. A DataDome captcha is reported, not shown. */
+    private suspend fun likeInPage(web: suspend (String, String, Long, Long) -> String?, id: String, on: Boolean) = likeLock.withLock {
+        val url = "https://api-v2.soundcloud.com/users/${me()}/track_likes/$id?client_id=${clientId()}"
+        val q = { s: String -> kotlinx.serialization.json.JsonPrimitive(s).toString() }
+        val js = "(async()=>{try{await new Promise(r=>setTimeout(r,1500));const r=await fetch(${q(url)},{method:'${if (on) "PUT" else "DELETE"}',headers:{Authorization:${q("OAuth $token")}},credentials:'include'});W.done(JSON.stringify({s:r.status,b:(await r.text()).slice(0,300)}))}catch(e){W.done(JSON.stringify({s:0,b:String(e)}))}})()"
+        val r = Json.parseToJsonElement(web("https://soundcloud.com/", js, 0, 30_000) ?: error("SoundCloud like timed out")).jsonObject
+        val status = r["s"]?.jsonPrimitive?.int ?: 0
+        check(status in 200..299) { "SoundCloud like failed: HTTP $status ${r["b"]?.jsonPrimitive?.content}" }
     }
 
     /** Sends the like from the login helper's webview (its own SoundCloud session), which shows the captcha window if DataDome insists. */
@@ -317,3 +331,8 @@ private fun JsonObject.str(k: String) = (this[k] as? JsonPrimitive)?.contentOrNu
 private fun JsonObject.long(k: String) = (this[k] as? JsonPrimitive)?.longOrNull
 private fun JsonObject.bool(k: String) = (this[k] as? JsonPrimitive)?.booleanOrNull == true
 private fun idOf(o: JsonObject) = o.str("id") ?: o.str("urn")
+
+/** Set by hosts with a native WebView (Android) in place of the login helper: loads [url], runs [script] after each page load (and every [repeatMs] if > 0); the script hands back its result with `W.done(string)`. Null on timeout. */
+object WebTask {
+    @Volatile var run: (suspend (url: String, script: String, repeatMs: Long, timeoutMs: Long) -> String?)? = null
+}
