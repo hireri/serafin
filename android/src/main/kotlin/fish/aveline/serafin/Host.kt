@@ -74,6 +74,9 @@ class SerafinActivity : NativeActivity() {
 
     fun openUrl(url: String) = startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)))
 
+    fun videoOpen(id: Int, url: String, token: String) = VideoDecoder.open(id, url, token)
+    fun videoClose(id: Int) = VideoDecoder.close(id)
+
     /** Rust: a desktop-style notification (party joins and the like). */
     fun notify(title: String, body: String) {
         val nm = getSystemService(NotificationManager::class.java)

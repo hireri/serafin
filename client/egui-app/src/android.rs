@@ -292,3 +292,18 @@ pub fn save_image(name: &str, bytes: &[u8]) -> bool {
     };
     go().unwrap_or(false)
 }
+
+pub fn video_open(id: i32, url: &str, token: &str) {
+    use jni::objects::JValue;
+    let Some(app) = APP.get() else { return };
+    let Ok(vm) = (unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) }) else { return };
+    let Ok(mut env) = vm.attach_current_thread() else { return };
+    let s: Vec<_> = [url, token].iter().filter_map(|t| env.new_string(t).ok()).collect();
+    if s.len() == 2 {
+        call_activity("videoOpen", "(ILjava/lang/String;Ljava/lang/String;)V", &[JValue::Int(id), JValue::Object(&s[0]), JValue::Object(&s[1])]);
+    }
+}
+
+pub fn video_close(id: i32) {
+    call_activity("videoClose", "(I)V", &[jni::objects::JValue::Int(id)]);
+}
