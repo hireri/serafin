@@ -39,8 +39,7 @@ object Services {
 
     init {
         InnerTubeXPlayer.initialize(context)
-        // ponytail: PoToken needs java.net.http, which Android lacks; on Android this stays off until it moves to OkHttp.
-        runCatching { PoToken.install() }
+        PoToken.install()
     }
 
     suspend fun search(query: String): List<TrackDto> = ytSearch(query, "song", 0).filterIsInstance<SongItem>().map { it.toDto() }

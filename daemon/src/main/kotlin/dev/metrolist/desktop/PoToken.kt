@@ -21,10 +21,10 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
 import timber.log.Timber
 import java.io.File
-import java.net.URI
-import java.net.http.HttpClient
-import java.net.http.HttpRequest
-import java.net.http.HttpResponse
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import java.time.Duration
 import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
@@ -44,7 +44,7 @@ object PoToken {
     private const val USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) " +
         "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.3"
 
-    private val http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build()
+    private val http = OkHttpClient.Builder().connectTimeout(Duration.ofSeconds(10)).callTimeout(Duration.ofSeconds(20)).build()
     private val lock = Mutex()
     private var page: Page? = null
     private var idle: Job? = null
@@ -56,14 +56,28 @@ object PoToken {
         PoTokenGenerator.provider = { videoId, visitorData -> mint(videoId, visitorData) }
     }
 
+    /** A script page the BotGuard code runs in: `eval` runs an async function body and returns what it `return`s. */
+    interface JsPage {
+        val alive: Boolean
+        suspend fun eval(body: String): String
+        fun close()
+    }
+
+    /** Set by hosts with a native WebView (Android); otherwise the `serafin-potoken` helper process is used. */
+    @Volatile var openPage: (suspend (html: String) -> JsPage)? = null
+
     private suspend fun mint(videoId: String, visitorData: String): PoTokenResult? {
-        val helper = System.getenv("SERAFIN_POTOKEN_HELPER")?.takeIf { File(it).isFile }
-        if (helper == null) {
-            Timber.tag(TAG).w("serafin-potoken helper not found; no web PoToken")
-            return null
+        val open = openPage ?: run {
+            val helper = System.getenv("SERAFIN_POTOKEN_HELPER")?.takeIf { File(it).isFile }
+            if (helper == null) {
+                Timber.tag(TAG).w("serafin-potoken helper not found; no web PoToken")
+                return null
+            }
+            val opener: suspend (String) -> JsPage = { html -> ProcessPage.open(helper, html) }
+            opener
         }
         return try {
-            withTimeout(60_000) { attempt(helper, videoId, visitorData, retry = true) }
+            withTimeout(60_000) { attempt(open, videoId, visitorData, retry = true) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -72,13 +86,13 @@ object PoToken {
         }
     }
 
-    private suspend fun attempt(helper: String, videoId: String, visitorData: String, retry: Boolean): PoTokenResult {
+    private suspend fun attempt(open: suspend (String) -> JsPage, videoId: String, visitorData: String, retry: Boolean): PoTokenResult {
         val p = lock.withLock {
             idle?.cancel()
             val current = page?.takeIf { it.visitorData == visitorData && it.alive && !it.expired }
                 ?: run {
                     page?.close()
-                    Page.create(helper, visitorData).also { page = it }
+                    Page.create(open, visitorData).also { page = it }
                 }
             // Armed as the page is handed out: a mint times out long before the idle limit does.
             idle = CoroutineScope(Dispatchers.Default).launch {
@@ -100,18 +114,16 @@ object PoToken {
             p.close()
             if (!retry) throw e
             Timber.tag(TAG).w("mint failed (${e.message}); recreating page")
-            attempt(helper, videoId, visitorData, retry = false)
+            attempt(open, videoId, visitorData, retry = false)
         }
     }
 
-    private class Page(private val process: Process, val visitorData: String) {
-        lateinit var streamingPot: String
-        var expiresAt: Instant = Instant.MAX
+    /** The desktop transport: a helper process hosting a webview, speaking one JSON object per line. */
+    private class ProcessPage(private val process: Process) : JsPage {
         private val ids = AtomicLong(1)
         private val pending = ConcurrentHashMap<Long, CompletableDeferred<String>>()
         private val ready = CompletableDeferred<Unit>()
-        val alive get() = process.isAlive
-        val expired get() = Instant.now().isAfter(expiresAt)
+        override val alive get() = process.isAlive
 
         init {
             Thread({
@@ -132,9 +144,9 @@ object PoToken {
             else waiting.completeExceptionally(IllegalStateException(value.lineSequence().first()))
         }
 
-        fun close() = process.destroy()
+        override fun close() = process.destroy()
 
-        suspend fun eval(body: String): String {
+        override suspend fun eval(body: String): String {
             val id = ids.getAndIncrement()
             val reply = CompletableDeferred<String>().also { pending[id] = it }
             try {
@@ -146,20 +158,44 @@ object PoToken {
             }
         }
 
+        companion object {
+            suspend fun open(helper: String, pageHtml: String): JsPage {
+                val html = File.createTempFile("potoken", ".html").apply { writeText(pageHtml) }
+                val process = withContext(Dispatchers.IO) {
+                    ProcessBuilder(helper, html.path).redirectError(ProcessBuilder.Redirect.INHERIT).start()
+                }
+                val page = ProcessPage(process)
+                try {
+                    withTimeout(20_000) { page.ready.await() }
+                    html.delete() // the helper has read it
+                    return page
+                } catch (e: Throwable) {
+                    html.delete()
+                    process.destroy()
+                    throw e
+                }
+            }
+        }
+    }
+
+    private class Page(private val js: JsPage, val visitorData: String) {
+        lateinit var streamingPot: String
+        var expiresAt: Instant = Instant.MAX
+        val alive get() = js.alive
+        val expired get() = Instant.now().isAfter(expiresAt)
+
+        fun close() = js.close()
+
+        suspend fun eval(body: String) = js.eval(body)
+
         suspend fun mint(identifier: String): String =
             u8ToBase64(eval("const t = await obtainPoToken(${stringToU8(identifier)}); return t.join(',')"))
 
         companion object {
-            suspend fun create(helper: String, visitorData: String): Page {
+            suspend fun create(open: suspend (String) -> JsPage, visitorData: String): Page {
                 Timber.tag(TAG).d("Creating PoToken page")
-                val html = File.createTempFile("potoken", ".html").apply { writeText(PO_TOKEN_HTML) }
-                val process = withContext(Dispatchers.IO) {
-                    ProcessBuilder(helper, html.path).redirectError(ProcessBuilder.Redirect.INHERIT).start()
-                }
-                val page = Page(process, visitorData)
+                val page = Page(open(PO_TOKEN_HTML), visitorData)
                 try {
-                    withTimeout(20_000) { page.ready.await() }
-                    html.delete() // the helper has read it
                     val challenge = parseChallengeData(post("https://www.youtube.com/api/jnn/v1/Create", "[ \"$REQUEST_KEY\" ]"))
                     val botguardResponse = page.eval("const r = await runBotGuard($challenge); window.webPoSignalOutput = r.webPoSignalOutput; return r.botguardResponse")
                     val (integrityToken, seconds) = parseIntegrityTokenData(post("https://www.youtube.com/api/jnn/v1/GenerateIT", "[ \"$REQUEST_KEY\", \"$botguardResponse\" ]"))
@@ -169,25 +205,24 @@ object PoToken {
                     Timber.tag(TAG).d("Streaming PoToken generated")
                     return page
                 } catch (e: Throwable) {
-                    html.delete()
-                    process.destroy()
+                    page.close()
                     throw e
                 }
             }
 
             private suspend fun post(url: String, body: String): String = withContext(Dispatchers.IO) {
-                val req = HttpRequest.newBuilder(URI(url))
-                    .timeout(Duration.ofSeconds(20))
+                val req = Request.Builder().url(url)
                     .header("User-Agent", USER_AGENT)
                     .header("Accept", "application/json")
-                    .header("Content-Type", "application/json+protobuf")
                     .header("x-goog-api-key", API_KEY)
                     .header("x-user-agent", "grpc-web-javascript/0.1")
-                    .POST(HttpRequest.BodyPublishers.ofString(body))
+                    .post(body.toByteArray().toRequestBody("application/json+protobuf".toMediaType()))
                     .build()
-                val res = http.send(req, HttpResponse.BodyHandlers.ofString())
-                check(res.statusCode() == 200 && res.body().isNotEmpty()) { "botguard ${url.substringAfterLast('/')} failed (code=${res.statusCode()})" }
-                res.body()
+                http.newCall(req).execute().use { res ->
+                    val text = res.body.string()
+                    check(res.code == 200 && text.isNotEmpty()) { "botguard ${url.substringAfterLast('/')} failed (code=${res.code})" }
+                    text
+                }
             }
         }
     }
