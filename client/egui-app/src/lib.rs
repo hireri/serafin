@@ -78,6 +78,8 @@ impl eframe::App for Carry {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, f: &mut eframe::Frame) {
+        #[cfg(target_os = "android")]
+        android::frame();
         if let Some(a) = self.0.borrow_mut().as_mut() {
             eframe::App::ui(a, ui, f);
         }

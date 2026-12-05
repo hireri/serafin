@@ -20,6 +20,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
 import com.metrolist.music.utils.AppContext
+import dev.metrolist.desktop.PoToken
 import dev.metrolist.desktop.startDaemon
 import java.io.File
 import java.net.URL
@@ -35,6 +36,14 @@ private const val NEXT = 3
 private const val PREV = 4
 private const val SEEK = 5
 
+/** Tells every part of the process (Rust, the daemon) where the bundled Spotify helper lives. */
+class SerafinApp : android.app.Application() {
+    override fun onCreate() {
+        super.onCreate()
+        android.system.Os.setenv("SERAFIN_LOGIN_HELPER", File(applicationInfo.nativeLibraryDir, "libserafin_login.so").path, true)
+    }
+}
+
 /** The Rust UI is a NativeActivity; this starts the daemon service and relays what the player shows to the media session. */
 class SerafinActivity : NativeActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -49,6 +58,21 @@ class SerafinActivity : NativeActivity() {
     // Called from Rust over JNI (android.rs), on its own thread.
     fun setMetadata(title: String, artist: String, album: String, cover: String, durationMs: Long) = Playback.setMetadata(title, artist, album, cover, durationMs)
     fun setPlayback(state: Int, posMs: Long) = Playback.setPlayback(state, posMs)
+
+    fun startLogin(service: String, url: String, token: String) {
+        Login.state = 0
+        startActivity(Intent(this, LoginActivity::class.java).putExtra("service", service).putExtra("url", url).putExtra("token", token))
+    }
+
+    fun loginState(): Int = Login.state
+
+    /** Rust: the Spotify helper finished, so close the sign-in page. */
+    fun finishLogin(ok: Boolean) {
+        Login.state = if (ok) 1 else 2
+        Login.current?.let { a -> a.runOnUiThread { a.finish() } }
+    }
+
+    fun openUrl(url: String) = startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)))
 }
 
 /** What the media session and its notification show; the Rust player is the source of truth and is only mirrored here. */
@@ -62,6 +86,9 @@ object Playback {
     private var art: Bitmap? = null
     private var state = PlaybackState.STATE_NONE
     private var posMs = 0L
+
+    // NativeActivity dlopens the library itself, which does not register it for JNI symbol lookup; loadLibrary does.
+    init { System.loadLibrary("serafin_app") }
 
     /** Implemented in Rust (android.rs); queues the command for the UI thread. */
     @JvmStatic external fun nativeCommand(code: Int, arg: Float)
@@ -156,6 +183,8 @@ class DaemonService : Service() {
                 System.setProperty("metrolist.dataDir", dir.path)
                 AppContext.context = applicationContext
                 AppContext.connectivity = getSystemService(ConnectivityManager::class.java)
+                timber.log.Timber.enabled = true // goes to logcat as System.err; debug builds only for now
+                PoToken.openPage = { html -> WebViewPage.open(applicationContext, html) }
                 val (port, token) = startDaemon()
                 val tmp = File(dir, "daemon.json.tmp")
                 tmp.writeText("""{"port":$port,"token":"$token"}""")

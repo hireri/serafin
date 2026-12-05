@@ -3,7 +3,7 @@
 
 use android_activity::AndroidApp;
 use crate::media::Cmd;
-use std::{cell::RefCell, rc::Rc, sync::{Mutex, OnceLock}};
+use std::{cell::RefCell, rc::Rc, sync::{atomic::{AtomicU64, Ordering}, Mutex, OnceLock}, time::{Duration, Instant}};
 
 static APP: OnceLock<AndroidApp> = OnceLock::new();
 
@@ -74,6 +74,14 @@ fn android_main(app: AndroidApp) {
     let shared: crate::Shared = Rc::new(RefCell::new(None));
     let r = eframe::run_native("Serafin", opts, Box::new(move |cc| {
         *shared.borrow_mut() = Some(crate::app::App::new(cc));
+        let (app, ctx) = (shared.clone(), cc.egui_ctx.clone());
+        start_background_tick(Duration::from_millis(250), move || {
+            if frames_stopped() {
+                if let Some(a) = app.borrow_mut().as_mut() {
+                    a.headless(&ctx);
+                }
+            }
+        });
         crate::toast::init(&cc.egui_ctx);
         Ok(Box::new(crate::Carry(shared.clone())))
     }));
@@ -142,4 +150,110 @@ pub fn set_metadata(title: &str, artist: &str, album: &str, cover: &str, duratio
 pub fn set_playback(state: i32, pos_ms: i64) {
     use jni::objects::JValue;
     call_activity("setPlayback", "(IJ)V", &[JValue::Int(state), JValue::Long(pos_ms)]);
+}
+
+static START: OnceLock<Instant> = OnceLock::new();
+static LAST_FRAME_MS: AtomicU64 = AtomicU64::new(0);
+
+/// Called from every drawn frame; the background tick uses it to tell whether the UI is running.
+pub fn frame() {
+    LAST_FRAME_MS.store(START.get_or_init(Instant::now).elapsed().as_millis() as u64, Ordering::Relaxed);
+}
+
+/// True when no frame was drawn recently (the activity is stopped and eframe has no window to draw in).
+pub fn frames_stopped() -> bool {
+    let now = START.get_or_init(Instant::now).elapsed().as_millis() as u64;
+    now.saturating_sub(LAST_FRAME_MS.load(Ordering::Relaxed)) > 400
+}
+
+#[link(name = "android")]
+extern "C" {
+    fn ALooper_forThread() -> *mut std::ffi::c_void;
+    fn ALooper_addFd(looper: *mut std::ffi::c_void, fd: i32, ident: i32, events: i32, callback: extern "C" fn(i32, i32, *mut std::ffi::c_void) -> i32, data: *mut std::ffi::c_void) -> i32;
+}
+
+extern "C" fn on_timer(fd: i32, _events: i32, data: *mut std::ffi::c_void) -> i32 {
+    let mut expirations = 0u64;
+    unsafe { libc::read(fd, (&mut expirations as *mut u64).cast(), 8) };
+    let tick = unsafe { &mut *(data as *mut Box<dyn FnMut()>) };
+    tick();
+    1 // keep the source
+}
+
+/// Runs `tick` on this thread's looper every `every`. eframe draws nothing while the activity is stopped, so without this the
+/// player would not see media-session commands or advance its queue until the app is reopened. Must be called on the thread
+/// that runs the event loop; winit's poll dispatches looper callbacks itself.
+pub fn start_background_tick(every: Duration, tick: impl FnMut() + 'static) {
+    unsafe {
+        let fd = libc::timerfd_create(libc::CLOCK_MONOTONIC, libc::TFD_NONBLOCK | libc::TFD_CLOEXEC);
+        let ts = libc::timespec { tv_sec: every.as_secs() as _, tv_nsec: every.subsec_nanos() as _ };
+        let spec = libc::itimerspec { it_interval: ts, it_value: ts };
+        if fd < 0 || libc::timerfd_settime(fd, 0, &spec, std::ptr::null_mut()) != 0 {
+            return;
+        }
+        let boxed: Box<Box<dyn FnMut()>> = Box::new(Box::new(tick));
+        ALooper_addFd(ALooper_forThread(), fd, -2 /* ALOOPER_POLL_CALLBACK */, 1 /* ALOOPER_EVENT_INPUT */, on_timer, Box::into_raw(boxed).cast());
+    }
+}
+
+fn call_activity_int(name: &str, sig: &str, args: &[jni::objects::JValue]) -> Option<i32> {
+    let app = APP.get()?;
+    let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()).ok()? };
+    let mut env = vm.attach_current_thread().ok()?;
+    let act = unsafe { jni::objects::JObject::from_raw(app.activity_as_ptr().cast()) };
+    env.call_method(&act, name, sig, args).ok()?.i().ok()
+}
+
+/// Blocking: shows the service's sign-in page (LoginActivity) and waits for it to finish. The page posts the credentials to the daemon itself.
+pub fn sign_in(service: &str, url: &str, token: &str) -> Result<(), String> {
+    use jni::objects::JValue;
+    let app = APP.get().ok_or("no activity")?;
+    let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()).map_err(|e| e.to_string())? };
+    let mut env = vm.attach_current_thread().map_err(|e| e.to_string())?;
+    let args: Vec<_> = [service, url, token].iter().filter_map(|t| env.new_string(t).ok()).collect();
+    if args.len() != 3 {
+        return Err("could not start sign-in".into());
+    }
+    call_activity("startLogin", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V", &[JValue::Object(&args[0]), JValue::Object(&args[1]), JValue::Object(&args[2])]);
+    std::thread::sleep(Duration::from_millis(500)); // let the activity reset the state before the first poll
+    for _ in 0..(20 * 60 * 3) {
+        match call_activity_int("loginState", "()I", &[]) {
+            Some(1) => return Ok(()),
+            Some(2) => return Err("sign-in cancelled".into()),
+            _ => std::thread::sleep(Duration::from_millis(333)),
+        }
+    }
+    Err("sign-in timed out".into())
+}
+
+pub fn open_url(url: &str) {
+    use jni::objects::JValue;
+    let Some(app) = APP.get() else { return };
+    let Ok(vm) = (unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) }) else { return };
+    let Ok(mut env) = vm.attach_current_thread() else { return };
+    if let Ok(s) = env.new_string(url) {
+        call_activity("openUrl", "(Ljava/lang/String;)V", &[JValue::Object(&s)]);
+    }
+}
+
+
+/// 0 running, 1 done, 2 closed without finishing.
+pub fn login_state() -> i32 {
+    call_activity_int("loginState", "()I", &[]).unwrap_or(0)
+}
+
+/// Shows `url` in the sign-in page (Spotify's authorize link).
+pub fn open_login_page(url: &str) {
+    use jni::objects::JValue;
+    let Some(app) = APP.get() else { return };
+    let Ok(vm) = (unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) }) else { return };
+    let Ok(mut env) = vm.attach_current_thread() else { return };
+    let args: Vec<_> = ["spotify", url, ""].iter().filter_map(|t| env.new_string(t).ok()).collect();
+    if args.len() == 3 {
+        call_activity("startLogin", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V", &[JValue::Object(&args[0]), JValue::Object(&args[1]), JValue::Object(&args[2])]);
+    }
+}
+
+pub fn finish_login(ok: bool) {
+    call_activity("finishLogin", "(Z)V", &[jni::objects::JValue::Bool(ok as u8)]);
 }

@@ -5,7 +5,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <application android:label="Serafin" android:usesCleartextTraffic="true">
+    <application android:name=".SerafinApp" android:label="Serafin" android:usesCleartextTraffic="true">
         <activity android:name=".SerafinActivity" android:exported="true"
             android:configChanges="orientation|keyboardHidden|screenSize|screenLayout|uiMode|density"
             android:launchMode="singleTask">
@@ -15,6 +15,7 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <activity android:name=".LoginActivity" android:exported="false" android:configChanges="orientation|keyboardHidden|screenSize|screenLayout|uiMode|density" />
         <service android:name=".DaemonService" android:exported="false" android:foregroundServiceType="mediaPlayback" />
     </application>
 </manifest>

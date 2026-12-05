@@ -16,7 +16,10 @@ android {
         sourceCompatibility = JavaVersion.VERSION_21
         targetCompatibility = JavaVersion.VERSION_21
     }
-    packaging { resources.excludes += listOf("META-INF/CONTRIBUTORS.md", "META-INF/LICENSE*", "META-INF/NOTICE*", "META-INF/AL2.0", "META-INF/LGPL2.1", "META-INF/*.kotlin_module", "META-INF/INDEX.LIST", "META-INF/io.netty.versions.properties", "META-INF/DEPENDENCIES") }
+    packaging {
+        jniLibs.useLegacyPackaging = true // extracted to disk: libserafin_login.so is executed, not loaded
+        resources.excludes += listOf("META-INF/CONTRIBUTORS.md", "META-INF/LICENSE*", "META-INF/NOTICE*", "META-INF/AL2.0", "META-INF/LGPL2.1", "META-INF/*.kotlin_module", "META-INF/INDEX.LIST", "META-INF/io.netty.versions.properties", "META-INF/DEPENDENCIES")
+    }
 }
 
 evaluationDependsOn(":shims")
@@ -34,4 +37,5 @@ dependencies {
     implementation(project(":daemon"))
     implementation(files(shimsForAndroid))
     implementation("com.belerweb:pinyin4j:2.5.1")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
 }
