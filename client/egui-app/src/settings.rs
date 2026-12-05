@@ -1092,11 +1092,10 @@ impl App {
             const SLEEP: [&str; 5] = ["Off", "15 min", "30 min", "60 min", "End of song"];
             let sel = segmented(ui, &self.t, "sleep", right, cy, &SLEEP, self.sleep.slot());
             if sel != self.sleep.slot() {
-                self.sleep = match (sel, self.pl.song()) {
-                    (1..=3, _) => crate::sleep::Sleep::minutes([15, 30, 60][sel - 1]),
-                    (4, Some(s)) => crate::sleep::Sleep::EndOfSong(s.title.clone(), s.artist.clone()),
-                    _ => Default::default(),
-                };
+                let song = self.pl.song().map(|s| (s.title.as_str(), s.artist.as_str()));
+                if let Some(n) = crate::sleep::Sleep::pick(sel, song) {
+                    self.sleep = n;
+                }
             }
         }
     }

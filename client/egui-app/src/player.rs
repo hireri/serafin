@@ -1782,9 +1782,10 @@ impl App {
             if resp.tip(&self.t, "Sleep timer").clicked() {
                 self.sleep_menu = !self.sleep_menu;
             }
-            let timed = matches!(self.sleep, crate::sleep::Sleep::At(_));
+            let timed = matches!(self.sleep, crate::sleep::Sleep::At(..));
+            let slot = self.sleep.slot();
             let (off, eos) = (matches!(self.sleep, crate::sleep::Sleep::Off), matches!(self.sleep, crate::sleep::Sleep::EndOfSong(..)));
-            let mut items = vec![Item::Heading(if on { "Sleep timer on" } else { "Sleep timer" }), Item::Check(0, "Off", off), Item::Check(1, "15 min", false), Item::Check(2, "30 min", false), Item::Check(3, "60 min", false), Item::Check(4, "End of this song", eos)];
+            let mut items = vec![Item::Heading(if on { "Sleep timer on" } else { "Sleep timer" }), Item::Check(0, "Off", off), Item::Check(1, "15 min", slot == 1), Item::Check(2, "30 min", slot == 2), Item::Check(3, "60 min", slot == 3), Item::Check(4, "End of this song", eos)];
             if on {
                 items.push(Item::Divider);
                 if timed {
@@ -1794,19 +1795,10 @@ impl App {
             }
             if let Some(i) = crate::menu::show(ui.ctx(), &self.t, "sleep-menu", &mut self.sleep_menu, pos2(r.max.x - 232., r.max.y + 6.), r, &items) {
                 self.sleep_menu = false;
-                match i {
-                    1..=3 => self.sleep = crate::sleep::Sleep::minutes([15, 30, 60][i - 1]),
-                    4 => {
-                        if let Some(s) = pl.song() {
-                            self.sleep = crate::sleep::Sleep::EndOfSong(s.title.clone(), s.artist.clone());
-                        }
-                    }
-                    5 => {
-                        if let crate::sleep::Sleep::At(t) = &mut self.sleep {
-                            *t += std::time::Duration::from_secs(600);
-                        }
-                    }
-                    _ => self.sleep = Default::default(),
+                if i == 5 {
+                    self.sleep.extend();
+                } else if let Some(n) = crate::sleep::Sleep::pick(if i == 6 { 0 } else { i }, pl.song().map(|s| (s.title.as_str(), s.artist.as_str()))) {
+                    self.sleep = n;
                 }
             }
         }
