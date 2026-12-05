@@ -28,6 +28,7 @@ Serafin is a [rust](https://rust-lang.org/)-based media player with Spotify, You
 - Discord RPC and private sessions
 - Endless mode
 - Fullscreen with Youtube Music/Apple Music style
+- Buildin Equalizer
 - and much more!
 
 ## Releases
