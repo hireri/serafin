@@ -8,7 +8,7 @@ use crate::audio;
 use crate::backend::{self, Lyrics};
 use crate::data::Track;
 use crate::gfx::*;
-use crate::menu::Target;
+use crate::menu::{Item, Target};
 use crate::theme::{mix, oklch, Theme};
 use eframe::egui::{self, lerp, pos2, vec2, Align2, Color32, CornerRadius, Rect, Sense};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
@@ -1761,6 +1761,54 @@ impl App {
             let x = (x0 + x1) / 2. - (tw + 18.) / 2.;
             icon(ui, ic, pos2(x + 6., q_y), 12., it.tm);
             ui.painter().text(pos2(x + 18., q_y), Align2::LEFT_CENTER, label, font, it.tm);
+        }
+        // Sleep timer chip, right-aligned on the quality line; the menu shares `App::sleep` with Settings.
+        {
+            let label = self.sleep.chip();
+            let on = label.is_some();
+            let font = font(11.);
+            let tw = label.as_ref().map_or(0., |l| text_w(ui.painter(), l, font.clone()) + 4.);
+            let r = Rect::from_center_size(pos2(x1 - (tw + 28.) / 2., q_y), vec2(tw + 28., 26.));
+            if on {
+                ui.painter().rect_filled(r, rad(13.), it.tx.gamma_multiply(0.24));
+                ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+            }
+            let col = if on { it.tx } else { it.tm };
+            let resp = press(ui, "sleep-chip", r);
+            icon(ui, if on { icon!("moonf") } else { icon!("moon") }, pos2(r.min.x + 14., q_y), 14., col);
+            if let Some(l) = label {
+                ui.painter().text(pos2(r.min.x + 25., q_y), Align2::LEFT_CENTER, l, font, col);
+            }
+            if resp.tip(&self.t, "Sleep timer").clicked() {
+                self.sleep_menu = !self.sleep_menu;
+            }
+            let timed = matches!(self.sleep, crate::sleep::Sleep::At(_));
+            let (off, eos) = (matches!(self.sleep, crate::sleep::Sleep::Off), matches!(self.sleep, crate::sleep::Sleep::EndOfSong(..)));
+            let mut items = vec![Item::Heading(if on { "Sleep timer on" } else { "Sleep timer" }), Item::Check(0, "Off", off), Item::Check(1, "15 min", false), Item::Check(2, "30 min", false), Item::Check(3, "60 min", false), Item::Check(4, "End of this song", eos)];
+            if on {
+                items.push(Item::Divider);
+                if timed {
+                    items.push(Item::Action(5, "+10 min", None));
+                }
+                items.push(Item::Action(6, "Turn off", None));
+            }
+            if let Some(i) = crate::menu::show(ui.ctx(), &self.t, "sleep-menu", &mut self.sleep_menu, pos2(r.max.x - 232., r.max.y + 6.), r, &items) {
+                self.sleep_menu = false;
+                match i {
+                    1..=3 => self.sleep = crate::sleep::Sleep::minutes([15, 30, 60][i - 1]),
+                    4 => {
+                        if let Some(s) = pl.song() {
+                            self.sleep = crate::sleep::Sleep::EndOfSong(s.title.clone(), s.artist.clone());
+                        }
+                    }
+                    5 => {
+                        if let crate::sleep::Sleep::At(t) = &mut self.sleep {
+                            *t += std::time::Duration::from_secs(600);
+                        }
+                    }
+                    _ => self.sleep = Default::default(),
+                }
+            }
         }
         icon(ui, icon!("vlo"), pos2(x0 + 8., vol_y), 16., it.tm);
         icon(ui, icon!("vhi"), pos2(x1 - 8., vol_y), 16., it.tm);

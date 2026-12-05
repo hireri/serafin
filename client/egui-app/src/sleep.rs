@@ -46,6 +46,18 @@ impl Sleep {
         }
     }
 
+    /// Text for the player chip: time left ("24:10") or "after this song"; None when off.
+    pub fn chip(&self) -> Option<String> {
+        match self {
+            Sleep::Off => None,
+            Sleep::At(t) => {
+                let s = t.saturating_duration_since(Instant::now()).as_secs();
+                Some(if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) })
+            }
+            Sleep::EndOfSong(..) => Some("after this song".into()),
+        }
+    }
+
     pub fn describe(&self) -> String {
         match self {
             Sleep::Off => "Pause playback after a while or when the song ends".into(),

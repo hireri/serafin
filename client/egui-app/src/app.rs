@@ -146,6 +146,7 @@ pub struct App {
     pub lib_w: f32,
     pub lib_shown: LibView,
     pub lib_menu: bool,
+    pub sleep_menu: bool,
     /// Settings > Output device dropdown.
     pub out_menu: bool,
     pub lib_filter: usize,
@@ -411,6 +412,7 @@ impl App {
             lib_w: prefs.lib_w,
             lib_shown: if prefs.lib_open { prefs.lib_view } else { LibView::List },
             lib_menu: false,
+            sleep_menu: false,
             out_menu: false,
             lib_filter: 0,
             lib_current: usize::MAX,
