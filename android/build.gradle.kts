@@ -38,4 +38,5 @@ dependencies {
     implementation(files(shimsForAndroid))
     implementation("com.belerweb:pinyin4j:2.5.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
+    implementation("androidx.media3:media3-exoplayer:1.10.1") // MediaExtractorCompat: a progressive extractor, unlike the framework one
 }

@@ -313,7 +313,7 @@ fn spawn(id: &str, at: f32, height: u32) -> Result<Stream, String> {
 #[cfg(target_os = "android")]
 mod native {
     use super::*;
-    use jni::objects::{JByteArray, JClass};
+    use jni::objects::{JByteBuffer, JClass};
     use jni::sys::{jboolean, jint, jlong};
     use jni::JNIEnv;
     use std::collections::HashMap;
@@ -340,16 +340,35 @@ mod native {
         crate::android::video_close(id);
     }
 
-    #[no_mangle]
-    pub extern "system" fn Java_fish_aveline_serafin_VideoDecoder_onFrame(env: JNIEnv, _: JClass, id: jint, pts_us: jlong, w: jint, h: jint, rgba: JByteArray) -> jboolean {
-        let (w, h, pts) = (w as usize, h as usize, pts_us as f32 / 1e6);
-        let Ok(bytes) = env.convert_byte_array(&rgba) else { return 0 };
-        if bytes.len() != w * h * 4 {
-            return 0;
+    /// YUV_420_888 to opaque pixels, BT.709 limited range (what YouTube's video is). Strides are the planes' own.
+    fn yuv_to_rgb(w: usize, h: usize, y: &[u8], u: &[u8], v: &[u8], ys: usize, uvs: usize, uvp: usize) -> Option<Vec<Color32>> {
+        if y.len() < (h - 1) * ys + w || u.len() < ((h - 1) / 2) * uvs + ((w - 1) / 2) * uvp + 1 || v.len() < ((h - 1) / 2) * uvs + ((w - 1) / 2) * uvp + 1 {
+            return None;
         }
-        // Opaque RGBA bytes are already premultiplied `Color32`s.
-        let mut px = vec![Color32::TRANSPARENT; w * h];
-        bytemuck::cast_slice_mut::<_, u8>(&mut px).copy_from_slice(&bytes);
+        let mut px = Vec::with_capacity(w * h);
+        for j in 0..h {
+            let (yr, ur, vr) = (&y[j * ys..], &u[(j / 2) * uvs..], &v[(j / 2) * uvs..]);
+            for i in 0..w {
+                let c = 298 * (yr[i] as i32 - 16);
+                let (d, e) = (ur[(i / 2) * uvp] as i32 - 128, vr[(i / 2) * uvp] as i32 - 128);
+                let q = |x: i32| ((x + 128) >> 8).clamp(0, 255) as u8;
+                px.push(Color32::from_rgb(q(c + 459 * e), q(c - 55 * d - 136 * e), q(c + 541 * d)));
+            }
+        }
+        Some(px)
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_fish_aveline_serafin_VideoDecoder_onFrame(
+        env: JNIEnv, _: JClass, id: jint, pts_us: jlong, w: jint, h: jint, y: JByteBuffer, u: JByteBuffer, v: JByteBuffer, ys: jint, uvs: jint, uvp: jint,
+    ) -> jboolean {
+        let (w, h, pts) = (w as usize, h as usize, pts_us as f32 / 1e6);
+        // The planes are direct buffers owned by the decoder's Image, which stays open until this returns.
+        let plane = |b: &JByteBuffer| -> Option<&[u8]> {
+            let (p, n) = (env.get_direct_buffer_address(b).ok()?, env.get_direct_buffer_capacity(b).ok()?);
+            Some(unsafe { std::slice::from_raw_parts(p, n) })
+        };
+        let Some(px) = (|| yuv_to_rgb(w, h, plane(&y)?, plane(&u)?, plane(&v)?, ys as usize, uvs as usize, uvp as usize))() else { return 0 };
         let (tx, make_glow) = {
             let mut g = SINKS.lock().unwrap();
             let Some(s) = g.as_mut().and_then(|m| m.get_mut(&id)) else { return 0 };
