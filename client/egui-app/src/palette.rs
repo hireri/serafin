@@ -445,7 +445,8 @@ impl App {
             let (lx, ex) = if search { (shown.min.x + 20., shown.min.x + 36.) } else { (x0 + 24., x0 + 42.) };
             icon(ui, icon!("search"), pos2(lx, ic), 16., t.tm);
             let edit = Rect::from_min_max(pos2(ex, ic - 16.), pos2((if search { shown.max.x } else { boxr.max.x }) - 16., ic + 16.));
-            if live {
+            // Guarded: request_focus interrupts the IME, which on Android hides and re-shows the keyboard every frame.
+            if live && !ui.memory(|m| m.has_focus(input_id)) {
                 ui.memory_mut(|m| m.request_focus(input_id)); // modal: typing always goes to the palette
             }
             let te = ui.put(edit, egui::TextEdit::singleline(&mut st.query).id(input_id).frame(egui::Frame::NONE).font(font(if search { 13. } else { 15. })).align(Align2::LEFT_CENTER)

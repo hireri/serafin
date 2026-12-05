@@ -3,9 +3,17 @@ name = "serafin"
 version = "0.0.0"
 edition = "2021"
 
+[lib]
+name = "serafin_app"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "serafin"
+path = "src/main.rs"
+
 [dependencies]
 # glow (OpenGL) instead of the default wgpu: far lower idle RAM/VRAM for a 2D UI; no accesskit (system_fonts stays for CJK fallback; Inter has no CJK glyphs).
-eframe = { version = "0.37", default-features = false, features = ["persistence", "glow", "default_fonts", "system_fonts", "clipboard", "links", "wayland", "x11"] }
+eframe = { version = "0.37", default-features = false, features = ["persistence", "glow", "default_fonts", "system_fonts", "clipboard", "links", "wayland", "x11", "android-native-activity"] }
 # Same build as egui_system_font_provider uses, to look a font up by its family name.
 fontique = { version = "0.11", default-features = false, features = ["system", "fontconfig-dlopen"] }
 egui_extras = { version = "0.37", features = ["svg", "http", "image", "file"] }
@@ -28,7 +36,6 @@ flate2 = "1"
 sha2 = "0.10"
 libloading = "0.8"
 notify-rust = { version = "4.19.0", default-features = false, features = ["z"] }
-rfd = "0.18.0"
 # Already in the tree via egui; reads decoded video straight into texture pixels.
 bytemuck = "1"
 lofty = "0.25.5"
@@ -51,3 +58,11 @@ tray-icon = { version = "0.26.1", default-features = false }
 
 [target."cfg(windows)".build-dependencies]
 winresource = "0.1"
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+rfd = "0.18.0"
+
+[target.'cfg(target_os = "android")'.dependencies]
+android-activity = { version = "0.6", features = ["native-activity"] }
+libc = "0.2"
+jni = "0.21"

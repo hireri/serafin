@@ -31,7 +31,7 @@ import kotlin.math.abs
 
 object Services {
     /** Upstream code wants a Context; on desktop it is the shim. */
-    val context = Context()
+    val context = com.metrolist.music.utils.appContext()
 
     private val matchGate = RateGate(permits = 2, spacingMs = 350)
     private val writeGate = RateGate(permits = 1, spacingMs = 200, backoffBaseMs = 2_000)
@@ -39,7 +39,8 @@ object Services {
 
     init {
         InnerTubeXPlayer.initialize(context)
-        PoToken.install()
+        // ponytail: PoToken needs java.net.http, which Android lacks; on Android this stays off until it moves to OkHttp.
+        runCatching { PoToken.install() }
     }
 
     suspend fun search(query: String): List<TrackDto> = ytSearch(query, "song", 0).filterIsInstance<SongItem>().map { it.toDto() }
@@ -223,7 +224,7 @@ object Services {
 
     /** The stream URL plus the headers the player must send with it (upstream InnerTubeXPlayer, unmodified). */
     suspend fun stream(videoId: String): StreamDto {
-        val data = InnerTubeXPlayer.playerResponseForPlayback(videoId, null, Settings.audioQuality(), ConnectivityManager()).getOrThrow()
+        val data = InnerTubeXPlayer.playerResponseForPlayback(videoId, null, Settings.audioQuality(), com.metrolist.music.utils.AppContext.connectivity ?: ConnectivityManager()).getOrThrow()
         return StreamDto(
             url = data.streamUrl,
             headers = data.streamHeaders,

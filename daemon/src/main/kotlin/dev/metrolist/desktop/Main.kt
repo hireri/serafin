@@ -58,8 +58,8 @@ private suspend fun lastFmCall(call: ApplicationCall, block: suspend () -> LastF
     }
 }
 
-fun main() {
-    // Handshake: the client picks no port and no secret, the daemon reports both on stdout.
+/** Starts the server on a free loopback port. The client picks no port and no secret; it is told both (stdout on desktop, a file on Android). */
+fun startDaemon(): Pair<Int, String> {
     val token = ByteArray(24).also(SecureRandom()::nextBytes).let { Base64.getUrlEncoder().withoutPadding().encodeToString(it) }
 
     runBlocking {
@@ -195,6 +195,11 @@ fun main() {
     server.start(wait = false)
     val port = runBlocking { server.engine.resolvedConnectors().first().port }
     Hls.base = "http://127.0.0.1:$port"; Hls.token = token
+    return port to token
+}
+
+fun main() {
+    val (port, token) = startDaemon()
     println("""{"port":$port,"token":"$token"}""")
     System.out.flush()
     if (System.getenv("SERAFIN_EXIT_ON_STDIN_EOF") != null) {

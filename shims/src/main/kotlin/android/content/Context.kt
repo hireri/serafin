@@ -19,30 +19,44 @@ open class Context {
 
     @Synchronized
     open fun getSharedPreferences(name: String, mode: Int): SharedPreferences =
-        prefs.getOrPut(name) { SharedPreferences(File(DesktopPaths.dataDir, "$name.properties")) }
+        prefs.getOrPut(name) { FilePreferences(File(DesktopPaths.dataDir, "$name.properties")) }
 
     companion object {
         const val MODE_PRIVATE = 0
     }
 }
 
+/** Same shape as the Android interface, so bytecode compiled against this shim also links against the real one (invokeinterface). */
+interface SharedPreferences {
+    fun getString(key: String, defValue: String?): String?
+    fun getLong(key: String, defValue: Long): Long
+    fun getBoolean(key: String, defValue: Boolean): Boolean
+    fun edit(): Editor
+
+    interface Editor {
+        fun putString(key: String, value: String?): Editor
+        fun putLong(key: String, value: Long): Editor
+        fun putBoolean(key: String, value: Boolean): Editor
+        fun remove(key: String): Editor
+        fun apply()
+    }
+}
+
 /** Properties-file backed SharedPreferences, enough for the string/long/boolean reads upstream does. */
-class SharedPreferences(private val file: File) {
+internal class FilePreferences(private val file: File) : SharedPreferences {
     private val props = Properties().apply { if (file.exists()) file.inputStream().use(::load) }
 
-    @Synchronized fun getString(key: String, default: String?): String? = props.getProperty(key, default)
-    @Synchronized fun getLong(key: String, default: Long): Long = props.getProperty(key)?.toLongOrNull() ?: default
-    @Synchronized fun getBoolean(key: String, default: Boolean): Boolean = props.getProperty(key)?.toBooleanStrictOrNull() ?: default
+    @Synchronized override fun getString(key: String, defValue: String?): String? = props.getProperty(key, defValue)
+    @Synchronized override fun getLong(key: String, defValue: Long): Long = props.getProperty(key)?.toLongOrNull() ?: defValue
+    @Synchronized override fun getBoolean(key: String, defValue: Boolean): Boolean = props.getProperty(key)?.toBooleanStrictOrNull() ?: defValue
 
-    fun edit() = Editor()
-
-    inner class Editor {
+    override fun edit(): SharedPreferences.Editor = object : SharedPreferences.Editor {
         private val pending = LinkedHashMap<String, String?>()
-        fun putString(key: String, value: String?) = apply { pending[key] = value }
-        fun putLong(key: String, value: Long) = apply { pending[key] = value.toString() }
-        fun putBoolean(key: String, value: Boolean) = apply { pending[key] = value.toString() }
-        fun remove(key: String) = apply { pending[key] = null }
-        fun apply() = synchronized(this@SharedPreferences) {
+        override fun putString(key: String, value: String?) = apply { pending[key] = value }
+        override fun putLong(key: String, value: Long) = apply { pending[key] = value.toString() }
+        override fun putBoolean(key: String, value: Boolean) = apply { pending[key] = value.toString() }
+        override fun remove(key: String) = apply { pending[key] = null }
+        override fun apply() = synchronized(this@FilePreferences) {
             pending.forEach { (k, v) -> if (v == null) props.remove(k) else props.setProperty(k, v) }
             file.outputStream().use { props.store(it, null) }
         }

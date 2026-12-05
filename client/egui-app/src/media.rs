@@ -1,9 +1,11 @@
 #![allow(dead_code)]
 // OS media controls (MPRIS on Linux, SMTC on Windows, Now Playing on macOS) via souvlaki.
 
+#[cfg(not(target_os = "android"))]
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
+#[cfg(not(target_os = "android"))]
 use souvlaki::{
     MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, MediaPosition, PlatformConfig,
     SeekDirection,
@@ -46,6 +48,7 @@ struct Progress {
     at: Instant,
 }
 
+#[cfg(not(target_os = "android"))]
 pub struct Media {
     controls: MediaControls,
     rx: Receiver<Cmd>,
@@ -56,6 +59,7 @@ pub struct Media {
     volume: Option<f32>,
 }
 
+#[cfg(not(target_os = "android"))]
 impl Media {
     /// `wake` is called from souvlaki's thread when a command arrives.
     /// `hwnd` is required on Windows and ignored elsewhere.
@@ -145,7 +149,7 @@ impl Media {
             return;
         }
         self.volume = Some(v);
-        #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios"))))]
+        #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))]
         if let Err(e) = self.controls.set_volume(v as f64) {
             eprintln!("media: set_volume failed: {e:?}");
         }
@@ -165,6 +169,7 @@ impl Media {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 fn map_event(ev: MediaControlEvent) -> Option<Cmd> {
     use MediaControlEvent as E;
     Some(match ev {
@@ -181,10 +186,62 @@ fn map_event(ev: MediaControlEvent) -> Option<Cmd> {
     })
 }
 
+#[cfg(not(target_os = "android"))]
 fn sign(dir: SeekDirection) -> f32 {
     match dir {
         SeekDirection::Forward => 1.0,
         SeekDirection::Backward => -1.0,
+    }
+}
+
+/// Android has no souvlaki backend: the same API drives a MediaSession in Kotlin (Host.kt) through JNI.
+#[cfg(target_os = "android")]
+pub struct Media {
+    meta: Option<Meta>,
+    progress: Option<Progress>,
+}
+
+#[cfg(target_os = "android")]
+impl Media {
+    pub fn new(wake: impl Fn() + Send + Sync + 'static, _hwnd: Option<*mut std::ffi::c_void>) -> Option<Media> {
+        crate::android::set_wake(wake);
+        Some(Media { meta: None, progress: None })
+    }
+
+    pub fn set_metadata(&mut self, title: &str, artist: &str, album: &str, cover_url: Option<&str>, duration_secs: Option<f32>) {
+        let meta = Meta { title: title.into(), artist: artist.into(), album: album.into(), cover_url: cover_url.map(Into::into), duration_secs };
+        if self.meta.as_ref() == Some(&meta) {
+            return;
+        }
+        crate::android::set_metadata(title, artist, album, cover_url.unwrap_or(""), (duration_secs.unwrap_or(0.) * 1000.) as i64);
+        self.meta = Some(meta);
+    }
+
+    pub fn set_playback(&mut self, playing: bool, position_secs: f32) {
+        let now = Instant::now();
+        let pos = position_secs.max(0.0);
+        let expected = match self.progress {
+            Some(p) if p.playing => p.pos_secs + (now - p.at).as_secs_f32(),
+            Some(p) => p.pos_secs,
+            None => pos,
+        };
+        if self.progress.is_some_and(|p| p.playing == playing) && (pos - expected).abs() <= JUMP_TOLERANCE_SECS {
+            return;
+        }
+        crate::android::set_playback(if playing { 2 } else { 1 }, (pos * 1000.) as i64);
+        self.progress = Some(Progress { playing, pos_secs: pos, at: now });
+    }
+
+    pub fn set_volume(&mut self, _v: f32) {}
+
+    pub fn set_stopped(&mut self) {
+        if self.progress.take().is_some() {
+            crate::android::set_playback(0, 0);
+        }
+    }
+
+    pub fn poll(&self) -> Vec<Cmd> {
+        crate::android::take_cmds()
     }
 }
 

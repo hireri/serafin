@@ -1,5 +1,7 @@
 //! Settings page: a tab bar (with a search button at its right end) above titled sections of rows and blocks (cards), one tab at a time.
 
+#[cfg(target_os = "android")]
+use crate::rfd;
 use crate::menu::Item;
 use crate::gfx::Calm;
 use crate::tip::Tip;

@@ -2,6 +2,8 @@
 //! Caller owns the `open` flag (toggle it from the anchor button); the menu closes itself on Esc or a press outside it.
 //! It stays open after a pick so radio-style menus can show the change; set `open = false` to close on pick.
 
+#[cfg(target_os = "android")]
+use crate::rfd;
 use crate::tip::Tip;
 use crate::app::App;
 use crate::data::{self, State, Track};

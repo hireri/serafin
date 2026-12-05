@@ -24,3 +24,5 @@ dependencyResolutionManagement {
 }
 
 include(":shims", ":innertube", ":upstream", ":daemon")
+// The Android host needs the SDK; desktop-only checkouts skip it.
+if (System.getenv("ANDROID_HOME") != null || file("local.properties").exists()) include(":android")

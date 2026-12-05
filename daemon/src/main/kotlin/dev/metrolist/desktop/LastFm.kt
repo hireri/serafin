@@ -62,7 +62,7 @@ data class LastFmDto(
  */
 object LastFm {
     private const val NO_KEY = "No Last.fm API key: set LASTFM_API_KEY and LASTFM_SECRET (see lastfm.properties in the data folder)"
-    private val store = Context().dataStore
+    private val store = com.metrolist.music.utils.appContext().dataStore
     private val creds = CredentialStore()
 
     fun init() {

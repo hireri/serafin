@@ -60,7 +60,7 @@ object ListenBrainz {
     private const val SCOPE = "profile listenbrainz:submit-listens"
     private val EnabledKey = booleanPreferencesKey("listenbrainzScrobblingEnable")
     private val NowPlayingKey = booleanPreferencesKey("listenbrainzUseNowPlaying")
-    private val store = Context().dataStore
+    private val store = com.metrolist.music.utils.appContext().dataStore
     private val creds = CredentialStore()
     private val http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build()
     private val refreshLock = Mutex()

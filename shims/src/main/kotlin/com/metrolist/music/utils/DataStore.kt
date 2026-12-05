@@ -30,3 +30,11 @@ val Context.dataStore: DataStore<Preferences> get() = store
 
 operator fun <T> DataStore<Preferences>.get(key: Preferences.Key<T>): T? =
     kotlinx.coroutines.runBlocking { data.first()[key] }
+
+/** Set by the Android host so upstream code gets the real Context and ConnectivityManager instead of the desktop stand-ins. */
+object AppContext {
+    @Volatile var context: Context? = null
+    @Volatile var connectivity: android.net.ConnectivityManager? = null
+}
+
+fun appContext(): Context = AppContext.context ?: Context()

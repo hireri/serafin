@@ -58,7 +58,7 @@ data class SettingsDto(
 @Serializable data class OptionDto(val code: String, val name: String)
 
 object Settings {
-    private val store = Context().dataStore
+    private val store = com.metrolist.music.utils.appContext().dataStore
 
     // YouTube has no Enable*Key upstream: always on.
     private val enableKeys = mapOf(

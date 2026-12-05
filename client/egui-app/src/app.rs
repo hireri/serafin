@@ -1563,6 +1563,11 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let full = ui.max_rect();
+        #[cfg(target_os = "android")]
+        let full = {
+            let [l, t, r, b] = crate::android::insets_px().map(|p| p / ctx.pixels_per_point());
+            Rect::from_min_max(full.min + vec2(l, t), full.max - vec2(r, b))
+        };
         crate::viz::pace(&ctx, self.im.on);
         if ctx.input(|i| i.viewport().close_requested()) && self.opts.close_tray && crate::tray::hide_on_close() {
             crate::tray::hide(&ctx);

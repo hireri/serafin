@@ -119,9 +119,26 @@ fn daemon_command() -> Command {
     cmd
 }
 
+/// The Kotlin daemon runs inside this process (DaemonService) and publishes its port and token in a file.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn android_handshake() -> Result<(String, String), String> {
+    let path = data_dir().join("daemon.json");
+    for _ in 0..300 {
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            let v: serde_json::Value = serde_json::from_str(text.trim()).map_err(|e| format!("bad handshake {text:?}: {e}"))?;
+            return Ok((format!("http://127.0.0.1:{}", v["port"]), v["token"].as_str().unwrap_or_default().to_string()));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    Err("the daemon service did not start".into())
+}
+
 /// Blocking on first call: starts the daemon and reads its `{"port":..,"token":..}` handshake line.
 fn conn() -> Result<&'static (String, String), String> {
     CONN.get_or_init(|| {
+        if cfg!(target_os = "android") {
+            return android_handshake();
+        }
         let mut child = daemon_command().env("METROLIST_LOG", "1").env("SERAFIN_EXIT_ON_STDIN_EOF", "1").env("SERAFIN_POTOKEN_HELPER", potoken_helper()).env("SERAFIN_LOGIN_HELPER", login_helper()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(log_file()).spawn().map_err(|e| format!("cannot start daemon: {e}"))?;
         let mut line = String::new();
         BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).map_err(|e| e.to_string())?;
