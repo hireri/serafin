@@ -69,10 +69,15 @@ fn file_name(title: &str, bytes: &[u8]) -> String {
 fn save(url: String, title: String) {
     std::thread::spawn(move || {
         let Some(bytes) = fetch(&url) else { return crate::toast::error("Couldn't download the image") };
-        let Some(path) = rfd::FileDialog::new().set_title("Save image").set_file_name(file_name(&title, &bytes)).save_file() else { return };
-        match std::fs::write(&path, bytes) {
-            Ok(()) => crate::toast::info("Image saved"),
-            Err(e) => crate::toast::error(format!("Couldn't save the image: {e}")),
+        #[cfg(target_os = "android")]
+        if crate::android::save_image(&file_name(&title, &bytes), &bytes) { crate::toast::info("Saved to Pictures/Serafin") } else { crate::toast::error("Couldn't save the image") }
+        #[cfg(not(target_os = "android"))]
+        {
+            let Some(path) = rfd::FileDialog::new().set_title("Save image").set_file_name(file_name(&title, &bytes)).save_file() else { return };
+            match std::fs::write(&path, bytes) {
+                Ok(()) => crate::toast::info("Image saved"),
+                Err(e) => crate::toast::error(format!("Couldn't save the image: {e}")),
+            }
         }
     });
 }

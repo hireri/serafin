@@ -1492,7 +1492,7 @@ impl App {
         #[cfg(feature = "video")]
         let frame = if self.im.on { None } else { self.video_frame(ui.ctx(), want.as_deref(), self.video_h, false) };
         #[cfg(not(feature = "video"))]
-        let frame: Option<(egui::TextureHandle, f32)> = want.and(None);
+        let frame: Option<(egui::TextureHandle, f32)> = { let _ = &want; None };
 
         // Crossfades: a new cover only replaces the shown one once its cover and blur have loaded; the outgoing layer stays
         // under the incoming one, so the stack is always opaque. The video fades over the cover by `vf`.

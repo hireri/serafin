@@ -124,6 +124,14 @@ pub fn install(ctx: &Context) {
     set_fonts(ctx, "");
 }
 
+fn system_cjk() -> Option<&'static FontData> {
+    static CJK: std::sync::OnceLock<Option<FontData>> = std::sync::OnceLock::new();
+    CJK.get_or_init(|| {
+        ["/system/fonts/NotoSansCJK-Regular.ttc", "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc", "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"]
+            .iter().find_map(|p| std::fs::read(p).ok()).map(FontData::from_owned)
+    }).as_ref()
+}
+
 /// Allo (bundled default) in every weight, with the installed font called `user` (if any) ahead of it; the default fonts stay as glyph fallback.
 /// Returns false when no installed font has that family name (the UI then keeps Allo).
 pub fn set_fonts(ctx: &Context, user: &str) -> bool {
@@ -138,6 +146,9 @@ pub fn set_fonts(ctx: &Context, user: &str) -> bool {
     let mut ok = true;
     // Japanese glyphs Allo lacks, in a rounded face that suits it.
     defs.font_data.insert("kosugi".into(), FontData::from_static(include_bytes!("../assets/fonts/KosugiMaru-Regular.ttf")).into());
+    // Hangul and the rest of CJK: the bundled fonts have none, so use the system's Noto CJK when there is one (always on Android).
+    let cjk = system_cjk();
+    if let Some(d) = cjk { defs.font_data.insert("cjk".into(), d.clone().into()); }
     for (tag, wght, fam) in weights {
         // The installed face closest to this weight (a variable font is also set to it); the same family for every weight of the UI.
         let mine = (!user.is_empty()).then(|| {
@@ -163,6 +174,7 @@ pub fn set_fonts(ctx: &Context, user: &str) -> bool {
         }
         list.push(format!("allo-{tag}"));
         list.push("kosugi".into());
+        if cjk.is_some() { list.push("cjk".into()); }
         list.extend(fallback.iter().cloned());
         defs.families.insert(fam, list);
     }

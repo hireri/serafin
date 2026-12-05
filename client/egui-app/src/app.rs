@@ -1577,7 +1577,7 @@ impl eframe::App for App {
             crate::tray::quit();
         }
         crate::gfx::trim_covers(&ctx);
-        if self.opts.auto_update {
+        if self.opts.auto_update && !cfg!(target_os = "android") {
             crate::update::check(&ctx, false);
         }
         #[cfg(feature = "testctl")]

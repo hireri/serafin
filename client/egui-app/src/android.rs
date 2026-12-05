@@ -257,3 +257,38 @@ pub fn open_login_page(url: &str) {
 pub fn finish_login(ok: bool) {
     call_activity("finishLogin", "(Z)V", &[jni::objects::JValue::Bool(ok as u8)]);
 }
+
+pub fn notify(title: &str, body: &str) {
+    use jni::objects::JValue;
+    let Some(app) = APP.get() else { return };
+    let Ok(vm) = (unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) }) else { return };
+    let Ok(mut env) = vm.attach_current_thread() else { return };
+    let s: Vec<_> = [title, body].iter().filter_map(|t| env.new_string(t).ok()).collect();
+    if s.len() == 2 {
+        call_activity("notify", "(Ljava/lang/String;Ljava/lang/String;)V", &[JValue::Object(&s[0]), JValue::Object(&s[1])]);
+    }
+}
+
+/// Blocks on the system picker (the activity runs on its own thread, so the UI thread may wait); `kind` is "folder" or "image".
+pub fn pick(kind: &str) -> Option<std::path::PathBuf> {
+    let app = APP.get()?;
+    let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()).ok()? };
+    let mut env = vm.attach_current_thread().ok()?;
+    let act = unsafe { jni::objects::JObject::from_raw(app.activity_as_ptr().cast()) };
+    let k = env.new_string(kind).ok()?;
+    let r = env.call_method(&act, "pickPath", "(Ljava/lang/String;)Ljava/lang/String;", &[jni::objects::JValue::Object(&k)]).ok()?.l().ok()?;
+    let path: String = env.get_string(&r.into()).ok()?.into();
+    (!path.is_empty()).then(|| path.into())
+}
+
+pub fn save_image(name: &str, bytes: &[u8]) -> bool {
+    let Some(app) = APP.get() else { return false };
+    let go = || -> jni::errors::Result<bool> {
+        let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast())? };
+        let mut env = vm.attach_current_thread()?;
+        let act = unsafe { jni::objects::JObject::from_raw(app.activity_as_ptr().cast()) };
+        let (n, b) = (env.new_string(name)?, env.byte_array_from_slice(bytes)?);
+        env.call_method(&act, "saveImage", "(Ljava/lang/String;[B)Z", &[jni::objects::JValue::Object(&n), jni::objects::JValue::Object(&b)])?.z()
+    };
+    go().unwrap_or(false)
+}

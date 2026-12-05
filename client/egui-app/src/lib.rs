@@ -168,7 +168,7 @@ pub fn run() -> eframe::Result {
 
 #[cfg(target_os = "android")]
 pub mod android;
-/// No native file dialogs on Android yet (needs the Storage Access Framework over JNI); pickers just return nothing.
+/// The system pickers over JNI (`android::pick`). Saving goes through `android::save_image` instead, so `save_file` has nothing to return.
 #[cfg(target_os = "android")]
 mod rfd {
     use std::path::PathBuf;
@@ -179,8 +179,8 @@ mod rfd {
         pub fn set_title(self, _: &str) -> Self { self }
         pub fn set_file_name(self, _: impl Into<String>) -> Self { self }
         pub fn add_filter(self, _: &str, _: &[&str]) -> Self { self }
-        pub fn pick_file(self) -> Option<PathBuf> { None }
-        pub fn pick_folder(self) -> Option<PathBuf> { None }
+        pub fn pick_file(self) -> Option<PathBuf> { crate::android::pick("image") }
+        pub fn pick_folder(self) -> Option<PathBuf> { crate::android::pick("folder") }
         pub fn save_file(self) -> Option<PathBuf> { None }
     }
 }

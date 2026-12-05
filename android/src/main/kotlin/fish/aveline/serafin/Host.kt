@@ -73,6 +73,68 @@ class SerafinActivity : NativeActivity() {
     }
 
     fun openUrl(url: String) = startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)))
+
+    /** Rust: a desktop-style notification (party joins and the like). */
+    fun notify(title: String, body: String) {
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(NotificationChannel("party", "Listening party", NotificationManager.IMPORTANCE_DEFAULT))
+        nm.notify(System.nanoTime().toInt(), Notification.Builder(this, "party").setSmallIcon(android.R.drawable.ic_media_play).setContentTitle(title).setContentText(body).setAutoCancel(true).build())
+    }
+
+    private var picking: java.util.concurrent.CompletableFuture<String>? = null
+    private var asking: java.util.concurrent.CompletableFuture<Boolean>? = null
+
+    /**
+     * Rust, blocking on its own thread: the system picker for "folder" (a path under shared storage, which needs the audio permission to read) or
+     * "image" (copied into the cache, since a content URI is no path). Returns "" when cancelled.
+     */
+    fun pickPath(kind: String): String {
+        val perm = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_AUDIO else Manifest.permission.READ_EXTERNAL_STORAGE
+        if (kind == "folder" && checkSelfPermission(perm) != PackageManager.PERMISSION_GRANTED) {
+            val ask = java.util.concurrent.CompletableFuture<Boolean>().also { asking = it }
+            runOnUiThread { requestPermissions(arrayOf(perm), 1) }
+            if (!ask.get()) return ""
+        }
+        val reply = java.util.concurrent.CompletableFuture<String>().also { picking = it }
+        runOnUiThread {
+            val i = if (kind == "folder") Intent(Intent.ACTION_OPEN_DOCUMENT_TREE) else Intent(Intent.ACTION_GET_CONTENT).setType("image/*")
+            startActivityForResult(i, 77)
+        }
+        return reply.get()
+    }
+
+    override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, results: IntArray) {
+        if (code == 1) asking?.complete(results.firstOrNull() == PackageManager.PERMISSION_GRANTED)
+        else super.onRequestPermissionsResult(code, perms, results)
+    }
+
+    @Deprecated("NativeActivity has no result API of its own")
+    override fun onActivityResult(code: Int, result: Int, data: Intent?) {
+        if (code != 77) return super.onActivityResult(code, result, data)
+        val uri = data?.data
+        picking?.complete(when {
+            result != RESULT_OK || uri == null -> ""
+            android.provider.DocumentsContract.isTreeUri(uri) -> {
+                // "primary:Music/x" is /storage/emulated/0/Music/x; "1234-ABCD:x" is /storage/1234-ABCD/x.
+                val (vol, path) = android.provider.DocumentsContract.getTreeDocumentId(uri).split(":", limit = 2).let { it[0] to it.getOrElse(1) { "" } }
+                File(if (vol == "primary") "/storage/emulated/0" else "/storage/$vol", path).path
+            }
+            else -> runCatching {
+                File(cacheDir, "pick-${System.nanoTime()}").also { f -> contentResolver.openInputStream(uri)!!.use { i -> f.outputStream().use { o -> i.copyTo(o) } } }.path
+            }.getOrDefault("")
+        })
+    }
+
+    /** Rust: saves an image to Pictures/Serafin through MediaStore (no permission needed from Android 10). */
+    fun saveImage(name: String, bytes: ByteArray): Boolean = runCatching {
+        check(Build.VERSION.SDK_INT >= 29) { "needs Android 10" }
+        val v = android.content.ContentValues().apply {
+            put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, name)
+            put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Serafin")
+        }
+        val uri = contentResolver.insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v)!!
+        contentResolver.openOutputStream(uri)!!.use { it.write(bytes) }
+    }.isSuccess
 }
 
 /** What the media session and its notification show; the Rust player is the source of truth and is only mirrored here. */

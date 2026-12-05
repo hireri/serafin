@@ -890,6 +890,8 @@ impl App {
             }
             ui.data_mut(|d| d.insert_temp(id, buf));
         }
+        // The window, tray and autostart rows mean nothing on Android: the activity owns the one window.
+        if !cfg!(target_os = "android") {
         self.sec(ui, pg, "Window");
         if let Some(cy) = self.row(ui, pg, "Window opacity", "Let the desktop show through the window; needs a compositor") {
             self.revert(ui, pg, |o, d| o.opacity = d.opacity);
@@ -919,6 +921,7 @@ impl App {
                     crate::tray::set_autostart(self.opts.autostart);
                 }
             }
+        }
         }
     }
 
@@ -1934,7 +1937,9 @@ impl App {
         pg.y += self.accounts_panel(ui, wide, pg.y - 16.);
         self.lastfm(ui, pg);
         self.listenbrainz(ui, pg);
-        self.discord_settings(ui, pg);
+        if !cfg!(target_os = "android") {
+            self.discord_settings(ui, pg);
+        }
         self.sec(ui, pg, "Listening party");
         if let Some(cy) = self.row(ui, pg, "Let people in automatically", "Accept join requests without asking") {
             self.revert(ui, pg, |o, d| o.party_auto_accept = d.party_auto_accept);
@@ -2143,6 +2148,8 @@ impl App {
 
     fn about(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
         let right = pg.right();
+        // Updates are Windows installers (and the Play-less APK is sideloaded), so there is nothing to offer on Android.
+        if !cfg!(target_os = "android") {
         self.sec(ui, pg, "Updates");
         let ctx = ui.ctx().clone();
         let state = crate::update::latest().lock();
@@ -2188,6 +2195,7 @@ impl App {
                 let g = wrapped(ui.painter(), r.body.trim(), font(12.), self.t.tm, body.width(), 6);
                 ui.painter().galley(body.min, g, self.t.tm);
             }
+        }
         }
         self.sec(ui, pg, "Reset");
         if let Some(cy) = self.row(ui, pg, "Reset preferences", "Keeps your sign-ins and proxy") {
