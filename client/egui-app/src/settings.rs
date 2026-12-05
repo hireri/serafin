@@ -152,6 +152,16 @@ pub struct Opts {
     pub remember_modes: bool,
     /// Sleep timer lowers the volume over its last 30 seconds.
     pub sleep_fade: bool,
+    /// Each tap, key or media command adds a little time to a running sleep timer.
+    pub sleep_extend: bool,
+    /// Start a sleep timer by itself when music plays near bedtime.
+    pub sleep_auto: bool,
+    /// Bedtime in minutes after midnight, for weekday nights, and for Friday and Saturday nights when `sleep_wk`.
+    pub sleep_at: u16,
+    pub sleep_wk: bool,
+    pub sleep_at_wk: u16,
+    /// Nights the user overran bedtime: (day number, weekend night, minutes past bedtime).
+    pub sleep_log: Vec<(i32, bool, i16)>,
     /// Held arrow-key seeks grow by 5 s each press.
     pub progressive_seek: bool,
     /// Covers kept in memory (one of `IMAGE_CACHE`).
@@ -199,7 +209,7 @@ pub struct Opts {
 
 impl Default for Opts {
     fn default() -> Self {
-        Opts { compact: false, hide_off: false, home_layout: 0, tint: true, mode: 0, colours: Colours::Artwork, custom: false, auto_theme: true, accent: 0, spotify_direct: false, spotify_connect: false, crossfade: 0, gapless: true, endless: false, video: true, video_h: VIDEO_HEIGHTS[0], discord: true, discord_paused: false, discord_party: true, discord_join: false, discord_type: 0, discord_status: 0, discord_link: 0, discord_link2: 0, party_auto_accept: false, party_auto_sync: true, party_fallback: true, notify_requests: true, notify_people: false, notify_ended: true, notify_background: true, cache_mb: 512, local_dirs: Vec::new(), shuffle_local: false, hide_explicit: false, hide_video: false, show_bio: true, show_subs: true, show_monthly: true, artist_banner: true, pure_black: false, normalize: true, font: String::new(), romaji: false, lyrics_size: 100, lyrics_center: false, lyrics_follow: true, lyrics_tap_seek: true, reduce_motion: false, close_tray: true, start_minimized: false, autostart: false, seek_step: 5, vol_step: 5, no_dupes: false, add_top: false, keep_search: true, ui_scale: 100, opacity: 100, scroll_speed: 100, target_lufs: -14, eq: Default::default(), eq_presets: Vec::new(), remember_modes: false, sleep_fade: false, progressive_seek: false, image_cache: 96, hide_recents: false, hide_moods: false, hide_top_picks: false, hide_shorts: false, music_only: false, auto_playlists: true, auto_update: true, restore_queue: true, skip_on_error: false, output: String::new(), viz_style: 1, viz_logo: true, logo: 1, viz_ambient: false, viz_wave: false, viz_fps: 60, cover_style: 0, immersive_style: 0, immersive_window: false, sync_player_theme: false, crop_videos: false, custom_titlebar: true }
+        Opts { compact: false, hide_off: false, home_layout: 0, tint: true, mode: 0, colours: Colours::Artwork, custom: false, auto_theme: true, accent: 0, spotify_direct: false, spotify_connect: false, crossfade: 0, gapless: true, endless: false, video: true, video_h: VIDEO_HEIGHTS[0], discord: true, discord_paused: false, discord_party: true, discord_join: false, discord_type: 0, discord_status: 0, discord_link: 0, discord_link2: 0, party_auto_accept: false, party_auto_sync: true, party_fallback: true, notify_requests: true, notify_people: false, notify_ended: true, notify_background: true, cache_mb: 512, local_dirs: Vec::new(), shuffle_local: false, hide_explicit: false, hide_video: false, show_bio: true, show_subs: true, show_monthly: true, artist_banner: true, pure_black: false, normalize: true, font: String::new(), romaji: false, lyrics_size: 100, lyrics_center: false, lyrics_follow: true, lyrics_tap_seek: true, reduce_motion: false, close_tray: true, start_minimized: false, autostart: false, seek_step: 5, vol_step: 5, no_dupes: false, add_top: false, keep_search: true, ui_scale: 100, opacity: 100, scroll_speed: 100, target_lufs: -14, eq: Default::default(), eq_presets: Vec::new(), remember_modes: false, sleep_fade: false, sleep_extend: true, sleep_auto: false, sleep_at: 23 * 60, sleep_wk: false, sleep_at_wk: 24 * 60 - 30, sleep_log: Vec::new(), progressive_seek: false, image_cache: 96, hide_recents: false, hide_moods: false, hide_top_picks: false, hide_shorts: false, music_only: false, auto_playlists: true, auto_update: true, restore_queue: true, skip_on_error: false, output: String::new(), viz_style: 1, viz_logo: true, logo: 1, viz_ambient: false, viz_wave: false, viz_fps: 60, cover_style: 0, immersive_style: 0, immersive_window: false, sync_player_theme: false, crop_videos: false, custom_titlebar: true }
     }
 }
 
@@ -1087,6 +1097,52 @@ impl App {
         if let Some(cy) = self.row(ui, pg, "Fade out before sleep", "Volume drops over the last 30 s") {
             self.revert(ui, pg, |o, d| o.sleep_fade = d.sleep_fade);
             toggle(ui, &self.t, "sleep-fade", right, cy, &mut self.opts.sleep_fade);
+        }
+        if let Some(cy) = self.row(ui, pg, "Extend by using the app", "A tap, key or media key adds 10 min, or the song's length if shorter") {
+            self.revert(ui, pg, |o, d| o.sleep_extend = d.sleep_extend);
+            toggle(ui, &self.t, "sleep-extend", right, cy, &mut self.opts.sleep_extend);
+        }
+        if let Some(cy) = self.row(ui, pg, "Auto sleep timer", "Pauses at bedtime when music is playing around then") {
+            self.revert(ui, pg, |o, d| o.sleep_auto = d.sleep_auto);
+            toggle(ui, &self.t, "sleep-auto", right, cy, &mut self.opts.sleep_auto);
+        }
+        if self.opts.sleep_auto {
+            let wk = self.opts.sleep_wk;
+            if let Some(cy) = self.row(ui, pg, if wk { "Bedtime, Sunday to Thursday" } else { "Bedtime" }, "Playback fades out and pauses then") {
+                self.revert(ui, pg, |o, d| o.sleep_at = d.sleep_at);
+                let d = stepper(ui, &self.t, "sleep-at", right, cy, &crate::sleep::hhmm(self.opts.sleep_at), true, true);
+                self.opts.sleep_at = (self.opts.sleep_at as i32 + d * 15).rem_euclid(1440) as u16;
+            }
+            if let Some(cy) = self.row(ui, pg, "Different time on weekends", "Friday and Saturday nights") {
+                self.revert(ui, pg, |o, d| o.sleep_wk = d.sleep_wk);
+                toggle(ui, &self.t, "sleep-wk", right, cy, &mut self.opts.sleep_wk);
+            }
+            if wk {
+                if let Some(cy) = self.row(ui, pg, "Bedtime, Friday and Saturday", "Playback fades out and pauses then") {
+                    self.revert(ui, pg, |o, d| o.sleep_at_wk = d.sleep_at_wk);
+                    let d = stepper(ui, &self.t, "sleep-at-wk", right, cy, &crate::sleep::hhmm(self.opts.sleep_at_wk), true, true);
+                    self.opts.sleep_at_wk = (self.opts.sleep_at_wk as i32 + d * 15).rem_euclid(1440) as u16;
+                }
+            }
+            let today = crate::sleep::night(chrono::Local::now().naive_local());
+            for w in [false, true] {
+                let Some(by) = crate::sleep::suggest(&self.opts, today, w).filter(|_| w == wk || !w) else { continue };
+                let cur = if w { self.opts.sleep_at_wk } else { self.opts.sleep_at };
+                let to = (cur + by) % 1440;
+                let when = match (wk, w) {
+                    (false, _) => "",
+                    (true, false) => " on weekdays",
+                    (true, true) => " on weekends",
+                };
+                if let Some(cy) = self.row(ui, pg, "Move bedtime later?", &format!("You often listen about {by} min past {}{when}", crate::sleep::hhmm(cur))) {
+                    if button(ui, &self.t, if w { "sleep-move-wk" } else { "sleep-move" }, right, cy, &format!("Move to {}", crate::sleep::hhmm(to))) {
+                        if w { self.opts.sleep_at_wk = to } else { self.opts.sleep_at = to }
+                        crate::sleep::forget(&mut self.opts, w);
+                    } else if button(ui, &self.t, if w { "sleep-keep-wk" } else { "sleep-keep" }, right - 130., cy, "Keep") {
+                        crate::sleep::forget(&mut self.opts, w);
+                    }
+                }
+            }
         }
         if let Some(cy) = self.row(ui, pg, "Sleep timer", &self.sleep.describe()) {
             const SLEEP: [&str; 5] = ["Off", "15 min", "30 min", "60 min", "End of song"];
@@ -2304,6 +2360,9 @@ impl Opts {
         self.vol_step = nearest(self.vol_step, &VOL);
         self.image_cache = nearest(self.image_cache, &IMAGE_CACHE);
         self.crossfade = self.crossfade.min(12);
+        self.sleep_at %= 1440;
+        self.sleep_at_wk %= 1440;
+        self.sleep_log.truncate(30);
         self.viz_style = self.viz_style.min(crate::viz::STYLES.len() as u8 - 1);
         self.mode = self.mode.min(2);
         self.accent = self.accent.min(PRESETS.len() as u8 - 1);

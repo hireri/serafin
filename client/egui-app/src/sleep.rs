@@ -1,8 +1,10 @@
 //! Sleep timer: pauses playback after a delay or when the current song ends. Client-only.
 
+use crate::settings::Opts;
+use chrono::{Datelike, Duration as Span, NaiveDate, NaiveDateTime, Weekday};
 use std::time::{Duration, Instant};
 
-#[derive(Clone, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq, Debug)]
 pub enum Sleep {
     #[default]
     Off,
@@ -25,10 +27,10 @@ impl Sleep {
         }
     }
 
-    /// Pushes a timed deadline 10 minutes out; it no longer matches a preset.
-    pub fn extend(&mut self) {
+    /// Pushes a timed deadline `secs` out; it no longer matches a preset.
+    pub fn extend_by(&mut self, secs: u64) {
         if let Sleep::At(t, m) = self {
-            *t += Duration::from_secs(600);
+            *t += Duration::from_secs(secs);
             *m = 0;
         }
     }
@@ -88,9 +90,170 @@ impl Sleep {
     }
 }
 
+/// Minutes after midnight as "23:30".
+pub fn hhmm(m: u16) -> String {
+    format!("{:02}:{:02}", m / 60 % 24, m % 60)
+}
+
+/// How long before bedtime a started song arms the auto timer, and how long after it still does (with `GRACE`).
+const BEFORE: i64 = 4 * 3600;
+const AFTER: i64 = 3 * 3600;
+/// Past bedtime, a started song gets this many minutes.
+const GRACE: u64 = 15;
+/// One interaction extends the timer at most this often, and by at most this many seconds.
+const BUMP_EVERY: Duration = Duration::from_secs(30);
+const BUMP_MAX: f32 = 600.;
+/// Corrections kept, and how many recent nights count towards a suggestion.
+const KEEP: usize = 30;
+const RECENT: i32 = 14;
+
+/// A night runs 06:00 to 06:00 and is named after the day it starts on.
+pub fn night(now: NaiveDateTime) -> NaiveDate {
+    (now - Span::hours(6)).date()
+}
+
+/// Friday and Saturday nights.
+pub fn weekend(night: NaiveDate) -> bool {
+    matches!(night.weekday(), Weekday::Fri | Weekday::Sat)
+}
+
+/// The moment of bedtime `at` (minutes after midnight) in `night`; before 06:00 it is already the next calendar day.
+pub fn bed(night: NaiveDate, at: u16) -> NaiveDateTime {
+    let d = if at < 360 { night.succ_opt().unwrap_or(night) } else { night };
+    d.and_hms_opt((at / 60 % 24).into(), (at % 60).into(), 0).unwrap_or_default()
+}
+
+/// Seconds the auto timer should run when a song plays at `now` with bedtime `b`: until bedtime, or `GRACE` shortly after it.
+pub fn arm_in(now: NaiveDateTime, b: NaiveDateTime) -> Option<u64> {
+    let d = (b - now).num_seconds();
+    match d {
+        1..=BEFORE => Some(d as u64),
+        _ if d <= 0 && d > -AFTER => Some(GRACE * 60),
+        _ => None,
+    }
+}
+
+/// Bedtime in effect for `night`.
+pub fn bedtime(o: &Opts, night: NaiveDate) -> u16 {
+    if o.sleep_wk && weekend(night) { o.sleep_at_wk } else { o.sleep_at }
+}
+
+/// Records that on `night` the user kept listening until `late` minutes after bedtime; one entry per night, the latest wins.
+fn record(log: &mut Vec<(i32, bool, i16)>, night: NaiveDate, late: i64) {
+    let (day, late) = (night.num_days_from_ce(), late.clamp(0, 240) as i16);
+    match log.iter_mut().find(|e| e.0 == day) {
+        Some(e) => e.2 = e.2.max(late),
+        None => log.push((day, weekend(night), late)),
+    }
+    if log.len() > KEEP {
+        log.remove(0);
+    }
+}
+
+/// How many minutes later bedtime should move for weekday (`wk` false) or weekend nights, once at least 3 recent nights were overrun by 15+ minutes.
+pub fn suggest(o: &Opts, today: NaiveDate, wk: bool) -> Option<u16> {
+    let now = today.num_days_from_ce();
+    let mut v: Vec<i16> = o.sleep_log.iter().filter(|e| e.1 == wk && (0..=RECENT).contains(&(now - e.0))).map(|e| e.2).collect();
+    v.sort_unstable();
+    let med = *v.get(v.len() / 2).filter(|_| v.len() >= 3)?;
+    let by = (med as u16 + 2) / 5 * 5;
+    (by >= 15).then_some(by)
+}
+
+/// Runtime state of the auto timer; the settings live in `Opts`.
+#[derive(Default)]
+pub struct Auto {
+    /// The running timer was armed here.
+    mine: bool,
+    /// When an auto timer last paused playback.
+    fired: Option<Instant>,
+    /// Night in which the user turned the auto timer off.
+    skip: Option<NaiveDate>,
+    /// The timer as of the last tick, to tell the user's changes from ours.
+    seen: Sleep,
+    bumped: Option<Instant>,
+}
+
+impl Auto {
+    /// Called every frame. `fired` says the timer just paused playback, `touched` that the user pressed a key, clicked or sent a media command, `dur` is the song length.
+    /// Returns a message to show.
+    pub fn tick(&mut self, sleep: &mut Sleep, o: &mut Opts, now: NaiveDateTime, playing: bool, fired: bool, touched: bool, dur: f32) -> Option<String> {
+        let (n, wk) = (night(now), weekend(night(now)));
+        let b = bed(n, bedtime(o, n));
+        let since = |extra: i64| (now - b).num_minutes().max(0) + extra;
+        let before = suggest(o, n, wk);
+        let mut say = None;
+        if fired {
+            if self.mine {
+                self.fired = Some(Instant::now());
+            }
+            self.mine = false;
+        } else if self.mine && !matches!(sleep, Sleep::At(..)) {
+            self.mine = false;
+            if *sleep == Sleep::Off {
+                self.skip = Some(n);
+                record(&mut o.sleep_log, n, since(30));
+            }
+        }
+        if let Some(f) = self.fired {
+            if f.elapsed() > Duration::from_secs(1) && playing {
+                if f.elapsed() < Duration::from_secs(600) {
+                    record(&mut o.sleep_log, n, since(GRACE as i64));
+                }
+                self.fired = None;
+            } else if f.elapsed() > Duration::from_secs(600) {
+                self.fired = None;
+            }
+        }
+        if *sleep != self.seen {
+            self.bumped = Some(Instant::now());
+        } else if o.sleep_extend && touched && matches!(sleep, Sleep::At(..)) && self.bumped.is_none_or(|t| t.elapsed() >= BUMP_EVERY) {
+            let by = if dur > 0. { dur.min(BUMP_MAX) } else { BUMP_MAX };
+            sleep.extend_by(by as u64);
+            self.bumped = Some(Instant::now());
+            if self.mine {
+                if let Sleep::At(t, _) = sleep {
+                    record(&mut o.sleep_log, n, (now - b).num_minutes() + t.saturating_duration_since(Instant::now()).as_secs() as i64 / 60);
+                }
+            }
+        }
+        if !o.sleep_auto {
+            self.mine = false;
+        } else if playing && !fired && *sleep == Sleep::Off && self.skip != Some(n) {
+            if let Some(s) = arm_in(now, b) {
+                *sleep = Sleep::At(Instant::now() + Duration::from_secs(s), 0);
+                self.mine = true;
+                self.bumped = Some(Instant::now());
+                say = Some(if now < b { format!("Sleep timer: pausing at {}", hhmm(bedtime(o, n))) } else { format!("Sleep timer: pausing in {GRACE} min") });
+            }
+        }
+        self.seen = sleep.clone();
+        match (before, suggest(o, n, wk)) {
+            (None, Some(_)) => Some("You often stay up past bedtime. Check Settings > Sleep timer".into()),
+            _ => say,
+        }
+    }
+}
+
+/// Forgets the corrections of weekday or weekend nights, after a suggestion was taken or dismissed.
+pub fn forget(o: &mut Opts, wk: bool) {
+    o.sleep_log.retain(|e| e.1 != wk);
+}
+
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn at(d: &str) -> NaiveDateTime {
+        NaiveDateTime::parse_from_str(d, "%Y-%m-%d %H:%M").unwrap()
+    }
+
+    fn opts() -> Opts {
+        let mut o = Opts::default();
+        (o.sleep_auto, o.sleep_at, o.sleep_wk, o.sleep_at_wk) = (true, 23 * 60, true, 30);
+        o
+    }
 
     #[test]
     fn fires_once() {
@@ -102,5 +265,66 @@ mod tests {
         assert!(s.due(Some(("c", "b"))));
         assert!(Sleep::minutes(1).slot() == usize::MAX);
         assert!(Sleep::minutes(30).slot() == 2);
+    }
+
+    #[test]
+    fn nights_and_bedtimes() {
+        // 01:00 Saturday still belongs to Friday night, whose weekend bedtime of 00:30 is the next calendar day.
+        let n = night(at("2026-12-05 01:00"));
+        assert_eq!(n, at("2026-12-04 12:00").date());
+        assert!(weekend(n));
+        assert_eq!(bed(n, 30), at("2026-12-05 00:30"));
+        assert_eq!(bed(n, 23 * 60), at("2026-12-04 23:00"));
+        assert!(!weekend(night(at("2026-12-07 22:00"))));
+    }
+
+    #[test]
+    fn arming_window() {
+        let b = at("2026-12-07 23:00");
+        assert_eq!(arm_in(at("2026-12-07 22:30"), b), Some(1800));
+        assert_eq!(arm_in(at("2026-12-07 23:10"), b), Some(900));
+        assert_eq!(arm_in(at("2026-12-07 17:00"), b), None);
+        assert_eq!(arm_in(at("2026-12-08 02:30"), b), None);
+    }
+
+    #[test]
+    fn auto_arms_and_cancel_sticks() {
+        let (mut a, mut s, mut o) = (Auto::default(), Sleep::Off, opts());
+        let now = at("2026-12-07 22:30");
+        assert!(a.tick(&mut s, &mut o, now, true, false, false, 200.).is_some());
+        assert!(matches!(s, Sleep::At(..)));
+        // The user turns it off: it stays off for the night and counts as a correction.
+        s = Sleep::Off;
+        a.tick(&mut s, &mut o, now, true, false, false, 200.);
+        assert_eq!(s, Sleep::Off);
+        assert_eq!(o.sleep_log.len(), 1);
+    }
+
+    #[test]
+    fn touches_extend_by_the_shorter_of_song_and_ten_minutes() {
+        let (mut a, mut s, mut o) = (Auto::default(), Sleep::Off, opts());
+        let now = at("2026-12-07 22:30");
+        a.tick(&mut s, &mut o, now, true, false, false, 200.);
+        a.bumped = Some(Instant::now() - Duration::from_secs(60));
+        let Sleep::At(before, _) = s.clone() else { panic!() };
+        a.tick(&mut s, &mut o, now, true, false, true, 200.);
+        let Sleep::At(after, _) = s.clone() else { panic!() };
+        assert_eq!((after - before).as_secs(), 200);
+        // A second touch right away is ignored.
+        a.tick(&mut s, &mut o, now, true, false, true, 200.);
+        assert_eq!(s, Sleep::At(after, 0));
+    }
+
+    #[test]
+    fn suggests_after_three_late_nights() {
+        let mut o = opts();
+        let today = at("2026-12-09 23:30").date();
+        for (d, late) in [(1, 40), (2, 45), (3, 50)] {
+            record(&mut o.sleep_log, today - Span::days(d), late);
+        }
+        assert_eq!(suggest(&o, today, false), Some(45));
+        assert_eq!(suggest(&o, today, true), None);
+        forget(&mut o, false);
+        assert_eq!(suggest(&o, today, false), None);
     }
 }

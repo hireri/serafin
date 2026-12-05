@@ -1796,7 +1796,7 @@ impl App {
             if let Some(i) = crate::menu::show(ui.ctx(), &self.t, "sleep-menu", &mut self.sleep_menu, pos2(r.max.x - 232., r.max.y + 6.), r, &items) {
                 self.sleep_menu = false;
                 if i == 5 {
-                    self.sleep.extend();
+                    self.sleep.extend_by(600);
                 } else if let Some(n) = crate::sleep::Sleep::pick(if i == 6 { 0 } else { i }, pl.song().map(|s| (s.title.as_str(), s.artist.as_str()))) {
                     self.sleep = n;
                 }
