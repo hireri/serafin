@@ -11,7 +11,7 @@
 
 use crate::spotify::Login;
 use crate::spotify_offline;
-use librespot_core::{cache::Cache, config::SessionConfig, session::Session, SpotifyUri};
+use librespot_core::{cache::Cache, session::Session, SpotifyUri};
 use librespot_playback::{
     audio_backend::{Sink, SinkResult},
     config::{Bitrate, PlayerConfig},
@@ -94,7 +94,7 @@ pub async fn session(shared: &Mutex<Option<Session>>) -> Result<Session, String>
         return Ok(s.clone());
     }
     let login = saved_login().ok_or("Sign in to Spotify under Settings")?;
-    let s = Session::new(SessionConfig { device_id: login.device_id, ..SessionConfig::default() }, audio_cache());
+    let s = Session::new(crate::spotify::session_config(Some(login.device_id)), audio_cache());
     tokio::time::timeout(Duration::from_secs(20), s.connect(login.credentials, false))
         .await
         .map_err(|_| "Couldn't reach Spotify")?
