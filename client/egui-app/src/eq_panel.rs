@@ -104,7 +104,7 @@ impl App {
                     sp.rect_filled(tile, rad(12.), if hit.hovered() { t.s3 } else { t.s1 });
                     sp.text(tile.center() - vec2(0., 8.), Align2::CENTER_CENTER, "+", font_w(24., Weight::Medium), t.tm);
                     sp.text(pos2(tile.center().x, tile.max.y - 13.), Align2::CENTER_CENTER, "Save preset", font_w(11.5, Weight::Medium), t.tm);
-                    save |= hit.clicked();
+                    save |= hit.pressed();
                     continue;
                 }
                 let (name, bands, key) = if idx < user_start + user.len() {
@@ -142,7 +142,7 @@ impl App {
                         gone = true;
                     }
                 }
-                if hit.clicked() && !gone {
+                if hit.pressed() && !gone {
                     picked = Some(key);
                 }
             }
@@ -263,7 +263,7 @@ fn fader_bank(ui: &Ui, t: &Theme, area: Rect, eq: &mut Eq) {
         }
         if hit.double_clicked() {
             eq.bands[i] = 0.;
-        } else if let (true, Some(pt)) = (hit.dragged() || hit.clicked(), hit.interact_pointer_pos()) {
+        } else if let (true, Some(pt)) = (hit.dragged() || hit.pressed(), hit.interact_pointer_pos()) {
             let db = ((bot - pt.y) / (bot - top) * 2. * RANGE - RANGE).clamp(-RANGE, RANGE);
             // Half-dB steps, with a pull toward zero so a flat band is easy to hit.
             let db = (db * 2.).round() / 2.;
@@ -343,7 +343,7 @@ fn hslider(ui: &Ui, t: &Theme, key: (&str, usize, usize), l: f32, r: f32, cy: f3
     let was = *v;
     if hit.double_clicked() {
         *v = zero;
-    } else if let (true, Some(pt)) = (hit.dragged() || hit.clicked(), hit.interact_pointer_pos()) {
+    } else if let (true, Some(pt)) = (hit.dragged() || hit.pressed(), hit.interact_pointer_pos()) {
         let f = ((pt.x - l) / (r - l)).clamp(0., 1.);
         let raw = lo + f * (hi - lo);
         // Snap to the zero point when close, so "centre" and "off" are easy to hit.
@@ -371,7 +371,7 @@ fn knob(ui: &Ui, t: &Theme, key: &str, c: egui::Pos2, name: &str, v: &mut f32, l
     let zero = (lo + hi) / 2.;
     if hit.double_clicked() {
         *v = zero;
-    } else if let (true, Some(pt)) = (hit.dragged() || hit.clicked(), hit.interact_pointer_pos()) {
+    } else if let (true, Some(pt)) = (hit.dragged() || hit.pressed(), hit.interact_pointer_pos()) {
         let d = pt - c;
         // Angle clockwise from the top; the dead zone at the bottom sticks to whichever end is nearer.
         let a = d.x.atan2(-d.y).clamp(-sweep, sweep);

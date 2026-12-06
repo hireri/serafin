@@ -1519,7 +1519,7 @@ pub(crate) fn btn(ui: &egui::Ui, t: &crate::theme::Theme, key: &str, r: Rect, te
     let (bg, fg) = if strong { (t.tx, t.s0) } else { (if hit.hovered() { t.s1 } else { t.s3 }, t.tx) };
     ui.painter().rect_filled(r, rad(10.), bg);
     ui.painter().text(r.center(), Align2::CENTER_CENTER, text, font_w(13., Weight::Semi), fg);
-    hit.clicked()
+    hit.pressed()
 }
 
 
@@ -1639,8 +1639,8 @@ impl App {
                 round_bottom_corners(ui.painter(), rect, bubbles::R, t.s0);
             }
         });
-        let clicked = resp.clicked();
-        crate::tip::Tip::tip(resp, &t, "Listening party");
+        let clicked = resp.pressed();
+        crate::tip::Tip::tip_unless(resp, open, &t, "Listening party");
         if clicked {
             if open {
                 self.party_open = None;
@@ -1665,7 +1665,7 @@ impl App {
             ctx.request_repaint();
         }
         let scr = ctx.content_rect();
-        let x0 = (self.party_btn.max.x + 4. - POP_W).clamp(scr.min.x + 12., scr.max.x - 12. - POP_W);
+        let x0 = (self.party_btn.center().x - POP_W / 2.).clamp(scr.min.x + 12., scr.max.x - 12. - POP_W);
         let pad = 14.;
         let (l, w) = (x0 + pad, POP_W - 2. * pad);
         // Laid out top-down; the height is measured on the way and used next frame (the first frame draws transparent).

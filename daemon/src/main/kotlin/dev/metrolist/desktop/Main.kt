@@ -15,6 +15,7 @@ import io.ktor.server.plugins.statuspages.StatusPages
 import io.ktor.server.request.receive
 import io.ktor.server.response.respond
 import io.ktor.server.response.respondBytesWriter
+import io.ktor.server.response.respondTextWriter
 import io.ktor.server.response.respondText
 import io.ktor.utils.io.writeFully
 import io.ktor.server.routing.delete
@@ -180,6 +181,12 @@ fun main() {
                 call.respondBytesWriter(type) { Services.videoBytes(b, call.q("startMs")?.toLongOrNull() ?: 0).collect { writeFully(it); flush() } }
             }
             get("/lyrics") {
+                if (call.q("all") == "1") return@get call.respondTextWriter(ContentType.parse("application/x-ndjson")) {
+                    Services.lyricsAll(call.q("id") ?: "", call.q("title") ?: "", call.q("artist") ?: "", call.q("duration")?.toIntOrNull() ?: -1, call.q("album"), call.q("vid"), call.q("cover")).collect {
+                        write(Json.encodeToString(LyricsPart.serializer(), it) + "\n")
+                        flush()
+                    }
+                }
                 val l = Services.lyrics(call.q("id") ?: "", call.q("title") ?: "", call.q("artist") ?: "", call.q("duration")?.toIntOrNull() ?: -1, call.q("album"), call.q("vid"), call.q("cover"))
                 if (l == null) call.respond(HttpStatusCode.NotFound, ErrorDto("no lyrics")) else call.respond(l)
             }

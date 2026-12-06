@@ -96,6 +96,7 @@ struct Isl {
     frac: f32,
     unread: bool,
     since: f64,
+    rect: Option<Rect>,
 }
 
 /// A page in the back/forward history: the route plus what it shows.
@@ -297,11 +298,13 @@ struct Prefs {
     queue_cur: usize,
     played: Vec<Track>,
     queue_pos: f32,
+    /// Lyrics provider chosen per song (`data::song_key`).
+    lyr_pick: std::collections::HashMap<String, String>,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { lib_open: true, player_open: true, lib_w: LIB_OPEN, player_w: PLAYER_W, lib_sort: LibSort::Recents, lib_view: LibView::List, view: PlayerView::Art, volume: 0.7, opts: Opts::default(), recents: Vec::new(), pin_flipped: Vec::new(), lib_played: Vec::new(), shuffle: false, repeat: 0, guest: String::new(), me: Default::default(), party: None, queue: Vec::new(), queue_cur: 0, played: Vec::new(), queue_pos: 0. }
+        Prefs { lib_open: true, player_open: true, lib_w: LIB_OPEN, player_w: PLAYER_W, lib_sort: LibSort::Recents, lib_view: LibView::List, view: PlayerView::Art, volume: 0.7, opts: Opts::default(), recents: Vec::new(), pin_flipped: Vec::new(), lib_played: Vec::new(), shuffle: false, repeat: 0, guest: String::new(), me: Default::default(), party: None, queue: Vec::new(), queue_cur: 0, played: Vec::new(), queue_pos: 0., lyr_pick: Default::default() }
     }
 }
 
@@ -360,6 +363,8 @@ impl App {
             (pl.shuffle, pl.repeat) = (prefs.shuffle, prefs.repeat);
         }
         pl.set_romaji(prefs.opts.romaji);
+        pl.set_lyrics_best(prefs.opts.lyrics_best);
+        pl.lyr_pick = prefs.lyr_pick;
         pl.lyr_size = prefs.opts.lyrics_size as f32 / 100.;
         if !prefs.opts.font.is_empty() {
             set_fonts(&cc.egui_ctx, &prefs.opts.font);
@@ -524,7 +529,11 @@ impl App {
         if drag.double_clicked() {
             ctx.send_viewport_cmd(Cmd::Maximized(!max));
         } else if drag.drag_started_by(PointerButton::Primary) {
-            ctx.send_viewport_cmd(Cmd::StartDrag);
+            // The bar sits under its own buttons and search pill; a press that began on one of them is theirs, not a window drag.
+            let held = [self.search_bar, self.me_btn, self.eq_btn, self.party_btn, self.isl.rect.unwrap_or(Rect::NOTHING), Rect::from_min_size(tb.min, vec2(136., tb.height())), Rect::from_min_max(pos2(tb.max.x - 3. * 34. - 10., tb.min.y), tb.max)];
+            if !ctx.input(|i| i.pointer.press_origin()).is_some_and(|o| held.iter().any(|r| r.contains(o))) {
+                ctx.send_viewport_cmd(Cmd::StartDrag);
+            }
         }
         let cy = tb.center().y;
         for (i, key) in ["close", "max", "min"].into_iter().enumerate() {
@@ -591,10 +600,10 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Icon(Some(crate::logo3d::window_icon(logo))));
             crate::logo3d::install_launcher_icon(logo);
         }
-        if icon_button(ui, &t, "back", pos2(tb.min.x + 71., cy), 32., icon!("back"), 16., if self.back.is_empty() { t.tf } else { t.tm }).clicked() {
+        if icon_button(ui, &t, "back", pos2(tb.min.x + 71., cy), 32., icon!("back"), 16., if self.back.is_empty() { t.tf } else { t.tm }).pressed() {
             self.back();
         }
-        if icon_button(ui, &t, "fwd", pos2(tb.min.x + 105., cy), 32., icon!("fwd"), 16., if self.fwd.is_empty() { t.tf } else { t.tm }).clicked() {
+        if icon_button(ui, &t, "fwd", pos2(tb.min.x + 105., cy), 32., icon!("fwd"), 16., if self.fwd.is_empty() { t.tf } else { t.tm }).pressed() {
             self.forward();
         }
 
@@ -614,7 +623,7 @@ impl App {
             self.me_menu = None;
             (self.settings_tab, self.settings_q) = (crate::settings::APPEARANCE, String::new());
             self.go(Route::Settings);
-        } else if r.clicked() {
+        } else if r.pressed() {
             if self.me_menu.is_some() {
                 self.me_menu = None;
             } else {
@@ -634,7 +643,7 @@ impl App {
         let eqb = Rect::from_center_size(pos2(me.min.x - 6. - 16., cy), vec2(32., 32.));
         self.eq_btn = eqb;
         let r = tonal(ui, &t, "eq", eqb, 16., None);
-        if r.clicked() {
+        if r.pressed() {
             self.toggle_eq(&ctx);
         } else if self.eq_open.is_some() {
             p.rect_filled(eqb, rad(16.), t.s2);
@@ -651,8 +660,8 @@ impl App {
         let cmdb = Rect::from_min_size(pos2(pill.max.x + 8., both.min.y), vec2(32., 32.));
         let rc = tonal(ui, &t, "commands", cmdb, 16., Some(t.s2));
         icon(ui, icon!("menu"), cmdb.center(), 16., t.tm);
-        let clicked = rc.clicked();
-        rc.tip(&t, "Commands (Ctrl Shift P)");
+        let clicked = rc.pressed();
+        rc.tip_unless(self.palette.is_some(), &t, "Commands (Ctrl Shift P)");
         if clicked {
             self.open_palette(&ctx, crate::palette::Mode::Command);
         }
@@ -669,7 +678,7 @@ impl App {
         let kw = text_w(&p, kbd, kf.clone());
         p.text(pos2(pill.max.x - 12., cy), egui::Align2::RIGHT_CENTER, kbd, kf, t.tf);
         trunc(&p, pos2(pill.min.x + 36., cy), pill.max.x - 12. - kw - 8. - (pill.min.x + 36.), if searched { &self.submitted } else { "Search" }, font(13.), if searched { t.tx } else { t.tm });
-        if r.clicked() {
+        if r.pressed() {
             self.open_palette(&ctx, crate::palette::Mode::Search);
         }
     }
@@ -708,7 +717,13 @@ impl App {
         let lw = text_w(&p, &probe, font(12.));
         let full = 32. + lw + if self.isl.bar { 8. + 44. } else { 0. } + 12.;
         let w = lerp(32.0..=full, tween(&ctx, Id::unique("isl-w"), on, 0.32, |x| bezier(0.32, 0.72, 0., 1., x)));
+        // ponytail: the bell has no panel behind it yet, so it only shows while the import status is up or closing.
+        if st == IslState::Idle && w < 32.5 {
+            self.isl.rect = None;
+            return;
+        }
         let rect = Rect::from_min_size(pos2(right - w, cy - 16.), vec2(w, 32.));
+        self.isl.rect = Some(rect);
         let resp = ui.interact(rect, ui.scope_id().with("isl"), egui::Sense::click());
         if resp.hovered() {
             ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -752,7 +767,7 @@ impl App {
             p.circle_filled(at, 4. * ds, t.ax.gamma_multiply(da));
         }
 
-        let clicked = resp.clicked();
+        let clicked = resp.pressed();
         resp.tip(&t, match st {
             IslState::Idle => "Notifications",
             IslState::Import => "Matching Spotify songs",
@@ -808,7 +823,7 @@ impl App {
                 }
                 icon(ui, ic, pos2(r.min.x + 19., r.center().y), 16., t.tm);
                 trunc(&p, pos2(r.min.x + 36., r.center().y), r.width() - 46., label, font(13.), t.tx);
-                if resp.clicked() {
+                if resp.pressed() {
                     picked = Some(i);
                 }
             }
@@ -864,7 +879,7 @@ impl App {
             if buffering {
                 crate::page::spinner(&p, c, 10., ui.input(|i| i.time) as f32, t.tx);
             }
-            if glass_button(ui, &t, ("mini", i), c, 36., ic, s, if buffering { Color32::TRANSPARENT } else if on { t.tx } else { t.tm }).clicked() {
+            if glass_button(ui, &t, ("mini", i), c, 36., ic, s, if buffering { Color32::TRANSPARENT } else if on { t.tx } else { t.tm }).pressed() {
                 match i {
                     0 => self.pl.toggle_shuffle(),
                     1 => self.pl.prev(ui.ctx()),
@@ -883,18 +898,18 @@ impl App {
         let at = |i: usize| pos2(rx - (3 - i) as f32 * 40., tc);
         let rdiv = at(0).x - 32.;
         p.rect_filled(Rect::from_center_size(pos2(rdiv, tc), vec2(1., 28.)), 0., t.s3);
-        if glass_button(ui, &t, "mini-fav", at(0), 36., if self.pl.liked { icon!("starf") } else { icon!("star") }, 18., if self.pl.liked { t.ax } else { t.tx }).clicked() {
+        if glass_button(ui, &t, "mini-fav", at(0), 36., if self.pl.liked { icon!("starf") } else { icon!("star") }, 18., if self.pl.liked { t.ax } else { t.tx }).pressed() {
             self.pl.set_like(ui.ctx());
         }
-        if glass_button(ui, &t, "mini-lyr", at(1), 36., icon!("lyrf"), 18., t.tx).clicked() {
+        if glass_button(ui, &t, "mini-lyr", at(1), 36., icon!("lyrf"), 18., t.tx).pressed() {
             self.set_player(Some(PlayerView::Lyrics));
         }
-        if glass_button(ui, &t, "mini-que", at(2), 36., icon!("quef"), 18., t.tx).clicked() {
+        if glass_button(ui, &t, "mini-que", at(2), 36., icon!("quef"), 18., t.tx).pressed() {
             self.set_player(Some(PlayerView::Queue));
         }
         let vol_btn = Rect::from_center_size(at(3), vec2(36., 36.));
         let vol_resp = glass_button(ui, &t, "mini-vol", at(3), 36., if self.volume < 0.35 { icon!("vlo") } else { icon!("vhi") }, 18., t.tx);
-        if vol_resp.clicked() {
+        if vol_resp.pressed() {
             self.vol_open = !self.vol_open;
         }
         let pop = Rect::from_center_size(pos2(vol_btn.center().x, rect.min.y - 8. - 70.), vec2(44., 140.));
@@ -918,7 +933,7 @@ impl App {
 
         // Track: cover + title/artist over a thin progress line; opens the sidebar.
         let sec = Rect::from_min_max(pos2(ldiv + 10., rect.min.y + 6.), pos2(rdiv - 10., rect.max.y - 6.));
-        if tonal(ui, &t, "mini-who", sec, 14., None).clicked() {
+        if tonal(ui, &t, "mini-who", sec, 14., None).pressed() {
             self.set_player(Some(PlayerView::Art));
         }
         let cy = tc - 4.;
@@ -1003,7 +1018,7 @@ impl App {
         let mut g = ui.new_child(UiBuilder::new().max_rect(sliver));
         g.set_opacity(shown);
         icon(&g, icon!("back"), pos2(sliver.center().x + nudge, sliver.center().y), 22., if t.dark { Color32::from_gray(250) } else { Color32::from_gray(20) });
-        if hot.clicked() {
+        if hot.pressed() {
             self.set_player(Some(self.view));
         }
     }
@@ -1544,7 +1559,7 @@ impl eframe::App for App {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         let (queue, queue_cur) = if self.opts.restore_queue { self.pl.snapshot() } else { Default::default() };
         let played = if self.opts.restore_queue { self.pl.played_tracks() } else { Vec::new() };
-        let p = Prefs { lib_open: self.lib_open || self.narrow.auto[0], player_open: self.player_open || self.narrow.auto[1], lib_w: self.lib_pref, player_w: self.player_pref, lib_sort: self.lib_sort, lib_view: self.lib_view, view: self.view, volume: self.volume, opts: self.opts.clone(), recents: self.recents.clone(), pin_flipped: self.pin_flipped.clone(), lib_played: self.lib_played.clone(), shuffle: self.opts.remember_modes && self.pl.shuffle, repeat: if self.opts.remember_modes { self.pl.repeat } else { 0 }, guest: self.guest.clone(), me: self.me.clone(), party: self.party.saved(), queue, queue_cur, played, queue_pos: self.pl.pos };
+        let p = Prefs { lib_open: self.lib_open || self.narrow.auto[0], player_open: self.player_open || self.narrow.auto[1], lib_w: self.lib_pref, player_w: self.player_pref, lib_sort: self.lib_sort, lib_view: self.lib_view, view: self.view, volume: self.volume, opts: self.opts.clone(), recents: self.recents.clone(), pin_flipped: self.pin_flipped.clone(), lib_played: self.lib_played.clone(), shuffle: self.opts.remember_modes && self.pl.shuffle, repeat: if self.opts.remember_modes { self.pl.repeat } else { 0 }, guest: self.guest.clone(), me: self.me.clone(), party: self.party.saved(), queue, queue_cur, played, queue_pos: self.pl.pos, lyr_pick: self.pl.lyr_pick.clone() };
         eframe::set_value(storage, PREFS, &p);
     }
 

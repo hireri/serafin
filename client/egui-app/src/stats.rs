@@ -74,7 +74,7 @@ fn pills(ui: &egui::Ui, t: &Theme, key: &str, right: f32, cy: f32, labels: &[&st
         let on = i == cur;
         p.rect_filled(r, rad(16.), if on { t.tx } else if hit.hovered() { t.s3 } else { t.s2 });
         p.text(r.center(), Align2::CENTER_CENTER, l, f.clone(), if on { t.s1 } else { t.tx });
-        if hit.clicked() {
+        if hit.pressed() {
             sel = i;
         }
         x += w + 6.;
@@ -261,7 +261,7 @@ impl App {
                 }
                 p.text(pos2(b.min.x + 39., b.center().y - 8.), Align2::LEFT_CENTER, name, fb.clone(), ink);
                 p.text(pos2(b.min.x + 39., b.center().y + 9.), Align2::LEFT_CENTER, plural(*n, "play"), fs.clone(), ink.gamma_multiply(0.7));
-                if hit.clicked() && !on {
+                if hit.pressed() && !on {
                     pick = Some(id.clone());
                 }
                 x += cw + 8.;
@@ -463,7 +463,7 @@ impl App {
                     let (_, row) = ui.allocate_space(vec2(full, 56.));
                     let row = Rect::from_min_size(pos2(l, row.min.y), vec2(w, 56.));
                     let hit = tonal(ui, &t, ("recent", n), row, 12., None);
-                    if hit.clicked() {
+                    if hit.pressed() {
                         play = Some((recent.clone(), n));
                     }
                     if let (true, Some(pos)) = (hit.secondary_clicked(), hit.interact_pointer_pos()) {
@@ -501,7 +501,7 @@ impl App {
                 let label = format!("Show more · {} left", st.plays - shown_max);
                 let bw = text_w(&p, &label, font_w(13.5, Weight::Bold)) + 36.;
                 let b = Rect::from_center_size(pos2(l + w / 2., r.center().y), vec2(bw, 36.));
-                if tonal(ui, &t, "stats-more", b, 18., Some(t.s2)).clicked() {
+                if tonal(ui, &t, "stats-more", b, 18., Some(t.s2)).pressed() {
                     more = true;
                 }
                 p.text(b.center(), Align2::CENTER_CENTER, label, font_w(13.5, Weight::Bold), t.tx);

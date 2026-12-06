@@ -310,6 +310,8 @@ pub struct Track {
     pub video: bool,
     /// Disc of a multi-disc album (local files, Jellyfin); the album page splits its list on it.
     pub disc: Option<u32>,
+    /// Position on its disc, from the tags; the album page shows it instead of the row number.
+    pub track_no: Option<u32>,
     /// Favorited on its own source (Jellyfin, Navidrome) when the list was fetched.
     #[serde(default)]
     pub liked: bool,

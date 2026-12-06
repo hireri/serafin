@@ -79,7 +79,7 @@ impl App {
             let r = Rect::from_min_size(pos2(a.min.x + 12., a.min.y + bio_end - 22.), vec2(text_w(&p, label, font(12.)) + 8., 22.));
             let hot = tonal(ui, &t, "bio-toggle", r, 6., None);
             p.text(pos2(r.min.x + 4., r.center().y), Align2::LEFT_CENTER, label, font_w(12., Weight::Semi), if hot.hovered() { t.tx } else { t.tm });
-            if hot.clicked() {
+            if hot.pressed() {
                 toggle = Some(!expanded);
             }
         }
@@ -91,7 +91,7 @@ impl App {
             if hit.hovered() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
-            artist_click = hit.clicked();
+            artist_click = hit.pressed();
             if hit.secondary_clicked() {
                 menu = info.map(|d| (hit.interact_pointer_pos().unwrap_or(av.center()), d.item.clone()));
             }
@@ -140,7 +140,7 @@ impl App {
                 p.text(r.center(), Align2::CENTER_CENTER, label, font(13.), if hot.hovered() { t.tx } else { t.tm });
                 hot
             };
-            if hot.clicked() {
+            if hot.pressed() {
                 clicked = Some(key);
             }
             x += w + 8.;
@@ -156,7 +156,7 @@ impl App {
             let cy = top + 26.;
             if let Some(tg) = target {
                 let r = Rect::from_min_size(pos2(k.min.x + 6., top), vec2(bw - 12., 52.));
-                if tonal(ui, &t, ("credit", i), r, 10., None).clicked() {
+                if tonal(ui, &t, ("credit", i), r, 10., None).pressed() {
                     credit_click = Some(tg.clone());
                 }
             }

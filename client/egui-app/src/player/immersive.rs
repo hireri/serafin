@@ -532,18 +532,18 @@ impl App {
         if !empty {
             let resp = ui.interact(title_r, ui.scope_id().with("im-title"), Sense::click());
             link_hover(&ctx, &p, &resp, title_r, Color32::WHITE);
-            open_title = resp.clicked();
+            open_title = resp.pressed();
             if artist_id.is_some() {
                 let resp = ui.interact(artist_r, ui.scope_id().with("im-artist"), Sense::click());
                 link_hover(&ctx, &p, &resp, artist_r, white(0.72));
-                open_artist = resp.clicked();
+                open_artist = resp.pressed();
             }
             let icons_y = cy + 5. * s;
-            if glyph_button(ui, "im-fav", pos2(hx1 - 74. * s, icons_y), 44. * s, if self.pl.liked { icon!("starf") } else { icon!("star") }, 22. * s, if self.pl.liked { th.ax } else { Color32::WHITE }).clicked() {
+            if glyph_button(ui, "im-fav", pos2(hx1 - 74. * s, icons_y), 44. * s, if self.pl.liked { icon!("starf") } else { icon!("star") }, 22. * s, if self.pl.liked { th.ax } else { Color32::WHITE }).pressed() {
                 self.pl.set_like(&ctx);
             }
             let more = Rect::from_center_size(pos2(hx1 - 22. * s, icons_y), vec2(44., 44.) * s);
-            if glyph_button(ui, "im-more", more.center(), 44. * s, icon!("more"), 22. * s, Color32::WHITE).clicked() {
+            if glyph_button(ui, "im-more", more.center(), 44. * s, icon!("more"), 22. * s, Color32::WHITE).pressed() {
                 if let Some(song) = self.pl.song() {
                     menu = Some((Some(more), (pos2(more.min.x - 200., more.max.y + 6.), Target::Track(song.track()))));
                 }
@@ -576,7 +576,7 @@ impl App {
                 crate::page::spinner(&p, at, 14. * s, ctx.input(|i| i.time) as f32, Color32::WHITE);
             }
             let col = if i == 1 && buffering { Color32::TRANSPARENT } else { white(if empty { 0.5 } else { 1. }) };
-            if glyph_button(ui, ("im-tr", i), at, 56. * s, ic, size * s, col).clicked() {
+            if glyph_button(ui, ("im-tr", i), at, 56. * s, ic, size * s, col).pressed() {
                 match i {
                     0 => pl.prev(&ctx),
                     1 => pl.toggle(&ctx),
@@ -590,7 +590,7 @@ impl App {
             if on {
                 p.circle_filled(at, 20. * s, white(0.18));
             }
-            if glyph_button(ui, ("im-pm", i), at, 44. * s, ic, 20. * s, white(if on { 1. } else { 0.75 })).clicked() {
+            if glyph_button(ui, ("im-pm", i), at, 44. * s, ic, 20. * s, white(if on { 1. } else { 0.75 })).pressed() {
                 match i {
                     0 => pl.toggle_shuffle(),
                     _ => pl.toggle_repeat(),
@@ -618,6 +618,8 @@ impl App {
             Lyr::Done(Some(l)) => Some(format!("Lyrics by {}", l.provider)),
             _ => None,
         };
+        let by_alts = self.pl.has_alt_lyrics();
+        let mut cycle = None;
         let q = self.pl.quality_label();
         if q.is_some() || by.is_some() {
             let ic = q.as_ref().map(|q| q.0);
@@ -629,7 +631,14 @@ impl App {
             if let Some(ic) = ic {
                 icon(ui, ic, pos2(x + 7. * s, y), 13. * s, white(0.65));
             }
+            let end = x + pad + text_w(&p, &label, f.clone());
             p.text(pos2(x + pad, y), Align2::LEFT_CENTER, label, f, white(0.65));
+            if by_alts && self.im.lyrics {
+                cycle = chevron_pair(ui, "im-lyr-prov", pos2(end + 14. * s, y), pos2(end + 38. * s, y), 12. * s, white(0.65));
+            }
+        }
+        if let Some(fwd) = cycle {
+            self.pl.cycle_lyrics(fwd);
         }
 
         if qa > 0. {
@@ -651,7 +660,7 @@ impl App {
         if self.opts.custom_titlebar && !ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)) {
             self.window_controls(ui, Rect::from_min_size(full.min, vec2(full.width(), 30.)));
         }
-        let leave = disc(ui, "im-leave", pos2(full.min.x + edge, top), icon!("shrink"), false, s).tip(&th, "Leave fullscreen (Esc)").clicked();
+        let leave = disc(ui, "im-leave", pos2(full.min.x + edge, top), icon!("shrink"), false, s).tip(&th, "Leave fullscreen (Esc)").pressed();
         if videos && song_wide {
             // A party pill leaves no room beside it on the narrow board: take a second line.
             let y = if tall && self.party.room.is_some() { top + 52. * s } else { top };
@@ -671,7 +680,7 @@ impl App {
             p.text(q.center(), Align2::CENTER_CENTER, &label, font_w(14. * s, Weight::Semi), white(((mk - 0.5) / 0.5).clamp(0., 1.)));
             let hs = crate::app::VIDEO_HEIGHTS;
             let i = hs.iter().position(|h| *h == self.video_h).unwrap_or(0);
-            if live && hit.clicked() {
+            if live && hit.pressed() {
                 self.video_h = hs[(i + 1) % hs.len()];
             } else if live && hit.secondary_clicked() {
                 self.video_h = hs[(i + hs.len() - 1) % hs.len()];
@@ -685,29 +694,33 @@ impl App {
                 let hit = press(ui, ("im-media", i), r);
                 if missing {
                     hit.tip(&th, "Videos are disabled: ffmpeg was not found. Install it and restart");
-                } else if hit.clicked() {
+                } else if hit.pressed() {
                     self.video_on = i == 1;
                 }
             }
         }
         let mut right = full.max.x - edge;
         let step = 52. * s;
-        if disc(ui, "im-queue", pos2(right, top), icon!("que"), que, s).tip(&th, "Queue").clicked() {
+        if disc(ui, "im-queue", pos2(right, top), icon!("que"), que, s).tip(&th, "Queue").pressed() {
             self.im.queue = !que;
             self.im.lyrics &= !(one_panel && !que);
         }
         right -= step;
-        if disc(ui, "im-controls", pos2(right, top), icon!("sliders"), !lyr && !que, s).tip(&th, "Controls only").clicked() {
+        if disc(ui, "im-controls", pos2(right, top), icon!("sliders"), !lyr && !que, s).tip(&th, "Controls only").pressed() {
             (self.im.lyrics, self.im.queue) = (false, false);
         }
         right -= step;
-        if disc(ui, "im-lyrics", pos2(right, top), icon!("lyr"), lyr, s).tip(&th, "Lyrics").clicked() {
+        if disc(ui, "im-lyrics", pos2(right, top), icon!("lyr"), lyr, s).tip(&th, "Lyrics").pressed() {
             self.im.lyrics = !lyr;
             self.im.queue &= !(one_panel && !lyr);
         }
         right -= step;
         if self.opts.viz_style > 0 {
-            if disc(ui, "im-viz", pos2(right, top), icon!("viz"), self.im.viz, s).tip(&th, "Visualizer").clicked() {
+            let r = disc(ui, "im-viz", pos2(right, top), icon!("viz"), self.im.viz, s).tip(&th, "Visualizer");
+            if let (true, Some(pos)) = (r.secondary_clicked(), r.interact_pointer_pos()) {
+                self.ctx_menu = Some((pos, Target::VizStyle));
+            }
+            if r.pressed() {
                 self.im.viz = !self.im.viz;
             }
             right -= step;
@@ -810,13 +823,13 @@ impl App {
             let target = || if i > cur { Target::Queue(i) } else { Target::Track(song.track()) };
             if i == cur {
                 icon(ui, icon!("vhi"), end, 18. * s, Color32::WHITE);
-            } else if glyph_button(ui, ("im-qm", i), end, 32. * s, icon!("more"), 16. * s, white(0.7)).clicked() {
+            } else if glyph_button(ui, ("im-qm", i), end, 32. * s, icon!("more"), 16. * s, white(0.7)).pressed() {
                 menu = Some((end + vec2(-200., 16.), target()));
             }
             if let (true, Some(pos)) = (resp.secondary_clicked(), resp.interact_pointer_pos()) {
                 menu = Some((pos, target()));
             }
-            if resp.clicked() && i != cur {
+            if resp.pressed() && i != cur {
                 play = Some(i);
             }
         }

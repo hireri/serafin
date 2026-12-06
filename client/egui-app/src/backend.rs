@@ -7,6 +7,7 @@ use std::sync::{Mutex, OnceLock};
 static DAEMON: Mutex<Option<Child>> = Mutex::new(None);
 static CONN: OnceLock<Result<(String, String), String>> = OnceLock::new();
 
+#[derive(Clone)]
 pub struct Lyrics {
     pub provider: String,
     /// `(start seconds, text)`; starts are all 0 when `synced` is false.
@@ -160,6 +161,52 @@ pub fn lyrics(id: &str, vid: &str, title: &str, artist: &str, duration: u32, alb
         Err(ureq::Error::Status(404, _)) => Ok(None),
         Err(e) => Err(e.to_string()),
     }
+}
+
+fn lyrics_cache() -> std::path::PathBuf {
+    data_dir().join("cache").join("lyrics")
+}
+
+/// Asks every provider and calls `on` with the lyrics found so far, richest first (ties keep the provider order), as each
+/// one answers. A complete set is cached under `key` (the song, see `data::song_key`) and answers at once next time.
+/// ponytail: the cache never expires or shrinks (a few KB a song); add a size cap if it ever matters.
+pub fn lyrics_all(key: &str, id: &str, vid: &str, title: &str, artist: &str, duration: u32, album: &str, cover: &str, romaji: bool, mut on: impl FnMut(Vec<Lyrics>)) -> Result<(), String> {
+    let path = lyrics_cache().join(format!("{}.json", enc(key)));
+    let mut parts: Vec<(usize, String, String)> = vec![];
+    let cached: Option<Vec<(usize, String, String)>> = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).filter(|p: &Vec<_>| !p.is_empty());
+    let mut built: Vec<(usize, Lyrics)> = vec![];
+    let mut emit = |parts: &[(usize, String, String)], built: &mut Vec<(usize, Lyrics)>| {
+        for (i, provider, lrc) in &parts[built.len()..] {
+            built.push((*i, lyrics_from_lrc(provider, lrc, romaji)));
+        }
+        let mut v: Vec<&(usize, Lyrics)> = built.iter().filter(|(_, l)| !l.lines.is_empty()).collect();
+        v.sort_by_key(|(i, l)| (std::cmp::Reverse(richness(l)), *i));
+        on(v.into_iter().map(|(_, l)| l.clone()).collect());
+    };
+    if let Some(p) = cached {
+        emit(&p, &mut built);
+        return Ok(());
+    }
+    let (url, token) = conn()?;
+    let r = ureq::get(&format!("{url}/lyrics")).set("X-Metrolist-Token", token)
+        .query("all", "1").query("id", id).query("vid", vid).query("title", title).query("artist", artist).query("duration", &duration.to_string()).query("album", album).query("cover", cover)
+        .call().map_err(|e| e.to_string())?;
+    for line in BufReader::new(r.into_reader()).lines() {
+        let Ok(v) = line.map_err(|e| e.to_string()).and_then(|l| serde_json::from_str::<serde_json::Value>(&l).map_err(|e| e.to_string())) else { return if parts.is_empty() { Err("lyrics stream broke".into()) } else { Ok(()) } };
+        parts.push((v["i"].as_u64().unwrap_or(0) as usize, v["provider"].as_str().unwrap_or_default().into(), v["lrc"].as_str().unwrap_or_default().into()));
+        emit(&parts, &mut built);
+    }
+    if !parts.is_empty() {
+        let _ = std::fs::create_dir_all(lyrics_cache()).and_then(|_| std::fs::write(&path, serde_json::to_vec(&parts).unwrap_or_default()));
+    }
+    Ok(())
+}
+
+/// Word timing beats line timing beats none; separate voices break a tie.
+fn richness(l: &Lyrics) -> u8 {
+    let words = l.words.iter().any(|w| !w.is_empty()) as u8 * 4;
+    let voices = l.voices.iter().any(|v| v.bg || v.agent > 1) as u8;
+    words + l.synced as u8 * 2 + voices
 }
 
 pub fn lyrics_from_lrc(provider: &str, lrc: &str, romaji: bool) -> Lyrics {
@@ -510,5 +557,18 @@ mod tests {
         super::config_dir(&base);
         assert!(old.exists());
         let _ = std::fs::remove_dir_all(base);
+    }
+}
+
+#[cfg(test)]
+mod richness_tests {
+    use super::*;
+
+    #[test]
+    fn word_timing_beats_line_timing_beats_plain() {
+        let plain = lyrics_from_lrc("a", "hello\nworld", false);
+        let line = lyrics_from_lrc("b", "[00:01.00]hello\n[00:02.00]world", false);
+        let word = lyrics_from_lrc("c", "[00:01.00]<00:01.00>hel<00:01.50>lo\n[00:02.00]<00:02.00>wor<00:02.50>ld", false);
+        assert!(richness(&word) > richness(&line) && richness(&line) > richness(&plain));
     }
 }

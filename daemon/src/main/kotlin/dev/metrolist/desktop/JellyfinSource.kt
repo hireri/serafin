@@ -197,7 +197,7 @@ class JellyfinSource(override val config: SourceConfig) : MusicSource {
             id = id, title = o.str("Name").orEmpty(),
             artists = o.arr("Artists")?.mapNotNull { it.str() }?.takeIf { it.isNotEmpty() } ?: listOfNotNull(o.str("AlbumArtist")),
             album = o.str("Album"), durationSec = seconds(o), thumbnail = thumb(o), source = config.id,
-            artistId = artistId(o), albumId = o.str("AlbumId"), disc = o.int("ParentIndexNumber"),
+            artistId = artistId(o), albumId = o.str("AlbumId"), disc = o.int("ParentIndexNumber"), trackNo = o.int("IndexNumber"),
             liked = o.obj("UserData")?.get("IsFavorite").prim()?.booleanOrNull == true,
         )
     }

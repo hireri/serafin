@@ -92,7 +92,7 @@ impl App {
             let b = Rect::from_center_size(pos2(l + w - 8. - bw / 2., cy), vec2(bw, 28.));
             let r = press(ui, "local-songs-all", b);
             p.text(b.center(), Align2::CENTER_CENTER, "Show all", f, if r.hovered() { t.tx } else { t.tm });
-            if r.clicked() {
+            if r.pressed() {
                 self.open(Route::Local, Some(("local-songs", String::new())));
             }
             let look = Look { cover_w: self.cover_px(), open: false, album: true };

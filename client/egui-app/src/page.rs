@@ -431,7 +431,7 @@ impl App {
         }
         if let Some(url) = cover_url.filter(|u| matches!(self.route, Route::Album | Route::Artist) && cover_aspect(ui.ctx(), u, art.size()).is_some()) {
             let hit = press(ui, "hero-art", art);
-            if hit.clicked() {
+            if hit.pressed() {
                 self.open_viewer(ui.ctx(), url, title, art, ar);
             }
             // Right-click keeps opening the page's menu, as on the rest of the header.
@@ -467,7 +467,7 @@ impl App {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                     p.line_segment([r.left_bottom() + vec2(0., 1.), r.right_bottom() + vec2(0., 1.)], (1., t.tx));
                 }
-                if hit.clicked() {
+                if hit.pressed() {
                     self.open_artist(id);
                 }
             }
@@ -494,19 +494,19 @@ impl App {
         if r.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
-        if r.clicked() {
+        if r.pressed() {
             self.touch_page();
             self.pl.play_tracks(ui.ctx(), tracks, 0, false);
         }
         let mut x = play.max.x + 8.;
-        if icon_button(ui, &t, "page-shuffle", pos2(x + 17.5, ay + 17.5), 35., icon!("shuf"), 18., t.tm).clicked() {
+        if icon_button(ui, &t, "page-shuffle", pos2(x + 17.5, ay + 17.5), 35., icon!("shuf"), 18., t.tm).pressed() {
             self.touch_page();
             self.pl.play_tracks(ui.ctx(), tracks, 0, true);
         }
         x += 43.;
         if let Some(it) = radio {
             let hit = icon_button(ui, &t, "page-radio", pos2(x + 17.5, ay + 17.5), 35., icon!("radio"), 18., t.tm);
-            if hit.on_hover_text("Start radio").clicked() {
+            if hit.on_hover_text("Start radio").pressed() {
                 self.touch_page();
                 self.pl.item_radio(ui.ctx(), &it.r#type, &it.id, it.source.as_deref().unwrap_or("yt"));
             }
@@ -518,7 +518,7 @@ impl App {
             // Discography is the way into the rest of an artist's work, so it wears the accent.
             let disco = label == "Discography";
             let hot = tonal(ui, &t, label, b, 8., disco.then(|| t.ax.gamma_multiply(0.22)));
-            if hot.clicked() {
+            if hot.pressed() {
                 if label == "Export" {
                     self.data.export_spotify(ui.ctx(), title, tracks);
                 } else if label == "Download" || label == "Remove downloads" {
@@ -538,7 +538,7 @@ impl App {
         }
         if let Some(it) = page_item {
             let more = Rect::from_min_size(pos2(x, ay), vec2(35., 35.));
-            if icon_button(ui, &t, "page-more", more.center(), 35., icon!("more"), 18., t.tm).clicked() {
+            if icon_button(ui, &t, "page-more", more.center(), 35., icon!("more"), 18., t.tm).pressed() {
                 self.toggle_menu(Some(more), (pos2(more.min.x, more.max.y + 6.), Target::Item(it.clone())));
             }
             x += 43.;
@@ -700,7 +700,7 @@ impl App {
             (f.open, f.query) = (false, String::new());
         }
         if !f.open {
-            if icon_button(ui, &t, "find", pos2(r.max.x - 17.5, r.center().y), 35., icon!("search"), 18., t.tm).clicked() {
+            if icon_button(ui, &t, "find", pos2(r.max.x - 17.5, r.center().y), 35., icon!("search"), 18., t.tm).pressed() {
                 (f.open, f.grab) = (true, true);
             }
         } else {
@@ -859,7 +859,7 @@ impl App {
                 p.add(egui::Shape::line(vec![pos2(x - 3.5, hy - d), pos2(x, hy + d), pos2(x + 3.5, hy - d)], (1.5, t.tx)));
             }
             if let (Some(s), Some(h)) = (sort.as_deref_mut(), hit) {
-                if h.clicked() {
+                if h.pressed() {
                     *s = match (i, *s) {
                         (0, _) => None,
                         (_, Some((c, true))) if c == i => Some((i, false)),
@@ -910,7 +910,7 @@ impl App {
             let chosen = table && self.picked.contains(&tracks[ix].id);
             let band = if chosen { t.s1.lerp_to_gamma(t.ax, if hot { 0.34 } else { 0.26 }) } else { band };
             let hit = tonal(ui, &t, (sid, "row", ix), row, 8., (hot || chosen || ix % 2 == 1).then_some(band));
-            if hit.clicked() {
+            if hit.pressed() {
                 let m = ui.input(|i| i.modifiers);
                 if table && (m.command || m.shift) {
                     self.pick(tracks, ix, m);
@@ -938,7 +938,7 @@ impl App {
             let p = &ui.painter().clone();
             if look.cover_w > 0. {
                 let mut cover = Rect::from_min_size(pos2(cols[0].0 + 26., cy - (rh - COVER_PAD) / 2.), vec2(look.cover_w, rh - COVER_PAD));
-                p.text(pos2(cols[0].0 + NUM_X, cy), Align2::CENTER_CENTER, ix + 1, font(13.), if dim { t.tf } else { t.tm });
+                p.text(pos2(cols[0].0 + NUM_X, cy), Align2::CENTER_CENTER, tk.track_no.map_or(ix + 1, |n| n as usize), font(13.), if dim { t.tf } else { t.tm });
                 // A wide thumbnail (a video) is shown whole, letterboxed in its slot, instead of cropped to fill it.
                 let wide = tk.thumbnail.as_deref().and_then(|u| wide_aspect(ui.ctx(), u, cover.size())).filter(|a| *a > 1.3 && look.cover_w <= rh - COVER_PAD);
                 if let Some(a) = wide {
@@ -962,7 +962,7 @@ impl App {
                     }
                 }
                 // Rows with their own cover open the song's album; the cover plays it.
-                if hot && !dim && press(ui, (sid, "row-play", ix), cover).clicked() {
+                if hot && !dim && press(ui, (sid, "row-play", ix), cover).pressed() {
                     a.play = Some(ix);
                 }
             } else if cur {
@@ -972,7 +972,7 @@ impl App {
             } else if hot {
                 icon(ui, icon!("play"), pos2(cols[0].0 + NUM_X, cy), 14., t.tx);
             } else {
-                p.text(pos2(cols[0].0 + NUM_X, cy), Align2::CENTER_CENTER, ix + 1, font(13.), t.tm);
+                p.text(pos2(cols[0].0 + NUM_X, cy), Align2::CENTER_CENTER, tk.track_no.map_or(ix + 1, |n| n as usize), font(13.), t.tm);
             }
             let title_col = if dim { t.tf } else if cur { t.ax } else { t.tx };
             title_trunc(ui, p, pos2(cols[1].0, cy), cols[1].1, &tk.title, if cur && !dim { font_w(14., Weight::Semi) } else { font_w(14., Weight::Medium) }, title_col, tk.explicit.then_some((15., if dim { t.tf } else { t.tm })));
@@ -997,7 +997,7 @@ impl App {
             if fw < aw - 8. {
                 trunc(p, pos2(ax0 + fw, cy), aw - fw, &rest, font(13.), if dim { t.tf } else { t.tm });
             }
-            if link && press(ui, (sid, "row-artist", ix), ar).clicked() {
+            if link && press(ui, (sid, "row-artist", ix), ar).pressed() {
                 a.artist = tk.artist_id.clone();
             }
             if look.album {
@@ -1010,12 +1010,12 @@ impl App {
             if hot || liked {
                 if likable {
                     let col = if liked { t.ax } else { t.tm };
-                    if icon_button(ui, &t, (sid, "row-fav", ix), pos2(cols[5].0 + 14., cy), 28., if liked { icon!("starf") } else { icon!("star") }, 16., col).clicked() {
+                    if icon_button(ui, &t, (sid, "row-fav", ix), pos2(cols[5].0 + 14., cy), 28., if liked { icon!("starf") } else { icon!("star") }, 16., col).pressed() {
                         a.like = Some(ix);
                     }
                 }
                 let more = pos2(cols[5].0 + 46., cy);
-                if icon_button(ui, &t, (sid, "row-more", ix), more, 28., icon!("more"), 16., t.tm).clicked() {
+                if icon_button(ui, &t, (sid, "row-more", ix), more, 28., icon!("more"), 16., t.tm).pressed() {
                     a.menu = Some((pos2(more.x - 14., more.y + 16.), ix));
                 }
             }
@@ -1167,7 +1167,7 @@ impl App {
             let h = text_h.max(PHOTO) + 40.;
             let (_, row) = ui.allocate_space(vec2(full, h + 24.));
             let card = Rect::from_min_size(pos2(l + 8., row.min.y), vec2(w - 16., h));
-            if tonal(ui, &t, "about-card", card, 14., Some(t.s2)).clicked() {
+            if tonal(ui, &t, "about-card", card, 14., Some(t.s2)).pressed() {
                 open = true;
             }
             let photo = Rect::from_min_size(card.min + vec2(20., 20.), vec2(PHOTO, PHOTO));
@@ -1192,7 +1192,7 @@ impl App {
                 let (fill, ink) = if a.subscribed { (if r.hovered() { Color32::from_gray(225) } else { Color32::WHITE }, Color32::BLACK) } else { (if r.hovered() { t.ax.gamma_multiply(0.9) } else { t.ax }, t.on_ax) };
                 p.rect_filled(b, rad(17.5), fill);
                 p.text(b.center(), Align2::CENTER_CENTER, label, font_w(13., Weight::Semi), ink);
-                if r.clicked() {
+                if r.pressed() {
                     sub = Some((ch.to_string(), !a.subscribed));
                     open = false;
                 }

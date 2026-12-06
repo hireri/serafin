@@ -24,6 +24,8 @@ pub enum Target {
     Queue(usize),
     /// Several songs picked in a table, and the editable playlist the page lists, if any.
     Tracks(Vec<Track>, Option<String>),
+    /// The visualizer's style picker, from right-clicking a visualizer button.
+    VizStyle,
 }
 
 pub enum Item<'a> {
@@ -95,7 +97,7 @@ pub fn show_sized(ctx: &Context, t: &Theme, id: &'static str, open: &mut bool, a
                 }
                 Item::Check(id, label, on) => {
                     let r = Rect::from_min_size(pos2(x0, y), vec2(x1 - x0, 34.));
-                    if hot(ui, k, r, false).clicked() {
+                    if hot(ui, k, r, false).pressed() {
                         picked = Some(*id);
                     }
                     p.text(pos2(r.min.x + 10., r.center().y), Align2::LEFT_CENTER, label, if *on { font_w(13., Weight::Medium) } else { font(13.) }, t.tx);
@@ -105,7 +107,7 @@ pub fn show_sized(ctx: &Context, t: &Theme, id: &'static str, open: &mut bool, a
                 }
                 Item::Action(id, label, ic) => {
                     let r = Rect::from_min_size(pos2(x0, y), vec2(x1 - x0, 34.));
-                    if hot(ui, k, r, false).clicked() {
+                    if hot(ui, k, r, false).pressed() {
                         picked = Some(*id);
                     }
                     let lx = if ic.is_some() { 36. } else { 10. };
@@ -122,7 +124,7 @@ pub fn show_sized(ctx: &Context, t: &Theme, id: &'static str, open: &mut bool, a
                     for (n, (id, ic, tip, on)) in segs.iter().enumerate() {
                         let r = Rect::from_min_size(pos2(inner.min.x + n as f32 * (bw + 2.), inner.min.y), vec2(bw, 34.));
                         let resp = hot(ui, k * 100 + n, r, *on).tip(t, tip);
-                        if resp.clicked() {
+                        if resp.pressed() {
                             picked = Some(*id);
                         }
                         icon(ui, ic, r.center(), 16., if *on { t.tx } else { t.tm });
@@ -160,6 +162,7 @@ const DOWNLOAD: usize = 18;
 const COPY: usize = 19;
 const NEWPL: usize = 20;
 const PICK_BASE: usize = 100;
+const VIZ_BASE: usize = 1000;
 const NEW_BASE: usize = 100_000;
 
 /// Tracks and items from YouTube Music or Spotify have a public link; a server's or SoundCloud's do not (yet).
@@ -315,6 +318,11 @@ impl App {
         // Any source with a radio can stand in for one without.
         let radio = (!self.sources.with_cap("radio").is_empty()).then_some(Item::Action(RADIO, "Start radio", Some(icon!("radio"))));
         match &target {
+            Target::VizStyle => {
+                let n = if crate::viz_pm::available() { crate::viz::STYLES.len() } else { crate::viz::STYLES.len() - 1 };
+                items.push(Item::Heading("Visualizer"));
+                items.extend((1..n).map(|i| Item::Check(VIZ_BASE + i, crate::viz::STYLES[i], self.opts.viz_style as usize == i)));
+            }
             Target::Track(tr) | Target::PlTrack(tr, _) => {
                 let local = tr.source == crate::local::SOURCE;
                 items.extend([Item::Action(PLAY, "Play", Some(icon!("mplay"))), Item::Action(NEXT, "Play next", Some(icon!("mnext"))), Item::Action(QUEUE, "Add to queue", Some(icon!("que")))]);
@@ -413,7 +421,7 @@ impl App {
             Target::Track(t) | Target::PlTrack(t, _) => Some(t.source.clone()),
             Target::Item(i) => i.source.clone(),
             Target::Queue(i) => self.pl.track_at(*i).map(|t| t.source),
-            Target::Tracks(..) => None,
+            Target::Tracks(..) | Target::VizStyle => None,
         };
         if linkable(link_src.as_deref()) {
             items.extend([Item::Divider, Item::Action(LINK, "Copy link", Some(icon!("mlink")))]);
@@ -426,6 +434,7 @@ impl App {
         }
         let Some(pick) = picked else { return };
         match target {
+            Target::VizStyle => self.opts.viz_style = (pick - VIZ_BASE) as u8,
             Target::PlTrack(tr, pid) if pick == REMOVE_PL => self.data.remove_from_playlist(ctx, &pid, &[tr]),
             Target::Tracks(ts, pid) => {
                 match pick {

@@ -493,7 +493,7 @@ fn key(ui: &Ui, id: &str, rect: Rect, face: Color32, edge: Color32, down: bool, 
     if r.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    r.clicked()
+    r.pressed()
 }
 
 fn clock(secs: f32) -> String {
@@ -590,7 +590,7 @@ fn draw(app: &mut App, st: &mut State, ui: &mut Ui) -> (bool, bool) {
             x += r.width() + 1.6;
         }
         let ic = TEXT.gamma_multiply(0.45);
-        if on_top_supported() && glyph_button(ui, "mini-pin", at(302., 19.), 24., icon!("pin"), 14., if st.pin { oklch(0.86, 0.16, hue) } else { ic }).clicked() {
+        if on_top_supported() && glyph_button(ui, "mini-pin", at(302., 19.), 24., icon!("pin"), 14., if st.pin { oklch(0.86, 0.16, hue) } else { ic }).pressed() {
             st.pin = !st.pin;
             ctx.send_viewport_cmd(ViewportCommand::WindowLevel(if st.pin { egui::viewport::WindowLevel::AlwaysOnTop } else { egui::viewport::WindowLevel::Normal }));
             st.say(now, if st.pin { "on top" } else { "off top" }, None, None, 1.3);
@@ -600,14 +600,14 @@ fn draw(app: &mut App, st: &mut State, ui: &mut Ui) -> (bool, bool) {
         let col = if r.hovered() { TEXT } else { ic };
         let c = sh.center();
         p.add(Shape::line(vec![c + vec2(-5., 2.5), c + vec2(0., -2.5), c + vec2(5., 2.5)], Stroke::new(1.8, col)));
-        if r.clicked() {
+        if r.pressed() {
             st.shade = true;
             st.sheet = None;
         }
-        if glyph_button(ui, "mini-expand", at(350., 19.), 24., icon!("expand"), 14., ic).clicked() {
+        if glyph_button(ui, "mini-expand", at(350., 19.), 24., icon!("expand"), 14., ic).pressed() {
             expand = true;
         }
-        if glyph_button(ui, "mini-close", at(374., 19.), 24., icon!("x"), 14., ic).clicked() {
+        if glyph_button(ui, "mini-close", at(374., 19.), 24., icon!("x"), 14., ic).pressed() {
             close = true;
         }
     }
@@ -693,7 +693,7 @@ fn draw(app: &mut App, st: &mut State, ui: &mut Ui) -> (bool, bool) {
         let h = ui.interact(r, ui.scope_id().with("mini-unroll"), Sense::click());
         let c = r.center();
         p.add(Shape::line(vec![c + vec2(-5., -2.5), c + vec2(0., 2.5), c + vec2(5., -2.5)], Stroke::new(1.8, if h.hovered() { TEXT } else { TEXT.gamma_multiply(0.45) })));
-        if h.clicked() {
+        if h.pressed() {
             st.shade = false;
         }
     } else {
@@ -970,7 +970,7 @@ fn crate_view(app: &mut App, ui: &Ui, p: &Painter, d: Rect, hue: f32, live: bool
             p.circle_filled(c, 15., CREAM.gamma_multiply(a));
             icon(ui, icon!("play"), c, 13., INK.gamma_multiply(a));
         }
-        if resp.as_ref().is_some_and(|r| r.clicked()) {
+        if resp.as_ref().is_some_and(|r| r.pressed()) {
             jump = Some(k + 1);
         }
         if hov {

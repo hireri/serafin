@@ -2,6 +2,9 @@ package dev.metrolist.desktop
 
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import com.metrolist.innertube.YouTubeConstants
 import android.content.Context
 import android.net.ConnectivityManager
@@ -285,22 +288,48 @@ object Services {
     /** The earliest provider (in the stored order) that has lyrics. Upstream's LyricsHelper is DB-bound, so this is the thin desktop equivalent. */
     /** [vid] is the YouTube match of a song from another source, so YouTube's providers can still look it up. */
     suspend fun lyrics(id: String, title: String, artist: String, durationSec: Int, album: String?, vid: String? = null, cover: String? = null): LyricsDto? {
-        val (src, raw) = Sources.parse(id)
-        // A server's own lyrics come before any provider; Spotify's are a provider like the rest, for its songs only.
-        if (src != "yt" && src != "spotify") {
-            try {
-                val server = Sources.use(src)
-                server.lyrics(raw)?.takeIf { it.isNotBlank() }?.let { return LyricsDto(server.config.name, LyricsUtils.filterLyricsCreditLines(it)) }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                // fall through to the providers
+        // A server's own lyrics come before any provider.
+        serverLyrics(id)?.let { return it }
+        return firstByPriority(providerLookups(id, title, artist, durationSec, album, vid, cover))
+    }
+
+    /** Every provider's answer (the server's first, then the stored order) as each one arrives; `i` is its place in that order. */
+    fun lyricsAll(id: String, title: String, artist: String, durationSec: Int, album: String?, vid: String? = null, cover: String? = null): Flow<LyricsPart> = channelFlow {
+        val lookups = listOf<suspend () -> LyricsDto?>({ serverLyrics(id) }) + providerLookups(id, title, artist, durationSec, album, vid, cover)
+        lookups.forEachIndexed { i, l ->
+            launch {
+                val found = try {
+                    withTimeoutOrNull(10_000) { l() }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+                found?.let { send(LyricsPart(i, it.provider, it.lrc)) }
             }
         }
+    }
+
+    private suspend fun serverLyrics(id: String): LyricsDto? {
+        val (src, raw) = Sources.parse(id)
+        if (src == "yt" || src == "spotify") return null
+        return try {
+            val server = Sources.use(src)
+            server.lyrics(raw)?.takeIf { it.isNotBlank() }?.let { LyricsDto(server.config.name, LyricsUtils.filterLyricsCreditLines(it)) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** Spotify's are a provider like the rest, for its songs only. */
+    private suspend fun providerLookups(id: String, title: String, artist: String, durationSec: Int, album: String?, vid: String?, cover: String?): List<suspend () -> LyricsDto?> {
+        val (src, raw) = Sources.parse(id)
         // YouTube-id providers must not see a namespaced id like "navidrome-x:123".
         val ytId = vid?.takeIf { it.isNotEmpty() } ?: if (id.contains(':')) "" else id
         val cleaned = LyricsUtils.cleanTitleForSearch(title)
-        val lookups = Settings.lyricsOrder().mapNotNull { name ->
+        return Settings.lyricsOrder().mapNotNull { name ->
             // YouTube's providers look songs up by video id; a server's song has none, and must not reach YouTube.
             if (ytId.isEmpty() && name.startsWith("YouTube")) return@mapNotNull null
             if (name == "Spotify" && src != "spotify") return@mapNotNull null
@@ -311,7 +340,6 @@ object Services {
                 text?.takeIf { it.isNotBlank() }?.let { LyricsDto(name, LyricsUtils.filterLyricsCreditLines(it)) }
             }
         }
-        return firstByPriority(lookups)
     }
 
     private fun YTItem.toItem(): ItemDto? = when (this) {

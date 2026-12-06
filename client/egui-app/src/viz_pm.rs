@@ -2,6 +2,7 @@
 //! the style is offered only when the library is installed (`libprojectM-4`). projectM renders into an offscreen
 //! texture inside a GL paint callback; `viz_gl` then blits that texture into the player.
 
+use crate::gfx::Pressed;
 use crate::viz_gl;
 use eframe::egui::{self, pos2, Align2, Color32, FontId, Rect, Sense, Ui};
 use eframe::egui_glow::{self, glow, glow::HasContext};
@@ -167,7 +168,7 @@ pub fn paint(ui: &Ui, rect: Rect, pcm: &[f32], opacity: f32, radius: f32) {
     let now = ctx.input(|i| i.time);
     let resp = ui.interact(rect, id.with("hit"), Sense::click());
     let st: Arc<Mutex<Gpu>> = ctx.data_mut(|d| d.get_temp_mut_or_insert_with::<Arc<Mutex<Gpu>>>(egui::Id::unique("viz-pm"), Default::default).clone());
-    if !deck.started || resp.clicked() || now - deck.since > PRESET_SECS {
+    if !deck.started || resp.pressed() || now - deck.since > PRESET_SECS {
         deck.cur = if deck.started { (deck.cur + 1 + pcg(now.to_bits()) as usize % deck.list.len().max(2).saturating_sub(1)) % deck.list.len() } else { pcg(now.to_bits()) as usize % deck.list.len() };
         (deck.since, deck.started) = (now, true);
         st.lock().unwrap().request = Some(deck.list[deck.cur].clone());

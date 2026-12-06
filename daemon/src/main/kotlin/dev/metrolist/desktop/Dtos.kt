@@ -30,6 +30,7 @@ data class TrackDto(
     val explicit: Boolean = false,
     val video: Boolean = false,
     val disc: Int? = null,
+    val trackNo: Int? = null,
     /** Already favorited on the source itself (Jellyfin, Navidrome). */
     val liked: Boolean = false,
 )
@@ -59,6 +60,9 @@ data class StreamDto(
 )
 
 @Serializable data class LyricsDto(val provider: String, val lrc: String)
+
+/** One line of the `/lyrics?all=1` stream. */
+@Serializable data class LyricsPart(val i: Int, val provider: String, val lrc: String)
 
 /** One card/row of any kind; `type` is song | album | playlist | artist. `id` is the playable id for songs, the browse id otherwise. */
 @Serializable

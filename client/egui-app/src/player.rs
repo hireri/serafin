@@ -209,7 +209,7 @@ fn seed_id(source: &str, id: &str, vid: &str) -> String {
 
 enum Lyr {
     Idle,
-    Loading(Receiver<Result<Option<Lyrics>, String>>),
+    Loading,
     Done(Option<Lyrics>),
     Failed(String),
 }
@@ -299,6 +299,16 @@ pub struct Player {
     lyr_anim: LyrAnim,
     card_scroll: f32,
     lyr: Lyr,
+    /// The other providers' lyrics for the current song, in cycling order (see `cycle_lyrics`).
+    lyr_alts: Vec<Lyrics>,
+    /// Lyrics arriving from the worker: the list so far (richest first) and whether it is the last.
+    lyr_rx: Option<Receiver<Result<(Vec<Lyrics>, bool), String>>>,
+    /// The user switched provider for this song, so later arrivals no longer replace what is shown.
+    lyr_touched: bool,
+    /// Ask every provider and open the richest, unless the user chose one for this song.
+    pub lyr_best: bool,
+    /// Provider chosen with the chevrons, by `data::song_key`.
+    pub lyr_pick: std::collections::HashMap<String, String>,
     romaji: bool,
     /// Lyrics size factor (0.85 / 1 / 1.25), set from the settings.
     pub lyr_size: f32,
@@ -398,7 +408,7 @@ fn own_copy(t: &Track) -> Option<audio::StreamInfo> {
 
 impl Player {
     pub fn new(engine: audio::Engine) -> Self {
-        Player { engine, quality: None, queue: vec![], cur: 0, hist: false, played: Default::default(), played_t: f64::NEG_INFINITY, #[cfg(feature = "testctl")] halted: false, tab_t: f64::NEG_INFINITY, cleared: None, playing: false, pos: 0., loaded: false, scrub: false, seeks: 0, ends: 0, pending: None, req: 0, retried: false, error: None, shuffle: false, repeat: 0, endless: false, radio_off: false, no_dupes: false, skip_on_error: false, off: vec![], alts: Default::default(), alt_job: None, alt_wait: None, fails: 0, qdrag: None, qgen: 0, starts: 0, qgrab: 26., qjump: None, qsettle: None, more: None, seeded: String::new(), radio_job: None, liked: false, like: None, like_event: None, scroll: 0., lyr_anim: LyrAnim::default(), card_scroll: 0., lyr: Lyr::Idle, romaji: false, lyr_size: 1., shown: (PlayerView::Art, f64::NEG_INFINITY), ahead: None, queued: None }
+        Player { engine, quality: None, queue: vec![], cur: 0, hist: false, played: Default::default(), played_t: f64::NEG_INFINITY, #[cfg(feature = "testctl")] halted: false, tab_t: f64::NEG_INFINITY, cleared: None, playing: false, pos: 0., loaded: false, scrub: false, seeks: 0, ends: 0, pending: None, req: 0, retried: false, error: None, shuffle: false, repeat: 0, endless: false, radio_off: false, no_dupes: false, skip_on_error: false, off: vec![], alts: Default::default(), alt_job: None, alt_wait: None, fails: 0, qdrag: None, qgen: 0, starts: 0, qgrab: 26., qjump: None, qsettle: None, more: None, seeded: String::new(), radio_job: None, liked: false, like: None, like_event: None, scroll: 0., lyr_anim: LyrAnim::default(), card_scroll: 0., lyr: Lyr::Idle, lyr_alts: vec![], lyr_rx: None, lyr_touched: false, lyr_best: false, lyr_pick: Default::default(), romaji: false, lyr_size: 1., shown: (PlayerView::Art, f64::NEG_INFINITY), ahead: None, queued: None }
     }
 
     /// Drops every stored egui timestamp. A new window's `Context` restarts its clock near zero, so times taken from the
@@ -1253,32 +1263,110 @@ impl Player {
         }
     }
 
+    /// Whether another provider has lyrics for the current song, for the chevrons.
+    pub fn has_alt_lyrics(&self) -> bool {
+        !self.lyr_alts.is_empty() && matches!(self.lyr, Lyr::Done(Some(_)))
+    }
+
+    /// Shows the next (`fwd`) or previous provider's lyrics and remembers the choice for this song.
+    pub fn cycle_lyrics(&mut self, fwd: bool) {
+        let Lyr::Done(Some(cur)) = &mut self.lyr else { return };
+        if self.lyr_alts.is_empty() {
+            return;
+        }
+        if fwd {
+            let next = self.lyr_alts.remove(0);
+            self.lyr_alts.push(std::mem::replace(cur, next));
+        } else {
+            let prev = self.lyr_alts.pop().unwrap();
+            self.lyr_alts.insert(0, std::mem::replace(cur, prev));
+        }
+        self.lyr_touched = true;
+        let name = cur.provider.clone();
+        if let Some(k) = self.song().map(|t| crate::data::song_key(&t.track())) {
+            self.lyr_pick.insert(k, name);
+        }
+    }
+
+    pub fn set_lyrics_best(&mut self, on: bool) {
+        if self.lyr_best != on {
+            self.lyr_best = on;
+            self.lyr = Lyr::Idle;
+        }
+    }
+
     pub fn poll_lyrics(&mut self, ctx: &egui::Context) {
         if let Lyr::Idle = self.lyr {
             if let Some(s) = self.song() {
                 // A Spotify song asks Spotify first; anything else is looked up by its YouTube id as before.
                 let id = if s.source == "spotify" { s.id.clone() } else { s.vid.clone() };
                 let (vid, title, artist, dur, album, cover, track) = (s.vid.clone(), s.title.clone(), s.artist.clone(), s.dur, s.album.clone(), s.thumbnail.clone().unwrap_or_default(), s.track());
+                let (best, pick) = (self.lyr_best, self.lyr_pick.get(&crate::data::song_key(&track)).cloned());
                 let (tx, rx) = channel();
                 let (ctx, romaji) = (ctx.clone(), self.romaji);
+                let key = crate::data::song_key(&track);
                 std::thread::spawn(move || {
+                    let send = |m| {
+                        let _ = tx.send(m);
+                        ctx.request_repaint();
+                    };
                     // A download or local file brings its own `.lrc`, which also works offline.
-                    let saved = crate::downloads::lrc(&track).map(|(lrc, from)| Ok(Some(backend::lyrics_from_lrc(&from, &lrc, romaji))));
-                    let _ = tx.send(saved.unwrap_or_else(|| backend::lyrics(&id, &vid, &title, &artist, dur, &album, &cover, romaji)));
-                    ctx.request_repaint();
+                    if let Some((lrc, from)) = crate::downloads::lrc(&track) {
+                        return send(Ok((vec![backend::lyrics_from_lrc(&from, &lrc, romaji)], true)));
+                    }
+                    if best {
+                        let r = backend::lyrics_all(&key, &id, &vid, &title, &artist, dur, &album, &cover, romaji, |mut all| {
+                            if let Some(i) = all.iter().position(|l| Some(&l.provider) == pick.as_ref()) {
+                                all[..=i].rotate_right(1);
+                            }
+                            send(Ok((all, false)));
+                        });
+                        send(r.map(|_| (vec![], true)));
+                    } else {
+                        send(backend::lyrics(&id, &vid, &title, &artist, dur, &album, &cover, romaji).map(|l| (l.into_iter().collect(), true)));
+                    }
                 });
-                self.lyr = Lyr::Loading(rx);
+                (self.lyr, self.lyr_rx, self.lyr_touched) = (Lyr::Loading, Some(rx), false);
             } else {
                 self.lyr = Lyr::Done(None);
             }
         }
-        if let Lyr::Loading(rx) = &self.lyr {
-            match rx.try_recv() {
-                Ok(Ok(l)) => self.lyr = Lyr::Done(l),
-                Ok(Err(e)) => self.lyr = Lyr::Failed(e),
-                Err(_) => {}
+        let msgs: Vec<_> = self.lyr_rx.as_ref().map(|rx| rx.try_iter().collect()).unwrap_or_default();
+        for m in msgs {
+            match m {
+                Ok((all, last)) => {
+                    if !all.is_empty() {
+                        self.show_lyrics(all);
+                    } else if last && matches!(self.lyr, Lyr::Loading) {
+                        self.lyr = Lyr::Done(None);
+                    }
+                    if last {
+                        self.lyr_rx = None;
+                    }
+                }
+                Err(e) => {
+                    if matches!(self.lyr, Lyr::Loading) {
+                        self.lyr = Lyr::Failed(e);
+                    }
+                    self.lyr_rx = None;
+                }
             }
         }
+    }
+
+    /// Shows `all` (richest first), the first as the lyrics and the rest for the chevrons. Once the user has picked a provider
+    /// for this song, that one stays on screen and later arrivals only join the rest.
+    fn show_lyrics(&mut self, mut all: Vec<Lyrics>) {
+        if let (true, Lyr::Done(Some(cur))) = (self.lyr_touched, &self.lyr) {
+            if let Some(i) = all.iter().position(|l| l.provider == cur.provider) {
+                all.remove(i);
+            }
+            self.lyr_alts = all;
+            return;
+        }
+        self.lyr_alts = all.split_off(1);
+        self.lyr = Lyr::Done(all.pop());
+        self.lyr_anim = LyrAnim::default();
     }
 }
 
@@ -1677,7 +1765,7 @@ impl App {
                     (false, false) => (icon!("vid"), "Play the video"),
                 };
                 let dim = if missing { 0.4 } else { 1. };
-                if glyph_button(ui, "pl-video", at, 32., ic, 16., Color32::WHITE.gamma_multiply(a * dim)).tip(&self.t, tip).clicked() && !missing {
+                if glyph_button(ui, "pl-video", at, 32., ic, 16., Color32::WHITE.gamma_multiply(a * dim)).tip(&self.t, tip).pressed() && !missing {
                     self.video_on = !self.video_on;
                 }
                 if self.video_on && !missing {
@@ -1690,7 +1778,7 @@ impl App {
                     let r = press(ui, "pl-vq", pill).tip(&self.t, "Video quality (right-click for lower)");
                     let hs = crate::app::VIDEO_HEIGHTS;
                     let i = hs.iter().position(|h| *h == self.video_h).unwrap_or(0);
-                    if r.clicked() {
+                    if r.pressed() {
                         self.video_h = hs[(i + 1) % hs.len()];
                     } else if r.secondary_clicked() {
                         self.video_h = hs[(i + hs.len() - 1) % hs.len()];
@@ -1746,7 +1834,7 @@ impl App {
             if i == 1 && buffering {
                 crate::page::spinner(ui.painter(), pos2(tr_x[i], tr_y), 14., ui.input(|i| i.time) as f32, it.tx);
             }
-            if glyph_button(ui, ("tr", i), pos2(tr_x[i], tr_y), 52., ic, s, col).clicked() {
+            if glyph_button(ui, ("tr", i), pos2(tr_x[i], tr_y), 52., ic, s, col).pressed() {
                 match i {
                     0 => pl.prev(ui.ctx()),
                     1 => pl.toggle(ui.ctx()),
@@ -1776,7 +1864,7 @@ impl App {
             if on {
                 p.rect_filled(r, rad(11.), it.s3.gamma_multiply(GLASS));
             }
-            if glyph_button(ui, ("mode", i), r.center(), 44., if on { icf } else { ic }, 18., if on { it.tx } else { it.tm }).clicked() {
+            if glyph_button(ui, ("mode", i), r.center(), 44., if on { icf } else { ic }, 18., if on { it.tx } else { it.tm }).pressed() {
                 self.view = if on { PlayerView::Art } else { v };
                 pl.scroll = 0.;
             }
@@ -1795,7 +1883,7 @@ impl App {
             if i > 0 {
                 p.rect_filled(Rect::from_min_size(r.min, vec2(1., r.height())), 0., it.s0.gamma_multiply(GLASS));
             }
-            if glyph_button(ui, ("pm", i), r.center(), r.height().min(seg_w), ic, 20., if on { it.tx } else { it.tm }).clicked() {
+            if glyph_button(ui, ("pm", i), r.center(), r.height().min(seg_w), ic, 20., if on { it.tx } else { it.tm }).pressed() {
                 match i {
                     0 => pl.toggle_shuffle(),
                     1 => pl.toggle_repeat(),
@@ -1819,7 +1907,7 @@ impl App {
         if va > 0.01 {
             trunc(&p, pos2(x0 + 4., top + 16.), w - if self.opts.viz_style > 0 { 120. } else { 82. }, if album.is_empty() { &title } else { &album }, font_w(13., Weight::Semi), it.tx.gamma_multiply(va));
         }
-        let hide = ha > 0.05 && glyph_button(ui, "hide", hide_at, 32., icon!("colr"), 16., (if va < 0.5 { it.tx } else { it.tm }).gamma_multiply(ha)).clicked();
+        let hide = ha > 0.05 && glyph_button(ui, "hide", hide_at, 32., icon!("colr"), 16., (if va < 0.5 { it.tx } else { it.tm }).gamma_multiply(ha)).pressed();
         if self.opts.viz_style > 0 {
             let at = hide_at - vec2(38., 0.);
             let on = view == PlayerView::Viz;
@@ -1827,7 +1915,8 @@ impl App {
             if ha > 0. {
                 p.circle_filled(at, 16., disc.gamma_multiply(ha));
             }
-            if ha > 0.05 && glyph_button(ui, "viz", at, 32., icon!("viz"), 16., (if on { it.s1 } else if va < 0.5 { it.tx } else { it.tm }).gamma_multiply(ha)).clicked() {
+            let hit = ha > 0.05 && { let r = glyph_button(ui, "viz", at, 32., icon!("viz"), 16., (if on { it.s1 } else if va < 0.5 { it.tx } else { it.tm }).gamma_multiply(ha)); if let (true, Some(pos)) = (r.secondary_clicked(), r.interact_pointer_pos()) { self.ctx_menu = Some((pos, crate::menu::Target::VizStyle)); } r.pressed() };
+            if hit {
                 self.view = if on { PlayerView::Art } else { PlayerView::Viz };
                 pl.scroll = 0.;
             }
@@ -1836,7 +1925,7 @@ impl App {
         if ha > 0. {
             p.circle_filled(at, 16., disc_fill(light).gamma_multiply((1. - va) * ha));
         }
-        let expand = ha > 0.05 && glyph_button(ui, "expand", at, 32., icon!("expand"), 16., (if va < 0.5 { it.tx } else { it.tm }).gamma_multiply(ha)).tip(&self.t, "Fullscreen (F)").clicked();
+        let expand = ha > 0.05 && glyph_button(ui, "expand", at, 32., icon!("expand"), 16., (if va < 0.5 { it.tx } else { it.tm }).gamma_multiply(ha)).tip(&self.t, "Fullscreen (F)").pressed();
         // Identity row; in the art view it sits on the cover's lower edge. Title and artist are links.
         let cy = lerp(body_bottom - 50. + 23.0..=ident_top + 23., va);
         let tx = lerp(x0..=small.max.x + 10., va);
@@ -1852,18 +1941,18 @@ impl App {
         if !empty && !flying {
             let resp = ui.interact(title_r, ui.scope_id().with("pl-title"), Sense::click());
             link_hover(ui.ctx(), &p, &resp, title_r, it.tx);
-            title_click = resp.clicked();
+            title_click = resp.pressed();
         }
         if artist_id.is_some() && !flying {
             let resp = ui.interact(artist_r, ui.scope_id().with("pl-artist"), Sense::click());
             link_hover(ui.ctx(), &p, &resp, artist_r, it.tm);
-            artist_click = resp.clicked();
+            artist_click = resp.pressed();
         }
-        if !empty && glyph_button(ui, "fav", pos2(x1 - 52., cy), 32., if pl.liked { icon!("starf") } else { icon!("star") }, 16., if pl.liked { it.ax } else { it.tm }).clicked() {
+        if !empty && glyph_button(ui, "fav", pos2(x1 - 52., cy), 32., if pl.liked { icon!("starf") } else { icon!("star") }, 16., if pl.liked { it.ax } else { it.tm }).pressed() {
             pl.set_like(ui.ctx());
         }
         let more = Rect::from_center_size(pos2(x1 - 16., cy), vec2(32., 32.));
-        if !empty && glyph_button(ui, "pl-more", more.center(), 32., icon!("more"), 16., it.tm).clicked() {
+        if !empty && glyph_button(ui, "pl-more", more.center(), 32., icon!("more"), 16., it.tm).pressed() {
             if let Some(tr) = pl.song().map(Song::track) {
                 pending_menu = Some((pos2(more.min.x - 200., more.max.y + 6.), Target::Track(tr)));
                 menu_btn = Some(more);
@@ -1924,7 +2013,7 @@ impl App {
                 let tab = |label: &str, x: f32, w: f32, on: bool| {
                     let hit = press(&b, label, Rect::from_min_size(pos2(x - 4., body.min.y), vec2(w + 8., 26.)));
                     bp.text(pos2(x, body.min.y + 12.), Align2::LEFT_CENTER, label, tabs.clone(), if on { it.tx } else if hit.hovered() { it.tm } else { it.tf });
-                    hit.clicked() && !on
+                    hit.pressed() && !on
                 };
                 let to_queue = tab("Queue", x0, qw, !hist);
                 let to_hist = !pl.played.is_empty() && tab("History", x0 + qw + 16., hw, hist);
@@ -1962,7 +2051,7 @@ impl App {
                 if !hist && pl.queue.len() > 1 {
                     let r = glyph_button(&b, "q-save", pos2(x1 - 12., body.min.y + 12.), 28., icon!("pl"), 18., it.tm);
                     crate::tip::tip(&r, &self.t, "Save queue as playlist", false);
-                    save = r.clicked();
+                    save = r.pressed();
                 }
                 let lp = bp.with_clip_rect(list);
                 let slot = list.min.y - pl.scroll + 12. * (1. - tk);
@@ -2073,7 +2162,7 @@ impl App {
                     let r = Rect::from_center_size(pos2(x1 - cw / 2., y), vec2(cw, 26.));
                     let hit = press(&b, "q-undo", r);
                     vp.text(r.center(), Align2::CENTER_CENTER, "Undo", f, if hit.hovered() { it.tx } else { it.tm });
-                    undo = hit.clicked();
+                    undo = hit.pressed();
                 }
                 let (mut play, mut gone, mut hist_play) = (None, None, None);
                 let ptr_y = ui.input(|i| i.pointer.interact_pos()).map(|p| p.y);
@@ -2264,6 +2353,7 @@ impl App {
         let p = ui.painter().clone();
         let pl = &mut self.pl;
         let mut seek_to = None;
+        let mut cycle = None;
         // Wider than `body` so the hover highlight's padding isn't clipped flat at the text edge.
         let mut b = App::region(ui, body.expand2(vec2(GLOW_ROOM, 0.)));
         b.set_clip_rect(b.clip_rect().intersect(below));
@@ -2445,7 +2535,7 @@ impl App {
                 if ha > 0. {
                     lp.rect_filled(row, rad(10.), it.tx.gamma_multiply(0.10 * ha));
                 }
-                if hit && press(ui, id, row.intersect(area)).clicked() {
+                if hit && press(ui, id, row.intersect(area)).pressed() {
                     seek_to = Some(l.lines[i].0);
                     pl.lyr_anim.browse = None;
                 }
@@ -2530,7 +2620,7 @@ impl App {
                 let hit = press(ui, "lyr-sync", r);
                 bp.rect_filled(r, rad(15.), it.s3.gamma_multiply(if hit.hovered() { 1. } else { 0.9 }));
                 bp.text(r.center(), Align2::CENTER_CENTER, "Resync", font_w(12., Weight::Semi), it.tx);
-                if hit.clicked() {
+                if hit.pressed() {
                     // Animate every row from where the user left it back to the playing line.
                     let an = &mut pl.lyr_anim;
                     let at = an.shown.first().copied().unwrap_or(follow);
@@ -2539,10 +2629,17 @@ impl App {
             }
             if !full {
                 p.text(pos2(x0, body.max.y - foot_h / 2.), Align2::LEFT_CENTER, format!("Lyrics by {}", l.provider), font(12.), it.tm);
+                if !pl.lyr_alts.is_empty() {
+                    let y = body.max.y - foot_h / 2.;
+                    cycle = chevron_pair(ui, "lyr-prov", pos2(x1 - 30., y), pos2(x1 - 10., y), 12., it.tm);
+                }
             }
         }
         if let Some(s) = seek_to {
             pl.seek(s);
+        }
+        if let Some(fwd) = cycle {
+            pl.cycle_lyrics(fwd);
         }
     }
 }

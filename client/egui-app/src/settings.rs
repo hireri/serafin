@@ -108,6 +108,8 @@ pub struct Opts {
     pub font: String,
     /// Show a romaji line under Japanese lyrics.
     pub romaji: bool,
+    /// Ask every lyrics provider and open the richest (word timing over line timing over plain text).
+    pub lyrics_best: bool,
     /// Lyrics text size in percent, one of `LYR_SIZES`.
     pub lyrics_size: u8,
     /// Lyrics are centered instead of left-aligned.
@@ -197,7 +199,7 @@ pub struct Opts {
 
 impl Default for Opts {
     fn default() -> Self {
-        Opts { compact: false, hide_off: false, home_layout: 0, tint: true, mode: 0, colours: Colours::Artwork, custom: false, auto_theme: true, accent: 0, spotify_direct: false, spotify_connect: false, crossfade: 0, gapless: true, endless: false, video: true, video_h: VIDEO_HEIGHTS[0], discord: true, discord_paused: false, discord_party: true, discord_join: false, discord_type: 0, discord_status: 0, discord_link: 0, discord_link2: 0, party_auto_accept: false, party_auto_sync: true, party_fallback: true, notify_requests: true, notify_people: false, notify_ended: true, notify_background: true, cache_mb: 512, local_dirs: Vec::new(), shuffle_local: false, hide_explicit: false, hide_video: false, show_bio: true, show_subs: true, show_monthly: true, artist_banner: true, pure_black: false, normalize: true, font: String::new(), romaji: false, lyrics_size: 100, lyrics_center: false, lyrics_follow: true, lyrics_tap_seek: true, reduce_motion: false, close_tray: true, start_minimized: false, autostart: false, seek_step: 5, vol_step: 5, no_dupes: false, add_top: false, keep_search: true, ui_scale: 100, opacity: 100, scroll_speed: 100, target_lufs: -14, eq: Default::default(), eq_presets: Vec::new(), remember_modes: false, sleep_fade: false, progressive_seek: false, image_cache: 96, hide_recents: false, hide_moods: false, hide_top_picks: false, hide_shorts: false, music_only: false, auto_playlists: true, auto_update: true, restore_queue: true, skip_on_error: false, output: String::new(), viz_style: 1, viz_logo: true, logo: 1, viz_ambient: false, viz_wave: false, viz_fps: 60, cover_style: 0, immersive_style: 0, immersive_window: false, sync_player_theme: false, crop_videos: false, custom_titlebar: true }
+        Opts { compact: false, hide_off: false, home_layout: 0, tint: true, mode: 0, colours: Colours::Artwork, custom: false, auto_theme: true, accent: 0, spotify_direct: false, spotify_connect: false, crossfade: 0, gapless: true, endless: false, video: true, video_h: VIDEO_HEIGHTS[0], discord: true, discord_paused: false, discord_party: true, discord_join: false, discord_type: 0, discord_status: 0, discord_link: 0, discord_link2: 0, party_auto_accept: false, party_auto_sync: true, party_fallback: true, notify_requests: true, notify_people: false, notify_ended: true, notify_background: true, cache_mb: 512, local_dirs: Vec::new(), shuffle_local: false, hide_explicit: false, hide_video: false, show_bio: true, show_subs: true, show_monthly: true, artist_banner: true, pure_black: false, normalize: true, font: String::new(), romaji: false, lyrics_best: false, lyrics_size: 100, lyrics_center: false, lyrics_follow: true, lyrics_tap_seek: true, reduce_motion: false, close_tray: true, start_minimized: false, autostart: false, seek_step: 5, vol_step: 5, no_dupes: false, add_top: false, keep_search: true, ui_scale: 100, opacity: 100, scroll_speed: 100, target_lufs: -14, eq: Default::default(), eq_presets: Vec::new(), remember_modes: false, sleep_fade: false, progressive_seek: false, image_cache: 96, hide_recents: false, hide_moods: false, hide_top_picks: false, hide_shorts: false, music_only: false, auto_playlists: true, auto_update: true, restore_queue: true, skip_on_error: false, output: String::new(), viz_style: 1, viz_logo: true, logo: 1, viz_ambient: false, viz_wave: false, viz_fps: 60, cover_style: 0, immersive_style: 0, immersive_window: false, sync_player_theme: false, crop_videos: false, custom_titlebar: true }
     }
 }
 
@@ -438,7 +440,7 @@ impl App {
             if a > 0. {
                 tabs.rect_filled(Rect::from_min_max(pos2(cx - tw / 2. * a, bar.max.y - 2.), pos2(cx + tw / 2. * a, bar.max.y)), rad(1.), t.ax);
             }
-            if hit.clicked() {
+            if hit.pressed() {
                 (self.settings_tab, self.settings_q, open) = (i, String::new(), false);
                 self.settings_pick = None;
             }
@@ -458,7 +460,7 @@ impl App {
             let b = Rect::from_center_size(pos2(search.max.x - 18., search.center().y), vec2(24., 24.));
             let hit = press(ui, "settings-search-clear", b);
             icon(ui, icon!("x"), b.center(), 14., if hit.hovered() { t.tx } else { t.tm });
-            if hit.clicked() {
+            if hit.pressed() {
                 (self.settings_q, open) = (String::new(), false);
             }
         } else {
@@ -466,7 +468,7 @@ impl App {
             p.rect_filled(search, rad(18.), t.s0.gamma_multiply(if hit.hovered() { 1. } else { 0. }));
             icon(ui, icon!("search"), search.center(), 18., if hit.hovered() { t.tx } else { t.tm });
             hit.clone().tip(&t, "Search settings");
-            if hit.clicked() {
+            if hit.pressed() {
                 open = true;
                 ui.memory_mut(|m| m.request_focus(sid));
             }
@@ -666,7 +668,7 @@ impl App {
             *drag = Some((r.id.to_string(), origin - rect.min.y));
             ui.ctx().request_repaint();
         }
-        if hit.clicked() {
+        if hit.pressed() {
             out.clicked = Some(i);
         }
         let p = ui.painter();
@@ -712,7 +714,7 @@ impl App {
         let t = self.t;
         let hit = press(ui, ("revert", pg.tab, pg.rows), Rect::from_center_size(pg.mark, vec2(22., 22.)));
         icon(ui, icon!("revert"), pg.mark, 13., if hit.hovered() { t.tx } else { t.tm });
-        let clicked = hit.clicked();
+        let clicked = hit.pressed();
         hit.tip(&t, "Reset to default");
         if clicked {
             // `apply_opts` also resets what the player's own toggles changed for this session; one row must not do that.
@@ -770,7 +772,7 @@ impl App {
                 let p = ui.painter();
                 p.circle_filled(c, 13., crate::theme::Theme::preset(i as u8, true).ax);
                 p.circle_stroke(c, 17., egui::Stroke::new(2., self.t.tx.gamma_multiply(k)));
-                if hit.clicked() {
+                if hit.pressed() {
                     self.opts.accent = i as u8;
                 }
                 hit.tip(&self.t, name);
@@ -948,7 +950,7 @@ impl App {
             }
             p.rect_stroke(r, rad(12.), egui::Stroke::new(2., t.tf.gamma_multiply(0.4).lerp_to_gamma(t.ax, k.max(if hit.hovered() { 0.5 } else { 0. }))), egui::StrokeKind::Outside);
             p.text(pos2(r.min.x + 2., r.max.y + 14.), Align2::LEFT_CENTER, name, font_w(12., Weight::Medium), t.tm.lerp_to_gamma(t.tx, k));
-            if hit.clicked() {
+            if hit.pressed() {
                 self.opts.mode = i as u8;
             }
         }
@@ -1230,6 +1232,12 @@ impl App {
                 self.pl.set_romaji(self.opts.romaji);
             }
         }
+        if let Some(cy) = self.row(ui, pg, "Pick the richest lyrics", "Ask every provider and open the one with the most detail, such as word-by-word; arrows in the player switch between them") {
+            self.revert(ui, pg, |o, d| o.lyrics_best = d.lyrics_best);
+            if toggle(ui, &self.t, "lyrics-best", right, cy, &mut self.opts.lyrics_best) {
+                self.pl.set_lyrics_best(self.opts.lyrics_best);
+            }
+        }
         if let Some(cy) = self.row(ui, pg, "Lyrics size", "Text size in the player") {
             self.revert(ui, pg, |o, d| o.lyrics_size = d.lyrics_size);
             let cur = LYR_SIZES.iter().position(|v| *v == self.opts.lyrics_size).unwrap_or(1);
@@ -1302,7 +1310,7 @@ impl App {
             }
         }
         if let Some(cy) = self.row(ui, pg, "Clear search history", &format!("{} recent search{} saved", self.recents.len(), if self.recents.len() == 1 { "" } else { "es" })) {
-            if button(ui, &self.t, "clear-search", right, cy, "Clear") {
+            if danger_button(ui, &self.t, "clear-search", right, cy, "Clear") {
                 self.recents.clear();
                 crate::toast::info("Search history cleared");
             }
@@ -1327,7 +1335,7 @@ impl App {
             }
         }
         if let Some(cy) = self.row(ui, pg, "Clear audio cache", "Songs stream again when played") {
-            if button(ui, &self.t, "cache-clear", right, cy, "Clear") {
+            if danger_button(ui, &self.t, "cache-clear", right, cy, "Clear") {
                 crate::cache::clear();
                 crate::toast::info("Audio cache cleared");
             }
@@ -1339,7 +1347,7 @@ impl App {
             let name = std::path::Path::new(d).file_name().and_then(|n| n.to_str()).unwrap_or(d);
             let n = songs.iter().filter(|t| std::path::Path::new(&t.id).starts_with(d)).count();
             if let Some(cy) = self.row(ui, pg, name, &format!("{d} · {n} songs · read only")) {
-                if button(ui, &self.t, &format!("local-remove-{i}"), right, cy, "Remove") {
+                if danger_button(ui, &self.t, &format!("local-remove-{i}"), right, cy, "Remove") {
                     gone = Some(i);
                 }
             }
@@ -1382,7 +1390,7 @@ impl App {
             }
         }
         if let Some(cy) = self.row(ui, pg, "Clear covers from memory", "They load again when shown") {
-            if button(ui, &self.t, "image-clear", right, cy, "Clear") {
+            if danger_button(ui, &self.t, "image-clear", right, cy, "Clear") {
                 crate::gfx::clear_covers(ui.ctx());
                 crate::toast::info("Image cache cleared");
             }
@@ -1495,7 +1503,7 @@ impl App {
         }
         icon(ui, icon!("back"), b.center(), 18., t.tx);
         trunc(ui.painter(), pos2(b.max.x + 8., panel.min.y + 28.), panel.width() - 100., title, font_w(15., Weight::Semi), t.tx);
-        if hit.clicked() {
+        if hit.pressed() {
             return self.settings_pick = None;
         }
         let sys = Named { code: SYSTEM.into(), name: "System default".into() };
@@ -1516,7 +1524,7 @@ impl App {
                 if on {
                     icon(ui, icon!("check"), pos2(r.max.x - 20., r.center().y), 16., t.tx);
                 }
-                if resp.clicked() {
+                if resp.pressed() {
                     picked = Some(n.code.clone());
                 }
             }
@@ -1725,7 +1733,7 @@ impl App {
         if server {
             if let Some(cy) = self.row(ui, pg, "Remove source", "Nothing on the server is deleted") {
                 let sure = self.sources.confirm.as_deref() == Some(s.id.as_str());
-                if button(ui, &t, "src-remove", right, cy, if sure { "Click again to remove" } else { "Remove" }) {
+                if danger_button(ui, &t, "src-remove", right, cy, if sure { "Click again to remove" } else { "Remove" }) {
                     if sure {
                         self.sources.remove(&ctx, &s.id);
                         (self.sources.open, self.sources.confirm) = (None, None);
@@ -2004,7 +2012,7 @@ impl App {
                 let desc = if c.custom_key { "Using your own key" } else { "Using the built-in key" };
                 if let Some(cy) = self.row(ui, pg, "Custom key", desc) {
                     let ready = !buf[0].trim().is_empty() && !buf[1].trim().is_empty();
-                    let rm = c.custom_key && button(ui, &t, "lfm-key-rm", right - 90., cy, "Remove");
+                    let rm = c.custom_key && danger_button(ui, &t, "lfm-key-rm", right - 90., cy, "Remove");
                     if button(ui, &t, "lfm-key-save", right, cy, "Save") && ready {
                         self.scrobbler.set_key(&ctx, &buf[0], &buf[1]);
                         buf = Default::default();
@@ -2024,7 +2032,7 @@ impl App {
         if let Some(cy) = row {
             let pic = crate::backend::avatar_for("lastfm", c.avatar_url.as_deref());
             self.avatar(ui, pic.as_deref(), pos2(pg.x0 + 20. + pad + 14., cy), 14., who);
-            if button(ui, &t, "lfm-sign-out", right, cy, "Sign out") {
+            if danger_button(ui, &t, "lfm-sign-out", right, cy, "Sign out") {
                 self.scrobbler.logout(&ctx);
             }
         }
@@ -2096,7 +2104,7 @@ impl App {
             return;
         }
         if let Some(cy) = self.row(ui, pg, c.username.as_deref().unwrap_or("Signed in"), "") {
-            if button(ui, &t, "lb-sign-out", right, cy, "Sign out") {
+            if danger_button(ui, &t, "lb-sign-out", right, cy, "Sign out") {
                 self.scrobbler.lb_call(&ctx, "DELETE", "/listenbrainz/login", json!({}));
             }
         }
@@ -2191,7 +2199,7 @@ impl App {
         if let Some(cy) = self.row(ui, pg, "Reset preferences", "Keeps your sign-ins and proxy") {
             let id = ui.scope_id().with("reset-armed");
             let armed = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
-            if button(ui, &self.t, "reset-opts", right, cy, if armed { "Click again to confirm" } else { "Reset" }) {
+            if danger_button(ui, &self.t, "reset-opts", right, cy, if armed { "Click again to confirm" } else { "Reset" }) {
                 if armed {
                     self.reset_opts(ui.ctx());
                     crate::toast::info("Preferences reset");
@@ -2230,6 +2238,7 @@ impl App {
         self.pl.skip_on_error = o.skip_on_error;
         self.pl.set_romaji(o.romaji);
         self.pl.lyr_size = o.lyrics_size as f32 / 100.;
+        self.pl.set_lyrics_best(o.lyrics_best);
         crate::gfx::set_reduced_motion(o.reduce_motion);
         self.pl.engine.set_crossfade(o.crossfade as f32);
         self.pl.engine.set_gapless(o.gapless);
@@ -2320,21 +2329,30 @@ pub(crate) fn toggle(ui: &egui::Ui, t: &crate::theme::Theme, key: &str, right: f
     let p = ui.painter();
     p.rect_filled(r, rad(12.), t.s3.lerp_to_gamma(t.ax, k));
     p.circle_filled(pos2(r.min.x + 12. + 16. * k, cy), 8., t.tm.lerp_to_gamma(t.on_ax, k));
-    if hit.clicked() {
+    if hit.pressed() {
         *on = !*on;
     }
-    hit.clicked()
+    hit.pressed()
 }
 
-/// Pill button at the right edge; true when clicked.
+/// Pill button at the right edge; true on press.
 fn button(ui: &egui::Ui, t: &crate::theme::Theme, key: &str, right: f32, cy: f32, text: &str) -> bool {
+    pill_button(ui, t, key, right, cy, text, false)
+}
+
+/// Like `button` but fires on release, for actions that throw something away.
+fn danger_button(ui: &egui::Ui, t: &crate::theme::Theme, key: &str, right: f32, cy: f32, text: &str) -> bool {
+    pill_button(ui, t, key, right, cy, text, true)
+}
+
+fn pill_button(ui: &egui::Ui, t: &crate::theme::Theme, key: &str, right: f32, cy: f32, text: &str, on_release: bool) -> bool {
     let p = ui.painter();
     let w = text_w(p, text, font_w(13., Weight::Semi)) + 32.;
     let r = Rect::from_center_size(pos2(right - w / 2., cy), vec2(w, 36.));
     let hit = press(ui, ("settings", key), r);
     p.rect_filled(r, rad(18.), if hit.hovered() { t.s3.lerp_to_gamma(t.tx, 0.1) } else { t.s3 });
     p.text(r.center(), Align2::CENTER_CENTER, text, font_w(13., Weight::Semi), t.tx);
-    hit.clicked()
+    if on_release { hit.clicked() } else { hit.pressed() }
 }
 
 /// Value pill that opens a menu of `opts` (for lists too long for `segmented`); returns the selected index.
@@ -2371,7 +2389,7 @@ fn segmented(ui: &egui::Ui, t: &crate::theme::Theme, key: &str, right: f32, cy: 
         p.rect_filled(r, rad(6.), t.s2.gamma_multiply(h * (1. - k)));
         p.rect_filled(r, rad(6.), t.axc.gamma_multiply(k));
         p.text(r.center(), Align2::CENTER_CENTER, o, font_w(13., Weight::Medium), t.tm.lerp_to_gamma(t.tx, k));
-        if hit.clicked() {
+        if hit.pressed() {
             out = i;
         }
         x += ws[i];
@@ -2404,7 +2422,7 @@ fn slider(ui: &egui::Ui, t: &crate::theme::Theme, key: &str, l: f32, r: f32, cy:
     let track = Rect::from_min_max(pos2(l, cy - 12.), pos2(r, cy + 12.));
     let hit = ui.interact(track, ui.scope_id().with(("settings", key)), Sense::click_and_drag());
     let was = *v;
-    if let (true, Some(pos)) = (hit.dragged() || hit.clicked(), hit.interact_pointer_pos()) {
+    if let (true, Some(pos)) = (hit.dragged() || hit.pressed(), hit.interact_pointer_pos()) {
         *v = ((pos.x - l - 8.) / (r - l - 16.) * MAX).round().clamp(0., MAX) as u8;
     }
     if hit.hovered() || hit.dragged() {
@@ -2430,7 +2448,7 @@ fn picker_pill(ui: &egui::Ui, t: &crate::theme::Theme, key: impl std::hash::Hash
     let s = egui::Stroke::new(1.8, t.tm);
     p.line_segment([c + vec2(-4., -2.), c + vec2(0., 2.)], s);
     p.line_segment([c + vec2(0., 2.), c + vec2(4., -2.)], s);
-    hit.clicked()
+    hit.pressed()
 }
 
 /// `-  value  +` control; returns -1, 1 or 0 for the button pressed this frame.
@@ -2451,7 +2469,7 @@ fn stepper(ui: &egui::Ui, t: &crate::theme::Theme, key: &str, right: f32, cy: f3
         if i == 1 {
             p.line_segment([c + vec2(0., -5.), c + vec2(0., 5.)], s);
         }
-        if on && hit.clicked() {
+        if on && hit.pressed() {
             out = if i == 0 { -1 } else { 1 };
         }
     }

@@ -128,7 +128,7 @@ impl App {
             // Cropped like the hero at the start, the whole picture by the end.
             let uv = crop_uv(tex.size.x / tex.size.y, rect.width() / rect.height());
             egui::Image::new(tex).fit_to_exact_size(rect.size()).uv(uv).corner_radius(corners).paint_at(ui, rect);
-            dismiss = r.clicked();
+            dismiss = r.pressed();
             right = r.interact_pointer_pos().filter(|p| r.secondary_clicked() && rect.contains(*p));
         });
 

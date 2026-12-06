@@ -1,5 +1,6 @@
 //! Toast notifications. `toast::error(..)` / `toast::info(..)` work from any thread; `show` paints them bottom-centre, above the mini player (`lift`).
 
+use crate::gfx::Pressed;
 use crate::theme::Theme;
 use eframe::egui::{self, vec2, Align2, Color32, Context, FontId, Sense, Stroke};
 use std::sync::Mutex;
@@ -77,7 +78,7 @@ pub fn show(ctx: &Context, t: &Theme, lift: f32) {
             let p = ui.painter();
             p.rect(rect, 255., t.s2.gamma_multiply(e), Stroke::new(1., t.s3.gamma_multiply(e)), egui::StrokeKind::Inside);
             p.galley(rect.min + vec2(PAD_X, PAD_Y), galley, ink);
-            if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            if r.on_hover_cursor(egui::CursorIcon::PointingHand).pressed() {
                 dismissed = Some(i);
             }
         }

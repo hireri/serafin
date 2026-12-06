@@ -222,7 +222,7 @@ impl App {
         if r.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
-        over && r.clicked()
+        over && r.pressed()
     }
 
     /// Right-click on a card opens its context menu; a song card's menu acts on the song.
@@ -247,7 +247,7 @@ impl App {
         if r.hovered() {
             self.prefetch(ui.ctx(), it);
         }
-        if r.clicked() {
+        if r.pressed() {
             self.open_item(ui.ctx(), it);
         }
         self.card_menu(&r, cell, it);
@@ -309,7 +309,7 @@ impl App {
         let mut go = None;
         if max_off > 0. {
             for (dir, ic, can) in [(1., icon!("fwd"), base < max_off - 1.), (-1., icon!("back"), base > 1.)] {
-                if icon_button(ui, &t, ("car-arrow", title, dir as i32), pos2(rx - 16., cy), 32., ic, 18., if can { t.tx } else { t.tf }).clicked() && can {
+                if icon_button(ui, &t, ("car-arrow", title, dir as i32), pos2(rx - 16., cy), 32., ic, 18., if can { t.tx } else { t.tf }).pressed() && can {
                     go = Some(dir);
                 }
                 rx -= 36.;
@@ -321,9 +321,9 @@ impl App {
             let b = Rect::from_center_size(pos2(rx - bw / 2., cy), vec2(bw, 28.));
             let r = press(ui, ("show-all", title), b);
             p.text(b.center(), Align2::CENTER_CENTER, "Show all", f, if r.hovered() { t.tx } else { t.tm });
-            if r.clicked() && self.route == Route::Search {
+            if r.pressed() && self.route == Route::Search {
                 chip_asked = true;
-            } else if r.clicked() {
+            } else if r.pressed() {
                 let sub = match src.or_else(|| all.first().map(|i| i.src())).filter(|_| !badge && self.route == Route::Home) {
                     Some(id) => format!("From {}", self.sources.name(id)),
                     None => String::new(),
@@ -492,7 +492,7 @@ impl App {
         trunc(p, pos2(tx, card.center().y - 11.), card.max.x - tx - 48., "From your library", font_w(15., Weight::Bold), t.tx);
         trunc(p, pos2(tx, card.center().y + 11.), card.max.x - tx - 48., &summary(&liked), font(13.), t.tm);
         icon(ui, icon!("fwd"), pos2(card.max.x - 28., card.center().y), 18., t.tm);
-        if hit.clicked() {
+        if hit.pressed() {
             self.open(Route::LibraryTracks, Some(("library", id)));
         }
     }
@@ -558,7 +558,7 @@ impl App {
         if r.hovered() {
             self.prefetch(ui.ctx(), it);
         }
-        if r.clicked() {
+        if r.pressed() {
             self.open_item(ui.ctx(), it);
         }
         self.card_menu(&r, cell, it);
@@ -608,7 +608,7 @@ impl App {
         }
         if self.play_badge(ui, cell, pos2(cell.max.x - 16. - 24., cell.max.y - 16. - 24.), 48., ("feat-play", key)) {
             self.play_item(ui.ctx(), it, queue);
-        } else if r.clicked() {
+        } else if r.pressed() {
             self.open_item(ui.ctx(), it);
         }
         self.card_menu(&r, cell, it);
@@ -625,7 +625,7 @@ impl App {
             let r = press(ui, (key, i), b);
             let fill = if on { t.tx } else if r.is_pointer_button_down_on() { t.s2 } else if r.hovered() { t.s3 } else { t.s2 };
             ui.painter().rect_filled(b, rad(16.), fill);
-            if r.clicked() {
+            if r.pressed() {
                 sel = i;
             }
             ui.painter().text(b.center(), Align2::CENTER_CENTER, label, if on { font_w(13., Weight::Medium) } else { font(13.) }, if on { t.s0 } else if r.hovered() { t.tx } else { t.tm });
@@ -1063,7 +1063,7 @@ impl App {
         if r.hovered() {
             self.prefetch(ui.ctx(), it);
         }
-        if r.clicked() {
+        if r.pressed() {
             self.open_item(ui.ctx(), it);
         }
         self.card_menu(&r, rect, it);
@@ -1088,7 +1088,7 @@ impl App {
         if r.hovered() {
             self.prefetch(ui.ctx(), it);
         }
-        if r.clicked() {
+        if r.pressed() {
             self.open_item(ui.ctx(), it);
         }
         self.card_menu(&r, rect, it);
@@ -1171,7 +1171,7 @@ impl App {
                 if ir.hovered() {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
-                if ir.clicked() {
+                if ir.pressed() {
                     self.go(Route::Import);
                 }
             }
@@ -1329,7 +1329,7 @@ impl App {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                         p.line_segment([title_r.left_bottom() + vec2(0., 1.), title_r.right_bottom() + vec2(0., 1.)], (1., t.tx));
                     }
-                    if open.clicked() {
+                    if open.pressed() {
                         self.open_album(&d.item.id);
                     }
                     let year = d.item.subtitle.as_deref().and_then(|s| s.rsplit(" · ").next()).filter(|y| is_year(y));
@@ -1342,7 +1342,7 @@ impl App {
                     if pr.hovered() {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                     }
-                    if pr.clicked() {
+                    if pr.pressed() {
                         self.touch_page();
                         self.pl.play_tracks(ui.ctx(), &d.tracks, 0, false);
                     }

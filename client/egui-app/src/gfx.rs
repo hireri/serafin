@@ -584,6 +584,13 @@ pub fn press(ui: &Ui, key: impl std::hash::Hash + std::fmt::Debug, rect: Rect) -
     resp
 }
 
+/// Back and forward chevron buttons at the two centres; `Some(true)` when the forward one is clicked.
+pub fn chevron_pair(ui: &Ui, key: &str, left: Pos2, right: Pos2, size: f32, color: Color32) -> Option<bool> {
+    let back = glyph_button(ui, (key, false), left, size * 1.8, icon!("back"), size, color).pressed();
+    let fwd = glyph_button(ui, (key, true), right, size * 1.8, icon!("fwd"), size, color).pressed();
+    fwd.then_some(true).or(back.then_some(false))
+}
+
 /// Icon button without a background: the glyph brightens on hover and shrinks a little while pressed.
 pub fn glyph_button(ui: &Ui, key: impl std::hash::Hash + std::fmt::Debug, center: Pos2, size: f32, uri: &'static str, glyph: f32, color: Color32) -> Response {
     let resp = press(ui, key, Rect::from_center_size(center, egui::vec2(size, size)));
@@ -1694,5 +1701,16 @@ mod blur_tests {
         // 8-bit rounding eats a little of the faint tails.
         assert!((b.0 / a.0 - 1.).abs() < 0.1, "{a:?} {b:?}");
         assert!((a.1 - b.1).length() < 1., "{a:?} {b:?}");
+    }
+}
+
+/// A click that lands on the press instead of the release. Keep `clicked()` for destructive actions and drag sources.
+pub trait Pressed {
+    fn pressed(&self) -> bool;
+}
+
+impl Pressed for Response {
+    fn pressed(&self) -> bool {
+        self.is_pointer_button_down_on() && self.ctx.input(|i| i.pointer.primary_pressed())
     }
 }

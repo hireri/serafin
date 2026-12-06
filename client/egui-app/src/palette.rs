@@ -427,7 +427,7 @@ impl App {
         let (mut run, mut close, mut clear, mut rm) = (None::<Kind>, esc && live, false, None::<String>);
         Area::new(Id::unique("palette-scrim")).order(Order::Foreground).fixed_pos(scr.min).show(ctx, |ui| {
             let r = ui.allocate_rect(scr, Sense::click());
-            close |= r.clicked() && live;
+            close |= r.pressed() && live;
             ui.painter().rect_filled(scr, 0., Color32::from_black_alpha((107. * veil) as u8));
         });
         let box_layer = LayerId::new(Order::Tooltip, Id::unique("palette-box"));
@@ -478,7 +478,7 @@ impl App {
                                     ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                                 }
                                 p.text(pos2(cr.max.x - 4., cr.center().y), Align2::RIGHT_CENTER, "Clear", font(12.), if ch.hovered() { t.tx } else { t.tm });
-                                clear |= ch.clicked();
+                                clear |= ch.pressed();
                             }
                         }
                         Line::Row(kind) => {
@@ -534,9 +534,9 @@ impl App {
                                         icon(ui, icon!("x"), xr.center(), 14., if xh.hovered() { t.tx } else { t.tf });
                                     }
                                     trunc(&p, pos2(tx, cy), vr.max.x - 10. - 24. - 8. - tx, s, reg, t.tx);
-                                    if xh.clicked() && live {
+                                    if xh.pressed() && live {
                                         rm = Some(s.clone());
-                                    } else if resp.clicked() && !xh.hovered() {
+                                    } else if resp.pressed() && !xh.hovered() {
                                         run = Some(kind.clone());
                                     }
                                     continue;
@@ -596,7 +596,7 @@ impl App {
                                     p.text(pos2(vr.max.x - 10., cy), Align2::RIGHT_CENTER, en.hint, FontId::monospace(10.5), t.tf);
                                 }
                             }
-                            if resp.clicked() && live {
+                            if resp.pressed() && live {
                                 run = Some(kind.clone());
                             }
                         }

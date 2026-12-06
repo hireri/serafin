@@ -161,7 +161,7 @@ impl App {
             let row = Rect::from_min_size(pos2(x0, y), vec2(x1 - x0, 38.));
             let on = self.route == *route;
             let col = if on { t.tx } else { t.tm };
-            if tonal(ui, &t, ("nav", i), row, 10., on.then_some(t.axc)).clicked() {
+            if tonal(ui, &t, ("nav", i), row, 10., on.then_some(t.axc)).pressed() {
                 self.go(*route);
             }
             icon(ui, if on { icf } else { ic }, pos2(row.min.x + 26., row.center().y), 18., col);
@@ -172,7 +172,7 @@ impl App {
 
         // Header: collapse button keeps its position; title fades.
         let hdr_c = pos2(x0 + 26., y + 16.);
-        if icon_button(ui, &t, "lib-toggle", hdr_c, 32., icon!("col"), 16., t.tm).clicked() {
+        if icon_button(ui, &t, "lib-toggle", hdr_c, 32., icon!("col"), 16., t.tm).pressed() {
             self.lib_open = !self.lib_open;
         }
         trunc(&p, pos2(x0 + 58., y + 16.), (x1 - x0 - 58. - 76.).clamp(0., 180.), "Your library", font_w(14., Weight::Semi), t.tx.gamma_multiply(ta));
@@ -180,7 +180,7 @@ impl App {
             if !self.sources.with_cap("playlist_write").is_empty() {
                 let r = icon_button(ui, &t, "lib-new", pos2(x1 - 52., y + 16.), 32., icon!("plus"), 16., t.tm.gamma_multiply(ta));
                 crate::tip::tip(&r, &t, "New playlist", false);
-                if r.clicked() {
+                if r.pressed() {
                     self.new_playlist(pos2(x1 - 52., y + 36.), vec![]);
                 }
             }
@@ -188,7 +188,7 @@ impl App {
             let c = pos2(x1 - 16., y + 16.);
             let r = icon_button(ui, &t, "lib-shuffle", c, 32., icon!("shuf"), 16., if busy { t.tf } else { t.tm }.gamma_multiply(ta));
             crate::tip::tip(&r, &t, if busy { "Gathering your library…" } else { "Shuffle your library" }, false);
-            if r.clicked() {
+            if r.pressed() {
                 self.shuffle_library(ui.ctx());
             }
         }
@@ -199,7 +199,7 @@ impl App {
         let search_id = egui::Id::unique("lib-search");
         p.rect_filled(sr, rad(8.), t.s2.gamma_multiply(open_t));
         if !self.lib_open {
-            if tonal(ui, &t, "lib-search-btn", sr, 8., None).clicked() {
+            if tonal(ui, &t, "lib-search-btn", sr, 8., None).pressed() {
                 self.lib_open = true;
                 self.focus_lib_search = true;
             }
@@ -227,7 +227,7 @@ impl App {
             if r.hovered() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
-            if r.clicked() {
+            if r.pressed() {
                 self.lib_menu = !self.lib_menu;
             }
             let cur = VIEWS.iter().find(|v| v.0 == self.lib_view).map_or(icon!("vl"), |v| v.1);
@@ -254,7 +254,7 @@ impl App {
                 let w = text_w(&p, f, font(12.)) + 20.;
                 let r = Rect::from_min_size(pos2(x, y + 2.), vec2(w, 26.));
                 let resp = ui.interact(r, ui.scope_id().with(("filter", i)), Sense::click());
-                if resp.clicked() {
+                if resp.pressed() {
                     self.lib_filter = i;
                 }
                 if resp.hovered() {
@@ -340,7 +340,7 @@ impl App {
                         } else if hit.hovered() && !offline {
                             self.data.detail(ui.ctx(), it.endpoint(), &it.id);
                         }
-                        if hit.clicked() {
+                        if hit.pressed() {
                             if let Some(why) = &it.off {
                                 crate::toast::info(why.clone());
                             } else {

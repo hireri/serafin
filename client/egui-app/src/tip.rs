@@ -56,6 +56,10 @@ pub fn tip(resp: &Response, t: &Theme, text: &str, pin: bool) {
 
 pub trait Tip: Sized {
     fn tip(self, t: &Theme, text: &str) -> Self;
+    /// Like `tip`, but silent while the menu this button opened is `open`.
+    fn tip_unless(self, open: bool, t: &Theme, text: &str) -> Self {
+        if open { self } else { self.tip(t, text) }
+    }
 }
 
 impl Tip for Response {
