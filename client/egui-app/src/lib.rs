@@ -33,6 +33,7 @@ mod float;
 mod palette;
 mod party;
 mod party_bubbles;
+mod phone;
 mod player;
 mod settings;
 mod shuffle;
@@ -77,6 +78,12 @@ impl eframe::App for Carry {
         }
     }
 
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if phone::is_phone() {
+            hover_before_tap(ctx, raw);
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, f: &mut eframe::Frame) {
         #[cfg(target_os = "android")]
         android::frame();
@@ -84,6 +91,41 @@ impl eframe::App for Carry {
             eframe::App::ui(a, ui, f);
         }
     }
+}
+
+thread_local! {
+    /// Input held back after a touch landed somewhere new, and the frames left to hold it.
+    static HELD: std::cell::RefCell<(Vec<egui::Event>, u8)> = const { std::cell::RefCell::new((Vec::new(), 0)) };
+}
+
+/// A touch arrives as hover and press in one go, so anything drawn only while hovered (a play badge, a row's buttons) does not exist
+/// yet when the press is hit-tested and the first tap only "hovers" it. The press (with whatever follows it) waits a frame, so
+/// those widgets are there to take it.
+fn hover_before_tap(ctx: &egui::Context, raw: &mut egui::RawInput) {
+    HELD.with_borrow_mut(|(held, wait)| {
+        let mut new = std::mem::take(&mut raw.events);
+        if !held.is_empty() {
+            if *wait > 0 {
+                *wait -= 1;
+                held.append(&mut new);
+                ctx.request_repaint();
+                return;
+            }
+            raw.events = std::mem::take(held);
+        }
+        let mut rest = new.into_iter();
+        while let Some(e) = rest.next() {
+            let fresh = matches!(&e, egui::Event::PointerButton { pressed: true, pos, .. } if ctx.input(|i| i.pointer.latest_pos()).is_none_or(|p| p.distance(*pos) > 1.));
+            if fresh {
+                held.push(e);
+                held.extend(rest);
+                *wait = 1;
+                ctx.request_repaint();
+                return;
+            }
+            raw.events.push(e);
+        }
+    });
 }
 
 pub fn run() -> eframe::Result {
@@ -98,8 +140,8 @@ pub fn run() -> eframe::Result {
                 .with_title("Serafin")
                 .with_transparent(true) // fixed at window creation; stays opaque unless the opacity setting lowers the surfaces' alpha
                 .with_app_id("serafin")
-                .with_inner_size([1280., 800.])
-                .with_min_inner_size([800., 560.]), // grown with the interface scale by `settings::set_scale`
+                .with_inner_size(if phone::is_phone() { phone::DEV_SIZE } else { [1280., 800.] })
+                .with_min_inner_size(if phone::is_phone() { [300., 400.] } else { [800., 560.] }), // grown with the interface scale by `settings::set_scale`
             ..Default::default()
         };
         let shared = app.clone();

@@ -12,6 +12,7 @@ android {
     }
     // Filled by android/build.sh (cargo ndk -o).
     sourceSets["main"].jniLibs.srcDir("src/main/jniLibs")
+    sourceSets["main"].assets.srcDir("build/projectm/assets") // MilkDrop presets and textures, also from build.sh
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_21
         targetCompatibility = JavaVersion.VERSION_21

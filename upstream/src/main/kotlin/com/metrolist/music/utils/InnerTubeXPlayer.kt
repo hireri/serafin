@@ -60,6 +60,7 @@ object InnerTubeXPlayer {
         connectivityManager: ConnectivityManager,
         contentHints: ContentHints = ContentHints(),
         allowBoundedRange: Boolean = true,
+        ignoreMetered: Boolean = false,
     ): Result<PlaybackData> =
         try {
             val hints =
@@ -74,7 +75,7 @@ object InnerTubeXPlayer {
                     allowBoundedRange = allowBoundedRange,
                 )
             val excludedClients = failedStreamClients(videoId)
-            val resolvedQuality = audioQuality.toInnerTubeX(connectivityManager)
+            val resolvedQuality = if (ignoreMetered) InnerTubeXAudioQuality.AUTO else audioQuality.toInnerTubeX(connectivityManager)
             val stream =
                 requireNotNull(
                     resolveWithClientFallback(excludedClients) { clients, useLowQuality ->
@@ -88,10 +89,10 @@ object InnerTubeXPlayer {
                     },
                 ) { "InnerTubeX returned no playable stream" }
             check(stream.sabrBootstrap == null) { "SABR is not supported by this playback engine" }
-            // Serafin's decoder (Symphonia) only handles AAC-LC, but HIGH can pick HE-AAC (mp4a.40.5); AUTO picks Opus.
+            // Serafin's decoder (Symphonia) only handles AAC-LC, but HIGH, and LOW (what AUTO means on a metered network such as mobile data), can pick HE-AAC (mp4a.40.5); AUTO picks Opus.
             val undecodable = stream.codecs?.let { it.startsWith("mp4a") && it != "mp4a.40.2" } == true
-            if (undecodable && audioQuality != AudioQuality.AUTO) {
-                playerResponseForPlayback(videoId, playlistId, AudioQuality.AUTO, connectivityManager, contentHints, allowBoundedRange)
+            if (undecodable && !ignoreMetered) {
+                playerResponseForPlayback(videoId, playlistId, AudioQuality.AUTO, connectivityManager, contentHints, allowBoundedRange, ignoreMetered = true)
             } else {
                 Result.success(stream.toPlaybackData())
             }

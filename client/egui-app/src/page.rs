@@ -158,6 +158,9 @@ impl App {
     /// Shared card shell for every route: shadow, rounded panel, routed content, bottom fade and corner fix (scrolled content is only clipped to a rect).
     pub fn page(&mut self, ui: &mut egui::Ui, card: Rect) {
         self.pl_ctx = None; // set again below by a playlist page the user can edit
+        if crate::phone::is_phone() && self.phone_page(ui, card) {
+            return;
+        }
         let t = self.t;
         let mut owned = App::region(ui, card.expand(40.));
         let ui = &mut owned;

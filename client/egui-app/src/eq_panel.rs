@@ -59,9 +59,10 @@ impl App {
         let mut forget = None;
         let mut picked = None;
         let user: Vec<String> = self.opts.eq_presets.iter().map(|p| p.0.clone()).collect();
+        crate::phone::scroll::block(ctx, scr, true);
         egui::Area::new(Id::unique("eq-popup")).order(egui::Order::Foreground).fixed_pos(rect.min).show(ctx, |ui| {
             ui.set_opacity(k);
-            ui.allocate_rect(rect, Sense::click());
+            ui.allocate_rect(rect, Sense::click_and_drag());
             let p = ui.painter().clone().with_clip_rect(scr);
             shadow(&p, rect, 18., 16, 44, 110);
             p.rect_filled(rect, rad(18.), t.s2);

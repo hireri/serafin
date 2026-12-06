@@ -63,8 +63,12 @@ pub fn grid(w: f32, min: f32, gap: f32) -> (usize, f32) {
 /// A video's thumbnail is 16:9: its cards keep the height of a square cover and grow wider instead.
 const WIDE: f32 = 16. / 9.;
 
-fn art_size(it: &Item, h: f32) -> egui::Vec2 {
+pub(crate) fn art_size(it: &Item, h: f32) -> egui::Vec2 {
     vec2(if is_wide(it.thumbnail.as_deref()) { (h * WIDE).round() } else { h }, h)
+}
+
+pub(crate) fn is_wide_item(it: &Item) -> bool {
+    is_wide(it.thumbnail.as_deref())
 }
 
 /// Video frames come from ytimg's `/vi/`; the `video` flag is not set on every shelf's items, so the picture decides.
@@ -226,8 +230,8 @@ impl App {
     }
 
     /// Right-click on a card opens its context menu; a song card's menu acts on the song.
-    fn card_menu(&mut self, r: &egui::Response, cell: Rect, it: &Item) {
-        if r.secondary_clicked() && it.source.as_deref() != Some(crate::local::SOURCE) {
+    pub(crate) fn card_menu(&mut self, r: &egui::Response, cell: Rect, it: &Item) {
+        if (r.secondary_clicked() || r.long_touched()) && it.source.as_deref() != Some(crate::local::SOURCE) {
             let target = if it.r#type == "song" { Target::Track(it.track()) } else { Target::Item(it.clone()) };
             self.ctx_menu = Some((r.interact_pointer_pos().unwrap_or(cell.center()), target));
         }
@@ -640,7 +644,7 @@ impl App {
     }
 
     /// "Good morning" etc. from the local hour.
-    fn greeting() -> &'static str {
+    pub(crate) fn greeting() -> &'static str {
         use chrono::Timelike;
         match chrono::Local::now().hour() {
             5..=11 => "Good morning",
@@ -703,8 +707,8 @@ impl App {
         }))
     }
 
-    pub fn home_page(&mut self, ui: &mut egui::Ui, card: Rect, top: f32) {
-        let top = top;
+    /// Starts the home fetches and refresh timers; returns the account the greeting names.
+    pub(crate) fn home_prep(&mut self, ui: &egui::Ui) -> Option<backend::User> {
         let d = self.data.clone();
         d.status.ensure(ui.ctx(), || backend::get("/auth/status"));
         // The greeting names the account of the topmost enabled source.
@@ -734,6 +738,12 @@ impl App {
         if matches!(*d.home.lock(), State::Ready(_)) {
             let _ = d.home_at.compare_exchange(0, crate::data::now_secs(), std::sync::atomic::Ordering::Relaxed, std::sync::atomic::Ordering::Relaxed);
         }
+        user
+    }
+
+    pub fn home_page(&mut self, ui: &mut egui::Ui, card: Rect, top: f32) {
+        let user = self.home_prep(ui);
+        let d = self.data.clone();
         let g = d.home.lock();
         match &*g {
             State::Ready(s) => self.home_feed(ui, card, top, s, user.as_ref()),
@@ -807,54 +817,16 @@ impl App {
         };
         match state {
             Ok(p) => {
-                let (head, round) = match kind { "artists" => ("Artist", true), "playlists" | "spotify" => ("Playlist", false), _ => ("Album", false) };
-                let album = kind == "albums" && !p.tracks.is_empty();
-                // Albums read "Artist · 2026 · 12 songs, 41 min"; the artist is a link, so it leaves the subtitle.
-                let year = p.item.subtitle.as_deref().and_then(|s| s.rsplit(" · ").next()).filter(|y| is_year(y)).map(String::from);
-                let note = year.as_deref().map(|y| format!("Released {y}")).unwrap_or_default();
-                let sub = if album {
-                    [year, Some(summary(&p.tracks))].into_iter().flatten().collect::<Vec<_>>().join(" · ")
-                } else {
-                    [p.item.subtitle.clone().filter(|_| p.item.author.is_none() && (kind != "artists" || self.opts.show_subs)), (!p.tracks.is_empty()).then(|| summary(&p.tracks))].into_iter().flatten().collect::<Vec<_>>().join(" · ")
-                };
-                let first = p.tracks.first();
-                // The album's own artist (its subtitle before the year), not the first track's, which may be a featured guest.
-                let album_artist = p.item.subtitle.as_deref().map(|s| match s.rsplit_once(" · ") {
-                    Some((a, y)) if is_year(y) => a,
-                    _ if is_year(s) => "",
-                    _ => s,
-                }).filter(|a| !a.is_empty());
-                let by = match album_artist {
-                    Some(a) if album => Some((a, p.item.artist_id.as_deref().or(first.and_then(|t| t.artist_id.as_deref())))),
-                    _ if p.item.author.is_some() => p.item.author.as_deref().map(|a| (a, p.item.artist_id.as_deref())),
-                    _ => first.filter(|_| album).map(|t| t.artists.first().map_or((crate::data::UNKNOWN_ARTIST, None), |n| (n.as_str(), t.artist_id.as_deref()))),
-                };
-                // Only YouTube albums and playlists can be saved; the saved state is read off the sidebar's library list.
-                let save = match kind {
-                    // Saving writes to YouTube Music, which has no Spotify ids.
-                    "albums" | "playlists" if !id.starts_with("spotify:") => {
-                        let lib = if kind == "albums" { 2 } else { 1 };
-                        Some((kind, id, self.lib_items.iter().any(|i| i.kind == lib && i.id == id)))
-                    }
-                    _ => None,
-                };
+                let h = self.detail_head(kind, id, &p);
+                let by = h.by.as_ref().map(|(a, b)| (a.as_str(), b.as_deref()));
+                let save = h.save.as_ref().map(|(k, i, s)| (*k, i.as_str(), *s));
+                let (head, round, album, sub, note) = (h.head, h.round, h.album, h.sub.as_str(), h.note.as_str());
                 // The list scrolls under the hero, which shrinks as it does, so the list is drawn first to know the offset.
                 // Rows of a playlist the user can edit get "Remove from this playlist" in their menu.
                 self.pl_ctx = (kind == "playlists" && p.item.editable).then(|| id.to_string());
-                let off = if p.tracks.is_empty() { self.sections(ui, card, &p.sections) } else { self.tracks_table(ui, card, &p.tracks, album.then(|| (by.and_then(|b| b.1).unwrap_or(""), p.sections.as_slice(), note.as_str()))) };
-                // While a Spotify import resolves, only its matched rows can play (they are YouTube songs by then).
-                let playable: Cow<'_, [Track]> = if kind == "spotify" {
-                    Cow::Owned(p.tracks.iter().filter(|t| !t.resolving && !t.unavailable).cloned().collect())
-                } else if id.starts_with("spotify:") {
-                    // The whole list queues; songs are matched as they come up.
-                    Cow::Owned(p.tracks.iter().filter(|t| !t.unavailable).cloned().collect())
-                } else if p.tracks.is_empty() {
-                    // Artist pages are shelves only; Play and Shuffle take their songs, like a card's play button.
-                    Cow::Owned(p.songs())
-                } else {
-                    Cow::Borrowed(&p.tracks)
-                };
-                self.hero(ui, card, round, head, &p.item.title, by, &sub, p.item.thumbnail.as_deref(), &playable, save, off);
+                let off = if p.tracks.is_empty() { self.sections(ui, card, &p.sections) } else { self.tracks_table(ui, card, &p.tracks, album.then(|| (by.and_then(|b| b.1).unwrap_or(""), p.sections.as_slice(), note))) };
+                let playable = Self::detail_playable(kind, id, &p);
+                self.hero(ui, card, round, head, &p.item.title, by, sub, p.item.thumbnail.as_deref(), &playable, save, off);
             }
             Err(Some(e)) => self.note(ui, card, card.min.y + 40., &e),
             Err(None) => {
@@ -1420,4 +1392,70 @@ pub fn source_mark_at(ui: &egui::Ui, t: &crate::theme::Theme, src: &str, name: &
     let hit = ui.interact(Rect::from_center_size(c, vec2(size + 4., size + 4.)), ui.scope_id().with(("src-mark", x as i32, cy as i32)), egui::Sense::hover());
     crate::tip::tip(&hit, t, name, false);
     size * 1.5
+}
+
+/// What a detail page shows above its songs; the desktop hero and the phone's both draw it.
+pub(crate) struct Head {
+    pub head: &'static str,
+    pub round: bool,
+    pub album: bool,
+    pub sub: String,
+    /// The album artist or playlist author and their page.
+    pub by: Option<(String, Option<String>)>,
+    /// Kind, id and whether it is in the library, when it can be saved.
+    pub save: Option<(&'static str, String, bool)>,
+    pub note: String,
+}
+
+impl App {
+    pub(crate) fn detail_head(&self, kind: &'static str, id: &str, p: &crate::data::Detail) -> Head {
+        let (head, round) = match kind { "artists" => ("Artist", true), "playlists" | "spotify" => ("Playlist", false), _ => ("Album", false) };
+        let album = kind == "albums" && !p.tracks.is_empty();
+        // Albums read "Artist · 2026 · 12 songs, 41 min"; the artist is a link, so it leaves the subtitle.
+        let year = p.item.subtitle.as_deref().and_then(|s| s.rsplit(" · ").next()).filter(|y| is_year(y)).map(String::from);
+        let note = year.as_deref().map(|y| format!("Released {y}")).unwrap_or_default();
+        let sub = if album {
+            [year, Some(summary(&p.tracks))].into_iter().flatten().collect::<Vec<_>>().join(" · ")
+        } else {
+            [p.item.subtitle.clone().filter(|_| p.item.author.is_none() && (kind != "artists" || self.opts.show_subs)), (!p.tracks.is_empty()).then(|| summary(&p.tracks))].into_iter().flatten().collect::<Vec<_>>().join(" · ")
+        };
+        let first = p.tracks.first();
+        // The album's own artist (its subtitle before the year), not the first track's, which may be a featured guest.
+        let album_artist = p.item.subtitle.as_deref().map(|s| match s.rsplit_once(" · ") {
+            Some((a, y)) if is_year(y) => a,
+            _ if is_year(s) => "",
+            _ => s,
+        }).filter(|a| !a.is_empty());
+        let by = match album_artist {
+            Some(a) if album => Some((a, p.item.artist_id.as_deref().or(first.and_then(|t| t.artist_id.as_deref())))),
+            _ if p.item.author.is_some() => p.item.author.as_deref().map(|a| (a, p.item.artist_id.as_deref())),
+            _ => first.filter(|_| album).map(|t| t.artists.first().map_or((crate::data::UNKNOWN_ARTIST, None), |n| (n.as_str(), t.artist_id.as_deref()))),
+        };
+        // Only YouTube albums and playlists can be saved; the saved state is read off the sidebar's library list.
+        let save = match kind {
+            // Saving writes to YouTube Music, which has no Spotify ids.
+            "albums" | "playlists" if !id.starts_with("spotify:") => {
+                let lib = if kind == "albums" { 2 } else { 1 };
+                Some((kind, id, self.lib_items.iter().any(|i| i.kind == lib && i.id == id)))
+            }
+            _ => None,
+        };
+        Head { head, round, album, sub, by: by.map(|(a, b)| (a.to_string(), b.map(String::from))), save: save.map(|(k, i, s)| (k, i.to_string(), s)), note }
+    }
+
+    /// The songs Play and Shuffle take on a detail page.
+    pub(crate) fn detail_playable<'a>(kind: &str, id: &str, p: &'a crate::data::Detail) -> Cow<'a, [Track]> {
+        // While a Spotify import resolves, only its matched rows can play (they are YouTube songs by then).
+        if kind == "spotify" {
+            Cow::Owned(p.tracks.iter().filter(|t| !t.resolving && !t.unavailable).cloned().collect())
+        } else if id.starts_with("spotify:") {
+            // The whole list queues; songs are matched as they come up.
+            Cow::Owned(p.tracks.iter().filter(|t| !t.unavailable).cloned().collect())
+        } else if p.tracks.is_empty() {
+            // Artist pages are shelves only; Play and Shuffle take their songs, like a card's play button.
+            Cow::Owned(p.songs())
+        } else {
+            Cow::Borrowed(&p.tracks)
+        }
+    }
 }

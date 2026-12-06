@@ -127,8 +127,9 @@ impl App {
 
         let mut dismiss = false;
         let mut right = None;
+        crate::phone::scroll::block(ctx, scr, true);
         Area::new(Id::unique("viewer")).order(Order::Foreground).fixed_pos(scr.min).show(ctx, |ui| {
-            let r = ui.allocate_rect(scr, Sense::click()); // also keeps clicks and the wheel off the page
+            let r = ui.allocate_rect(scr, Sense::click_and_drag()); // also keeps clicks and the wheel off the page
             ui.painter().rect_filled(scr, 0., Color32::from_black_alpha((215. * k) as u8));
             shadow(ui.painter(), rect, corners.nw as f32, 16, 40, (120. * k) as u8);
             let tex = big.unwrap_or(small);

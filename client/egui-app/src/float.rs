@@ -697,10 +697,12 @@ fn draw(app: &mut App, st: &mut State, ui: &mut Ui) -> (bool, bool) {
             st.shade = false;
         }
     } else {
-        if key(ui, "prev", rect(232., 104., 46., 34.), KEY, KEY_EDGE, false, None, icon!("rw"), 15., KEY_INK) {
+        let (back, fwd) = (app.pl.neighbour(1.).is_some(), app.pl.neighbour(-1.).is_some());
+        let ink = |on: bool| if on { KEY_INK } else { KEY_INK.gamma_multiply(0.35) };
+        if key(ui, "prev", rect(232., 104., 46., 34.), KEY, KEY_EDGE, false, None, icon!("rw"), 15., ink(back)) && back {
             if app.pl.pos > 3. { app.pl.seek(0.) } else { app.pl.prev(&ctx) }
         }
-        if key(ui, "next", rect(336., 104., 46., 34.), KEY, KEY_EDGE, false, None, icon!("ff"), 15., KEY_INK) {
+        if key(ui, "next", rect(336., 104., 46., 34.), KEY, KEY_EDGE, false, None, icon!("ff"), 15., ink(fwd)) && fwd {
             app.pl.next(&ctx);
         }
         let lk = app.pl.liked;

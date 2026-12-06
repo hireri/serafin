@@ -932,7 +932,10 @@ pub struct Engine {
     shared: Arc<Shared>,
     device: Option<(cpal::Device, SupportedStreamConfig)>,
     /// Opened and started by the first play: PipeWire counts even a never-started stream as running, which keeps the card awake.
-    stream: OnceLock<Option<cpal::Stream>>,
+    stream: Arc<OnceLock<Option<cpal::Stream>>>,
+    /// Android: the thread that starts and pauses `stream` (AAudio waits for the state change inside the call).
+    #[cfg(target_os = "android")]
+    ctl: OnceLock<Sender<(Arc<OnceLock<Option<cpal::Stream>>>, bool)>>,
     /// Whether the device stream is running; redundant play() calls on a running ALSA stream raise I/O errors.
     stream_on: AtomicBool,
     tx: Mutex<Option<Sender<f32>>>,
@@ -979,7 +982,7 @@ impl Engine {
             lost: AtomicBool::new(false),
             wake: Arc::new(wake),
         });
-        Engine { shared, device, stream: OnceLock::new(), stream_on: AtomicBool::new(false), tx: Mutex::new(None) }
+        Engine { shared, device, stream: Arc::default(), #[cfg(target_os = "android")] ctl: OnceLock::new(), stream_on: AtomicBool::new(false), tx: Mutex::new(None) }
     }
 
     /// True once the output device has disappeared; the engine is then silent and should be replaced.
@@ -1027,8 +1030,8 @@ impl Engine {
     /// in the callback, so the position stays put. Errors are ignored: where a backend can't pause, the `playing` flag still silences it.
     pub fn pause(&self) {
         self.shared.playing.store(false, Relaxed);
-        if let Some(Some(s)) = self.stream.get().filter(|_| self.stream_on.swap(false, Relaxed)) {
-            let _ = s.pause();
+        if self.stream.get().is_some_and(|s| s.is_some()) && self.stream_on.swap(false, Relaxed) {
+            self.drive(false);
         }
         (self.shared.wake)();
     }
@@ -1043,8 +1046,34 @@ impl Engine {
     }
 
     fn resume_stream(&self) {
-        if let Some(s) = self.stream().filter(|_| !self.stream_on.swap(true, Relaxed)) {
-            if let Err(e) = s.play() {
+        if self.stream().is_some() && !self.stream_on.swap(true, Relaxed) {
+            self.drive(true);
+        }
+    }
+
+    /// Starts or pauses the opened device stream. On Android a worker does it, in order: AAudio blocks 100-400 ms in the call, which
+    /// froze the UI on every play and pause tap.
+    fn drive(&self, on: bool) {
+        #[cfg(target_os = "android")]
+        {
+            let tx = self.ctl.get_or_init(|| {
+                let (tx, rx) = std::sync::mpsc::channel::<(Arc<OnceLock<Option<cpal::Stream>>>, bool)>();
+                std::thread::spawn(move || {
+                    for (cell, on) in rx {
+                        if let Some(Some(s)) = cell.get() {
+                            if let Err(e) = if on { s.play() } else { s.pause() } {
+                                eprintln!("audio: {e}");
+                            }
+                        }
+                    }
+                });
+                tx
+            });
+            let _ = tx.send((self.stream.clone(), on));
+        }
+        #[cfg(not(target_os = "android"))]
+        if let Some(Some(s)) = self.stream.get() {
+            if let Err(e) = if on { s.play() } else { s.pause() } {
                 eprintln!("audio: {e}");
             }
         }

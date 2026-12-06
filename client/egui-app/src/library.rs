@@ -113,23 +113,19 @@ impl App {
         (crate::live::is_liked_list(id) || id == OFFLINE) != self.pin_flipped.iter().any(|p| p == id)
     }
 
-    /// `open_t` is the 0..1 expansion progress; text fades with it and the filter row grows with it.
-    pub fn library(&mut self, ui: &mut egui::Ui, rect: Rect, open_t: f32) {
-        let t = self.t;
-        let mut owned = App::region(ui, rect);
-        let ui = &mut owned;
-        let p = ui.painter().clone();
+    /// Keeps `lib_items` in step with the daemon's library (and the sources it comes from), plus the Offline listening row.
+    pub(crate) fn sync_library(&mut self, ctx: &egui::Context) {
         let d = self.data.clone();
-        let _ = self.sources.list(ui.ctx());
-        match self.sources.take_changed(ui.ctx()) {
+        let _ = self.sources.list(ctx);
+        match self.sources.take_changed(ctx) {
             Some(true) => {
                 d.reset_content();
                 d.refilter(); // suggestions were made against the old set of sources
             }
-            Some(false) => d.home.refresh(ui.ctx(), self.home_loader()),
+            Some(false) => d.home.refresh(ctx, self.home_loader()),
             None => {}
         }
-        d.load_library(ui.ctx());
+        d.load_library(ctx);
         match &*d.library.lock() {
             State::Ready(v) if !self.lib_loaded || self.lib_rev != d.lib_rev.load(std::sync::atomic::Ordering::Relaxed) => {
                 self.lib_items = v.iter().map(|(k, i)| LibItem::from_item(*k, i.clone())).collect();
@@ -151,6 +147,35 @@ impl App {
                 None => self.lib_items.push(LibItem { id: OFFLINE.into(), thumb: None, title: "Offline listening".into(), sub, by: String::new(), kind: 1, editable: false, off: None, source: None }),
             }
         }
+    }
+
+    /// The library items to list, filtered by chip and search, in the chosen sort with pinned ones first.
+    pub(crate) fn lib_order(&self) -> Vec<usize> {
+        let q = self.lib_search.to_lowercase();
+        let mut order: Vec<usize> = (0..self.lib_items.len())
+            .filter(|&i| {
+                let it = &self.lib_items[i];
+                (self.opts.auto_playlists || (it.id != "LM" && it.id != OFFLINE)) && !(self.opts.hide_off && it.off.is_some()) && (self.lib_filter == 0 || it.kind == self.lib_filter) && (q.is_empty() || it.title.to_lowercase().contains(&q))
+            })
+            .collect();
+        let items = &self.lib_items;
+        match self.lib_sort {
+            LibSort::Recents => sort_recents(&mut order, items, &self.lib_played),
+            LibSort::Alpha => order.sort_by_cached_key(|&i| items[i].title.to_lowercase()),
+            LibSort::Creator => order.sort_by_cached_key(|&i| (items[i].by.to_lowercase(), items[i].title.to_lowercase())),
+        }
+        // Stable, so pinned and unpinned each keep the order chosen above.
+        order.sort_by_key(|&i| !self.is_pinned(&items[i].id));
+        order
+    }
+
+    /// `open_t` is the 0..1 expansion progress; text fades with it and the filter row grows with it.
+    pub fn library(&mut self, ui: &mut egui::Ui, rect: Rect, open_t: f32) {
+        let t = self.t;
+        let mut owned = App::region(ui, rect);
+        let ui = &mut owned;
+        let p = ui.painter().clone();
+        self.sync_library(ui.ctx());
         let ta = ((open_t - 0.35) / 0.65).clamp(0., 1.); // text opacity
         let (x0, x1) = (rect.min.x + 8., rect.max.x - 8.);
         let mut y = rect.min.y + 12.;
@@ -269,21 +294,7 @@ impl App {
         y += fh + 8. * open_t;
 
         // Visible items (filter pills + search) in sort order. ponytail: rebuilt per frame, cache if the list gets large.
-        let q = self.lib_search.to_lowercase();
-        let mut order: Vec<usize> = (0..self.lib_items.len())
-            .filter(|&i| {
-                let it = &self.lib_items[i];
-                (self.opts.auto_playlists || (it.id != "LM" && it.id != OFFLINE)) && !(self.opts.hide_off && it.off.is_some()) && (self.lib_filter == 0 || it.kind == self.lib_filter) && (q.is_empty() || it.title.to_lowercase().contains(&q))
-            })
-            .collect();
-        let items = &self.lib_items;
-        match self.lib_sort {
-            LibSort::Recents => sort_recents(&mut order, items, &self.lib_played),
-            LibSort::Alpha => order.sort_by_cached_key(|&i| items[i].title.to_lowercase()),
-            LibSort::Creator => order.sort_by_cached_key(|&i| (items[i].by.to_lowercase(), items[i].title.to_lowercase())),
-        }
-        // Stable, so pinned and unpinned each keep the order chosen above.
-        order.sort_by_key(|&i| !self.is_pinned(&items[i].id));
+        let order = self.lib_order();
 
         // Only a list that mixes sources badges each row (items from a source that is off always do); a single-source list needs no repeating.
         let lib_mixed = crate::sources::mixed(order.iter().filter(|&&i| self.lib_items[i].id != OFFLINE).map(|&i| self.lib_items[i].source.as_deref().unwrap_or("yt")));

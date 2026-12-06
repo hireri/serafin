@@ -310,7 +310,7 @@ struct Ranked {
 }
 
 /// Symbolic and brand-colour logo of a source type; Navidrome has no mark of its own.
-fn source_icons(ty: &str) -> (&'static str, Option<&'static str>) {
+pub(crate) fn source_icons(ty: &str) -> (&'static str, Option<&'static str>) {
     match ty {
         "youtube" => (icon!("src-youtube"), Some(icon!("src-youtube-color"))),
         "jellyfin" => (icon!("src-jellyfin"), Some(icon!("src-jellyfin-color"))),
@@ -344,6 +344,8 @@ struct Page {
     pad: f32,
     /// Where the last row's revert arrow goes: just past its title.
     mark: egui::Pos2,
+    /// Phone layout: taller rows with wrapped descriptions, wide controls under the title, desktop-only rows left out.
+    narrow: bool,
 }
 
 impl Page {
@@ -353,7 +355,152 @@ impl Page {
     }
 }
 
+/// Rows that only mean something with a mouse, a keyboard or a window; the phone page leaves them out.
+const DESKTOP_ONLY: &[&str] = &[
+    "Interface scale", "Scroll speed", "Pulse the logo", "Logo", "Visualizer frame rate", "Fullscreen player", "Fullscreen inside the window", "Font",
+    "Window opacity", "Custom title bar", "Keep playing in the tray", "Start minimized", "Launch on login", "Output device", "Seek step", "Progressive seek", "Volume step",
+];
+
+fn phone() -> bool {
+    crate::phone::is_phone()
+}
+
+/// Phone rows publish their rect here so wide controls can sit under the title: `[left, right, bottom, top]`.
+fn row_id() -> egui::Id {
+    egui::Id::new("phone-settings-row")
+}
+
+/// Phone: the strip under the row's title for a wide control of height `h`; the row grows to hold it before the next one is laid out.
+fn under(ui: &egui::Ui, h: f32) -> Rect {
+    let [l, r, b, _] = ui.data(|d| d.get_temp::<[f32; 4]>(row_id())).unwrap_or_default();
+    ui.data_mut(|d| d.insert_temp(row_id().with("extra"), h + 6.));
+    Rect::from_min_max(pos2(l, b - 8.), pos2(r, b - 8. + h))
+}
+
+/// Phone: the heading of the current row, for the picker sheets.
+fn row_title(ui: &egui::Ui) -> String {
+    ui.data(|d| d.get_temp::<String>(row_id().with("title"))).unwrap_or_default()
+}
+
+/// Phone: a value pill under the title that opens a list sheet; true when tapped.
+fn pill_under(ui: &egui::Ui, t: &crate::theme::Theme, key: impl std::hash::Hash + std::fmt::Debug, text: &str) -> bool {
+    let r = under(ui, 44.);
+    let hit = press(ui, key, r);
+    let p = ui.painter();
+    p.rect_filled(r, rad(22.), t.s3);
+    trunc(p, pos2(r.min.x + 18., r.center().y), r.width() - 56., text, font_w(15., Weight::Medium), t.tx);
+    let (c, st) = (pos2(r.max.x - 24., r.center().y), egui::Stroke::new(2., t.tf));
+    p.line_segment([c + vec2(-5., -3.), c + vec2(0., 3.)], st);
+    p.line_segment([c + vec2(0., 3.), c + vec2(5., -3.)], st);
+    hit.clicked()
+}
+
+/// Phone: a value pill under the title that opens the options as a sheet; returns the selected index.
+fn sheet_pick(ui: &egui::Ui, t: &crate::theme::Theme, key: &str, opts: &[&str], sel: usize) -> usize {
+    let id = ui.scope_id().with(("settings-dd", key));
+    let mut open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+    open |= pill_under(ui, t, ("dd", key), opts[sel]);
+    let items: Vec<_> = opts.iter().map(|o| crate::phone::sheet::Item::new(o)).collect();
+    let out = crate::phone::sheet::list_sheet(ui.ctx(), t, ("dd", key), &mut open, &row_title(ui), &items, Some(sel)).unwrap_or(sel);
+    ui.data_mut(|d| d.insert_temp(id, open));
+    out
+}
+
+/// What the phone settings list is made of; each is a page of the push navigation.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Cat {
+    Appearance,
+    Playback,
+    Lyrics,
+    Content,
+    Sources,
+    Accounts,
+    Storage,
+    Notifications,
+    Privacy,
+    About,
+}
+
+impl Cat {
+    pub const ALL: [Cat; 10] = [Cat::Appearance, Cat::Playback, Cat::Lyrics, Cat::Content, Cat::Sources, Cat::Accounts, Cat::Storage, Cat::Notifications, Cat::Privacy, Cat::About];
+    pub fn title(self) -> &'static str {
+        match self {
+            Cat::Appearance => "Appearance",
+            Cat::Playback => "Playback",
+            Cat::Lyrics => "Lyrics",
+            Cat::Content => "Content & region",
+            Cat::Sources => "Sources",
+            Cat::Accounts => "Accounts",
+            Cat::Storage => "Library & storage",
+            Cat::Notifications => "Notifications",
+            Cat::Privacy => "Privacy & history",
+            Cat::About => "About & updates",
+        }
+    }
+}
+
 impl App {
+    /// The rows of one phone settings page (or, with `cat` unset, every searchable one) from `x0..x1` down from `y`; returns the height used.
+    pub(crate) fn phone_body(&mut self, ui: &mut egui::Ui, (x0, x1): (f32, f32), y: f32, cat: Option<Cat>, q: &str) -> f32 {
+        let mut pg = Page { x0, x1, y, q: q.trim().to_lowercase(), tab: "", head: None, card: None, rows: 0, pad: 0., mark: Default::default(), narrow: true };
+        for c in Cat::ALL.into_iter().filter(|c| cat.is_none_or(|k| k == *c)) {
+            pg.tab = c.title();
+            match c {
+                Cat::Appearance => self.appearance(ui, &mut pg),
+                Cat::Playback => self.playback(ui, &mut pg),
+                Cat::Lyrics => self.lyrics(ui, &mut pg),
+                Cat::Content => {
+                    self.content(ui, &mut pg);
+                    self.network(ui, &mut pg);
+                }
+                Cat::Sources => self.sources_tab(ui, &mut pg),
+                Cat::Accounts if cat.is_some() => self.accounts(ui, &mut pg),
+                Cat::Accounts => {}
+                Cat::Storage => self.storage_tab(ui, &mut pg),
+                Cat::Notifications => self.party_notifications(ui, &mut pg),
+                Cat::Privacy => self.privacy_tab(ui, &mut pg),
+                Cat::About => self.about(ui, &mut pg),
+            }
+        }
+        if pg.q.is_empty() && cat == Some(Cat::Content) {
+            if let Err(e) = self.daemon(ui) {
+                self.info(ui, &mut pg, &e);
+            }
+        }
+        if !pg.q.is_empty() && pg.rows == 0 {
+            let msg = format!("No settings match “{}”", q.trim());
+            ui.painter().text(pos2((x0 + x1) / 2., pg.y + 48.), Align2::CENTER_CENTER, msg, font(15.), self.t.tm);
+            pg.y += 96.;
+        }
+        self.close(ui, &mut pg);
+        pg.y - y
+    }
+
+    /// Phone: the language or country list opened from Content & region, as a sheet.
+    pub(crate) fn phone_pick(&mut self, ui: &egui::Ui) {
+        let Some(which) = self.settings_pick else { return };
+        let Ok(d) = self.daemon(ui) else { return self.settings_pick = None };
+        let (title, list, cur) = match which {
+            Pick::Language => ("Content language", &d.languages, &d.content_language),
+            Pick::Country => ("Content country", &d.countries, &d.content_country),
+        };
+        let sys = Named { code: SYSTEM.into(), name: "System default".into() };
+        let rows: Vec<&Named> = std::iter::once(&sys).chain(list.iter().filter(|n| n.code != SYSTEM)).collect();
+        let items: Vec<crate::phone::sheet::Item> = rows.iter().map(|n| crate::phone::sheet::Item::new(&n.name)).collect();
+        let mut open = true;
+        let hit = crate::phone::sheet::list_sheet(ui.ctx(), &self.t, "settings-pick", &mut open, title, &items, rows.iter().position(|n| n.code == *cur));
+        if let Some(i) = hit {
+            let code = rows[i].code.clone();
+            match which {
+                Pick::Language => self.put(ui, json!({ "contentLanguage": code }), |d| d.content_language = code.clone()),
+                Pick::Country => self.put(ui, json!({ "contentCountry": code }), |d| d.content_country = code.clone()),
+            }
+        }
+        if !open {
+            self.settings_pick = None;
+        }
+    }
+
     pub fn settings_page(&mut self, ui: &mut egui::Ui, card: Rect, top: f32) {
         let t = self.t;
         let (x0, x1) = (card.min.x + 22., card.max.x - 22.);
@@ -370,7 +517,7 @@ impl App {
             let hid = ui.scope_id().with(("settings-h", tab, !q.is_empty()));
             let h = ui.data(|d| d.get_temp::<f32>(hid)).unwrap_or(area.height());
             let (_, virt) = ui.allocate_space(vec2(area.width(), h));
-            let mut pg = Page { x0: virt.min.x, x1: virt.max.x, y: virt.min.y + 4., q, tab: TABS[tab], head: None, card: None, rows: 0, pad: 0., mark: Default::default() };
+            let mut pg = Page { x0: virt.min.x, x1: virt.max.x, y: virt.min.y + 4., q, tab: TABS[tab], head: None, card: None, rows: 0, pad: 0., mark: Default::default(), narrow: false };
             if pg.q.is_empty() {
                 match tab {
                     0 => self.appearance(ui, &mut pg),
@@ -513,9 +660,22 @@ impl App {
 
     /// Fills in the open section's card behind its rows.
     fn close(&self, ui: &egui::Ui, pg: &mut Page) {
+        self.settle(ui, pg);
         if let Some((slot, y0)) = pg.card.take() {
-            ui.painter().set(slot, egui::Shape::rect_filled(Rect::from_min_max(pos2(pg.x0, y0), pos2(pg.x1, pg.y)), rad(16.), self.t.s2));
+            ui.painter().set(slot, egui::Shape::rect_filled(Rect::from_min_max(pos2(pg.x0, y0), pos2(pg.x1, pg.y)), self.card_style(pg).0, self.card_style(pg).1));
             pg.y += 22.;
+        }
+    }
+
+    /// Corner radius and fill of a section card.
+    fn card_style(&self, pg: &Page) -> (egui::CornerRadius, egui::Color32) {
+        if pg.narrow { (rad(20.), self.t.s1) } else { (rad(16.), self.t.s2) }
+    }
+
+    /// Phone: makes room for the wide control the last row put under its title.
+    fn settle(&self, ui: &egui::Ui, pg: &mut Page) {
+        if pg.narrow {
+            pg.y += ui.data_mut(|d| d.remove_temp::<f32>(row_id().with("extra"))).unwrap_or(0.);
         }
     }
 
@@ -524,7 +684,11 @@ impl App {
         let Some(h) = pg.head.take() else { return };
         let t = self.t;
         let label = if pg.q.is_empty() { h.to_string() } else { format!("{} · {h}", pg.tab) };
-        ui.painter().text(pos2(pg.x0 + 4., pg.y + 9.), Align2::LEFT_CENTER, label, font_w(12., Weight::Semi), t.tm);
+        if pg.narrow {
+            ui.painter().text(pos2(pg.x0 + 8., pg.y + 9.), Align2::LEFT_CENTER, label.to_uppercase(), font_w(12., Weight::Semi), t.tf);
+        } else {
+            ui.painter().text(pos2(pg.x0 + 4., pg.y + 9.), Align2::LEFT_CENTER, label, font_w(12., Weight::Semi), t.tm);
+        }
         pg.y += 26.;
     }
 
@@ -539,6 +703,9 @@ impl App {
     }
 
     fn visible(pg: &Page, title: &str, desc: &str) -> bool {
+        if pg.narrow && DESKTOP_ONLY.contains(&title) {
+            return false;
+        }
         pg.q.is_empty() || title.to_lowercase().contains(&pg.q) || desc.to_lowercase().contains(&pg.q)
     }
 
@@ -552,7 +719,7 @@ impl App {
         self.head(ui, pg);
         let (p, t) = (ui.painter(), self.t);
         let card = Rect::from_min_size(pos2(pg.x0, pg.y), vec2(pg.x1 - pg.x0, ROW_H + body_h + 8.));
-        p.rect_filled(card, rad(16.), t.s2);
+        p.rect_filled(card, self.card_style(pg).0, self.card_style(pg).1);
         let w = (card.width() - 40. - 120.).max(120.);
         let tr = trunc(p, pos2(card.min.x + 20., card.min.y + 23.), w, title, font(13.), t.tx);
         pg.mark = pos2(tr.max.x + 14., tr.center().y);
@@ -569,8 +736,12 @@ impl App {
             return None;
         }
         let (p, t) = (ui.painter(), self.t);
+        self.settle(ui, pg);
         if !self.begin_card(ui, pg) {
-            p.hline((pg.x0 + 20.)..=(pg.x1 - 20.), pg.y, egui::Stroke::new(1., t.s3.gamma_multiply(0.6)));
+            p.hline((pg.x0 + if pg.narrow { 16. } else { 20. })..=(pg.x1 - if pg.narrow { 0. } else { 20. }), pg.y, egui::Stroke::new(1., if pg.narrow { t.s2 } else { t.s3.gamma_multiply(0.6) }));
+        }
+        if pg.narrow {
+            return Some(self.phone_row(ui, pg, title, desc));
         }
         let w = (pg.x1 - pg.x0 - 40. - CONTROL_W - pg.pad).max(120.);
         let (ty, dy) = if desc.is_empty() { (pg.y + ROW_H / 2., 0.) } else { (pg.y + 23., pg.y + 43.) };
@@ -582,6 +753,30 @@ impl App {
         pg.rows += 1;
         pg.y += ROW_H;
         Some(pg.y - ROW_H / 2.)
+    }
+
+    /// Phone row: 16 pt inset, title over a wrapped description, room on the right for a switch.
+    fn phone_row(&self, ui: &egui::Ui, pg: &mut Page, title: &str, desc: &str) -> f32 {
+        let (p, t) = (ui.painter(), self.t);
+        let w = pg.x1 - pg.x0 - 32. - 64. - pg.pad;
+        let g = (!desc.is_empty()).then(|| p.layout(desc.into(), font(13.), t.tm, w));
+        let h = g.as_ref().map_or(56., |g| (24. + 20. + 3. + g.size().y).max(56.));
+        let (x, top) = (pg.x0 + 16. + pg.pad, pg.y);
+        match g {
+            Some(g) => {
+                trunc(p, pos2(x, top + 22.), w, title, font_w(16., Weight::Medium), t.tx);
+                p.galley(pos2(x, top + 36.), g, t.tm);
+            }
+            None => {
+                trunc(p, pos2(x, top + h / 2.), w, title, font_w(16., Weight::Medium), t.tx);
+            }
+        }
+        ui.data_mut(|d| {
+            d.insert_temp(row_id(), [pg.x0 + 16., pg.x1 - 16., top + h, top]);
+            d.insert_temp(row_id().with("title"), title.to_string());
+        });
+        pg.y += h;
+        top + h / 2.
     }
 
     /// Rows in priority order, each with its position, optional logo and switch; drag one anywhere to move it.
@@ -706,6 +901,9 @@ impl App {
     /// A revert arrow beside the last row's title while the preference `f` copies over from the defaults differs from it;
     /// true when clicked.
     fn revert(&mut self, ui: &egui::Ui, pg: &Page, f: impl FnOnce(&mut Opts, &Opts)) -> bool {
+        if pg.narrow {
+            return false;
+        }
         let mut o = self.opts.clone();
         f(&mut o, &Opts::default());
         if o == self.opts {
@@ -730,7 +928,11 @@ impl App {
     fn gate(&self, ui: &egui::Ui, pg: &Page, cy: f32, key: &str, why: Option<&str>) {
         let id = ui.scope_id().with(("settings-gate", key));
         let k = ui.ctx().calm_bool_ease(id, why.is_some(), 0.2, ease_out);
-        let r = Rect::from_center_size(pos2((pg.x0 + pg.x1) / 2., cy), vec2(pg.x1 - pg.x0, ROW_H));
+        let mut r = Rect::from_center_size(pos2((pg.x0 + pg.x1) / 2., cy), vec2(pg.x1 - pg.x0, ROW_H));
+        if pg.narrow {
+            let [_, _, b, top] = ui.data(|d| d.get_temp::<[f32; 4]>(row_id())).unwrap_or_default();
+            r = Rect::from_min_max(pos2(pg.x0, top), pos2(pg.x1, b + ui.data(|d| d.get_temp::<f32>(row_id().with("extra"))).unwrap_or(0.)));
+        }
         self.gate_rect(ui, r, id, k, why);
     }
 
@@ -928,20 +1130,23 @@ impl App {
     /// System / light / dark as three small window previews in the current accent.
     fn mode_tiles(&mut self, ui: &egui::Ui, body: Rect) {
         let t = self.t;
+        // Phone: three tiles share the card's width.
+        let w = if phone() { (body.width() - 24.) / 3. } else { 120. };
         for (i, name) in ["System", "Light", "Dark"].into_iter().enumerate() {
-            let r = Rect::from_min_size(pos2(body.min.x + i as f32 * 132., body.min.y), vec2(120., 72.));
+            let w0 = w;
+            let r = Rect::from_min_size(pos2(body.min.x + i as f32 * (w + 12.), body.min.y), vec2(w, 72.));
             let hit = press(ui, ("mode", i), r);
             let k = ui.ctx().calm_bool_ease(ui.scope_id().with(("mode-on", i)), self.opts.mode as usize == i, 0.18, ease_out);
             let p = ui.painter();
             // The window in the colours that mode would really use: library with its selected row, page card, player card.
             let draw = |p: &egui::Painter, dark: bool| {
                 let th = self.theme_for(dark);
-                let at = |x: f32, y: f32, w: f32, h: f32| Rect::from_min_size(r.min + vec2(x, y), vec2(w, h));
+                let at = |x: f32, y: f32, w: f32, h: f32| Rect::from_min_size(r.min + vec2(x * w0 / 120., y), vec2(w * w0 / 120., h));
                 p.rect_filled(r, rad(12.), th.s0);
                 p.rect_filled(at(8., 12., 22., 8.), rad(4.), th.axc);
                 p.rect_filled(at(36., 12., 44., 52.), rad(8.), th.s1);
                 p.rect_filled(at(86., 12., 26., 52.), rad(8.), th.s1);
-                p.circle_filled(r.min + vec2(99., 50.), 5., th.ax);
+                p.circle_filled(r.min + vec2(99. * w0 / 120., 50.), 5., th.ax);
             };
             match i {
                 0 => {
@@ -1067,7 +1272,7 @@ impl App {
             let sel = segmented(ui, &self.t, "video-h", right, cy, &labels.each_ref().map(String::as_str), cur);
             self.opts.video_h = VIDEO_HEIGHTS[sel];
         }
-        self.sec(ui, pg, "Controls");
+        self.sec(ui, pg, if pg.narrow { "Sleep" } else { "Controls" });
         if let Some(cy) = self.row(ui, pg, "Seek step", "How far the arrow keys jump") {
             self.revert(ui, pg, |o, d| o.seek_step = d.seek_step);
             let cur = SEEK.iter().position(|s| *s == self.opts.seek_step).unwrap_or(0);
@@ -1940,6 +2145,13 @@ impl App {
         if !cfg!(target_os = "android") {
             self.discord_settings(ui, pg);
         }
+        if !pg.narrow {
+            self.party_notifications(ui, pg);
+        }
+    }
+
+    /// Listening party behaviour and its notifications.
+    fn party_notifications(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
         self.sec(ui, pg, "Listening party");
         if let Some(cy) = self.row(ui, pg, "Let people in automatically", "Accept join requests without asking") {
             self.revert(ui, pg, |o, d| o.party_auto_accept = d.party_auto_accept);
@@ -2224,7 +2436,7 @@ impl App {
     }
 
     /// Defaults for every preference, pushed to the engine and filters the same way startup does.
-    fn reset_opts(&mut self, ctx: &egui::Context) {
+    pub(crate) fn reset_opts(&mut self, ctx: &egui::Context) {
         self.apply_opts(ctx, Opts::default());
     }
 
@@ -2324,6 +2536,9 @@ const VOL: [u8; 3] = [2, 5, 10];
 
 /// Pill switch; true when clicked this frame.
 pub(crate) fn toggle(ui: &egui::Ui, t: &crate::theme::Theme, key: &str, right: f32, cy: f32, on: &mut bool) -> bool {
+    if phone() {
+        return crate::phone::controls::switch(ui, t, ("settings", key), right, cy, on);
+    }
     let r = Rect::from_min_size(pos2(right - 40., cy - 12.), vec2(40., 24.));
     let hit = press(ui, ("settings", key), r);
     let k = ui.ctx().calm_bool_ease(ui.scope_id().with(("settings-sw", key)), *on, 0.15, ease_out);
@@ -2338,6 +2553,13 @@ pub(crate) fn toggle(ui: &egui::Ui, t: &crate::theme::Theme, key: &str, right: f
 
 /// Pill button at the right edge; true when clicked.
 fn button(ui: &egui::Ui, t: &crate::theme::Theme, key: &str, right: f32, cy: f32, text: &str) -> bool {
+    if phone() {
+        let r = under(ui, 44.);
+        let hit = press(ui, ("settings", key), r);
+        ui.painter().rect_filled(r, rad(22.), if hit.is_pointer_button_down_on() { t.s3.lerp_to_gamma(t.tx, 0.1) } else { t.s3 });
+        ui.painter().text(r.center(), Align2::CENTER_CENTER, text, font_w(15., Weight::Semi), t.tx);
+        return hit.clicked();
+    }
     let p = ui.painter();
     let w = text_w(p, text, font_w(13., Weight::Semi)) + 32.;
     let r = Rect::from_center_size(pos2(right - w / 2., cy), vec2(w, 36.));
@@ -2351,6 +2573,9 @@ fn button(ui: &egui::Ui, t: &crate::theme::Theme, key: &str, right: f32, cy: f32
 fn dropdown(ui: &egui::Ui, t: &crate::theme::Theme, key: &'static str, right: f32, cy: f32, opts: &[&str], sel: usize) -> usize {
     let id = ui.scope_id().with(("settings-dd", key));
     let mut open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+    if phone() {
+        return sheet_pick(ui, t, key, opts, sel);
+    }
     if picker_pill(ui, t, ("dd", key), right, cy, opts[sel]) {
         open = !open;
     }
@@ -2367,6 +2592,15 @@ fn dropdown(ui: &egui::Ui, t: &crate::theme::Theme, key: &'static str, right: f3
 
 /// Two-or-more option control; returns the selected index.
 fn segmented(ui: &egui::Ui, t: &crate::theme::Theme, key: &str, right: f32, cy: f32, opts: &[&str], sel: usize) -> usize {
+    if phone() {
+        // Past four options the labels no longer fit a phone-wide track.
+        if opts.len() > 4 {
+            return sheet_pick(ui, t, key, opts, sel.min(opts.len() - 1));
+        }
+        let mut s = sel;
+        crate::phone::controls::segmented(ui, t, ("settings", key), under(ui, 48.), opts, &mut s);
+        return s;
+    }
     let p = ui.painter();
     let ws: Vec<f32> = opts.iter().map(|o| text_w(p, o, font_w(13., Weight::Medium)) + 28.).collect();
     let total: f32 = ws.iter().sum::<f32>() + 4.;
@@ -2431,6 +2665,9 @@ fn slider(ui: &egui::Ui, t: &crate::theme::Theme, key: &str, l: f32, r: f32, cy:
 
 /// Value pill (200px) that opens a list, with a chevron; true when clicked.
 fn picker_pill(ui: &egui::Ui, t: &crate::theme::Theme, key: impl std::hash::Hash + std::fmt::Debug, right: f32, cy: f32, text: &str) -> bool {
+    if phone() {
+        return pill_under(ui, t, key, text);
+    }
     let r = Rect::from_min_size(pos2(right - 200., cy - 16.), vec2(200., 32.));
     let hit = press(ui, key, r);
     let p = ui.painter();
@@ -2445,6 +2682,7 @@ fn picker_pill(ui: &egui::Ui, t: &crate::theme::Theme, key: impl std::hash::Hash
 
 /// `-  value  +` control; returns -1, 1 or 0 for the button pressed this frame.
 fn stepper(ui: &egui::Ui, t: &crate::theme::Theme, key: &str, right: f32, cy: f32, label: &str, can_dec: bool, can_inc: bool) -> i32 {
+    let (right, cy) = if phone() { let r = under(ui, 40.); (r.max.x, r.center().y) } else { (right, cy) };
     let track = Rect::from_min_size(pos2(right - 136., cy - 16.), vec2(136., 32.));
     ui.painter().rect_filled(track, rad(16.), t.s1);
     ui.painter().text(track.center(), Align2::CENTER_CENTER, label, font_w(13., Weight::Medium), t.tx);
@@ -2484,7 +2722,7 @@ fn bytes(n: u64) -> String {
 
 /// Single-line text box, 220px wide; true when it just lost focus (Enter or click away), i.e. the edit is done.
 fn text_field(ui: &mut egui::Ui, t: &crate::theme::Theme, key: &str, right: f32, cy: f32, buf: &mut String, password: bool) -> bool {
-    let r = Rect::from_min_size(pos2(right - 220., cy - 16.), vec2(220., 32.));
+    let r = if phone() { under(ui, 44.) } else { Rect::from_min_size(pos2(right - 220., cy - 16.), vec2(220., 32.)) };
     let id = ui.scope_id().with(("settings-field", key));
     ui.painter().rect_filled(r, rad(8.), t.s1);
     if ui.memory(|m| m.has_focus(id)) {

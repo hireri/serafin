@@ -11,27 +11,27 @@ use eframe::egui::{self, pos2, vec2, Align2, Color32, Painter, Rect, ScrollArea,
 use std::sync::Arc;
 
 /// Plays listed at first, and added by each "Show more".
-const PAGE: usize = 50;
+pub(crate) const PAGE: usize = 50;
 const PANEL_H: f32 = 268.;
 
-fn duration(secs: u32) -> (u32, u32) {
+pub(crate) fn duration(secs: u32) -> (u32, u32) {
     (secs / 3600, secs / 60 % 60)
 }
 
-fn plural(n: usize, one: &str) -> String {
+pub(crate) fn plural(n: usize, one: &str) -> String {
     format!("{n} {one}{}", if n == 1 { "" } else { "s" })
 }
 
-fn phrase(r: Range) -> &'static str {
+pub(crate) fn phrase(r: Range) -> &'static str {
     ["listened this week", "listened this month", "listened this year", "listened in total"][r as usize]
 }
 
 /// The page's own state: what it is scoped to, and the numbers for that scope until either changes.
 pub struct StatsUi {
-    range: Range,
+    pub(crate) range: Range,
     /// Source id the page is limited to; none for all of them.
-    src: Option<String>,
-    shown: usize,
+    pub(crate) src: Option<String>,
+    pub(crate) shown: usize,
     cache: Option<((Range, Option<String>, usize), Arc<Stats>)>,
 }
 
@@ -42,7 +42,7 @@ impl Default for StatsUi {
 }
 
 impl StatsUi {
-    fn stats(&mut self, log: &Arc<Log>) -> Arc<Stats> {
+    pub(crate) fn stats(&mut self, log: &Arc<Log>) -> Arc<Stats> {
         let key = (self.range, self.src.clone(), Arc::as_ptr(log) as usize);
         match &self.cache {
             Some((k, s)) if *k == key => s.clone(),
@@ -56,7 +56,7 @@ impl StatsUi {
 }
 
 /// Ring and legend colours: the accent, then two hues spaced from it at the same lightness.
-fn shades(t: &Theme) -> [Color32; 3] {
+pub(crate) fn shades(t: &Theme) -> [Color32; 3] {
     let l = if t.dark { 0.76 } else { 0.55 };
     [t.ax, oklch(l, 0.13, t.hue + 120.), oklch(l, 0.1, t.hue + 220.)]
 }
@@ -85,7 +85,7 @@ fn pills(ui: &egui::Ui, t: &Theme, key: &str, right: f32, cy: f32, labels: &[&st
 /// Activity: each step (day or month) is its own block of dot columns. Inside a block the columns follow a smoothed curve
 /// toward the neighbouring steps, the top dot of each column lights by the fraction left over, and lit dots fade with depth
 /// so the curve's edge reads as the line. The busiest step (or the hovered one) is drawn in the text colour.
-fn dots(p: &Painter, t: &Theme, r: Rect, bars: &[Bar], hover: Option<usize>) -> f32 {
+pub(crate) fn dots(p: &Painter, t: &Theme, r: Rect, bars: &[Bar], hover: Option<usize>) -> f32 {
     const PITCH: f32 = 8.;
     const R: f32 = 2.2;
     let n = bars.len().max(1);
@@ -121,7 +121,7 @@ fn dots(p: &Painter, t: &Theme, r: Rect, bars: &[Bar], hover: Option<usize>) -> 
 }
 
 /// Time of day: 24 spokes of dots, midnight at the top, lit by the same rule as the activity dots.
-fn clock(p: &Painter, t: &Theme, c: egui::Pos2, size: f32, hours: &[usize; 24]) {
+pub(crate) fn clock(p: &Painter, t: &Theme, c: egui::Pos2, size: f32, hours: &[usize; 24]) {
     const DOTS: usize = 7;
     const R: f32 = 2.2;
     let r0 = 22.;
@@ -147,7 +147,7 @@ fn clock(p: &Painter, t: &Theme, c: egui::Pos2, size: f32, hours: &[usize; 24]) 
 }
 
 /// Concentric arcs from the top, clockwise, one per share (outermost first), on faint full tracks, with round ends.
-fn ring(p: &Painter, t: &Theme, c: egui::Pos2, outer: f32, shares: &[(f32, Color32)]) {
+pub(crate) fn ring(p: &Painter, t: &Theme, c: egui::Pos2, outer: f32, shares: &[(f32, Color32)]) {
     const W: f32 = 8.;
     for (i, (share, col)) in shares.iter().take(3).enumerate() {
         let r = outer - W / 2. - i as f32 * (W + 4.);
@@ -524,7 +524,7 @@ impl App {
     }
 
     /// History only names artists: the picture (and, when no song gave it, the id) comes from their page or a search.
-    fn artist_pic(&self, ui: &egui::Ui, name: &str, id: Option<&str>) -> (Option<String>, Option<String>) {
+    pub(crate) fn artist_pic(&self, ui: &egui::Ui, name: &str, id: Option<&str>) -> (Option<String>, Option<String>) {
         match id {
             Some(id) => match &*self.data.detail(ui.ctx(), "artists", id).lock() {
                 State::Ready(x) => (x.item.thumbnail.clone(), Some(id.into())),

@@ -5597,6 +5597,7 @@ dependencies = [
  "tray-icon",
  "tungstenite 0.30.0",
  "ureq 2.12.1",
+ "winit",
  "winresource",
 ]
 

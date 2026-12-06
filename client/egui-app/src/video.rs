@@ -417,6 +417,9 @@ impl App {
         } else if self.pl.playing && v.error.is_none() {
             ctx.request_repaint_after(Duration::from_secs_f32(wait.unwrap_or(0.04).clamp(0.005, 0.1)));
         }
+        if let Some(a) = v.aspect.filter(|_| tex.is_some()) {
+            ctx.data_mut(|d| d.insert_temp(crate::gfx::vratio_id(id), a));
+        }
         tex.zip(v.aspect)
     }
 }

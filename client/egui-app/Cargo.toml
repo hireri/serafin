@@ -66,3 +66,4 @@ rfd = "0.18.0"
 android-activity = { version = "0.6", features = ["native-activity"] }
 libc = "0.2"
 jni = "0.21"
+winit = { version = "0.30", default-features = false, features = ["android-native-activity"] }

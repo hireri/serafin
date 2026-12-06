@@ -1,0 +1,616 @@
+//! Phone UI: the mini player pill and the animation state it shares with the expanded player (`PlayerAnim`).
+//! Mockup: `#pl` (GEO.s, `layout()`), the pointer handlers (`TH_OPEN`, `TH_CLOSE`, `RES`, `HTH`) and `swipeTrack`.
+
+use super::gesture::{haptic, Haptic, PULL_CLOSE, PULL_OPEN};
+use super::layout::EDGE;
+use super::motion::{Spring, H, M, P};
+use super::scroll::Axis;
+use crate::app::App;
+use crate::gfx::{bezier, font, font_w, icon, rad, shadow, tween, trunc, Weight};
+use eframe::egui::{self, lerp, pos2, vec2, Context, CornerRadius, Id, Pos2, Rect, Ui};
+
+/// Mini pill geometry in points: 64 tall, 8 from the sides, `BOTTOM` above the screen's bottom edge (the dock sits under it).
+pub const H_MINI: f32 = 64.;
+pub const BOTTOM: f32 = 94.;
+pub const SIDE: f32 = 8.;
+/// Horizontal swipe distance that arms prev/next.
+const HTH: f32 = 62.;
+const FLICK: f32 = 650.;
+const LEAN: f32 = 56.;
+
+/// The player's open/close and mode springs, kept in `App::phone.anim`. The mini pill and the expanded player (phone/player.rs)
+/// are one morphing element: the mini sets `p` (pull up / tap), the player draws the whole thing for `p > 0` and may close it.
+pub struct PlayerAnim {
+    /// 0 mini pill .. 1 fully open. Interruptible; keeps the finger's velocity.
+    pub p: Spring,
+    /// 0 cover view .. 1 lyrics / queue view (the player sets `m.to`).
+    pub m: Spring,
+    /// Horizontal jelly of the mini pill (-1 left .. 1 right).
+    pub h: Spring,
+    /// How far a track swipe has turned to the neighbouring song, -1 (next) .. 1 (previous): the title rows in the pill
+    /// and the player slide by this share of their own width.
+    pub k: f32,
+    /// Points the player's framed cover leans after a sideways drag: it trails the finger and tops out at [`LEAN`].
+    pub lean: Spring,
+    /// Whether there is a next and a previous song, and the screen width a drag is measured against.
+    can: [bool; 2],
+    width: f32,
+    drag: Option<Drag>,
+    swipe: Option<Swipe>,
+    /// The finger is on the pill and drives `p` / `h` (their springs do not step).
+    hold_p: bool,
+    hold_h: bool,
+    /// Extra space under the dock when the system's gesture bar is taller than the mockup's; set by the shell each frame.
+    pub lift: f32,
+    /// Last at rest fully open (not as the pill): the cover flies back on its closing curve.
+    pub leaving: bool,
+}
+
+#[derive(Clone, Copy)]
+struct Drag {
+    o: egui::Pos2,
+    /// Smoothed horizontal velocity, points/s, and the last sample.
+    fx: f32,
+    last: (egui::Pos2, f64),
+    /// 0 undecided, 1 horizontal, 2 vertical.
+    mode: u8,
+    dx: f32,
+    armed: bool,
+    /// Where `p` was when the press began (0 mini, 1 open).
+    base: f32,
+    /// Never a track swipe: it began on a button of the pill (a tap there), or on a list or slider of the player.
+    btn: bool,
+    /// A pull down from here closes the player.
+    close: bool,
+}
+
+/// A released track swipe finishing its turn from `from` to `dir`, where the track changes.
+#[derive(Clone, Copy)]
+struct Swipe {
+    t0: f64,
+    from: f32,
+    dir: f32,
+}
+
+impl Default for PlayerAnim {
+    fn default() -> Self {
+        PlayerAnim { p: Spring::new(0., P.0, P.1), m: Spring::new(0., M.0, M.1), h: Spring::new(0., H.0, H.1), k: 0., lean: Spring::new(0., 170., 24.), can: [false; 2], width: 400., drag: None, swipe: None, hold_p: false, hold_h: false, lift: 0., leaving: false }
+    }
+}
+
+impl PlayerAnim {
+    /// A pull down is closing the player right now.
+    pub fn closing(&self) -> bool {
+        self.drag.is_some_and(|d| d.mode == 2 && d.base == 1.)
+    }
+
+
+    /// A pill / pull drag is in progress.
+    pub fn dragging(&self) -> bool {
+        self.drag.is_some()
+    }
+
+    /// Drops a drag and lets the springs run again; for when whatever was reading the finger is gone.
+    pub fn cancel_drag(&mut self) {
+        self.drag = None;
+        self.hold_p = false;
+        self.hold_h = false;
+        self.p.to = self.p.to.round();
+    }
+
+    /// Sideways drag: the neighbouring song comes in with the finger, with a tick on crossing the point where release
+    /// changes track. Past an end of the queue it only gives a little.
+    fn track_drag(&mut self, d: &mut Drag, p: Pos2, now: f64) {
+        d.dx = p.x - d.o.x;
+        let there = self.can[(d.dx > 0.) as usize];
+        self.k = (if there { d.dx } else { super::gesture::rubber(d.dx, HTH) } / self.width).clamp(-1., 1.);
+        let dt = ((now - d.last.1) as f32 * 1000.).max(8.);
+        d.fx = d.fx * 0.6 + (p.x - d.last.0.x) / dt * 1000. * 0.4;
+        d.last = (p, now);
+        let arm = there && d.dx.abs() >= HTH;
+        if arm != d.armed {
+            d.armed = arm;
+            if arm {
+                haptic(Haptic::Tick);
+            }
+        }
+    }
+
+    /// Release of a sideways drag: past the point, or flicked, it changes track; otherwise `tick` eases everything back.
+    fn track_release(&mut self, d: Drag, now: f64) -> bool {
+        let dir = d.dx.signum();
+        let go = self.can[(d.dx > 0.) as usize] && d.dx != 0. && (d.armed || (d.fx.abs() > 600. && d.fx.signum() == dir && d.dx.abs() > 20.));
+        if go {
+            haptic(Haptic::Confirm);
+            self.swipe = Some(Swipe { t0: now, from: self.k, dir });
+        }
+        go
+    }
+
+    /// Open fraction 0..1.
+    pub fn e(&self) -> f32 {
+        self.p.x.clamp(0., 1.)
+    }
+
+    pub fn open(&mut self) {
+        self.p.to = 1.;
+    }
+
+    /// `v`: velocity in fractions/s (negative closes faster), 0 when not flung.
+    pub fn open_with(&mut self, v: f32) {
+        self.p.to = 1.;
+        self.p.kick(v);
+    }
+
+    pub fn close(&mut self) {
+        self.p.to = 0.;
+    }
+
+    pub fn close_with(&mut self, v: f32) {
+        self.p.to = 0.;
+        self.p.kick(v);
+    }
+
+    /// Fully closed and at rest: only the mini pill is on screen.
+    pub fn is_mini(&self) -> bool {
+        self.p.x.abs() < 1e-3 && self.p.to == 0.
+    }
+
+    /// The morphing player rect for `e`: the mini pill (`mini_rect`) at 0, `full` at 1.
+    pub fn rect(&self, full: Rect) -> Rect {
+        let (a, b) = (mini_rect(full, self.lift), full);
+        let e = self.e();
+        Rect::from_min_max(pos2(lerp(a.min.x..=b.min.x, e), lerp(a.min.y..=b.min.y, e)), pos2(lerp(a.max.x..=b.max.x, e), lerp(a.max.y..=b.max.y, e)))
+    }
+
+    /// Corners of [`rect`](Self::rect): 32 as a pill; open, the top is 44 (the phone's own screen corners) and the bottom is square.
+    pub fn radius(&self) -> CornerRadius {
+        let (top, bottom) = (lerp(32.0..=44., self.e()) as u8, lerp(32.0..=0., self.e()) as u8);
+        CornerRadius { nw: top, ne: top, sw: bottom, se: bottom }
+    }
+
+    /// Steps the springs not held by a finger; asks for frames until all rest. Call once per frame, before drawing.
+    pub fn tick(&mut self, ctx: &Context) {
+        let dt = ctx.input(|i| i.unstable_dt);
+        let calm = crate::gfx::reduced_motion();
+        // Only changes at either end, so the cover never jumps when a drag or spring turns round midway.
+        if self.p.x >= 0.999 {
+            self.leaving = true;
+        } else if self.p.x <= 0.001 {
+            self.leaving = false;
+        }
+        self.lean.to = self.drag.filter(|d| d.mode == 1).map_or(0., |d| LEAN * (d.dx / (LEAN * 3.)).tanh());
+        let held = [self.hold_p, self.hold_h, false, false];
+        let mut busy = false;
+        for (s, h) in [&mut self.p, &mut self.h, &mut self.m, &mut self.lean].into_iter().zip(held) {
+            if h {
+                continue;
+            }
+            if calm {
+                (s.x, s.v) = (s.to, 0.);
+            } else {
+                s.step(dt);
+            }
+            busy |= !s.settled();
+        }
+        if self.drag.is_none() && self.swipe.is_none() && self.k != 0. {
+            self.k *= if calm { 0. } else { (-18. * dt).exp() };
+            if self.k.abs() < 0.002 {
+                self.k = 0.;
+            }
+            busy = true;
+        }
+        if busy || self.swipe.is_some() || self.drag.is_some() {
+            ctx.request_repaint();
+        }
+    }
+}
+
+/// The resting mini pill inside `full`; `lift` is the extra bottom inset beyond the mockup's.
+pub fn mini_rect(full: Rect, lift: f32) -> Rect {
+    let b = full.max.y - BOTTOM - lift;
+    Rect::from_min_max(pos2(full.min.x + SIDE, b - H_MINI), pos2(full.max.x - SIDE, b))
+}
+
+/// Runs `draw` (the title and artist in `column`) slid by `dx`: while off their place they dissolve towards both ends of the
+/// column, `pad` being the room left of it. At rest they are drawn untouched.
+pub(crate) fn slid<R>(ui: &mut Ui, column: Rect, pad: f32, dx: f32, draw: impl FnOnce(&mut Ui, f32) -> R) -> R {
+    if dx == 0. {
+        return draw(ui, 0.);
+    }
+    const FADE: f32 = 24.;
+    let (ctx, layer, clip) = (ui.ctx().clone(), ui.layer_id(), ui.clip_rect());
+    let window = Rect::from_min_max(pos2(column.min.x - pad, column.min.y), pos2(column.max.x + 10., column.max.y));
+    ui.set_clip_rect(window.intersect(clip));
+    let start = ctx.graphics_mut(|g| g.entry(layer).next_idx().0);
+    let out = draw(ui, dx);
+    ui.set_clip_rect(clip);
+    let k = (dx.abs() / 12.).min(1.);
+    crate::gfx::fade_painted(&ctx, layer, start, &[], |p| {
+        let edge = ((p.x - window.min.x) / FADE).clamp(0., 1.) * ((window.max.x - p.x) / FADE).clamp(0., 1.);
+        lerp(1.0..=edge, k)
+    });
+    out
+}
+
+/// One line of the player's title or artist in `max` points: too long, it scrolls round after a pause, fading out past
+/// both ends (`pad`: the room left of it). `run` names the line so a new text starts from its beginning; `None` holds it
+/// still. `explicit` puts the "E" mark after the text. Returns the visible text's rect.
+pub(crate) fn marquee(ui: &mut Ui, pos: Pos2, max: f32, pad: f32, text: &str, font: egui::FontId, color: egui::Color32, explicit: Option<(f32, egui::Color32)>, run: Option<&str>) -> Rect {
+    const SPEED: f32 = 30.;
+    const PAUSE: f32 = 2.5;
+    const GAP: f32 = 48.;
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
+    let size = galley.size();
+    let full = size.x + explicit.map_or(0., |(s, _)| s + 5.);
+    let rect = egui::Align2::LEFT_CENTER.anchor_size(pos, vec2(size.x.min(max), size.y));
+    let draw = |ui: &mut Ui, x: f32| {
+        ui.painter().galley(pos2(x, rect.min.y), galley.clone(), color);
+        if let Some((s, tint)) = explicit {
+            icon(ui, icon!("explicit"), pos2(x + size.x + 5. + s / 2., pos.y), s, tint);
+        }
+    };
+    if full <= max {
+        draw(ui, pos.x);
+        return rect;
+    }
+    let mut off = 0.;
+    if let Some(run) = run.filter(|_| !crate::gfx::reduced_motion()) {
+        let (id, now) = (Id::NULL.with(("marquee", run)), ui.input(|i| i.time));
+        let t0 = ui.data(|d| d.get_temp::<(String, f64)>(id)).filter(|s| s.0 == text).map_or(now, |s| s.1);
+        ui.data_mut(|d| d.insert_temp(id, (text.to_owned(), t0)));
+        let t = (now - t0) as f32 % (PAUSE + (full + GAP) / SPEED) - PAUSE;
+        off = t.max(0.) * SPEED;
+        if t < 0. {
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs_f32(-t));
+        } else {
+            ui.ctx().request_repaint();
+        }
+    }
+    let (ctx, layer, clip) = (ui.ctx().clone(), ui.layer_id(), ui.clip_rect());
+    let window = Rect::from_min_max(pos2(pos.x - pad, rect.min.y - 4.), pos2(pos.x + max, rect.max.y + 4.));
+    ui.set_clip_rect(window.intersect(clip));
+    let start = ctx.graphics_mut(|g| g.entry(layer).next_idx().0);
+    draw(ui, pos.x - off);
+    draw(ui, pos.x - off + full + GAP);
+    ui.set_clip_rect(clip);
+    crate::gfx::fade_painted(&ctx, layer, start, &[], |p| ((p.x - window.min.x) / pad).clamp(0., 1.) * ((window.max.x - p.x) / 24.).clamp(0., 1.));
+    rect
+}
+
+fn ease(x: f32) -> f32 {
+    bezier(0.32, 0.72, 0., 1., x)
+}
+
+impl App {
+    /// The pill's cover in `base`: a fixed height, as wide as the playing video's own shape (square otherwise), so the
+    /// player's cover can grow out of it. The width eases between songs.
+    pub(crate) fn mini_thumb(&mut self, ctx: &Context, base: Rect) -> Rect {
+        let id = Id::NULL.with("mini-thumb-a");
+        let on = self.video_on && self.opts.cover_style != 2 && self.sources.can("yt", "video");
+        let target = match self.pl.song().and_then(|s| s.thumbnail.as_deref().map(|u| (u, s.vid()))) {
+            // Still loading: keep the last width rather than passing through a square.
+            Some((u, vid)) => match crate::gfx::cover_aspect(ctx, u, vec2(46., 46.)) {
+                Some(_) => Some(crate::gfx::wide_aspect(ctx, u, vec2(46., 46.)).filter(|a| on && *a > 1.2).map_or(1., |a| ctx.data(|d| d.get_temp::<f32>(crate::gfx::vratio_id(vid))).unwrap_or(a).clamp(0.5, 2.4))),
+                None => None,
+            },
+            None => Some(1.),
+        };
+        let target = target.unwrap_or_else(|| ctx.data(|d| d.get_temp::<(f32, f32, f64)>(id)).map_or(1., |s| s.1));
+        let a = crate::player::ease_to(ctx, id, target, if crate::gfx::reduced_motion() { 0. } else { crate::player::ART_FADE });
+        Rect::from_min_size(base.min + vec2(9., 9.), vec2(46. * a, 46.))
+    }
+
+    /// Draws the mini pill (shell, pause button, progress; the cover and text too while the player is closed) and runs its gestures.
+    /// `search`: 0..1, how far the dock has turned into the search bar (the pill fades down and away). Returns whether it was drawn.
+    pub(crate) fn phone_mini(&mut self, ui: &mut Ui, full: Rect, search: f32) -> bool {
+        let t = self.t;
+        let ctx = ui.ctx().clone();
+        let now = ctx.input(|i| i.time);
+        let has = self.pl.song().is_some();
+        self.phone.anim.tick(&ctx);
+        if !has {
+            // Nothing to show: an open player with no song folds away.
+            if self.phone.anim.p.to > 0. {
+                self.phone.anim.p.to = 0.;
+            }
+            return false;
+        }
+        super::scroll::block(&ctx, mini_rect(full, self.phone.anim.lift).expand(4.), false);
+        let lift = self.phone.anim.lift;
+        let a = &mut self.phone.anim;
+        let e = a.e();
+        let calm = crate::gfx::reduced_motion();
+
+        a.width = full.width();
+        a.can = [-1., 1.].map(|dir| self.pl.neighbour(dir).is_some());
+        // A committed swipe finishes its turn, then the track changes under the song already in place.
+        if let Some(s) = a.swipe {
+            let t = if calm { 1. } else { ((now - s.t0) / 0.28).min(1.) as f32 };
+            a.k = lerp(s.from..=s.dir, ease(t));
+            if t >= 1. {
+                (a.k, a.swipe) = (0., None);
+                if let Some(i) = self.pl.neighbour(s.dir) {
+                    self.pl.swipe_to(&ctx, i);
+                }
+            }
+            ctx.request_repaint();
+        }
+        let a = &mut self.phone.anim;
+
+        let sk = ease(search);
+        let base = mini_rect(full, lift);
+        let mut rect = a.rect(full);
+        // Rubber: the whole pill stretches toward the finger, then springs back with jelly.
+        let hx = a.h.x;
+        if e < 0.02 && hx.abs() > 1e-3 {
+            let w = rect.width();
+            let tr = 26. * hx.abs();
+            let sx = 1. + 0.65 * tr / w;
+            let (l, r) = if hx < 0. { (rect.min.x - tr, rect.min.x - tr + w * sx) } else { (rect.max.x + tr - w * sx, rect.max.x + tr) };
+            let sy = 1. - 0.05 * hx.abs();
+            rect = Rect::from_min_max(pos2(l, rect.center().y - rect.height() * sy / 2.), pos2(r, rect.center().y + rect.height() * sy / 2.));
+        }
+        let drop = sk * 14.;
+        let fade = 1. - sk.min(1.);
+        // Hidden entirely while searching and closed.
+        if fade < 0.01 && e < 0.01 {
+            a.cancel_drag();
+            return true;
+        }
+        let pressed = a.drag.is_some_and(|d| d.mode == 0) && e < 0.02;
+        let press = tween(&ctx, Id::NULL.with("mini-press"), pressed as u8 as f32, 0.15, |x| x);
+        if e < 0.02 {
+            rect = rect.translate(vec2(0., drop));
+            rect = Rect::from_center_size(rect.center(), rect.size() * (1. - 0.018 * press));
+        }
+        let op = if e < 0.02 { fade } else { 1. };
+
+        let ui = &mut App::region(ui, Rect::from_min_max(full.min, full.max));
+        ui.set_opacity(op);
+        let p = ui.painter().clone();
+        let rd = self.phone.anim.radius();
+        shadow(&p, rect, rd, 6, 24, 160);
+        p.rect_filled(rect, rd, t.s2);
+
+        let pause = egui::Rect::from_center_size(pos2(base.max.x - 36., base.center().y + drop), vec2(48., 48.));
+        // Registered under the buttons: swallows presses on the pill's background so the page below never sees them.
+        ui.interact(rect, ui.id().with("mini-block"), egui::Sense::click());
+        let a = &mut self.phone.anim;
+        if e < 0.25 {
+            let h = rect.height();
+            let s = h / H_MINI;
+            let ta = self.mini_thumb(&ctx, base).width() / 46.;
+            let thumb = Rect::from_min_size(rect.min + vec2(9., 9. * s), vec2(46. * ta, 46.) * s);
+            let extra = 46. * (ta - 1.) * s;
+            let (title, artist) = self.pl.song().map_or((String::new(), String::new()), |s| (s.title.clone(), s.artist_line().to_string()));
+            let url = self.pl.song().and_then(|s| s.thumbnail.clone());
+            let fo = op * (1. - e / 0.25);
+            let ui2 = &mut *ui;
+            ui2.set_opacity(fo);
+            if e < 0.001 {
+                // From here on the player draws its cover, flying out of the pill.
+                self.thumb(ui2, url.as_deref(), thumb, 17.);
+                self.phone_video(ui2, thumb, rad(17. * s), false, egui::Color32::WHITE.gamma_multiply(fo));
+            }
+            let pp = ui2.painter().clone();
+            let (tx, tw) = (rect.min.x + 66. + extra, rect.width() - 66. - extra - 64.);
+            let column = Rect::from_min_max(pos2(tx, rect.min.y), pos2(tx + tw, rect.max.y));
+            let turn = self.phone.anim.k;
+            let pitch = tw + 21.;
+            let beside = (turn != 0.).then(|| self.pl.neighbour(turn.signum()).and_then(|i| self.pl.track_at(i))).flatten();
+            slid(ui2, column, 11., turn * pitch, |ui, dx| {
+                let row = |x: f32, title: &str, artist: &str| {
+                    trunc(ui.painter(), pos2(x, rect.min.y + 21. * s), tw, title, font_w(14., Weight::Bold), t.tx);
+                    trunc(ui.painter(), pos2(x, rect.min.y + 39. * s), tw, artist, font(12.), t.tm);
+                };
+                row(tx + dx, &title, &artist);
+                if let Some(n) = &beside {
+                    row(tx + dx - turn.signum() * pitch, &n.title, &n.artists.join(", "));
+                }
+            });
+            let bar = Rect::from_min_max(pos2(tx, rect.max.y - 13. * s), pos2(rect.max.x - 66., rect.max.y - 10. * s));
+            pp.rect_filled(bar, rad(2.), t.s3);
+            pp.rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * self.pl.frac(), bar.height())), rad(2.), t.tx);
+            ui2.set_opacity(op);
+        }
+
+        // Pause button, fading as the player opens.
+        let bo = (1. - e * 4.).clamp(0., 1.);
+        if bo > 0. {
+            ui.set_opacity(op * bo);
+            let (c, buf) = (pause.center(), self.pl.buffering());
+            if buf {
+                crate::page::spinner(&p, c, 11., ctx.input(|i| i.time) as f32, t.tx);
+            }
+            let hit = ui.interact(pause, ui.id().with("mini-pause"), egui::Sense::click());
+            if hit.is_pointer_button_down_on() {
+                p.circle_filled(c, 22., t.tx.gamma_multiply(0.1));
+            }
+            if !buf {
+                icon(ui, if self.pl.playing { icon!("pause") } else { icon!("play") }, c, 24., t.tx);
+            }
+            if hit.clicked() {
+                self.pl.toggle(&ctx);
+            }
+            ui.set_opacity(op);
+        }
+        let fall = base.min.y - full.min.y;
+        self.phone_mini_gesture(&ctx, rect, pause, e, fall);
+        true
+    }
+
+    /// Raw-pointer gestures on the pill (so they never fight the scroll areas): tap opens, up pulls open, left/right swipes tracks.
+    /// While the player is open the same drag closes it, but only from the zone the player passes to [`player_drag`].
+    /// `fall`: how far the card's top travels from the pill to the top of the screen; a pull up moves it one to one.
+    fn phone_mini_gesture(&mut self, ctx: &Context, rect: Rect, pause: Rect, e: f32, fall: f32) {
+        let (down, pos, pressed, released, now) = ctx.input(|i| (i.pointer.any_down(), i.pointer.latest_pos(), i.pointer.any_pressed(), i.pointer.any_released(), i.time));
+        let a = &mut self.phone.anim;
+        if e >= 0.02 && a.p.to > 0.5 && a.drag.is_none() {
+            return;
+        }
+        if pressed && a.drag.is_none() && e < 0.02 && a.swipe.is_none() {
+            if let Some(o) = ctx.input(|i| i.pointer.press_origin()).filter(|o| rect.contains(*o) && !super::scroll::covered(ctx, *o)) {
+                a.drag = Some(Drag { o, fx: 0., last: (o, now), mode: 0, dx: 0., armed: false, base: 0., btn: pause.contains(o), close: false });
+            }
+        }
+        let Some(mut d) = a.drag else { return };
+        // A drag begun on the open player belongs to `player_drag`.
+        if d.base == 1. {
+            return;
+        }
+        let (dx, dy) = pos.map_or((d.dx, 0.), |p| (p.x - d.o.x, p.y - d.o.y));
+        if d.btn {
+            if !down {
+                a.drag = None;
+            }
+            return;
+        }
+        if down {
+            let p = pos.unwrap_or(d.o);
+            if d.mode == 0 {
+                match super::scroll::axis(ctx) {
+                    Some(Axis::Horizontal) => {
+                        d.mode = 1;
+                        a.hold_h = true;
+                    }
+                    Some(Axis::Vertical) => {
+                        d.mode = 2;
+                        a.hold_p = true;
+                    }
+                    None => {}
+                }
+            }
+            match d.mode {
+                1 => {
+                    a.track_drag(&mut d, p, now);
+                    a.h.x = dx.signum() * (1. - (-dx.abs() / 70.).exp());
+                    a.h.to = a.h.x;
+                }
+                2 => {
+                    // The card follows the finger one to one; whether it opens is decided on release.
+                    let up = -dy;
+                    a.p.x = (up / fall).clamp(0., 1.);
+                    a.p.to = a.p.x;
+                    let dt = ((now - d.last.1) as f32 * 1000.).max(8.);
+                    d.fx = d.fx * 0.6 + (-(p.y - d.last.0.y) / dt * 1000.) * 0.4;
+                    d.last = (p, now);
+                    let arm = up >= PULL_OPEN;
+                    if arm != d.armed {
+                        d.armed = arm;
+                        if arm {
+                            haptic(Haptic::Tick);
+                        }
+                    }
+                }
+                _ => {}
+            }
+            a.drag = Some(d);
+            ctx.request_repaint();
+            return;
+        }
+        // Released (or cancelled).
+        a.drag = None;
+        a.hold_p = false;
+        a.hold_h = false;
+        if !released {
+            a.h.to = 0.;
+            a.p.to = 0.;
+            return;
+        }
+        match d.mode {
+            1 => {
+                a.h.to = 0.;
+                let kick = if a.track_release(d, now) { d.dx.signum() * 3.4 } else { (d.fx * 0.004).clamp(-4., 4.) };
+                a.h.kick(kick);
+            }
+            2 => {
+                // Past the threshold, or a quick flick up, opens; the spring keeps the finger's velocity either way.
+                let v = d.fx / fall;
+                if d.armed && d.fx > -FLICK || d.fx > FLICK {
+                    haptic(Haptic::Confirm);
+                    a.open_with(v.max(0.));
+                } else {
+                    a.p.to = 0.;
+                    a.p.kick(v);
+                }
+            }
+            0 if rect.contains(d.o) => {
+                a.open();
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The expanded player's drags: call every frame with `zone`, the screen area where a downward drag starts the close (the header,
+/// or the cover view at scroll top). A sideways drag changes track from anywhere on screen but `sliders` (lists and bars, which keep
+/// their own drags). `enabled` false ignores new presses; a drag in progress always runs to its release, so this must be called every
+/// frame the player is drawn. `fall`: how far the card's top travels down to the mini pill, so the card follows the finger one to
+/// one. Closing commits at 96 points or a flick.
+pub fn player_drag(ctx: &Context, anim: &mut PlayerAnim, zone: Rect, skip: Rect, sliders: &[Rect], enabled: bool, fall: f32) {
+    let (down, pos, pressed, released, now) = ctx.input(|i| (i.pointer.any_down(), i.pointer.latest_pos(), i.pointer.any_pressed(), i.pointer.any_released(), i.time));
+    if anim.p.to < 0.5 && anim.drag.is_none() {
+        return;
+    }
+    if pressed && anim.drag.is_none() && enabled {
+        if let Some(o) = ctx.input(|i| i.pointer.press_origin()).filter(|o| !super::scroll::covered(ctx, *o)) {
+            let scr = super::layout::screen(ctx);
+            let close = zone.contains(o) && !skip.contains(o);
+            let btn = anim.swipe.is_some() || o.x <= scr.min.x + EDGE || o.x >= scr.max.x - EDGE || sliders.iter().any(|r| r.contains(o));
+            if close || !btn {
+                anim.drag = Some(Drag { o, fx: 0., last: (o, now), mode: 0, dx: 0., armed: false, base: 1., btn, close });
+            }
+        }
+    }
+    let Some(mut d) = anim.drag.filter(|d| d.base == 1.) else { return };
+    if down {
+        let p = pos.unwrap_or(d.o);
+        let dy = p.y - d.o.y;
+        if d.mode == 0 {
+            match super::scroll::axis(ctx) {
+                Some(Axis::Vertical) => {
+                    d.mode = if dy > 0. && d.close { 2 } else { 3 };
+                    anim.hold_p = d.mode == 2;
+                }
+                Some(Axis::Horizontal) => d.mode = if d.btn { 3 } else { 1 },
+                None => {}
+            }
+        }
+        if d.mode == 1 {
+            anim.track_drag(&mut d, p, now);
+        }
+        if d.mode == 2 {
+            // The card follows the finger one to one; whether it closes is decided on release.
+            anim.p.x = 1. - dy.max(0.) / fall;
+            anim.p.to = anim.p.x;
+            let dt = ((now - d.last.1) as f32 * 1000.).max(8.);
+            d.fx = d.fx * 0.6 + (p.y - d.last.0.y) / dt * 1000. * 0.4;
+            d.last = (p, now);
+            let arm = dy >= PULL_CLOSE;
+            if arm && !d.armed {
+                haptic(Haptic::Tick);
+            }
+            d.armed = arm;
+        }
+        anim.drag = Some(d);
+        ctx.request_repaint();
+        return;
+    }
+    anim.drag = None;
+    anim.hold_p = false;
+    if released && d.mode == 2 {
+        if d.fx > FLICK || (1. - anim.p.x) * fall >= PULL_CLOSE {
+            haptic(Haptic::Confirm);
+            anim.close_with(-(d.fx / fall).max(0.));
+        } else {
+            anim.p.to = 1.;
+            anim.p.kick(-d.fx / fall);
+        }
+    } else {
+        if released && d.mode == 1 {
+            anim.track_release(d, now);
+        }
+        anim.p.to = 1.;
+    }
+}

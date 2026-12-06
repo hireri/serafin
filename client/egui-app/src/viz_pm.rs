@@ -253,7 +253,7 @@ fn run(st: &Arc<Mutex<Gpu>>, gl_shared: &viz_gl::Shared, pcm: &[f32], (radius, o
             (l.fps)(handle, fps);
             (l.soft_cut)(handle, 3.);
             (l.hard_cut)(handle, false);
-            if let Some(t) = crate::backend::exe_dir().map(|d| d.join("textures")).filter(|t| t.is_dir()) {
+            if let Some(t) = [crate::backend::exe_dir(), Some(crate::backend::data_dir())].into_iter().flatten().map(|d| d.join("textures")).find(|t| t.is_dir()) {
                 if let Ok(c) = CString::new(t.to_string_lossy().as_bytes()) {
                     (l.tex_paths)(handle, &c.as_ptr(), 1);
                 }

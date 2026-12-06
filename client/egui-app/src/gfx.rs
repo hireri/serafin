@@ -56,6 +56,9 @@ const ICONS: &[(&str, &[u8])] = &[
     ("bytes://icons/crown.svg", include_bytes!("../assets/icons/crown.svg")),
     ("bytes://icons/group.svg", include_bytes!("../assets/icons/group.svg")),
     ("bytes://icons/gear.svg", include_bytes!("../assets/icons/gear.svg")),
+    ("bytes://icons/moon.svg", include_bytes!("../assets/icons/moon.svg")),
+    ("bytes://icons/phone.svg", include_bytes!("../assets/icons/phone.svg")),
+    ("bytes://icons/headphones.svg", include_bytes!("../assets/icons/headphones.svg")),
     ("bytes://icons/eq.svg", include_bytes!("../assets/icons/eq.svg")),
     ("bytes://icons/col.svg", include_bytes!("../assets/icons/col.svg")),
     ("bytes://icons/colr.svg", include_bytes!("../assets/icons/colr.svg")),
@@ -72,6 +75,10 @@ const ICONS: &[(&str, &[u8])] = &[
     ("bytes://icons/inf.svg", include_bytes!("../assets/icons/inf.svg")),
     ("bytes://icons/pause.svg", include_bytes!("../assets/icons/pause.svg")),
     ("bytes://icons/lib.svg", include_bytes!("../assets/icons/lib.svg")),
+    ("bytes://icons/lyrtile.svg", include_bytes!("../assets/icons/lyrtile.svg")),
+    ("bytes://icons/quetile.svg", include_bytes!("../assets/icons/quetile.svg")),
+    ("bytes://icons/playblur.svg", include_bytes!("../assets/icons/playblur.svg")),
+    ("bytes://icons/pauseblur.svg", include_bytes!("../assets/icons/pauseblur.svg")),
     ("bytes://icons/lyr.svg", include_bytes!("../assets/icons/lyr.svg")),
     ("bytes://icons/more.svg", include_bytes!("../assets/icons/more.svg")),
     ("bytes://icons/menu.svg", include_bytes!("../assets/icons/menu.svg")),
@@ -514,9 +521,9 @@ fn shadow_alpha(painter: &Painter, alpha: u8) -> u8 {
     if painter.ctx().global_style().visuals.dark_mode { alpha } else { (alpha as f32 * 0.4) as u8 }
 }
 
-pub fn shadow(painter: &Painter, rect: Rect, r: f32, dy: i8, blur: u8, alpha: u8) {
+pub fn shadow(painter: &Painter, rect: Rect, r: impl Into<CornerRadius>, dy: i8, blur: u8, alpha: u8) {
     let alpha = shadow_alpha(painter, alpha);
-    painter.add(egui::Shadow { offset: [0, dy], blur, spread: 0, color: Color32::from_black_alpha(alpha) }.as_shape(rect, rad(r)));
+    painter.add(egui::Shadow { offset: [0, dy], blur, spread: 0, color: Color32::from_black_alpha(alpha) }.as_shape(rect, r));
 }
 
 /// Single-line text, left/centre anchored at `pos`, ellipsised at `max_w`.
@@ -605,7 +612,28 @@ pub fn glyph_button(ui: &Ui, key: impl std::hash::Hash + std::fmt::Debug, center
         (true, true) => color.lerp_to_gamma(Color32::BLACK, 0.45),
         (true, false) => color.lerp_to_gamma(Color32::WHITE, 0.45),
     };
-    icon(ui, uri, center, if resp.is_pointer_button_down_on() { glyph * 0.9 } else { glyph }, col);
+    icon(ui, uri, center, if resp.is_pointer_button_down_on() && !crate::phone::is_phone() { glyph * 0.9 } else { glyph }, col);
+    resp
+}
+
+/// The play/pause [`glyph_button`]: on a change the old glyph shrinks and blurs away, then the new one grows into focus.
+pub fn play_button(ui: &Ui, key: impl std::hash::Hash + std::fmt::Debug, center: Pos2, size: f32, glyph: f32, color: Color32, playing: bool) -> Response {
+    let resp = press(ui, key, Rect::from_center_size(center, egui::vec2(size, size)));
+    let k = tween(ui.ctx(), resp.id.with("pp"), playing as u8 as f32, if reduced_motion() { 0. } else { 0.34 }, |t| t);
+    let (sharp, soft) = if k < 0.5 { (icon!("play"), icon!("playblur")) } else { (icon!("pause"), icon!("pauseblur")) };
+    // 0 = at rest, 1 = gone (the midpoint, where the glyphs swap).
+    // Squared, so the old glyph eases away from rest and the new one eases into it, fastest at the swap.
+    let out = (1. - (2. * k - 1.).abs()).powi(2);
+    let col = if resp.hovered() { color.lerp_to_gamma(Color32::WHITE, 0.45) } else { color };
+    let scale = (1. - 0.45 * out) * if resp.is_pointer_button_down_on() && !crate::phone::is_phone() { 0.9 } else { 1. };
+    // Rasterised once at `glyph` and scaled as a quad, so the animation does not render the SVG at every size.
+    let load = egui::vec2(glyph, glyph);
+    for (uri, a) in [(sharp, (1. - out) * (1. - out)), (soft, out * (1. - out) * 2.)] {
+        let tex = Image::new(uri).fit_to_exact_size(load).load_for_size(ui.ctx(), load);
+        if let (true, Ok(TexturePoll::Ready { texture })) = (a > 0., tex) {
+            ui.painter().image(texture.id, Rect::from_center_size(center, load * scale), Rect::from_min_max(egui::pos2(0., 0.), egui::pos2(1., 1.)), col.gamma_multiply(a));
+        }
+    }
     resp
 }
 
@@ -821,11 +849,11 @@ fn pill_union_mesh(pills: &[Rect], color: Color32, px: f32) -> egui::Mesh {
     m
 }
 
-/// Multiplies the alpha of everything painted on `layer` since shape index `start` by `alpha(y)` at each vertex: the gradient
+/// Multiplies the alpha of everything painted on `layer` since shape index `start` by `alpha(pos)` at each vertex: the gradient
 /// mask egui lacks. Those shapes are tessellated here, so their own fades and clips stay as drawn.
 // ponytail: tessellated with the font atlas size as it is now; a glyph rasterised later this frame that grows the atlas would
 // misplace this text for that one frame.
-pub fn fade_painted(ctx: &Context, layer: egui::LayerId, start: usize, bends: &[f32], alpha: impl Fn(f32) -> f32) {
+pub fn fade_painted(ctx: &Context, layer: egui::LayerId, start: usize, bends: &[f32], alpha: impl Fn(egui::Pos2) -> f32) {
     let opts = ctx.tessellation_options(|o| *o);
     let mut tess = egui::epaint::Tessellator::new(ctx.pixels_per_point(), opts, ctx.fonts(|f| f.font_image_size()), vec![]);
     ctx.graphics_mut(|g| {
@@ -845,7 +873,7 @@ pub fn fade_painted(ctx: &Context, layer: egui::LayerId, start: usize, bends: &[
                     split_at(&mut m, y);
                 }
                 for v in &mut m.vertices {
-                    v.color = v.color.gamma_multiply(alpha(v.pos.y));
+                    v.color = v.color.gamma_multiply(alpha(v.pos));
                 }
                 c.shape = egui::Shape::mesh(m);
             });
@@ -950,6 +978,11 @@ pub fn paint_cover_gray(ui: &Ui, url: &str, rect: Rect, corners: CornerRadius, t
 /// Width / height of the cover at `url` once it has loaded for a `size` slot (video thumbnails are ~16:9, songs 1:1).
 /// Set by the "Square video thumbnails" option.
 pub static CROP_VIDEOS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Where the playing video's real aspect is remembered (its thumbnail's differs), so later plays start at it.
+pub fn vratio_id(vid: &str) -> egui::Id {
+    egui::Id::NULL.with(("vratio", vid))
+}
 
 /// [`cover_aspect`] for slots that show a wide picture whole: `None` when videos are set to be cropped square.
 pub fn wide_aspect(ctx: &Context, url: &str, size: egui::Vec2) -> Option<f32> {
@@ -1424,12 +1457,21 @@ fn is_light(img: &ColorImage) -> bool {
     band.iter().map(|p| oklab([p.r(), p.g(), p.b()]).0).sum::<f32>() / band.len() as f32 > LIGHT_AT
 }
 
+/// Saturation gain of the dark card backdrop.
+const VIBRANCE: f32 = 1.7;
 /// One backdrop pixel for the sidebar card, kept far enough from its ink for 4.5:1 whatever the cover: under a luminance
 /// ceiling for light ink, over a floor for black.
 fn card_pixel(p: [u8; 3], light: bool) -> [u8; 3] {
     let p = if light { p } else { dim(p) };
-    let lin = p.map(linear);
-    let y = 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2];
+    let luma = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    let mut lin = p.map(linear);
+    if !light {
+        // The player's ink is added onto this, so its colour is the backdrop's: richer, while the ceiling below still
+        // holds the brightness down for contrast.
+        let y = luma(lin);
+        lin = lin.map(|v| (y + (v - y) * VIBRANCE).clamp(0., 1.));
+    }
+    let y = luma(lin);
     // Approaches `limit` without crossing it, starting with slope 1 at `knee`, so detail survives.
     let soft = |knee: f32, limit: f32| limit - (limit - knee) * (-(y - knee) / (limit - knee)).exp();
     if light && y < HI_KNEE {
@@ -1440,7 +1482,7 @@ fn card_pixel(p: [u8; 3], light: bool) -> [u8; 3] {
         let k = soft(KNEE, CEIL) / y;
         lin.map(|v| from_linear(v * k))
     } else {
-        p
+        lin.map(from_linear)
     }
 }
 

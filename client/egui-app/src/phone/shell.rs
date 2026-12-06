@@ -1,0 +1,389 @@
+//! Phone UI: top bar, dock (tab pill + search bar) and the sources chips bar. Mockup: `.top`, `.dock`, `.navpill`, `.sbtn`, `.srcbar`, `.ind`, `syncInd`.
+
+use super::gesture::{haptic, Haptic};
+use crate::app::{App, Route};
+use crate::gfx::{bezier, font, font_w, icon, rad, text_w, tween, trunc, Weight};
+use eframe::egui::{self, pos2, vec2, Align2, Color32, Context, Id, Key, Rect, Sense, Ui};
+
+pub const TOP_H: f32 = 52.;
+/// Narrowest a source pill in the search bar gets.
+const MIN_PILL: f32 = 92.;
+pub const DOCK_H: f32 = 64.;
+pub const DOCK_SIDE: f32 = 12.;
+/// Gap between the dock's bottom and the screen's bottom edge when the gesture bar is the mockup's 24.
+pub const DOCK_GAP: f32 = 18.;
+const TABS: [(&str, &str, &str); 3] = [("Home", icon!("home"), icon!("homef")), ("Library", icon!("lib"), icon!("lib")), ("History", icon!("hist"), icon!("histf"))];
+
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub enum Tab {
+    #[default]
+    Home,
+    Library,
+    History,
+}
+
+impl Tab {
+    pub(crate) fn index(self) -> usize {
+        self as usize
+    }
+    pub(crate) fn at(i: usize) -> Tab {
+        [Tab::Home, Tab::Library, Tab::History][i.min(2)]
+    }
+}
+
+/// Dock, search and drag state.
+#[derive(Default)]
+pub struct Dock {
+    pub tab: Tab,
+    pub searching: bool,
+    pub q: String,
+    /// When `q` last changed; the search runs once typing pauses.
+    pub q_at: f64,
+    /// Selected chip of the sources bar (0 = everywhere).
+    pub src: usize,
+    /// Pill drag: (press x, tab index at the press, drag started).
+    drag: Option<(f32, usize, bool, f32)>,
+    /// Indicator position in tab units as drawn, where it glided from, when, and the tab it is heading to.
+    ind: f32,
+    ind_from: f32,
+    ind_t0: f64,
+    ind_to: usize,
+    focus: bool,
+    /// Top of the sources bar last frame, so the search page can end above it.
+    pub src_top: f32,
+    /// How far the dock has become the search bar, last frame (0..1).
+    pub search_k: f32,
+    pub dev: bool,
+    /// Top-level page transition: the page shown (tab index, 3 = search), the one fading out, and when it began.
+    pub shown: usize,
+    pub prev: Option<usize>,
+    pub t0: f64,
+}
+
+fn mix(a: f32, b: f32, k: f32) -> f32 {
+    a + (b - a) * k
+}
+
+fn dock_ease(x: f32) -> f32 {
+    bezier(0.3, 0.9, 0.25, 1., x)
+}
+
+/// Bottom of the dock at rest, as the distance above the screen's bottom edge for a gesture bar of `bottom`.
+pub fn dock_gap(bottom: f32) -> f32 {
+    (bottom - 6.).max(DOCK_GAP)
+}
+
+impl App {
+    /// Switches the bottom tab: Home and Library are the Home route, History its own.
+    pub(crate) fn phone_tab(&mut self, tab: Tab) {
+        let dock = &mut self.phone.dock;
+        dock.tab = tab;
+        dock.searching = false;
+        let route = if tab == Tab::History { Route::History } else { Route::Home };
+        if self.route != route || self.sel.is_some() {
+            // `open` records the page being left in the back history; clearing `sel` first stored it as an Album with nothing selected.
+            self.open(route, None);
+        }
+    }
+
+    pub(crate) fn phone_search_open(&mut self, on: bool) {
+        let d = &mut self.phone.dock;
+        if d.searching != on {
+            d.searching = on;
+            d.focus = on;
+        }
+    }
+
+    /// Fixed top bar: logo, party pill (or the Listen together button), profile.
+    pub(crate) fn phone_top_bar(&mut self, ui: &mut Ui, bar: Rect) {
+        let t = self.t;
+        let ui = &mut App::region(ui, bar);
+        let cy = bar.center().y;
+        icon(ui, icon!("serafin"), pos2(bar.min.x + 30., cy), 32., t.ax);
+        // Profile, 44 wide hit area with the picture inside.
+        let me = Rect::from_center_size(pos2(bar.max.x - 30., cy), vec2(44., 44.));
+        let r = ui.interact(me, ui.scope_id().with("me"), Sense::click());
+        let pic = self.youtube_user().and_then(|u| u.0);
+        let name = self.user_name().unwrap_or_else(|| self.me.0.clone());
+        self.avatar(ui, pic.as_deref(), me.center(), 17., Some(&name));
+        if self.private.is_some() {
+            let c = me.center() + vec2(12., 12.);
+            ui.painter().circle_filled(c, 8., t.s0);
+            ui.painter().circle_filled(c, 6.5, t.ax);
+            icon(ui, icon!("lock"), c, 9., t.on_ax);
+        }
+        if r.clicked() {
+            (self.settings_tab, self.settings_q) = (crate::settings::APPEARANCE, String::new());
+            self.go(Route::Settings);
+        }
+        self.phone_party_pill(ui, me.min.x - 2., cy);
+    }
+
+    /// Dock and search bar. `e` is how open the player is (the dock sinks with it). Returns how far search is open (0..1).
+    pub(crate) fn phone_dock(&mut self, ui: &mut Ui, full: Rect, lift: f32, e: f32, ime: f32) -> f32 {
+        let (t, ctx) = (self.t, ui.ctx().clone());
+        let now = ctx.input(|i| i.time);
+        let searching = self.phone.dock.searching;
+        let k = tween(&ctx, Id::NULL.with("dock-k"), searching as u8 as f32, 0.42, dock_ease);
+        let kv = k.clamp(0., 1.);
+        if e > 0.999 && !searching {
+            return kv;
+        }
+        let sink = e * (super::mini::BOTTOM + lift);
+        // The keyboard lifts the bar while searching.
+        let up = lift_for_ime(full, ime, lift) * kv;
+        let dock = Rect::from_min_size(pos2(full.min.x + DOCK_SIDE, full.max.y - lift - DOCK_GAP - DOCK_H - up + sink), vec2(full.width() - 2. * DOCK_SIDE, DOCK_H));
+        let w = dock.width();
+        let nav = Rect::from_min_size(dock.min, vec2(mix(w - 74., 64., kv), DOCK_H));
+        let sb = Rect::from_min_max(pos2(dock.min.x + mix(w - 64., 74., kv), dock.min.y), dock.max);
+        let p = ui.painter().clone();
+        let live = e < 0.2;
+        super::scroll::block(&ctx, Rect::from_min_max(pos2(full.min.x, nav.min.y - 6.), full.max), false);
+
+        // Fade of the page under the dock (mockup `.dock::before`); gone while searching.
+        let fade = Rect::from_min_max(pos2(full.min.x, full.max.y - 118.), pos2(full.max.x, full.max.y));
+        crate::gfx::fade_down(&p, Rect::from_min_max(fade.min, pos2(fade.max.x, fade.min.y + 118. * 0.62)), t.s0.gamma_multiply(1. - kv));
+        p.rect_filled(Rect::from_min_max(pos2(fade.min.x, fade.min.y + 118. * 0.62), fade.max), 0., t.s0.gamma_multiply(1. - kv));
+
+        for r in [nav, sb] {
+            p.rect_filled(r, rad(32.), t.s2);
+        }
+
+        // Tab pill: its own element. It glides to the tapped tab, follows a drag, and fades with the search.
+        let pad = mix(4., 6., kv);
+        let inner = Rect::from_min_max(pos2(nav.min.x + pad, nav.min.y + 6.), pos2(nav.max.x - pad, nav.max.y - 6.));
+        let slot = inner.width() / 3.;
+        let normal_cx = |x: f32| inner.min.x + (x + 0.5) * slot;
+        let to_nav = |cx: f32| mix(cx, nav.center().x, kv);
+        let cur = self.phone.dock.tab.index();
+        let held = self.phone.dock.drag.filter(|d| d.2).map(|d| d.1 as f32);
+        let nav_open = !searching && live;
+        let nr = ui.interact(nav, ui.scope_id().with("nav"), Sense::click_and_drag());
+        let nr_on = nav_open || (searching && live);
+        let mut drag_x = None;
+        if nr_on && !searching {
+            if nr.drag_started() {
+                // Grabbing the pill keeps the grab point under the finger; grabbing another tab brings the pill to the finger.
+                let o = ctx.input(|i| i.pointer.press_origin()).map_or(0., |o| o.x);
+                let s0 = (o - inner.min.x) / slot - 0.5;
+                let anchor = if (s0 - cur as f32).abs() <= 0.5 { cur as f32 - s0 } else { 0. };
+                self.phone.dock.drag = Some((anchor, cur, true, cur as f32));
+            }
+            if let (true, Some(mut d), Some(pos)) = (nr.dragged(), self.phone.dock.drag, nr.interact_pointer_pos()) {
+                d.3 = ((pos.x - inner.min.x) / slot - 0.5 + d.0).clamp(0., 2.);
+                drag_x = Some(d.3);
+                self.phone.dock.drag = Some(d);
+            }
+        }
+        let _ = held;
+        let hov = drag_x.map(|x| x.round() as usize);
+        // The finger moves the pill one to one; on a tap or on release it glides with the mockup's .5s cubic-bezier(.32,.72,0,1).
+        let ind = {
+            let d = &mut self.phone.dock;
+            if let Some(x) = drag_x {
+                (d.ind, d.ind_from, d.ind_t0, d.ind_to) = (x, x, now, cur);
+            } else {
+                if d.ind_to != cur {
+                    (d.ind_from, d.ind_t0, d.ind_to) = (d.ind, now, cur);
+                }
+                let k = ((now - d.ind_t0) / 0.5).clamp(0., 1.) as f32;
+                d.ind = if crate::gfx::reduced_motion() { cur as f32 } else { d.ind_from + (cur as f32 - d.ind_from) * bezier(0.32, 0.72, 0., 1., k) };
+                if k < 1. {
+                    ctx.request_repaint();
+                }
+            }
+            d.ind
+        };
+        let pill_a = (1. - (kv * 4.).min(1.)) * if live { 1. } else { 0. };
+        if pill_a > 0.01 {
+            let c = to_nav(normal_cx(ind));
+            let pw = mix(slot - 4., 52., kv);
+            let pr = Rect::from_center_size(pos2(c, nav.center().y), vec2(pw, 52.));
+            let scale = if drag_x.is_some() { 1.07 } else { 1. };
+            let pr = Rect::from_center_size(pr.center(), pr.size() * scale);
+            p.rect_filled(pr, rad(26.), t.axc.gamma_multiply(pill_a));
+        }
+        // Tabs: icon over label; the labels fold away and the other tabs fade as the bar becomes the search field.
+        for (i, (label, off, on)) in TABS.into_iter().enumerate() {
+            let active = i == cur;
+            let cx = to_nav(normal_cx(i as f32));
+            let a = if active { 1. } else { 1. - (kv * 3.).min(1.) };
+            if a < 0.01 {
+                continue;
+            }
+            let lit = active || hov == Some(i);
+            let ink = if lit { t.tx } else { t.tm }.gamma_multiply(a);
+            let dy = if active { mix(-8.5, 0., kv) } else { -8.5 };
+            let press = nr.is_pointer_button_down_on() && drag_x.is_none() && ctx.input(|i| i.pointer.interact_pos()).is_some_and(|q| (q.x - cx).abs() < slot / 2.);
+            let s = if press { 0.92 } else { 1. };
+            icon(ui, if active && kv < 0.5 { on } else { off }, pos2(cx, nav.center().y + dy), 24. * s, ink);
+            let la = (1. - kv * 2.).max(0.);
+            if la > 0. {
+                p.text(pos2(cx, nav.center().y + 13.), Align2::CENTER_CENTER, label, font_w(11., if lit { Weight::Semi } else { Weight::Medium }), ink.gamma_multiply(la));
+            }
+        }
+        if nr_on {
+            if searching {
+                if nr.clicked() {
+                    let tab = self.phone.dock.tab;
+                    self.phone_tab(tab);
+                }
+            } else if nr.clicked() {
+                if let Some(pos) = nr.interact_pointer_pos() {
+                    let i = (((pos.x - inner.min.x) / slot).floor().max(0.) as usize).min(2);
+                    haptic(Haptic::Tick);
+                    self.phone_tab(Tab::at(i));
+                }
+            }
+            if nr.drag_stopped() {
+                if let Some((_, from, true, pos)) = self.phone.dock.drag {
+                    let to = pos.round() as usize;
+                    if to != from {
+                        self.phone_tab(Tab::at(to));
+                    }
+                }
+                self.phone.dock.drag = None;
+            }
+        }
+
+        // Search button, growing into the bar.
+        let sr = ui.interact(sb, ui.scope_id().with("sbtn"), Sense::click());
+        let ink = if searching { t.tx } else { t.tm };
+        icon(ui, icon!("search"), pos2(sb.min.x + 32., sb.center().y), 24., ink);
+        if live && !searching && sr.clicked() {
+            self.phone_search_open(true);
+        }
+        let (a, dim) = (((kv - 0.45) * 3.).clamp(0., 1.), 0.);
+        let _ = dim;
+        if a > 0.01 {
+            let edit = Rect::from_min_max(pos2(sb.min.x + 20. + 24. + 10., sb.min.y + 10.), pos2(sb.max.x - 20. - 28., sb.max.y - 10.));
+            ui.scope(|ui| {
+                ui.set_opacity(a);
+                let id = Id::NULL.with("phone-q");
+                let te = ui.put(edit, egui::TextEdit::singleline(&mut self.phone.dock.q).id(id).frame(egui::Frame::NONE).font(font(16.)).text_color(t.tx).margin(egui::Margin::ZERO)
+                    .align(egui::Align2::LEFT_CENTER).hint_text(egui::RichText::new("Search songs, artists, commands").color(t.tm)).desired_width(edit.width()));
+                if std::mem::take(&mut self.phone.dock.focus) {
+                    te.request_focus();
+                }
+                if te.changed() {
+                    self.phone.dock.q_at = now;
+                }
+                if te.lost_focus() && ctx.input(|i| i.key_pressed(Key::Enter)) {
+                    self.phone.dock.q_at = f64::NEG_INFINITY;
+                    ctx.memory_mut(|m| m.surrender_focus(id));
+                }
+                let clr = Rect::from_center_size(pos2(sb.max.x - 20. - 6., sb.center().y), vec2(44., 44.));
+                if !self.phone.dock.q.is_empty() {
+                    icon(ui, icon!("x"), clr.center(), 18., t.tm);
+                    if ui.interact(clr, id.with("clr"), Sense::click()).clicked() {
+                        self.phone.dock.q.clear();
+                        te.request_focus();
+                    }
+                }
+            });
+        }
+        kv
+    }
+
+    /// Runs the typed search once typing pauses; keeps the submitted query the page shows in step.
+    pub(crate) fn phone_search_tick(&mut self, ctx: &Context) {
+        let d = &mut self.phone.dock;
+        let q = d.q.trim().to_string();
+        if q == self.submitted {
+            return;
+        }
+        let wait = 0.35 - (ctx.input(|i| i.time) - d.q_at);
+        if wait > 0. {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
+            return;
+        }
+        if !q.is_empty() && self.opts.keep_search && self.private.is_none() {
+            self.recents.retain(|s| *s != q);
+            self.recents.insert(0, q.clone());
+            self.recents.truncate(5);
+        }
+        self.submitted = q;
+    }
+
+    /// Sources chips above the search bar: one chip per search source, "Everywhere" first.
+    pub(crate) fn phone_src_bar(&mut self, ui: &mut Ui, full: Rect, lift: f32, ime: f32, k: f32) {
+        let t = self.t;
+        let a = ((k - 0.2) / 0.8).clamp(0., 1.);
+        if a < 0.01 {
+            self.phone.dock.src_top = full.max.y;
+            return;
+        }
+        let up = lift_for_ime(full, ime, lift) * k;
+        let bottom = full.max.y - lift - 98. - up + (1. - a) * 10.;
+        let bar = Rect::from_min_max(pos2(full.min.x + DOCK_SIDE, bottom - 50.), pos2(full.max.x - DOCK_SIDE, bottom));
+        self.phone.dock.src_top = bar.min.y;
+        super::scroll::block(ui.ctx(), bar, false);
+        let mut labels = vec![("Everywhere".to_string(), String::new())];
+        labels.extend(self.sources.typed_for("search"));
+        let ui = &mut App::region(ui, bar.expand2(vec2(0., 30.)));
+        ui.set_opacity(a);
+        ui.painter().rect_filled(bar, rad(22.), t.s2);
+        let inner = bar.shrink(8.);
+        // Each pill is its logo and name with a minimum width; spare room is shared out evenly, and a bar that is too full scrolls.
+        let font = font_w(13., Weight::Semi);
+        let want: Vec<f32> = labels.iter().map(|(l, _)| (text_w(ui.painter(), l, font.clone()) + 14. + 18. + 6. + 14.).max(MIN_PILL)).collect();
+        let gaps = 6. * (labels.len() - 1) as f32;
+        let spare = (inner.width() - want.iter().sum::<f32>() - gaps).max(0.);
+        let widths: Vec<f32> = want.iter().map(|w| w + spare / want.len() as f32).collect();
+        let total = widths.iter().sum::<f32>() + gaps;
+        let off_id = Id::NULL.with("src-off");
+        let over = (total - inner.width()).max(0.);
+        let off = if over > 0. { super::home::hscroll(ui, off_id, inner, total, false) } else { 0. };
+        let ui = &mut App::region(ui, inner);
+        let mut x = inner.min.x - off;
+        for (i, ((l, ty), cw)) in labels.iter().zip(&widths).enumerate() {
+            let r = Rect::from_min_size(pos2(x, inner.min.y), vec2(*cw, inner.height()));
+            let on = self.phone.dock.src == i;
+            let hit = ui.interact(r, off_id.with(i), Sense::click());
+            if on {
+                ui.painter().rect_filled(r, rad(r.height() / 2.), t.tx);
+            } else if hit.is_pointer_button_down_on() {
+                ui.painter().rect_filled(r, rad(r.height() / 2.), t.s3);
+            }
+            let ink = if on { t.s0 } else { t.tx };
+            // Logo and name, centered together.
+            let tw = text_w(ui.painter(), l, font.clone());
+            let x0 = r.center().x - (18. + 6. + tw) / 2.;
+            let c = pos2(x0 + 9., r.center().y);
+            if ty.is_empty() {
+                icon(ui, icon!("grid"), c, 18., ink);
+            } else {
+                super::controls::source_logo(ui, ty, c, 18., ink);
+            }
+            ui.painter().text(pos2(x0 + 18. + 6., r.center().y), Align2::LEFT_CENTER, l, font_w(13., if on { Weight::Semi } else { Weight::Medium }), ink);
+            if hit.clicked() {
+                self.phone.dock.src = i;
+            }
+            x += cw + 6.;
+        }
+    }
+}
+
+/// How far the keyboard pushes the search bar up: its height minus the space the dock's own margin already leaves.
+fn lift_for_ime(full: Rect, ime: f32, lift: f32) -> f32 {
+    if ime <= 0. {
+        return 0.;
+    }
+    (ime - lift - DOCK_GAP + 12.).clamp(0., full.height() * 0.6)
+}
+
+/// Soft keyboard height in points (0 on desktop or when hidden).
+pub fn ime(_ctx: &Context) -> f32 {
+    #[cfg(target_os = "android")]
+    {
+        return crate::android::ime_px() / _ctx.pixels_per_point();
+    }
+    #[allow(unreachable_code)]
+    0.
+}
+
+/// A short title bar text; kept here so pages and sheets share the top bar's metrics.
+#[allow(dead_code)]
+pub fn title(p: &egui::Painter, at: egui::Pos2, w: f32, text: &str, color: Color32) {
+    trunc(p, at, w, text, font_w(30., Weight::Bold), color);
+}

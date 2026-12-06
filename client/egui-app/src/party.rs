@@ -734,6 +734,11 @@ impl Party {
         }
     }
 
+    /// Setting up a party: Some(true) while joining, Some(false) while starting one.
+    pub fn busy(&self) -> Option<bool> {
+        self.busy
+    }
+
     pub fn leave(&mut self) {
         if self.room.is_some() {
             self.send("leave_room", None);
@@ -777,7 +782,7 @@ impl Party {
     }
 
     /// Our song or queue has differed from the room's for longer than a change takes to arrive.
-    fn stray(&self) -> bool {
+    pub(crate) fn stray(&self) -> bool {
         let grace = if self.room.as_ref().is_some_and(Room::is_host) { OFF_GRACE } else { SONG_GRACE };
         self.off_since.is_some_and(|t| t.elapsed() >= grace)
     }
@@ -870,7 +875,7 @@ impl App {
     }
 
     /// Who we are in a party: the signed-in account's name (the last known one while it loads), else the stored "Guest 1234".
-    fn party_name(&self) -> String {
+    pub(crate) fn party_name(&self) -> String {
         self.user_name().or_else(|| Some(self.me.0.clone()).filter(|n| !n.is_empty())).unwrap_or_else(|| self.guest.clone())
     }
 
@@ -932,7 +937,7 @@ impl App {
         }
     }
 
-    fn my_avatar(&self) -> String {
+    pub(crate) fn my_avatar(&self) -> String {
         self.youtube_user().and_then(|u| u.0).unwrap_or_else(|| self.me.1.clone())
     }
 
@@ -1682,7 +1687,7 @@ impl App {
         let mut act: Option<Box<dyn FnOnce(&mut App)>> = None;
         egui::Area::new(Id::unique("party-pop")).order(egui::Order::Foreground).fixed_pos(rect.min).show(ctx, |ui| {
             ui.set_opacity(if h > 0. { k } else { 0. });
-            ui.allocate_rect(rect, egui::Sense::click());
+            ui.allocate_rect(rect, egui::Sense::click_and_drag());
             let p = ui.painter().clone().with_clip_rect(scr);
             shadow(&p, rect, 16., 16, 40, 102);
             p.rect_filled(rect, rad(16.), t.s2);

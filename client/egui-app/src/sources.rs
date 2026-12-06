@@ -496,6 +496,12 @@ impl Sources {
         self.lock().list.as_ref().and_then(|l| l.as_ref().ok()).map(|l| l.iter().filter(|s| on(s)).map(|s| s.name.clone()).collect()).unwrap_or_default()
     }
 
+    /// Like `names_for`, with each source's type (for its logo).
+    pub fn typed_for(&self, cap: &str) -> Vec<(String, String)> {
+        let on = |s: &Source| s.enabled && if cap == "home" { s.home } else { s.search } && s.caps.iter().any(|c| c == cap);
+        self.lock().list.as_ref().and_then(|l| l.as_ref().ok()).map(|l| l.iter().filter(|s| on(s)).map(|s| (s.name.clone(), s.r#type.clone())).collect()).unwrap_or_default()
+    }
+
     /// Sources "Shuffle your library" draws from: those the server picks random songs from, and those whose library is gathered.
     pub fn shuffle_pools(&self) -> (Vec<String>, Vec<String>) {
         let on = |s: &&Source| s.enabled && s.shuffle && s.caps.iter().any(|c| c == "library");

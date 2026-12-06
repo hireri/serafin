@@ -1,0 +1,90 @@
+//! Phone UI: layout metrics and the size tokens from the mockup (CSS px = points here).
+
+use crate::gfx::{font, font_w, Weight};
+use crate::theme::Theme;
+use eframe::egui::{self, pos2, vec2, Align2, Context, Rect, Ui};
+
+/// Smallest comfortable touch target (Material: 48dp).
+pub const MIN_TOUCH: f32 = 48.;
+/// Screen-side padding of pages and sheets.
+pub const PAD: f32 = 16.;
+/// Rows in lists and sheets.
+pub const ROW_H: f32 = 56.;
+pub const SHEET_R: f32 = 28.;
+/// Presses this close to the left/right edge belong to the system back gesture.
+pub const EDGE: f32 = 24.;
+
+/// Type scale: sheet/page title, body, secondary line, caption.
+pub const TITLE: f32 = 20.;
+pub const BODY: f32 = 16.;
+pub const SMALL: f32 = 13.;
+pub const CAPTION: f32 = 12.;
+
+/// System-bar insets and size of the phone screen, in points.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Metrics {
+    /// Status bar.
+    pub top: f32,
+    /// Gesture / navigation bar.
+    pub bottom: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+/// The phone screen in points: the whole window on Android, the centered dev frame on desktop (what `phone::frame` returns).
+pub fn screen(ctx: &Context) -> Rect {
+    let w = ctx.content_rect();
+    if cfg!(target_os = "android") { w } else { Rect::from_center_size(w.center(), vec2(super::DEV_SIZE[0], super::DEV_SIZE[1])) }
+}
+
+/// `full` is the rect from `phone::frame`. On Android the insets come from the system (cached, the JNI call is not free); on desktop the mockup's 34 / 24.
+pub fn metrics(ctx: &Context, full: Rect) -> Metrics {
+    let (top, bottom) = insets(ctx);
+    Metrics { top, bottom, w: full.width(), h: full.height() }
+}
+
+#[cfg(target_os = "android")]
+fn insets(ctx: &Context) -> (f32, f32) {
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    static C: Mutex<Option<(Instant, [f32; 4])>> = Mutex::new(None);
+    let mut c = C.lock().unwrap();
+    if c.is_none_or(|(t, _)| t.elapsed() > Duration::from_secs(1)) {
+        *c = Some((Instant::now(), crate::android::insets_px()));
+    }
+    let k = ctx.pixels_per_point();
+    let [_, t, _, b] = c.unwrap().1;
+    (t / k, b / k)
+}
+
+#[cfg(not(target_os = "android"))]
+fn insets(_: &Context) -> (f32, f32) {
+    (34., 24.)
+}
+
+/// Visual check of everything in this module, shown with `SERAFIN_PHONE_GALLERY=layout`.
+pub fn gallery(ui: &mut Ui, t: &Theme, full: Rect) {
+    let m = metrics(ui.ctx(), full);
+    let p = ui.painter();
+    p.rect_filled(Rect::from_min_size(full.min, vec2(m.w, m.top)), 0., t.s1);
+    p.text(pos2(full.center().x, full.min.y + m.top / 2.), Align2::CENTER_CENTER, format!("status bar {}", m.top), font(CAPTION), t.tm);
+    p.rect_filled(Rect::from_min_max(pos2(full.min.x, full.max.y - m.bottom), full.max), 0., t.s1);
+    p.text(pos2(full.center().x, full.max.y - m.bottom / 2.), Align2::CENTER_CENTER, format!("gesture bar {}", m.bottom), font(CAPTION), t.tm);
+    let mut y = full.min.y + m.top + 24.;
+    for (name, size, w) in [("Title 20", TITLE, Weight::Bold), ("Body 16", BODY, Weight::Medium), ("Small 13", SMALL, Weight::Medium), ("Caption 12", CAPTION, Weight::Medium)] {
+        p.text(pos2(full.min.x + PAD, y), Align2::LEFT_TOP, name, font_w(size, w), t.tx);
+        y += size + 10.;
+    }
+    y += 12.;
+    let touch = Rect::from_min_size(pos2(full.min.x + PAD, y), vec2(MIN_TOUCH, MIN_TOUCH));
+    p.rect_filled(touch, MIN_TOUCH / 2., t.s3);
+    p.text(touch.right_center() + vec2(12., 0.), Align2::LEFT_CENTER, "MIN_TOUCH 48", font(SMALL), t.tm);
+    y += MIN_TOUCH + 16.;
+    let row = Rect::from_min_size(pos2(full.min.x + PAD, y), vec2(m.w - 2. * PAD, ROW_H));
+    p.rect_filled(row, 16., t.s2);
+    p.text(row.left_center() + vec2(12., 0.), Align2::LEFT_CENTER, "Row 56 / radius 16", font_w(BODY, Weight::Medium), t.tx);
+    y += ROW_H + 16.;
+    let sheet = Rect::from_min_size(pos2(full.min.x, y), vec2(m.w, 120.));
+    p.rect_filled(sheet, egui::CornerRadius { nw: SHEET_R as u8, ne: SHEET_R as u8, sw: 0, se: 0 }, t.s2);
+    p.text(sheet.center_top() + vec2(0., 20.), Align2::CENTER_CENTER, "Sheet radius 28", font(SMALL), t.tm);
+}
