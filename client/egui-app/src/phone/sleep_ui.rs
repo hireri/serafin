@@ -15,29 +15,16 @@ enum Do {
     Set(Sleep),
     Add,
     Custom,
+    Bedtime(bool, u16),
 }
 
 pub fn open(ctx: &Context) {
     ctx.data_mut(|d| d.insert_temp(Id::NULL.with(OPEN), true));
 }
 
-fn fmt(left: Duration) -> String {
-    let s = left.as_secs();
-    if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
-}
-
-/// Text of the chip: the countdown, or "Song end".
-fn label(s: &Sleep) -> Option<String> {
-    match s {
-        Sleep::Off => None,
-        Sleep::At(t) => Some(fmt(t.saturating_duration_since(Instant::now()))),
-        Sleep::EndOfSong(..) => Some("Song end".into()),
-    }
-}
-
 /// Pill with a moon and the countdown, its top left at `at`. Draws nothing when no timer runs; a tap opens the sheet.
 pub fn sleep_chip(ui: &mut Ui, sleep: &Sleep, at: Pos2, ink: Color32) {
-    let Some(text) = label(sleep) else { return };
+    let Some(text) = sleep.chip() else { return };
     ui.ctx().request_repaint_after(Duration::from_secs(1));
     let rect = Rect::from_min_size(at, vec2(39. + crate::gfx::text_w(ui.painter(), &text, font(12.)), 26.));
     let hit = press(ui, "sleep-chip", rect);
@@ -54,7 +41,7 @@ pub fn show(ctx: &Context, t: &Theme, app: &mut App) {
     // TODO: shake to add 10 minutes needs an accelerometer listener (a Java SensorEventListener in the Android shell); not wired.
     let warned = Id::NULL.with("sleep-fade-toast");
     match app.sleep {
-        Sleep::At(at) => {
+        Sleep::At(at, _) => {
             let left = at.saturating_duration_since(Instant::now());
             ctx.request_repaint_after(Duration::from_millis(500));
             if left <= Duration::from_secs(30) && !ctx.data(|d| d.get_temp::<bool>(warned)).unwrap_or(false) {
@@ -96,11 +83,12 @@ pub fn show(ctx: &Context, t: &Theme, app: &mut App) {
     match act {
         Some(Do::Custom) => new_custom = Some(30),
         Some(Do::Add) => {
-            if let Sleep::At(t) = app.sleep {
-                app.sleep = Sleep::At(t + Duration::from_secs(600));
+            if matches!(app.sleep, Sleep::At(..)) {
+                app.sleep.extend_by(600);
                 crate::toast::info("Added 10 minutes");
             }
         }
+        Some(Do::Bedtime(wk, to)) => crate::sleep::accept(&mut app.opts, wk, to),
         Some(Do::Set(s)) => {
             app.sleep = s;
             open = false;
@@ -125,8 +113,8 @@ pub fn show(ctx: &Context, t: &Theme, app: &mut App) {
 
 fn main(ui: &mut Ui, t: &Theme, app: &App, act: &mut Option<Do>) {
     sheet::title(ui, t, "Sleep timer");
-    if let Some(text) = label(&app.sleep) {
-        let timed = matches!(app.sleep, Sleep::At(_));
+    if let Some(text) = app.sleep.chip() {
+        let timed = matches!(app.sleep, Sleep::At(..));
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 72.), Sense::hover());
         ui.painter().rect_filled(r, 18., t.s1);
         ui.painter().text(pos2(r.min.x + 18., r.min.y + 18.), Align2::LEFT_CENTER, if timed { "Pauses in" } else { "Pauses" }, font(12.), t.tm);
@@ -154,7 +142,7 @@ fn main(ui: &mut Ui, t: &Theme, app: &App, act: &mut Option<Do>) {
     let cur = match &app.sleep {
         Sleep::Off => Some(0),
         Sleep::EndOfSong(..) => Some(5),
-        Sleep::At(_) => None,
+        Sleep::At(..) => None,
     };
     for (n, it) in items.iter().enumerate() {
         if sheet::row(ui, t, it, cur == Some(n)).clicked() {
@@ -167,6 +155,11 @@ fn main(ui: &mut Ui, t: &Theme, app: &App, act: &mut Option<Do>) {
                 },
                 _ => Do::Custom,
             });
+        }
+    }
+    if let Some((wk, to)) = crate::sleep::offer(&app.opts) {
+        if sheet::row(ui, t, &Item::new(&format!("Move bedtime to {}", crate::sleep::hhmm(to))), false).clicked() {
+            *act = Some(Do::Bedtime(wk, to));
         }
     }
     ui.add_space(6.);

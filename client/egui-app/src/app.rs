@@ -147,6 +147,7 @@ pub struct App {
     pub lib_w: f32,
     pub lib_shown: LibView,
     pub lib_menu: bool,
+    pub sleep_menu: bool,
     /// Settings > Output device dropdown.
     pub out_menu: bool,
     pub lib_filter: usize,
@@ -240,6 +241,9 @@ pub struct App {
     pub private: Option<std::time::Instant>,
     pub connect: crate::connect::Connect,
     pub sleep: crate::sleep::Sleep,
+    pub auto_sleep: crate::sleep::Auto,
+    /// Running from the background tick: no frames are drawn, so egui's clock and focus state are stale.
+    pub headless: bool,
     /// The volume is currently lowered by the sleep fade.
     faded: bool,
     /// Last arrow-key seek: direction, when, and how many in a row (for progressive seek).
@@ -418,6 +422,7 @@ impl App {
             lib_w: prefs.lib_w,
             lib_shown: if prefs.lib_open { prefs.lib_view } else { LibView::List },
             lib_menu: false,
+            sleep_menu: false,
             out_menu: false,
             lib_filter: 0,
             lib_current: usize::MAX,
@@ -479,6 +484,8 @@ impl App {
             private: None,
             connect: Default::default(),
             sleep: Default::default(),
+            auto_sleep: Default::default(),
+            headless: false,
             faded: false,
             seek_run: (0., f64::NEG_INFINITY, 0),
             started: false,
@@ -1327,7 +1334,9 @@ impl App {
         self.load_likes(ctx);
         self.pl.liked = self.pl.like_track().is_some_and(|t| self.data.is_liked(&t));
         self.resolve_play(ctx);
+        self.headless = true;
         self.sync_media(ctx);
+        self.headless = false;
     }
 
     /// Mirrors the current song to the OS controls and applies their commands. Runs every frame, also while the sidebar is collapsed.
@@ -1352,8 +1361,21 @@ impl App {
             self.data.history.reset();
         }
         self.history.update(shared, self.pl.playing, self.pl.pos, dur);
-        if self.sleep.due(now.map(|s| (s.title.as_str(), s.artist.as_str()))) && self.pl.playing {
+        let hit = self.sleep.due(now.map(|s| (s.title.as_str(), s.artist.as_str())));
+        if hit && self.pl.playing {
+            let t = self.pl.touches;
             self.pl.toggle(ctx);
+            self.pl.touches = t;
+        }
+        if let Some(m) = self.auto_sleep.tick(&mut self.sleep, &mut self.opts, chrono::Local::now().naive_local(), self.pl.playing, hit, self.pl.touches, dur) {
+            crate::toast::info(m);
+        }
+        if let Some(m) = crate::sleep::notice(&mut self.opts, chrono::Local::now().naive_local()) {
+            if !self.headless && ctx.input(|i| i.viewport().focused.unwrap_or(true)) {
+                crate::toast::info(m);
+            } else {
+                crate::notify::send_quiet("Sleep timer", &m);
+            }
         }
         let fade = self.fade();
         if fade < 1. || self.faded {
