@@ -259,13 +259,22 @@ pub fn finish_login(ok: bool) {
 }
 
 pub fn notify(title: &str, body: &str) {
+    post("notify", title, body);
+}
+
+/// Without sound or a popup.
+pub fn notify_quiet(title: &str, body: &str) {
+    post("notifyQuiet", title, body);
+}
+
+fn post(method: &str, title: &str, body: &str) {
     use jni::objects::JValue;
     let Some(app) = APP.get() else { return };
     let Ok(vm) = (unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) }) else { return };
     let Ok(mut env) = vm.attach_current_thread() else { return };
     let s: Vec<_> = [title, body].iter().filter_map(|t| env.new_string(t).ok()).collect();
     if s.len() == 2 {
-        call_activity("notify", "(Ljava/lang/String;Ljava/lang/String;)V", &[JValue::Object(&s[0]), JValue::Object(&s[1])]);
+        call_activity(method, "(Ljava/lang/String;Ljava/lang/String;)V", &[JValue::Object(&s[0]), JValue::Object(&s[1])]);
     }
 }
 

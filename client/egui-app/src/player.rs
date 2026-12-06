@@ -220,6 +220,8 @@ type Resolved = (usize, u64, Result<(String, audio::StreamInfo), String>);
 /// Player state. `engine` decodes and outputs audio; the queue, transport and lyrics live here.
 pub struct Player {
     pub engine: audio::Engine,
+    /// Bumped by every playback control the user uses (play/pause, skip, seek, queue edits), never by the player itself.
+    pub touches: u32,
     /// Codec and bitrate of the loaded stream, e.g. ("OPUS", 160) kbps.
     pub quality: Option<(String, u32)>,
     queue: Vec<Song>,
@@ -398,7 +400,7 @@ fn own_copy(t: &Track) -> Option<audio::StreamInfo> {
 
 impl Player {
     pub fn new(engine: audio::Engine) -> Self {
-        Player { engine, quality: None, queue: vec![], cur: 0, hist: false, played: Default::default(), played_t: f64::NEG_INFINITY, #[cfg(feature = "testctl")] halted: false, tab_t: f64::NEG_INFINITY, cleared: None, playing: false, pos: 0., loaded: false, scrub: false, seeks: 0, ends: 0, pending: None, req: 0, retried: false, error: None, shuffle: false, repeat: 0, endless: false, radio_off: false, no_dupes: false, skip_on_error: false, off: vec![], alts: Default::default(), alt_job: None, alt_wait: None, fails: 0, qdrag: None, qgen: 0, starts: 0, qgrab: 26., qjump: None, qsettle: None, more: None, seeded: String::new(), radio_job: None, liked: false, like: None, like_event: None, scroll: 0., lyr_anim: LyrAnim::default(), card_scroll: 0., lyr: Lyr::Idle, romaji: false, lyr_size: 1., shown: (PlayerView::Art, f64::NEG_INFINITY), ahead: None, queued: None }
+        Player { engine, touches: 0, quality: None, queue: vec![], cur: 0, hist: false, played: Default::default(), played_t: f64::NEG_INFINITY, #[cfg(feature = "testctl")] halted: false, tab_t: f64::NEG_INFINITY, cleared: None, playing: false, pos: 0., loaded: false, scrub: false, seeks: 0, ends: 0, pending: None, req: 0, retried: false, error: None, shuffle: false, repeat: 0, endless: false, radio_off: false, no_dupes: false, skip_on_error: false, off: vec![], alts: Default::default(), alt_job: None, alt_wait: None, fails: 0, qdrag: None, qgen: 0, starts: 0, qgrab: 26., qjump: None, qsettle: None, more: None, seeded: String::new(), radio_job: None, liked: false, like: None, like_event: None, scroll: 0., lyr_anim: LyrAnim::default(), card_scroll: 0., lyr: Lyr::Idle, romaji: false, lyr_size: 1., shown: (PlayerView::Art, f64::NEG_INFINITY), ahead: None, queued: None }
     }
 
     /// Drops every stored egui timestamp. A new window's `Context` restarts its clock near zero, so times taken from the
@@ -630,6 +632,7 @@ impl Player {
 
     /// Adds `tracks` right after the current song (`next`) or at the end of the queued songs; with an empty queue they start playing.
     pub fn enqueue(&mut self, ctx: &egui::Context, tracks: &[Track], next: bool) {
+        self.touches = self.touches.wrapping_add(1);
         if self.queue.is_empty() {
             return self.play_tracks(ctx, tracks, 0, false);
         }
@@ -649,6 +652,7 @@ impl Player {
 
     /// Drops queue item `i`; the current song is not removable.
     pub fn remove_at(&mut self, i: usize) {
+        self.touches = self.touches.wrapping_add(1);
         if i != self.cur && i < self.queue.len() {
             self.qjump = None;
             self.queue.remove(i);
@@ -660,6 +664,7 @@ impl Player {
 
     /// Moves upcoming song `from` to index `to`. A song placed by hand counts as queued, so it stays ahead of endless mode's.
     pub fn move_to(&mut self, from: usize, to: usize) {
+        self.touches = self.touches.wrapping_add(1);
         let n = self.queue.len();
         if from != to && from > self.cur && to > self.cur && from < n && to < n {
             let mut s = self.queue.remove(from);
@@ -681,6 +686,7 @@ impl Player {
 
     /// Drops every song after the current one.
     pub fn clear_upcoming(&mut self) {
+        self.touches = self.touches.wrapping_add(1);
         // Also stops a library shuffle still adding songs.
         self.starts += 1;
         if self.cur + 1 < self.queue.len() {
@@ -705,6 +711,7 @@ impl Player {
 
     /// Moves queue item `i` to play right after the current song.
     pub fn move_next(&mut self, i: usize) {
+        self.touches = self.touches.wrapping_add(1);
         if i > self.cur + 1 && i < self.queue.len() {
             let s = self.queue.remove(i);
             self.queue.insert(self.cur + 1, s);
@@ -712,6 +719,7 @@ impl Player {
     }
 
     pub fn play_index(&mut self, ctx: &egui::Context, i: usize) {
+        self.touches = self.touches.wrapping_add(1);
         if i < self.queue.len() {
             self.play_at(ctx, i, 0.);
         }
@@ -735,6 +743,7 @@ impl Player {
 
     /// Replaces the queue with `tracks` and starts it at `start`; `shuffle` shuffles it and starts from the top.
     pub fn play_tracks(&mut self, ctx: &egui::Context, tracks: &[Track], start: usize, shuffle: bool) {
+        self.touches = self.touches.wrapping_add(1);
         let mut songs: Vec<Song> = tracks.iter().map(song_of).collect();
         if songs.is_empty() {
             return;
@@ -856,7 +865,15 @@ impl Player {
         self.ahead = Some((id, rx));
     }
 
+    /// `next` for the player's own doing (a song ended or failed), which is not the user playing with the controls.
+    fn auto_next(&mut self, ctx: &egui::Context) {
+        let t = self.touches;
+        self.next(ctx);
+        self.touches = t;
+    }
+
     pub fn next(&mut self, ctx: &egui::Context) {
+        self.touches = self.touches.wrapping_add(1);
         let playable = |i: usize| self.off_of(&self.queue[i]).is_none();
         let target = (self.cur + 1..self.queue.len()).find(|&i| playable(i)).or_else(|| if self.repeat == 1 { (0..self.queue.len()).find(|&i| playable(i)) } else { None });
         match target {
@@ -872,6 +889,7 @@ impl Player {
     }
 
     pub fn prev(&mut self, ctx: &egui::Context) {
+        self.touches = self.touches.wrapping_add(1);
         let before = (0..self.cur).rev().find(|&i| self.off_of(&self.queue[i]).is_none());
         match before.filter(|_| self.pos <= 3.) {
             Some(i) => self.play_at(ctx, i, 0.),
@@ -901,7 +919,7 @@ impl Player {
         if self.skip_on_error && self.cur + 1 < self.queue.len() && self.fails < self.queue.len() {
             self.fails += 1;
             crate::toast::error(format!("Skipped a track that can't play: {e}"));
-            return self.next(ctx);
+            return self.auto_next(ctx);
         }
         self.engine.pause();
         crate::toast::error(format!("Can't play this track: {e}\nDetails: {}", backend::log_path().display()));
@@ -970,6 +988,7 @@ impl Player {
 
     /// Moves the playhead. Without a loaded stream the next load starts from here.
     pub fn seek(&mut self, secs: f32) {
+        self.touches = self.touches.wrapping_add(1);
         self.pos = secs;
         self.seeks = self.seeks.wrapping_add(1);
         if self.loaded {
@@ -1133,6 +1152,7 @@ impl Player {
     }
 
     pub fn toggle(&mut self, ctx: &egui::Context) {
+        self.touches = self.touches.wrapping_add(1);
         if self.playing {
             self.playing = false;
             self.engine.pause();
@@ -1170,10 +1190,10 @@ impl Player {
                         }
                     }
                     // The song left the queue after the engine had already moved on: reload what should play.
-                    None => self.next(ctx),
+                    None => self.auto_next(ctx),
                 },
                 audio::Event::Ended if self.repeat == 2 => self.resolve(ctx, 0.),
-                audio::Event::Ended => self.next(ctx),
+                audio::Event::Ended => self.auto_next(ctx),
                 // Stream URLs expire mid-track; a fresh lookup of the same song usually fixes it.
                 audio::Event::Error(_) if !self.retried => {
                     self.retried = true;
@@ -1209,7 +1229,7 @@ impl Player {
                             self.alts.insert(id, None);
                         }
                         crate::toast::info(e);
-                        self.next(ctx);
+                        self.auto_next(ctx);
                     }
                     Err(e) => self.fail(ctx, e),
                 }
@@ -1785,7 +1805,18 @@ impl App {
             let timed = matches!(self.sleep, crate::sleep::Sleep::At(..));
             let slot = self.sleep.slot();
             let (off, eos) = (matches!(self.sleep, crate::sleep::Sleep::Off), matches!(self.sleep, crate::sleep::Sleep::EndOfSong(..)));
+            let night = crate::sleep::night(chrono::Local::now().naive_local());
+            let (wk, tip_by) = (crate::sleep::weekend(night), crate::sleep::suggest(&self.opts, night, crate::sleep::weekend(night)).filter(|_| self.opts.sleep_auto));
+            let bed_now = crate::sleep::bedtime(&self.opts, night);
+            if tip_by.is_some() {
+                ui.painter().circle_filled(pos2(r.min.x + 20., q_y - 7.), 3., it.ax);
+            }
+            let move_label = tip_by.map(|by| format!("Move bedtime to {}", crate::sleep::hhmm((bed_now + by) % 1440)));
             let mut items = vec![Item::Heading(if on { "Sleep timer on" } else { "Sleep timer" }), Item::Check(0, "Off", off), Item::Check(1, "15 min", slot == 1), Item::Check(2, "30 min", slot == 2), Item::Check(3, "60 min", slot == 3), Item::Check(4, "End of this song", eos)];
+            if let Some(l) = &move_label {
+                items.push(Item::Divider);
+                items.push(Item::Action(7, l, None));
+            }
             if on {
                 items.push(Item::Divider);
                 if timed {
@@ -1795,7 +1826,12 @@ impl App {
             }
             if let Some(i) = crate::menu::show(ui.ctx(), &self.t, "sleep-menu", &mut self.sleep_menu, pos2(r.max.x - 232., r.max.y + 6.), r, &items) {
                 self.sleep_menu = false;
-                if i == 5 {
+                if i == 7 {
+                    if let Some(by) = tip_by {
+                        if wk && self.opts.sleep_wk { self.opts.sleep_at_wk = (bed_now + by) % 1440 } else { self.opts.sleep_at = (bed_now + by) % 1440 }
+                        crate::sleep::forget(&mut self.opts, wk);
+                    }
+                } else if i == 5 {
                     self.sleep.extend_by(600);
                 } else if let Some(n) = crate::sleep::Sleep::pick(if i == 6 { 0 } else { i }, pl.song().map(|s| (s.title.as_str(), s.artist.as_str()))) {
                     self.sleep = n;

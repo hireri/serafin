@@ -78,10 +78,16 @@ class SerafinActivity : NativeActivity() {
     fun videoClose(id: Int) = VideoDecoder.close(id)
 
     /** Rust: a desktop-style notification (party joins and the like). */
-    fun notify(title: String, body: String) {
+    fun notify(title: String, body: String) = post("party", "Listening party", NotificationManager.IMPORTANCE_DEFAULT, title, body)
+
+    /** Rust: a notification that can wait, shown without sound or a heads-up popup (suggestions and the like). */
+    fun notifyQuiet(title: String, body: String) = post("hints", "Suggestions", NotificationManager.IMPORTANCE_LOW, title, body)
+
+    private fun post(channel: String, name: String, importance: Int, title: String, body: String) {
         val nm = getSystemService(NotificationManager::class.java)
-        nm.createNotificationChannel(NotificationChannel("party", "Listening party", NotificationManager.IMPORTANCE_DEFAULT))
-        nm.notify(System.nanoTime().toInt(), Notification.Builder(this, "party").setSmallIcon(android.R.drawable.ic_media_play).setContentTitle(title).setContentText(body).setAutoCancel(true).build())
+        nm.createNotificationChannel(NotificationChannel(channel, name, importance))
+        nm.notify(System.nanoTime().toInt(), Notification.Builder(this, channel).setSmallIcon(android.R.drawable.ic_media_play).setContentTitle(title).setContentText(body).setAutoCancel(true)
+            .setContentIntent(PendingIntent.getActivity(this, 0, Intent(this, SerafinActivity::class.java), PendingIntent.FLAG_IMMUTABLE)).build())
     }
 
     private var picking: java.util.concurrent.CompletableFuture<String>? = null

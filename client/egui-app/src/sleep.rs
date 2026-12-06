@@ -1,7 +1,7 @@
 //! Sleep timer: pauses playback after a delay or when the current song ends. Client-only.
 
 use crate::settings::Opts;
-use chrono::{Datelike, Duration as Span, NaiveDate, NaiveDateTime, Weekday};
+use chrono::{Datelike, Timelike, Duration as Span, NaiveDate, NaiveDateTime, Weekday};
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Default, PartialEq, Debug)]
@@ -172,16 +172,18 @@ pub struct Auto {
     /// The timer as of the last tick, to tell the user's changes from ours.
     seen: Sleep,
     bumped: Option<Instant>,
+    /// `Player::touches` at the last tick.
+    touches: u32,
 }
 
 impl Auto {
-    /// Called every frame. `fired` says the timer just paused playback, `touched` that the user pressed a key, clicked or sent a media command, `dur` is the song length.
+    /// Called every frame. `fired` says the timer just paused playback, `touches` is `Player::touches`, `dur` is the song length.
     /// Returns a message to show.
-    pub fn tick(&mut self, sleep: &mut Sleep, o: &mut Opts, now: NaiveDateTime, playing: bool, fired: bool, touched: bool, dur: f32) -> Option<String> {
-        let (n, wk) = (night(now), weekend(night(now)));
+    pub fn tick(&mut self, sleep: &mut Sleep, o: &mut Opts, now: NaiveDateTime, playing: bool, fired: bool, touches: u32, dur: f32) -> Option<String> {
+        let n = night(now);
         let b = bed(n, bedtime(o, n));
         let since = |extra: i64| (now - b).num_minutes().max(0) + extra;
-        let before = suggest(o, n, wk);
+        let touched = std::mem::replace(&mut self.touches, touches) != touches;
         let mut say = None;
         if fired {
             if self.mine {
@@ -228,11 +230,20 @@ impl Auto {
             }
         }
         self.seen = sleep.clone();
-        match (before, suggest(o, n, wk)) {
-            (None, Some(_)) => Some("You often stay up past bedtime. Check Settings > Sleep timer".into()),
-            _ => say,
-        }
+        say
     }
+}
+
+/// Text to announce once a bedtime suggestion exists, in the daytime and at most once per new late night; None otherwise.
+pub fn notice(o: &mut Opts, now: NaiveDateTime) -> Option<String> {
+    let n = night(now);
+    let newest = o.sleep_log.iter().map(|e| e.0).max()?;
+    if !o.sleep_auto || o.sleep_told >= newest || !(10..21).contains(&now.hour()) {
+        return None;
+    }
+    let by = suggest(o, n, weekend(n)).or_else(|| suggest(o, n, !weekend(n)))?;
+    o.sleep_told = newest;
+    Some(format!("You often listen about {by} min past bedtime. Move it later from the sleep timer menu."))
 }
 
 /// Forgets the corrections of weekday or weekend nights, after a suggestion was taken or dismissed.
@@ -291,11 +302,11 @@ mod tests {
     fn auto_arms_and_cancel_sticks() {
         let (mut a, mut s, mut o) = (Auto::default(), Sleep::Off, opts());
         let now = at("2026-12-07 22:30");
-        assert!(a.tick(&mut s, &mut o, now, true, false, false, 200.).is_some());
+        assert!(a.tick(&mut s, &mut o, now, true, false, 0, 200.).is_some());
         assert!(matches!(s, Sleep::At(..)));
         // The user turns it off: it stays off for the night and counts as a correction.
         s = Sleep::Off;
-        a.tick(&mut s, &mut o, now, true, false, false, 200.);
+        a.tick(&mut s, &mut o, now, true, false, 0, 200.);
         assert_eq!(s, Sleep::Off);
         assert_eq!(o.sleep_log.len(), 1);
     }
@@ -304,15 +315,27 @@ mod tests {
     fn touches_extend_by_the_shorter_of_song_and_ten_minutes() {
         let (mut a, mut s, mut o) = (Auto::default(), Sleep::Off, opts());
         let now = at("2026-12-07 22:30");
-        a.tick(&mut s, &mut o, now, true, false, false, 200.);
+        a.tick(&mut s, &mut o, now, true, false, 0, 200.);
         a.bumped = Some(Instant::now() - Duration::from_secs(60));
         let Sleep::At(before, _) = s.clone() else { panic!() };
-        a.tick(&mut s, &mut o, now, true, false, true, 200.);
+        a.tick(&mut s, &mut o, now, true, false, 1, 200.);
         let Sleep::At(after, _) = s.clone() else { panic!() };
         assert_eq!((after - before).as_secs(), 200);
         // A second touch right away is ignored.
-        a.tick(&mut s, &mut o, now, true, false, true, 200.);
+        a.tick(&mut s, &mut o, now, true, false, 2, 200.);
         assert_eq!(s, Sleep::At(after, 0));
+    }
+
+    #[test]
+    fn notice_once_and_only_by_day() {
+        let mut o = opts();
+        let today = at("2026-12-09 23:30").date();
+        for (d, late) in [(1, 40), (2, 45), (3, 50)] {
+            record(&mut o.sleep_log, today - Span::days(d), late);
+        }
+        assert!(notice(&mut o, at("2026-12-09 03:00")).is_none());
+        assert!(notice(&mut o, at("2026-12-09 12:00")).is_some());
+        assert!(notice(&mut o, at("2026-12-09 12:01")).is_none());
     }
 
     #[test]
