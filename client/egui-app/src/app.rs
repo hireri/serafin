@@ -262,6 +262,8 @@ pub struct App {
     /// Songs copied with Ctrl C, and the text that went to the system clipboard with them (a pasted copy of that text means "paste these").
     pub clip: (Vec<Track>, String),
     pub lfm_buf: Option<[String; 2]>,
+    /// Phone shell state (tab, search, player animation); unused on desktop.
+    pub(crate) phone: crate::phone::State,
 }
 
 /// Selectable video heights; the player's floating rect is at most ~720px wide, so 480 is the default.
@@ -490,6 +492,7 @@ impl App {
             pick_scope: None,
             clip: Default::default(),
             lfm_buf: None,
+            phone: Default::default(),
         };
         if let Some(saved) = saved {
             app.party_rejoin(&cc.egui_ctx, saved);
@@ -504,7 +507,6 @@ impl App {
         child
     }
 
-    /// Name of the first signed-in account, if any.
     /// The signed-in YouTube Music profile as (avatar, name).
     pub(crate) fn youtube_user(&self) -> Option<(Option<String>, String)> {
         match &*self.data.status.lock() {
@@ -513,6 +515,11 @@ impl App {
         }
     }
 
+    pub(crate) fn apply_volume(&self) {
+        self.pl.engine.set_volume(self.volume * self.fade());
+    }
+
+    /// Name of the first signed-in account, if any.
     pub(crate) fn user_name(&self) -> Option<String> {
         match &*self.data.status.lock() {
             State::Ready(s) => [&s.youtube, &s.spotify].into_iter().filter(|s| s.logged_in).find_map(|s| s.user.as_ref().map(|u| u.name.clone())),
@@ -684,7 +691,7 @@ impl App {
     }
 
     /// Moves the status island between idle, importing and done from the Spotify matcher's real progress.
-    fn island_tick(&mut self, ctx: &Context) {
+    pub(crate) fn island_tick(&mut self, ctx: &Context) {
         let now = ctx.input(|i| i.time);
         let (done, pending) = self.data.import_progress();
         let isl = &mut self.isl;
@@ -807,7 +814,7 @@ impl App {
         let mut private = self.private.is_some();
         egui::Area::new(Id::unique("me-menu")).order(egui::Order::Foreground).fixed_pos(rect.min).show(ctx, |ui| {
             ui.set_opacity(k);
-            ui.allocate_rect(rect, egui::Sense::click()); // clicks on the menu must not reach what lies beneath
+            ui.allocate_rect(rect, egui::Sense::click_and_drag()); // clicks on the menu must not reach what lies beneath
             let p = ui.painter().clone().with_clip_rect(scr);
             shadow(&p, rect, 14., 16, 40, 102);
             p.rect_filled(rect, rad(14.), t.s2);
@@ -878,6 +885,10 @@ impl App {
             let buffering = i == 2 && self.pl.buffering();
             if buffering {
                 crate::page::spinner(&p, c, 10., ui.input(|i| i.time) as f32, t.tx);
+            }
+            if (i == 1 && self.pl.neighbour(1.).is_none()) || (i == 3 && self.pl.neighbour(-1.).is_none()) {
+                crate::gfx::icon(ui, ic, c, s, t.tm.gamma_multiply(0.4));
+                continue;
             }
             if glass_button(ui, &t, ("mini", i), c, 36., ic, s, if buffering { Color32::TRANSPARENT } else if on { t.tx } else { t.tm }).pressed() {
                 match i {
@@ -1034,12 +1045,12 @@ impl App {
 
     /// Sleep-timer fade factor: 1 unless the fade is on and the timer is in its last seconds.
     pub fn fade(&self) -> f32 {
-        if self.opts.sleep_fade { self.sleep.fade() } else { 1. }
+        if self.opts.sleep_fade || crate::phone::is_phone() { self.sleep.fade() } else { 1. }
     }
 
     /// Sends the user's volume to the engine, lowered by the sleep fade.
     pub fn push_volume(&self) {
-        self.pl.engine.set_volume(self.volume * self.fade());
+        self.apply_volume();
     }
 
     /// Makes `l` the current page and returns the one it replaced.
@@ -1076,6 +1087,10 @@ impl App {
     fn open_with(&mut self, r: Route, sel: Option<(&'static str, String)>, song: Option<Track>) {
         if r == self.route && sel == self.sel {
             return;
+        }
+        // A page opened from the player (a title, an artist) is the point: the player folds away to show it.
+        if crate::phone::is_phone() {
+            self.phone.anim.close();
         }
         let was = self.restore(Loc { route: r, sel, song });
         self.back.push(was);
@@ -1162,7 +1177,7 @@ impl App {
         }
     }
 
-    fn back(&mut self) {
+    pub(crate) fn back(&mut self) {
         if let Some(l) = self.back.pop() {
             let was = self.restore(l);
             self.fwd.push(was);
@@ -1226,7 +1241,7 @@ impl App {
     }
 
     /// Prompt for a playlist's name: a new one (holding `tracks`, on `source`) or a rename.
-    fn name_modal(&mut self, ctx: &Context) {
+    pub(crate) fn name_modal(&mut self, ctx: &Context) {
         let Some(ask) = self.name_ask.as_mut() else { return };
         let (t, rename) = (&self.t, ask.rename.is_some());
         let (mut go, mut cancel) = (false, false);
@@ -1257,7 +1272,7 @@ impl App {
     }
 
     /// An image file dropped on the window becomes the cover of the open cover prompt, else of the page being shown when it can take one.
-    fn dropped_cover(&mut self, ctx: &Context) {
+    pub(crate) fn dropped_cover(&mut self, ctx: &Context) {
         let Some(file) = ctx.input(|i| i.raw.dropped_files.first().cloned()) else { return };
         let path = file.path().to_path_buf();
         let target = match (&self.route, &self.sel) {
@@ -1270,7 +1285,7 @@ impl App {
         }
     }
 
-    fn delete_modal(&mut self, ctx: &Context) {
+    pub(crate) fn delete_modal(&mut self, ctx: &Context) {
         let Some((id, label, source)) = self.delete_ask.clone() else { return };
         let t = &self.t;
         let mut answer = None;
@@ -1578,6 +1593,14 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let full = ui.max_rect();
+        #[cfg(target_os = "android")]
+        let full = {
+            let [l, t, r, b] = crate::android::insets_px().map(|p| p / ctx.pixels_per_point());
+            Rect::from_min_max(full.min + vec2(l, t), full.max - vec2(r, b))
+        };
+        if crate::phone::is_phone() {
+            crate::phone::shot(&ctx);
+        }
         crate::viz::pace(&ctx, self.im.on);
         if ctx.input(|i| i.viewport().close_requested()) && self.opts.close_tray && crate::tray::hide_on_close() {
             crate::tray::hide(&ctx);
@@ -1587,7 +1610,7 @@ impl eframe::App for App {
             crate::tray::quit();
         }
         crate::gfx::trim_covers(&ctx);
-        if self.opts.auto_update {
+        if self.opts.auto_update && !cfg!(target_os = "android") {
             crate::update::check(&ctx, false);
         }
         #[cfg(feature = "testctl")]
@@ -1610,6 +1633,9 @@ impl eframe::App for App {
         }
         if b5 {
             self.forward();
+        }
+        if crate::phone::is_phone() {
+            return self.phone_ui(ui, ui.max_rect());
         }
         // Going somewhere from fullscreen (a menu's "Go to artist", say) shows it.
         if self.im.on && self.back.len() != self.im.depth {

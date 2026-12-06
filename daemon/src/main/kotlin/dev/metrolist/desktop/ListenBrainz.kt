@@ -29,9 +29,10 @@ import java.net.InetSocketAddress
 import java.net.URI
 import java.net.URLDecoder
 import java.net.URLEncoder
-import java.net.http.HttpClient
-import java.net.http.HttpRequest
-import java.net.http.HttpResponse
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.time.Duration
@@ -60,9 +61,9 @@ object ListenBrainz {
     private const val SCOPE = "profile listenbrainz:submit-listens"
     private val EnabledKey = booleanPreferencesKey("listenbrainzScrobblingEnable")
     private val NowPlayingKey = booleanPreferencesKey("listenbrainzUseNowPlaying")
-    private val store = Context().dataStore
+    private val store = com.metrolist.music.utils.appContext().dataStore
     private val creds = CredentialStore()
-    private val http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build()
+    private val http = OkHttpClient.Builder().connectTimeout(Duration.ofSeconds(10)).callTimeout(Duration.ofSeconds(15)).build()
     private val refreshLock = Mutex()
     @Volatile private var server: HttpServer? = null
     @Volatile private var error: String? = null
@@ -78,22 +79,43 @@ object ListenBrainz {
 
     private fun form(vararg kv: Pair<String, String>) = kv.joinToString("&") { (k, v) -> "$k=${URLEncoder.encode(v, "UTF-8")}" }
 
+    /** A request in the shape the callers below build (OkHttp underneath; java.net.http does not exist on Android). */
+    private class Req(val url: String) {
+        val headers = LinkedHashMap<String, String>()
+        var body: String? = null
+        fun header(k: String, v: String) = apply { headers[k] = v }
+        fun POST(b: String) = apply { body = b }
+        fun GET() = this
+    }
+
+    private class Resp(val code: Int, val text: String) {
+        fun statusCode() = code
+        fun body() = text
+    }
+
+    private fun execute(req: Req): Resp {
+        val type = req.headers.entries.firstOrNull { it.key.equals("Content-Type", true) }?.value?.toMediaTypeOrNull()
+        val b = Request.Builder().url(req.url)
+        req.headers.filterKeys { !it.equals("Content-Type", true) }.forEach { (k, v) -> b.header(k, v) }
+        b.method(if (req.body == null) "GET" else "POST", req.body?.toByteArray()?.toRequestBody(type))
+        return http.newCall(b.build()).execute().use { Resp(it.code, it.body.string()) }
+    }
+
     /** MetaBrainz's servers drop roughly a third of new TLS connections during the handshake, before any request is sent, so retrying is safe. */
-    private suspend fun send(req: HttpRequest.Builder): HttpResponse<String> = withContext(Dispatchers.IO) {
-        val r = req.timeout(Duration.ofSeconds(15)).build()
+    private suspend fun send(req: Req): Resp = withContext(Dispatchers.IO) {
         repeat(4) {
             try {
-                return@withContext http.send(r, HttpResponse.BodyHandlers.ofString())
+                return@withContext execute(req)
             } catch (e: SSLHandshakeException) {
                 delay(300)
             }
         }
-        http.send(r, HttpResponse.BodyHandlers.ofString())
+        execute(req)
     }
 
     private suspend fun tokenRequest(vararg kv: Pair<String, String>): JsonObject {
-        val res = send(HttpRequest.newBuilder(URI("$OAUTH/token")).header("Content-Type", "application/x-www-form-urlencoded")
-            .POST(HttpRequest.BodyPublishers.ofString(form("client_id" to clientId(), "client_secret" to clientSecret(), *kv))))
+        val res = send(Req("$OAUTH/token").header("Content-Type", "application/x-www-form-urlencoded")
+            .POST((form("client_id" to clientId(), "client_secret" to clientSecret(), *kv))))
         val j = runCatching { Json.parseToJsonElement(res.body()).jsonObject }.getOrNull()
         require(res.statusCode() in 200..299 && j != null) { j?.get("error_description")?.jsonPrimitive?.content ?: "MetaBrainz answered ${res.statusCode()}" }
         return j
@@ -154,7 +176,7 @@ object ListenBrainz {
     private suspend fun finish(code: String, verifier: String) {
         val t = tokenRequest("grant_type" to "authorization_code", "code" to code, "redirect_uri" to REDIRECT, "code_verifier" to verifier)
         val access = t.str("access_token")
-        val info = send(HttpRequest.newBuilder(URI("$OAUTH/userinfo")).header("Authorization", "Bearer $access").GET())
+        val info = send(Req("$OAUTH/userinfo").header("Authorization", "Bearer $access").GET())
         require(info.statusCode() in 200..299) { "Couldn't read your MetaBrainz profile (${info.statusCode()})" }
         val name = Json.parseToJsonElement(info.body()).jsonObject.str("username")
         creds.update { it.copy(listenbrainz = ListenBrainzCreds(access, t.str("refresh_token"), expiry(t), name)) }
@@ -205,7 +227,7 @@ object ListenBrainz {
             })
         }
         val body = buildJsonObject { put("listen_type", type); put("payload", buildJsonArray { add(listen) }) }
-        val res = send(HttpRequest.newBuilder(URI("$API/submit-listens")).header("Authorization", "Bearer $token").header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(body.toString())))
+        val res = send(Req("$API/submit-listens").header("Authorization", "Bearer $token").header("Content-Type", "application/json").POST((body.toString())))
         check(res.statusCode() in 200..299) { "ListenBrainz answered ${res.statusCode()}" }
         return true
     }

@@ -1,6 +1,8 @@
 //! Full-window view of a page's cover or artist picture: it grows out of the hero over a darkening scrim.
 //! Click or Esc sends it back; right-click offers to copy or save it.
 
+#[cfg(target_os = "android")]
+use crate::rfd;
 use crate::app::{App, Route};
 use crate::gfx::*;
 use crate::menu::{show_sized, Item};
@@ -67,10 +69,15 @@ fn file_name(title: &str, bytes: &[u8]) -> String {
 fn save(url: String, title: String) {
     std::thread::spawn(move || {
         let Some(bytes) = fetch(&url) else { return crate::toast::error("Couldn't download the image") };
-        let Some(path) = rfd::FileDialog::new().set_title("Save image").set_file_name(file_name(&title, &bytes)).save_file() else { return };
-        match std::fs::write(&path, bytes) {
-            Ok(()) => crate::toast::info("Image saved"),
-            Err(e) => crate::toast::error(format!("Couldn't save the image: {e}")),
+        #[cfg(target_os = "android")]
+        if crate::android::save_image(&file_name(&title, &bytes), &bytes) { crate::toast::info("Saved to Pictures/Serafin") } else { crate::toast::error("Couldn't save the image") }
+        #[cfg(not(target_os = "android"))]
+        {
+            let Some(path) = rfd::FileDialog::new().set_title("Save image").set_file_name(file_name(&title, &bytes)).save_file() else { return };
+            match std::fs::write(&path, bytes) {
+                Ok(()) => crate::toast::info("Image saved"),
+                Err(e) => crate::toast::error(format!("Couldn't save the image: {e}")),
+            }
         }
     });
 }
@@ -120,8 +127,9 @@ impl App {
 
         let mut dismiss = false;
         let mut right = None;
+        crate::phone::scroll::block(ctx, scr, true);
         Area::new(Id::unique("viewer")).order(Order::Foreground).fixed_pos(scr.min).show(ctx, |ui| {
-            let r = ui.allocate_rect(scr, Sense::click()); // also keeps clicks and the wheel off the page
+            let r = ui.allocate_rect(scr, Sense::click_and_drag()); // also keeps clicks and the wheel off the page
             ui.painter().rect_filled(scr, 0., Color32::from_black_alpha((215. * k) as u8));
             shadow(ui.painter(), rect, corners.nw as f32, 16, 40, (120. * k) as u8);
             let tex = big.unwrap_or(small);

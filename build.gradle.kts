@@ -1,6 +1,7 @@
 plugins {
     id("org.jetbrains.kotlin.jvm") version libs.versions.kotlin.get() apply false
     id("org.jetbrains.kotlin.plugin.serialization") version libs.versions.kotlin.get() apply false
+    id("com.android.application") version libs.versions.androidGradlePlugin.get() apply false
 }
 
 subprojects {

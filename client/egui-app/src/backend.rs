@@ -80,6 +80,10 @@ pub fn exe_dir() -> Option<std::path::PathBuf> {
 
 /// The login helper, which the daemon also runs to send SoundCloud likes from a real browser session.
 pub fn login_helper() -> std::path::PathBuf {
+    // Android: the host app points this at the executable it ships in its native library directory.
+    if let Some(p) = std::env::var_os("SERAFIN_LOGIN_HELPER") {
+        return p.into();
+    }
     exe_dir().map(|d| d.join(format!("serafin-login{}", std::env::consts::EXE_SUFFIX))).unwrap_or_default()
 }
 
@@ -120,9 +124,26 @@ fn daemon_command() -> Command {
     cmd
 }
 
+/// The Kotlin daemon runs inside this process (DaemonService) and publishes its port and token in a file.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn android_handshake() -> Result<(String, String), String> {
+    let path = data_dir().join("daemon.json");
+    for _ in 0..300 {
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            let v: serde_json::Value = serde_json::from_str(text.trim()).map_err(|e| format!("bad handshake {text:?}: {e}"))?;
+            return Ok((format!("http://127.0.0.1:{}", v["port"]), v["token"].as_str().unwrap_or_default().to_string()));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    Err("the daemon service did not start".into())
+}
+
 /// Blocking on first call: starts the daemon and reads its `{"port":..,"token":..}` handshake line.
 fn conn() -> Result<&'static (String, String), String> {
     CONN.get_or_init(|| {
+        if cfg!(target_os = "android") {
+            return android_handshake();
+        }
         let mut child = daemon_command().env("METROLIST_LOG", "1").env("SERAFIN_EXIT_ON_STDIN_EOF", "1").env("SERAFIN_POTOKEN_HELPER", potoken_helper()).env("SERAFIN_LOGIN_HELPER", login_helper()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(log_file()).spawn().map_err(|e| format!("cannot start daemon: {e}"))?;
         let mut line = String::new();
         BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).map_err(|e| e.to_string())?;
@@ -467,6 +488,15 @@ pub struct Status {
 /// Blocking: opens the login helper window (the credentials go straight from it to the daemon).
 pub fn sign_in(svc: &str) -> Result<(), String> {
     let (url, token) = conn()?;
+    #[cfg(target_os = "android")]
+    return match svc {
+        "youtube" | "soundcloud" => crate::android::sign_in(svc, url, token),
+        "spotify" => {
+            crate::spotify::stop();
+            spotify_webview_sign_in(url, token)
+        }
+        _ => Err("This sign-in isn't available on Android yet".into()),
+    };
     if svc == "spotify" {
         crate::spotify::stop();
     }
@@ -477,6 +507,52 @@ pub fn sign_in(svc: &str) -> Result<(), String> {
         // serafin-login: the Spotify browser callback port is taken (another Spotify client waiting for its own sign-in).
         Some(3) => Err("Port 8898 is in use. Close other Spotify apps and try again.".into()),
         _ => Err("sign-in cancelled".into()),
+    }
+}
+
+/// Android: the helper prints librespot's "Browse to: <url>" line instead of opening a browser; the app shows that page in its own
+/// WebView (LoginActivity). Spotify then calls back to the helper's localhost listener, which the same WebView loads, and the
+/// page is closed when the helper exits. The helper's stderr goes to `spotify-login.log` in the data folder.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn spotify_webview_sign_in(url: &str, token: &str) -> Result<(), String> {
+    let log = data_dir().join("spotify-login.log");
+    let stderr = std::fs::File::create(&log).map_or_else(|_| Stdio::null(), Stdio::from);
+    let mut child = Command::new(login_helper()).arg("spotify").env("METROLIST_URL", url).env("METROLIST_TOKEN", token).env("METROLIST_DATA", data_dir()).stdout(Stdio::piped()).stderr(stderr).spawn().map_err(|e| format!("cannot start the Spotify helper: {e}"))?;
+    let out = child.stdout.take().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(out).lines().map_while(Result::ok) {
+            if let Some(link) = line.strip_prefix("Browse to: ") {
+                let _ = tx.send(link.trim().to_string());
+            }
+        }
+    });
+    let code = loop {
+        if let Ok(link) = rx.try_recv() {
+            #[cfg(target_os = "android")]
+            crate::android::open_login_page(&link);
+            #[cfg(not(target_os = "android"))]
+            let _ = link;
+        }
+        if let Some(st) = child.try_wait().map_err(|e| e.to_string())? {
+            break st.code();
+        }
+        #[cfg(target_os = "android")]
+        if crate::android::login_state() == 2 {
+            let _ = child.kill(); // the page was closed before the sign-in finished
+            return Err("sign-in cancelled".into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    };
+    #[cfg(target_os = "android")]
+    crate::android::finish_login(code == Some(0));
+    match code {
+        Some(0) => Ok(()),
+        Some(3) => Err("Port 8898 is in use. Close other Spotify apps and try again.".into()),
+        _ => {
+            let why = std::fs::read_to_string(&log).ok().and_then(|t| t.lines().last().map(str::to_owned)).filter(|l| !l.is_empty());
+            Err(why.map_or_else(|| "sign-in cancelled".into(), |w| format!("Spotify sign-in failed: {w}")))
+        }
     }
 }
 

@@ -248,7 +248,8 @@ impl Discord {
 
     /// Starts the listener (join requests and the user's profile) once; it keeps reconnecting by itself.
     pub fn start(&mut self, ctx: &eframe::egui::Context) {
-        if self.joins.is_none() {
+        // Discord's IPC is a desktop socket; there is nothing to reach on Android.
+        if self.joins.is_none() && !cfg!(target_os = "android") {
             std::thread::spawn(register_launch);
             let (tx, rx) = channel();
             let (ctx, me) = (ctx.clone(), self.profile.clone());
@@ -277,6 +278,9 @@ impl Discord {
     /// `kind`: 0 listening, 1 playing. `status` is what the members list shows: 0 track, 1 artist, 2 album, 3 Serafin.
     /// Pushes only when something Discord displays changed. Paused drops the presence unless `keep_paused`.
     pub fn update(&mut self, ctx: &eframe::egui::Context, song: Option<(&str, &str, &str, Option<&str>)>, kind: u8, status: u8, playing: bool, pos: f32, dur: f32, keep_paused: bool, party: Option<(&str, i32, bool)>, links: Vec<(&'static str, String)>) {
+        if cfg!(target_os = "android") {
+            return;
+        }
         let Some((title, artist, album, cover)) = song else {
             return self.clear(ctx);
         };

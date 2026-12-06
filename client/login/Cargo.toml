@@ -4,22 +4,30 @@ version = "0.0.0"
 edition = "2021"
 
 [dependencies]
-wry = "0.57"
-tao = "0.37"
+wry = { version = "0.57", optional = true }
+tao = { version = "0.37", optional = true }
 serde_json.workspace = true
 ureq.workspace = true
 serde.workspace = true
 # Spotify sign-in and tokens, without a webview.
-librespot-core = { version = "0.8", default-features = false, features = ["rustls-tls-native-roots"] }
-librespot-playback = { version = "0.8", default-features = false, features = ["rustls-tls-native-roots"] }
+librespot-core = { version = "0.8", default-features = false }
+librespot-playback = { version = "0.8", default-features = false }
 librespot-audio = { version = "0.8", default-features = false }
 sha2 = "0.10"
-librespot-oauth = { version = "0.8", default-features = false, features = ["rustls-tls-native-roots"] }
+librespot-oauth = { version = "0.8", default-features = false }
 librespot-protocol = { version = "0.8", default-features = false }
 librespot-metadata = { version = "0.8", default-features = false }
 protobuf = "3"
 futures-util = "0.3"
 tokio = { version = "1", features = ["rt-multi-thread", "time", "net", "macros", "sync"] }
 
-[target.'cfg(unix)'.dependencies]
-gtk = "0.18"
+[target.'cfg(all(unix, not(target_os = "android")))'.dependencies]
+gtk = { version = "0.18", optional = true }
+
+[features]
+default = ["desktop", "native-roots"]
+# The webview helpers (YouTube/SoundCloud sign-in, Last.fm avatars); the phone does those in Kotlin.
+desktop = ["dep:wry", "dep:tao", "dep:gtk"]
+native-roots = ["librespot-core/rustls-tls-native-roots", "librespot-playback/rustls-tls-native-roots", "librespot-oauth/rustls-tls-native-roots"]
+# Android has no system certificate directory rustls can read.
+webpki-roots = ["librespot-core/rustls-tls-webpki-roots", "librespot-playback/rustls-tls-webpki-roots", "librespot-oauth/rustls-tls-webpki-roots"]

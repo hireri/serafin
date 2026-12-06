@@ -110,7 +110,8 @@ const BOARD: egui::Vec2 = vec2(1440., 900.);
 const PORTRAIT: egui::Vec2 = vec2(900., 1440.);
 
 fn white(a: f32) -> Color32 {
-    Color32::WHITE.gamma_multiply(a)
+    // Additive: the backdrop shows through as a tint instead of being covered.
+    Color32::WHITE.gamma_multiply(a * 0.76).additive()
 }
 
 /// The board's scale, size and the mapping from board coordinates to the window.
@@ -391,6 +392,8 @@ impl App {
         let target = at(lyr, que);
         let v: [f32; N] = std::array::from_fn(|i| tween(&ctx, egui::Id::unique(("im-v", i)), target[i], secs, ease_out_soft));
         let art = b.rect([v[MEDIA], v[MEDIA + 1], v[MEDIA + 2], v[MEDIA + 3]]);
+        let framed = self.opts.cover_style == 1 || wide.is_some();
+        let art = Rect::from_center_size(art.center(), art.size() * crate::player::pause_scale(&ctx, ui.scope_id().with("im-shrink"), framed && !self.pl.playing));
         // The mockup rounds a video less than a cover in Apple Music's layout.
         let r = if wide.is_some() && !youtube { 10. } else { 14. } * s;
         // Follows the eased layout, so a panel or a new media shape moves it smoothly too.
@@ -505,7 +508,7 @@ impl App {
                 let edge = cur.filter(|_| !youtube && vk == 0.).map(|tex| (tex, full, full));
                 std::mem::swap(&mut self.pl.lyr_anim, &mut self.im.anim);
                 std::mem::swap(&mut self.pl.scroll, &mut self.im.scroll);
-                self.lyrics_view(&mut region, body, clip, th, t * la, size, true, edge);
+                self.lyrics_view(&mut region, body, clip, crate::player::blended(th, 0.), t * la, size, true, edge);
                 std::mem::swap(&mut self.pl.lyr_anim, &mut self.im.anim);
                 std::mem::swap(&mut self.pl.scroll, &mut self.im.scroll);
             }
@@ -524,14 +527,14 @@ impl App {
         let cy = at_y(v[TITLE]);
         let (ts, subs) = (v[TITLE + 1] * s, v[TITLE + 2] * s);
         let tw = (head.width() - 100. * s).max(0.);
-        let title_r = title_trunc(ui, &p, pos2(hx, cy - ts * 0.15), tw, &title, font_w(ts, Weight::Bold), Color32::WHITE, None);
+        let title_r = title_trunc(ui, &p, pos2(hx, cy - ts * 0.15), tw, &title, font_w(ts, Weight::Bold), white(1.), None);
         let ay = cy + ts * 0.5 + subs * 0.8;
         let mark = self.pl.song().filter(|_| self.sources.multi()).map_or(0., |s| crate::live::source_mark_at(ui, &th, &s.source, &self.sources.name(&s.source), hx, ay, subs, white(0.72)));
         let artist_r = trunc(&p, pos2(hx + mark, ay), tw - mark, &artist, font(subs), white(0.72));
         let (mut open_title, mut open_artist) = (false, false);
         if !empty {
             let resp = ui.interact(title_r, ui.scope_id().with("im-title"), Sense::click());
-            link_hover(&ctx, &p, &resp, title_r, Color32::WHITE);
+            link_hover(&ctx, &p, &resp, title_r, white(1.));
             open_title = resp.pressed();
             if artist_id.is_some() {
                 let resp = ui.interact(artist_r, ui.scope_id().with("im-artist"), Sense::click());
@@ -539,11 +542,11 @@ impl App {
                 open_artist = resp.pressed();
             }
             let icons_y = cy + 5. * s;
-            if glyph_button(ui, "im-fav", pos2(hx1 - 74. * s, icons_y), 44. * s, if self.pl.liked { icon!("starf") } else { icon!("star") }, 22. * s, if self.pl.liked { th.ax } else { Color32::WHITE }).pressed() {
+            if glyph_button(ui, "im-fav", pos2(hx1 - 74. * s, icons_y), 44. * s, if self.pl.liked { icon!("starf") } else { icon!("star") }, 22. * s, if self.pl.liked { th.ax } else { white(1.) }).pressed() {
                 self.pl.set_like(&ctx);
             }
             let more = Rect::from_center_size(pos2(hx1 - 22. * s, icons_y), vec2(44., 44.) * s);
-            if glyph_button(ui, "im-more", more.center(), 44. * s, icon!("more"), 22. * s, Color32::WHITE).pressed() {
+            if glyph_button(ui, "im-more", more.center(), 44. * s, icon!("more"), 22. * s, white(1.)).pressed() {
                 if let Some(song) = self.pl.song() {
                     menu = Some((Some(more), (pos2(more.min.x - 200., more.max.y + 6.), Target::Track(song.track()))));
                 }
@@ -554,7 +557,7 @@ impl App {
         let pl = &mut self.pl;
         let dur = pl.dur();
         let scrub = Rect::from_center_size(pos2((x0 + x1) / 2., at_y(v[SCRUB])), vec2(w, 6. * s));
-        if let Some(f) = bar(ui, "im-scrub", scrub, white(0.25), Color32::WHITE, pl.frac(), true, &pl.engine.cached(dur)) {
+        if let Some(f) = bar(ui, "im-scrub", scrub, white(0.25), white(1.), pl.frac(), true, &pl.engine.cached(dur)) {
             pl.pos = f * dur;
             pl.scrub = true;
         } else if pl.scrub {
@@ -568,15 +571,19 @@ impl App {
         let row = at_y(v[ROW]);
         let centre = (x0 + x1) / 2.;
         let (xs, gap) = if youtube { ([x1 - 74. * s, x1 - 22. * s], 58. * s) } else { ([x0 + 22. * s, x1 - 22. * s], w * 0.22) };
-        let main_icon = if pl.playing { icon!("pause") } else { icon!("play") };
         let buffering = pl.buffering();
-        for (i, (ic, size)) in [(icon!("rw"), 28.), (main_icon, 38.), (icon!("ff"), 28.)].into_iter().enumerate() {
+        for (i, (ic, size)) in [(icon!("rw"), 28.), ("", 38.), (icon!("ff"), 28.)].into_iter().enumerate() {
             let at = pos2(centre + (i as f32 - 1.) * gap, row);
             if i == 1 && buffering {
-                crate::page::spinner(&p, at, 14. * s, ctx.input(|i| i.time) as f32, Color32::WHITE);
+                crate::page::spinner(&p, at, 14. * s, ctx.input(|i| i.time) as f32, white(1.));
             }
             let col = if i == 1 && buffering { Color32::TRANSPARENT } else { white(if empty { 0.5 } else { 1. }) };
-            if glyph_button(ui, ("im-tr", i), at, 56. * s, ic, size * s, col).pressed() {
+            if (i == 0 && pl.neighbour(1.).is_none()) || (i == 2 && pl.neighbour(-1.).is_none()) {
+                icon(ui, ic, at, size * s, white(0.3));
+                continue;
+            }
+            let hit = if i == 1 { play_button(ui, ("im-tr", i), at, 56. * s, size * s, col, pl.playing) } else { glyph_button(ui, ("im-tr", i), at, 56. * s, ic, size * s, col) };
+            if hit.pressed() {
                 match i {
                     0 => pl.prev(&ctx),
                     1 => pl.toggle(&ctx),
@@ -606,7 +613,7 @@ impl App {
         };
         icon(ui, icon!("vlo"), pos2(a + 9. * s, vy), 20. * s, white(0.85));
         icon(ui, icon!("vhi"), pos2(z - 9. * s, vy), 20. * s, white(0.85));
-        if let Some(v) = bar(ui, "im-vol", Rect::from_min_max(pos2(a + 28. * s, vy - 2.5 * s), pos2(z - 28. * s, vy + 2.5 * s)), white(0.25), Color32::WHITE, self.volume, false, &[]) {
+        if let Some(v) = bar(ui, "im-vol", Rect::from_min_max(pos2(a + 28. * s, vy - 2.5 * s), pos2(z - 28. * s, vy + 2.5 * s)), white(0.25), white(1.), self.volume, false, &[]) {
             self.volume = v;
             pl.engine.set_volume(v * fade_k);
         }
@@ -838,7 +845,7 @@ impl App {
         let (above, below) = ((qpos * row_h / fade).clamp(0., 1.), (((max - qpos) * row_h) / fade).clamp(0., 1.));
         if above > 0. || below > 0. {
             let edge = |d: f32, k: f32| 1. - k * (1. - (d / fade).clamp(0., 1.));
-            crate::gfx::fade_painted(&ctx, layer, start, &[area.min.y, area.min.y + fade, area.max.y - fade, area.max.y], |y| edge(y - area.min.y, above) * edge(area.max.y - y, below));
+            crate::gfx::fade_painted(&ctx, layer, start, &[area.min.y, area.min.y + fade, area.max.y - fade, area.max.y], |p| edge(p.y - area.min.y, above) * edge(area.max.y - p.y, below));
         }
         if let Some(i) = play {
             self.pl.play_at(&ctx, i, 0.);

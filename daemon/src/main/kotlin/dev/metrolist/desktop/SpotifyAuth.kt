@@ -113,14 +113,18 @@ object SpotifyAuth {
 
     private suspend fun runHelper(login: SpotifyLogin): Pair<Int, String> = withContext(Dispatchers.IO) {
         val helper = System.getenv("SERAFIN_LOGIN_HELPER")?.takeIf { File(it).isFile } ?: error("The Spotify sign-in helper (serafin-login) is missing")
-        val process = ProcessBuilder(helper, "spotify-token").redirectError(ProcessBuilder.Redirect.INHERIT)
+        val process = ProcessBuilder(helper, "spotify-token").redirectError(ProcessBuilder.Redirect.PIPE)
             .apply { environment()["SPOTIFY_LOGIN"] = json.encodeToString(SpotifyLogin.serializer(), login) }.start()
         // The helper gives up by itself after 20 s; this only covers one that hangs.
         if (!process.waitFor(30, TimeUnit.SECONDS)) {
             process.destroyForcibly()
+            System.err.println("spotify-token: helper hung and was killed")
             return@withContext 1 to ""
         }
-        process.exitValue() to process.inputStream.bufferedReader().readText()
+        val code = process.exitValue()
+        // The helper's own reason ("timed out", a connection error), so a failure is not just "couldn't reach Spotify".
+        if (code != 0) process.errorStream.bufferedReader().readText().trim().lineSequence().lastOrNull()?.let { System.err.println("spotify-token (exit $code): $it") }
+        code to process.inputStream.bufferedReader().readText()
     }
 
     /**

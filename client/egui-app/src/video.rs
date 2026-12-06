@@ -4,7 +4,9 @@
 
 use crate::app::App;
 use eframe::egui::{self, Color32, ColorImage, Context, TextureHandle, TextureOptions};
+#[cfg(not(target_os = "android"))]
 use std::io::{BufRead, BufReader, Read};
+#[cfg(not(target_os = "android"))]
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, sync_channel, Receiver, TryRecvError};
@@ -29,15 +31,24 @@ struct Raw {
 
 /// The ffmpeg process and its frame queue; the queue is bounded, so a full one stalls ffmpeg and with it the HTTP stream.
 struct Stream {
+    #[cfg(not(target_os = "android"))]
     child: Child,
+    /// Android: the decoder's id in [`native::SINKS`].
+    #[cfg(target_os = "android")]
+    id: i32,
     rx: Receiver<Raw>,
     ambient: Arc<AtomicBool>,
 }
 
 impl Drop for Stream {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+        #[cfg(target_os = "android")]
+        native::close(self.id);
     }
 }
 
@@ -156,8 +167,8 @@ impl Video {
         }
         if gone {
             if self.shown.is_none() && self.next.is_none() {
-                eprintln!("video {}: ffmpeg exited without a frame", self.id);
-                self.error = Some("ffmpeg exited without a frame".into());
+                eprintln!("video {}: decoder ended without a frame", self.id);
+                self.error = Some("decoder ended without a frame".into());
             } else {
                 self.ended = true;
             }
@@ -207,6 +218,7 @@ impl Video {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 fn ffmpeg() -> Command {
     #[allow(unused_mut)]
     let mut cmd = Command::new("ffmpeg");
@@ -217,10 +229,16 @@ fn ffmpeg() -> Command {
 
 /// Whether a system `ffmpeg` can be started; probed once.
 pub fn available() -> bool {
-    static OK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *OK.get_or_init(|| ffmpeg().arg("-version").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success()))
+    #[cfg(target_os = "android")]
+    return true; // MediaCodec is part of the system
+    #[cfg(not(target_os = "android"))]
+    {
+        static OK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *OK.get_or_init(|| ffmpeg().arg("-version").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success()))
+    }
 }
 
+#[cfg(not(target_os = "android"))]
 /// Starts ffmpeg on the daemon's stream. `-seekable 0`: the daemon has no Range support, and a demuxer that finds the source
 /// seekable may try to seek it and kill the stream. `-copyts` keeps the stream's absolute timestamps. `showinfo` reports each
 /// frame's pts and size on stderr, in the order the raw frames follow on stdout.
@@ -281,6 +299,97 @@ fn spawn(id: &str, at: f32, height: u32) -> Result<Stream, String> {
     Ok(Stream { child, rx, ambient })
 }
 
+#[cfg(target_os = "android")]
+fn spawn(id: &str, at: f32, height: u32) -> Result<Stream, String> {
+    let (url, token) = crate::backend::video_url(id, (at.max(0.) * 1000.) as u64, height)?;
+    let (tx, rx) = sync_channel(3);
+    let ambient = Arc::new(AtomicBool::new(false));
+    let sid = native::open(tx, ambient.clone());
+    crate::android::video_open(sid, &url, &token);
+    Ok(Stream { id: sid, rx, ambient })
+}
+
+/// The Kotlin decoder (`VideoDecoder.kt`) pushes frames in here; each stream is a sink keyed by its id.
+#[cfg(target_os = "android")]
+mod native {
+    use super::*;
+    use jni::objects::{JByteBuffer, JClass};
+    use jni::sys::{jboolean, jint, jlong};
+    use jni::JNIEnv;
+    use std::collections::HashMap;
+    use std::sync::atomic::AtomicI32;
+    use std::sync::mpsc::SyncSender;
+    use std::sync::Mutex;
+
+    struct Sink {
+        tx: SyncSender<Raw>,
+        ambient: Arc<AtomicBool>,
+        glow_at: f32,
+    }
+    static SINKS: Mutex<Option<HashMap<i32, Sink>>> = Mutex::new(None);
+    static NEXT: AtomicI32 = AtomicI32::new(1);
+
+    pub fn open(tx: SyncSender<Raw>, ambient: Arc<AtomicBool>) -> i32 {
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        SINKS.lock().unwrap().get_or_insert_with(HashMap::new).insert(id, Sink { tx, ambient, glow_at: f32::NEG_INFINITY });
+        id
+    }
+
+    pub fn close(id: i32) {
+        SINKS.lock().unwrap().as_mut().and_then(|m| m.remove(&id));
+        crate::android::video_close(id);
+    }
+
+    /// YUV_420_888 to opaque pixels, BT.709 limited range (what YouTube's video is). Strides are the planes' own.
+    fn yuv_to_rgb(w: usize, h: usize, y: &[u8], u: &[u8], v: &[u8], ys: usize, uvs: usize, uvp: usize) -> Option<Vec<Color32>> {
+        if y.len() < (h - 1) * ys + w || u.len() < ((h - 1) / 2) * uvs + ((w - 1) / 2) * uvp + 1 || v.len() < ((h - 1) / 2) * uvs + ((w - 1) / 2) * uvp + 1 {
+            return None;
+        }
+        let mut px = Vec::with_capacity(w * h);
+        for j in 0..h {
+            let (yr, ur, vr) = (&y[j * ys..], &u[(j / 2) * uvs..], &v[(j / 2) * uvs..]);
+            for i in 0..w {
+                let c = 298 * (yr[i] as i32 - 16);
+                let (d, e) = (ur[(i / 2) * uvp] as i32 - 128, vr[(i / 2) * uvp] as i32 - 128);
+                let q = |x: i32| ((x + 128) >> 8).clamp(0, 255) as u8;
+                px.push(Color32::from_rgb(q(c + 459 * e), q(c - 55 * d - 136 * e), q(c + 541 * d)));
+            }
+        }
+        Some(px)
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_fish_aveline_serafin_VideoDecoder_onFrame(
+        env: JNIEnv, _: JClass, id: jint, pts_us: jlong, w: jint, h: jint, y: JByteBuffer, u: JByteBuffer, v: JByteBuffer, ys: jint, uvs: jint, uvp: jint,
+    ) -> jboolean {
+        let (w, h, pts) = (w as usize, h as usize, pts_us as f32 / 1e6);
+        // The planes are direct buffers owned by the decoder's Image, which stays open until this returns.
+        let plane = |b: &JByteBuffer| -> Option<&[u8]> {
+            let (p, n) = (env.get_direct_buffer_address(b).ok()?, env.get_direct_buffer_capacity(b).ok()?);
+            Some(unsafe { std::slice::from_raw_parts(p, n) })
+        };
+        let Some(px) = (|| yuv_to_rgb(w, h, plane(&y)?, plane(&u)?, plane(&v)?, ys as usize, uvs as usize, uvp as usize))() else { return 0 };
+        let (tx, make_glow) = {
+            let mut g = SINKS.lock().unwrap();
+            let Some(s) = g.as_mut().and_then(|m| m.get_mut(&id)) else { return 0 };
+            let glow = s.ambient.load(Ordering::Relaxed) && (pts - s.glow_at).abs() >= 0.1;
+            if glow {
+                s.glow_at = pts;
+            }
+            (s.tx.clone(), glow)
+        };
+        let glow = make_glow.then(|| crate::gfx::ambient_image(w as u32, h as u32, bytemuck::cast_slice(&px))).flatten();
+        // Blocks while the queue is full: that is the backpressure which paces the decoder to the playhead.
+        tx.send(Raw { pts, img: ColorImage::new([w, h], px), glow }).is_ok() as jboolean
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_fish_aveline_serafin_VideoDecoder_onEnd(_: JNIEnv, _: JClass, id: jint) {
+        // Dropping the sink disconnects the receiver, which the UI reads as the end of the stream.
+        SINKS.lock().unwrap().as_mut().and_then(|m| m.remove(&id));
+    }
+}
+
 impl App {
     /// The video frame for YouTube id `want` at the current playhead, with its aspect; `None` (and the pipeline torn down)
     /// when no video is wanted, while the first frame decodes, or when the stream failed. `ambient` keeps [`Video::glow`] made.
@@ -307,6 +416,9 @@ impl App {
             ctx.request_repaint();
         } else if self.pl.playing && v.error.is_none() {
             ctx.request_repaint_after(Duration::from_secs_f32(wait.unwrap_or(0.04).clamp(0.005, 0.1)));
+        }
+        if let Some(a) = v.aspect.filter(|_| tex.is_some()) {
+            ctx.data_mut(|d| d.insert_temp(crate::gfx::vratio_id(id), a));
         }
         tex.zip(v.aspect)
     }

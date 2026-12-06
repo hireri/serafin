@@ -13,7 +13,6 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.future.await
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -27,13 +26,12 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
-import java.net.URI
-import java.net.http.HttpClient
-import java.net.http.WebSocket
-import java.net.http.WebSocketHandshakeException
-import java.time.Duration
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
 import java.time.Instant
-import java.util.concurrent.CompletionStage
 import java.util.concurrent.CancellationException
 
 @Serializable data class SyncGroupDto(val id: String, val name: String, val state: String, val participants: List<String>)
@@ -137,7 +135,7 @@ class SyncPlay(
 
     private fun close() {
         connection?.cancel(); connection = null
-        ws?.abort(); ws = null
+        ws?.cancel(); ws = null
         connected.value = false
         synchronized(buf) { groupId = null; participants = linkedSetOf(); state = "Idle" }
     }
@@ -154,27 +152,29 @@ class SyncPlay(
         var tok = token()
         while (scope.isActive) {
             val closed = CompletableDeferred<Unit>()
+            var status = 0
             try {
                 syncClock()
                 val url = base.replaceFirst("http", "ws") + "/socket?api_key=$tok&deviceId=$deviceId"
-                val sb = StringBuilder()
-                val socket = client.newWebSocketBuilder().buildAsync(URI(url), object : WebSocket.Listener {
-                    override fun onText(w: WebSocket, data: CharSequence, last: Boolean): CompletionStage<*>? {
-                        sb.append(data)
-                        if (last) { val m = sb.toString(); sb.setLength(0); onMessage(w, m) }
-                        w.request(1)
-                        return null
+                val opened = CompletableDeferred<Unit>()
+                val socket = client.newWebSocket(Request.Builder().url(url).build(), object : WebSocketListener() {
+                    override fun onOpen(webSocket: WebSocket, response: Response) { opened.complete(Unit) }
+                    override fun onMessage(webSocket: WebSocket, text: String) = this@SyncPlay.onMessage(webSocket, text)
+                    override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(code, null); closed.complete(Unit) }
+                    override fun onClosed(webSocket: WebSocket, code: Int, reason: String) { closed.complete(Unit) }
+                    override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                        status = response?.code ?: 0
+                        opened.completeExceptionally(t); closed.complete(Unit)
                     }
-                    override fun onClose(w: WebSocket, code: Int, reason: String): CompletionStage<*>? { closed.complete(Unit); return null }
-                    override fun onError(w: WebSocket, e: Throwable) { closed.complete(Unit) }
-                }).await()
+                })
+                opened.await()
                 ws = socket
                 connected.value = true
                 backoff = 1_000
                 var idle = 0
                 while (!closed.isCompleted) {
                     delay(KEEPALIVE_MS)
-                    socket.sendText("""{"MessageType":"KeepAlive"}""", true)
+                    socket.send("""{"MessageType":"KeepAlive"}""")
                     // ponytail: idle timer counts keepalive ticks; a group that never forms within ~2 min drops the socket
                     idle = if (groupId == null) idle + 1 else 0
                     if (idle >= 4) { close(); return }
@@ -182,8 +182,7 @@ class SyncPlay(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                val hs = generateSequence(e as Throwable) { it.cause }.filterIsInstance<WebSocketHandshakeException>().firstOrNull()
-                if (hs?.response?.statusCode() == 401) tok = runCatching { refreshToken(tok) }.getOrDefault(tok)
+                if (status == 401) tok = runCatching { refreshToken(tok) }.getOrDefault(tok)
             }
             connected.value = false
             if (groupId != null) emit("left") {}
@@ -206,7 +205,7 @@ class SyncPlay(
         val m = runCatching { json.parseToJsonElement(text) as JsonObject }.getOrNull() ?: return
         val data = m["Data"]
         when (m.str("MessageType")) {
-            "ForceKeepAlive" -> w.sendText("""{"MessageType":"KeepAlive"}""", true)
+            "ForceKeepAlive" -> w.send("""{"MessageType":"KeepAlive"}""")
             "SyncPlayCommand" -> (data as? JsonObject)?.let { commandEvent(it, offsetMs) }?.let { f -> emit("command", f) }
             "SyncPlayGroupUpdate" -> (data as? JsonObject)?.let { groupUpdate(it.str("Type"), it["Data"]) }
         }
@@ -232,7 +231,7 @@ class SyncPlay(
         private const val RING = 200
         private const val KEEPALIVE_MS = 30_000L
         private val json = Json { ignoreUnknownKeys = true }
-        private val client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build()
+        private val client = OkHttpClient.Builder().connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS).build()
 
         fun msToTicks(ms: Long) = ms * 10_000
         fun ticksToMs(t: Long) = t / 10_000

@@ -168,7 +168,12 @@ pub struct Params {
 }
 
 /// Queues the effect over `rect`.
-pub fn paint(painter: &egui::Painter, rect: Rect, params: Params) {
+pub fn paint(painter: &egui::Painter, rect: Rect, mut params: Params) {
+    // The player's ink is additive (alpha 0), which the shader would read as invisible: take its brightness as the opacity.
+    let [r, g, b, a] = params.col.to_array();
+    if a == 0 {
+        params.col = Color32::from_rgba_premultiplied(r, g, b, r.max(g).max(b));
+    }
     let sh = shared(painter.ctx());
     let cb = egui_glow::CallbackFn::new(move |info, gp| run(&sh, &params, &info, gp));
     painter.add(egui::PaintCallback { rect, callback: Arc::new(cb) });

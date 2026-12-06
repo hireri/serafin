@@ -18,9 +18,8 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.RandomAccessFile
 import java.net.URI
-import java.net.http.HttpClient
-import java.net.http.HttpRequest
-import java.net.http.HttpResponse
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import java.time.Duration
 
 /**
@@ -42,7 +41,8 @@ object Hls {
 
     /** Insertion-ordered so the oldest stream is the one evicted. */
     private val entries = java.util.Collections.synchronizedMap(LinkedHashMap<String, Entry>())
-    private val http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build()
+    // OkHttp, not java.net.http: the latter does not exist on Android.
+    private val http = OkHttpClient.Builder().connectTimeout(Duration.ofSeconds(10)).callTimeout(Duration.ofSeconds(20)).build()
     private const val KEEP = 8
     private val dir get() = File(DesktopPaths.dataDir, "cache/hls")
 
@@ -110,8 +110,10 @@ object Hls {
         return init to lines.filterNot { it.startsWith("#") }.map { base.resolve(it).toString() }
     }
 
-    private fun fetchBytes(url: String): ByteArray = http.send(HttpRequest.newBuilder(URI(url)).timeout(Duration.ofSeconds(20)).header("User-Agent", "Mozilla/5.0").build(), HttpResponse.BodyHandlers.ofByteArray())
-        .also { check(it.statusCode() in 200..299) { "HLS fetch failed (${it.statusCode()})" } }.body()
+    private fun fetchBytes(url: String): ByteArray = http.newCall(Request.Builder().url(url).header("User-Agent", "Mozilla/5.0").build()).execute().use {
+        check(it.isSuccessful) { "HLS fetch failed (${it.code})" }
+        it.body.bytes()
+    }
 
     private fun fetchText(url: String) = String(fetchBytes(url))
 

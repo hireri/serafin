@@ -426,14 +426,14 @@ impl App {
         }
         let (mut run, mut close, mut clear, mut rm) = (None::<Kind>, esc && live, false, None::<String>);
         Area::new(Id::unique("palette-scrim")).order(Order::Foreground).fixed_pos(scr.min).show(ctx, |ui| {
-            let r = ui.allocate_rect(scr, Sense::click());
+            let r = ui.allocate_rect(scr, Sense::click_and_drag());
             close |= r.pressed() && live;
             ui.painter().rect_filled(scr, 0., Color32::from_black_alpha((107. * veil) as u8));
         });
         let box_layer = LayerId::new(Order::Tooltip, Id::unique("palette-box"));
         Area::new(box_layer.id).order(Order::Tooltip).fixed_pos(boxr.min).show(ctx, |ui| {
             ui.set_opacity(if search { 1. } else { veil });
-            ui.allocate_rect(shown, Sense::click()); // clicks on the box must not count as outside
+            ui.allocate_rect(shown, Sense::click_and_drag()); // clicks on the box must not count as outside
             let p = ui.painter().clone().with_clip_rect(scr.expand(80.));
             let cr = if search { 16. - 4. * rise } else { 12. };
             shadow(&p, shown, cr, 24, 64, 115);
@@ -445,7 +445,8 @@ impl App {
             let (lx, ex) = if search { (shown.min.x + 20., shown.min.x + 36.) } else { (x0 + 24., x0 + 42.) };
             icon(ui, icon!("search"), pos2(lx, ic), 16., t.tm);
             let edit = Rect::from_min_max(pos2(ex, ic - 16.), pos2((if search { shown.max.x } else { boxr.max.x }) - 16., ic + 16.));
-            if live {
+            // Guarded: request_focus interrupts the IME, which on Android hides and re-shows the keyboard every frame.
+            if live && !ui.memory(|m| m.has_focus(input_id)) {
                 ui.memory_mut(|m| m.request_focus(input_id)); // modal: typing always goes to the palette
             }
             let te = ui.put(edit, egui::TextEdit::singleline(&mut st.query).id(input_id).frame(egui::Frame::NONE).font(font(if search { 13. } else { 15. })).align(Align2::LEFT_CENTER)

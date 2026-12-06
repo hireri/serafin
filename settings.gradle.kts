@@ -24,3 +24,5 @@ dependencyResolutionManagement {
 }
 
 include(":shims", ":innertube", ":upstream", ":daemon")
+// The Android host is opt-in (android/build.sh sets this): CI runners have ANDROID_HOME and must not pick it up.
+if (System.getenv("SERAFIN_ANDROID") != null || file("local.properties").exists()) include(":android")

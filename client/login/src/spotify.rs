@@ -20,6 +20,17 @@ pub struct Login {
     pub credentials: Credentials,
 }
 
+/// The session settings every Spotify session here uses. Credentials are obtained with the Keymaster client id (CLIENT_ID), and
+/// login5 asks for a token under the session's client id, so the two must match. librespot's default is the Keymaster id on
+/// desktop but Spotify's Android app id on Android, which Spotify answers with a generic INVALID_CREDENTIALS.
+pub fn session_config(device_id: Option<String>) -> SessionConfig {
+    let mut config = SessionConfig { client_id: CLIENT_ID.into(), ..SessionConfig::default() };
+    if let Some(id) = device_id {
+        config.device_id = id;
+    }
+    config
+}
+
 fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tokio runtime")
 }
@@ -36,13 +47,16 @@ pub fn sign_in() -> ! {
         std::process::exit(1);
     });
     let result = (|| -> Result<(), Box<dyn std::error::Error>> {
-        let token = librespot_oauth::OAuthClientBuilder::new(CLIENT_ID, &format!("http://{REDIRECT_ADDR}/login"), vec!["streaming"])
-            .open_in_browser()
+        let builder = librespot_oauth::OAuthClientBuilder::new(CLIENT_ID, &format!("http://{REDIRECT_ADDR}/login"), vec!["streaming"]);
+        // On Android there is no `open` crate backend: the app reads the printed "Browse to: <url>" line and opens it itself.
+        #[cfg(not(target_os = "android"))]
+        let builder = builder.open_in_browser();
+        let token = builder
             .with_custom_message("<html><body>Signed in. You can close this tab and go back to Serafin.</body></html>")
             .build()?
             .get_access_token()?;
         let login = runtime().block_on(async {
-            let config = SessionConfig::default();
+            let config = session_config(None);
             let device_id = config.device_id.clone();
             let session = Session::new(config, None);
             session.connect(Credentials::with_access_token(token.access_token), false).await?;
@@ -74,7 +88,7 @@ pub fn token() -> ! {
     };
     let minted = runtime().block_on(async {
         tokio::time::timeout(Duration::from_secs(20), async {
-            let session = Session::new(SessionConfig { device_id: login.device_id, ..SessionConfig::default() }, None);
+            let session = Session::new(session_config(Some(login.device_id)), None);
             session.connect(login.credentials, false).await?;
             let token = session.login5().auth_token().await?;
             let client_token = session.spclient().client_token().await?;
@@ -91,8 +105,10 @@ pub fn token() -> ! {
         }
         Ok(Err(e)) => {
             eprintln!("spotify token: {e}");
-            // Only a refused login asks the user to sign in again; anything else is retried later.
-            std::process::exit(if e.kind == ErrorKind::PermissionDenied { REJECTED } else { 1 })
+            // Only a refused login asks the user to sign in again; anything else is retried later. login5 reports a refused stored
+            // login as an invalid-state error ("Login request was denied: INVALID_CREDENTIALS"), not as PermissionDenied.
+            let refused = e.kind == ErrorKind::PermissionDenied || e.to_string().contains("INVALID_CREDENTIALS");
+            std::process::exit(if refused { REJECTED } else { 1 })
         }
         Err(_) => {
             eprintln!("spotify token: timed out");

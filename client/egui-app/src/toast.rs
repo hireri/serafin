@@ -2,7 +2,7 @@
 
 use crate::gfx::Pressed;
 use crate::theme::Theme;
-use eframe::egui::{self, vec2, Align2, Color32, Context, FontId, Sense, Stroke};
+use eframe::egui::{self, pos2, vec2, Align2, Color32, Context, FontId, Rect, Sense, Stroke};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -11,14 +11,28 @@ const MAX_W: f32 = 420.;
 const PAD_X: f32 = 18.;
 const PAD_Y: f32 = 10.;
 const MAX: usize = 4;
+const UNDO_LIFETIME: Duration = Duration::from_millis(3800);
+const RICH_LIFETIME: Duration = Duration::from_millis(2200);
 
 struct Toast {
     text: String,
     error: bool,
     until: Instant,
+    life: Duration,
+    /// Undo button: runs once when pressed.
+    undo: Option<Box<dyn FnOnce() + Send>>,
+    /// Avatar bubble (initial, colour) in front of the text.
+    avatar: Option<(char, Color32)>,
 }
 
 static QUEUE: Mutex<Vec<Toast>> = Mutex::new(Vec::new());
+/// Extra height phone toasts sit above the bottom edge (dock and mini player); set by the phone shell each frame.
+static PHONE_LIFT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+pub fn set_phone_lift(px: f32) {
+    PHONE_LIFT.store(px.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
 static CTX: Mutex<Option<Context>> = Mutex::new(None);
 
 pub fn init(ctx: &Context) {
@@ -33,15 +47,28 @@ pub fn info(text: impl Into<String>) {
     push(text.into(), false);
 }
 
+/// Toast with an Undo button for 3.8 s; `undo` runs on the thread that calls `show`.
+pub fn undo(text: impl Into<String>, undo: impl FnOnce() + Send + 'static) {
+    push_with(Toast { text: text.into(), error: false, until: Instant::now() + UNDO_LIFETIME, life: UNDO_LIFETIME, undo: Some(Box::new(undo)), avatar: None });
+}
+
+/// Toast with a round avatar in front of the text.
+pub fn rich(text: impl Into<String>, initial: char, colour: Color32) {
+    push_with(Toast { text: text.into(), error: false, until: Instant::now() + RICH_LIFETIME, life: RICH_LIFETIME, undo: None, avatar: Some((initial, colour)) });
+}
+
 fn push(text: String, error: bool) {
-    let until = Instant::now() + LIFETIME;
+    push_with(Toast { text, error, until: Instant::now() + LIFETIME, life: LIFETIME, undo: None, avatar: None });
+}
+
+fn push_with(new: Toast) {
     {
         let mut q = QUEUE.lock().unwrap();
         // A repeated message refreshes the existing toast instead of stacking.
-        match q.iter_mut().find(|t| t.text == text) {
-            Some(t) => t.until = until,
+        match q.iter_mut().find(|t| t.text == new.text) {
+            Some(t) => t.until = new.until,
             None => {
-                q.push(Toast { text, error, until });
+                q.push(new);
                 if q.len() > MAX {
                     q.remove(0);
                 }
@@ -55,35 +82,65 @@ fn push(text: String, error: bool) {
 
 pub fn show(ctx: &Context, t: &Theme, lift: f32) {
     const ENTER: f32 = 0.12;
+    let phone = crate::phone::is_phone();
+    let lift = lift + if phone { f32::from_bits(PHONE_LIFT.load(std::sync::atomic::Ordering::Relaxed)) } else { 0. };
     let now = Instant::now();
     let mut q = QUEUE.lock().unwrap();
     q.retain(|x| x.until > now);
     let Some(soonest) = q.iter().map(|x| x.until).min() else { return };
     ctx.request_repaint_after(soonest - now);
     let mut dismissed = None;
+    let mut undone = None;
     egui::Area::new(egui::Id::unique("toasts")).order(egui::Order::Tooltip).anchor(Align2::CENTER_BOTTOM, [0., -(16. + lift)]).show(ctx, |ui| ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
         ui.spacing_mut().item_spacing.y = 8.;
         // Each toast is sized to its own text (wrapping only past MAX_W), never to a shared width.
         for (i, x) in q.iter().enumerate() {
-            let age = (LIFETIME - (x.until - now)).as_secs_f32();
+            let age = (x.life - (x.until - now)).as_secs_f32();
             let k = (age / ENTER).clamp(0., 1.);
             if k < 1. {
                 ctx.request_repaint();
             }
             let e = k;
-            let ink = if x.error { Color32::from_rgb(0xe5, 0x6b, 0x6b) } else { t.tx };
-            let galley = ui.painter().layout(x.text.clone(), FontId::proportional(13.), ink.gamma_multiply(e), MAX_W - 2. * PAD_X);
-            let size = vec2(galley.size().x + 2. * PAD_X, galley.size().y.max(16.) + 2. * PAD_Y);
+            // Phone: the mockup's light pill with dark ink.
+            let (bg, ink, edge) = if phone { (Color32::from_rgb(0xf4, 0xf1, 0xf0), Color32::from_rgb(0x1a, 0x12, 0x14), Color32::TRANSPARENT) } else { (t.s2, if x.error { Color32::from_rgb(0xe5, 0x6b, 0x6b) } else { t.tx }, t.s3) };
+            let ink = if phone && x.error { Color32::from_rgb(0xb0, 0x2a, 0x3a) } else { ink };
+            let font = if phone { crate::gfx::font_w(13., crate::gfx::Weight::Semi) } else { FontId::proportional(13.) };
+            let galley = ui.painter().layout(x.text.clone(), font, ink.gamma_multiply(e), MAX_W - 2. * PAD_X);
+            let (left, right, btn_w) = (if x.avatar.is_some() { 6. + 22. + 8. } else { PAD_X }, if x.undo.is_some() { 6. } else { PAD_X }, if x.undo.is_some() { 14. * 2. + 36. } else { 0. });
+            let gap = if x.undo.is_some() { 14. } else { 0. };
+            let h = if x.undo.is_some() || x.avatar.is_some() { 46. } else { galley.size().y.max(16.) + 2. * PAD_Y };
+            let size = vec2(left + galley.size().x + gap + btn_w + right, h);
             let (rect, r) = ui.allocate_exact_size(size, Sense::click());
             let p = ui.painter();
-            p.rect(rect, 255., t.s2.gamma_multiply(e), Stroke::new(1., t.s3.gamma_multiply(e)), egui::StrokeKind::Inside);
-            p.galley(rect.min + vec2(PAD_X, PAD_Y), galley, ink);
-            if r.on_hover_cursor(egui::CursorIcon::PointingHand).pressed() {
+            p.rect(rect, if phone { 23. } else { 255. }, bg.gamma_multiply(e), Stroke::new(1., edge.gamma_multiply(e)), egui::StrokeKind::Inside);
+            if let Some((c, col)) = x.avatar {
+                let ctr = pos2(rect.min.x + 6. + 11., rect.center().y);
+                p.circle_filled(ctr, 11., col.gamma_multiply(e));
+                p.text(ctr, Align2::CENTER_CENTER, c, FontId::proportional(11.), Color32::WHITE.gamma_multiply(e));
+            }
+            let gy = if x.undo.is_some() || x.avatar.is_some() { rect.center().y - galley.size().y / 2. } else { rect.min.y + PAD_Y };
+            p.galley(pos2(rect.min.x + left, gy), galley, ink);
+            if x.undo.is_some() {
+                let b = Rect::from_min_size(pos2(rect.max.x - 6. - btn_w, rect.center().y - 17.), vec2(btn_w, 34.));
+                let hit = ui.interact(b, ui.scope_id().with(("undo", i)), Sense::click());
+                let p = ui.painter();
+                p.rect_filled(b, 17., Color32::from_rgba_unmultiplied(0x1a, 0x12, 0x14, if hit.is_pointer_button_down_on() { 48 } else { 24 }).gamma_multiply(e));
+                p.text(b.center(), Align2::CENTER_CENTER, "Undo", crate::gfx::font_w(13., crate::gfx::Weight::Bold), Color32::from_rgb(0x7a, 0x2a, 0x36).gamma_multiply(e));
+                if hit.clicked() {
+                    undone = Some(i);
+                }
+            } else if r.on_hover_cursor(egui::CursorIcon::PointingHand).pressed() {
                 dismissed = Some(i);
             }
         }
     }));
-    if let Some(i) = dismissed {
+    if let Some(i) = undone {
+        let f = q.remove(i).undo;
+        drop(q);
+        if let Some(f) = f {
+            f();
+        }
+    } else if let Some(i) = dismissed {
         q.remove(i);
     }
 }

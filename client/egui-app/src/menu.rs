@@ -2,6 +2,8 @@
 //! Caller owns the `open` flag (toggle it from the anchor button); the menu closes itself on Esc or a press outside it.
 //! It stays open after a pick so radio-style menus can show the change; set `open = false` to close on pick.
 
+#[cfg(target_os = "android")]
+use crate::rfd;
 use crate::tip::Tip;
 use crate::app::App;
 use crate::data::{self, State, Track};
@@ -69,8 +71,9 @@ pub fn show_sized(ctx: &Context, t: &Theme, id: &'static str, open: &mut bool, a
     pos.x = pos.x.min(scr.max.x - width - 8.).max(8.);
     let rect = Rect::from_min_size(pos, vec2(width, h));
     let mut picked = None;
+    crate::phone::scroll::block(ctx, scr, true);
     Area::new(Id::unique(id)).order(Order::Foreground).fixed_pos(pos).show(ctx, |ui| {
-        ui.allocate_rect(rect, Sense::click()); // swallow clicks so they don't reach widgets beneath
+        ui.allocate_rect(rect, Sense::click_and_drag()); // swallow clicks so they don't reach widgets beneath
         let p = ui.painter().clone();
         shadow(&p, rect, 14., 16, 40, 102);
         p.rect_filled(rect, rad(14.), t.s2);
@@ -224,6 +227,13 @@ impl App {
         }
     }
 
+    /// Toast after "Play next" / "Add to queue"; in a party it warns about songs the room may not be able to play.
+    pub(crate) fn queued_toast(&self, next: bool, tracks: &[Track]) {
+        let base = if next { "Playing next" } else { "Added to queue" };
+        let foreign = tracks.iter().any(|t| !matches!(t.source.as_str(), "youtube" | "yt"));
+        crate::toast::info(if foreign && self.party.room.is_some() && crate::phone::is_phone() { format!("{base} · guests may not hear this song") } else { base.to_string() });
+    }
+
     /// Whether an image can be set on `it`: a playlist the user owns on a source that allows it, or (Jellyfin only) an album or artist.
     pub fn can_image(&self, it: &data::Item) -> bool {
         let src = it.source.as_deref().unwrap_or("yt");
@@ -307,17 +317,44 @@ impl App {
         }
     }
 
-    /// Draws the right-click menu in `ctx_menu`, if any, and runs the picked action.
+    /// Draws the right-click menu in `ctx_menu`, if any, and runs the picked action. On a phone it is a bottom sheet.
     pub fn context_menu(&mut self, ctx: &Context) {
-        let Some((at, target)) = self.ctx_menu.clone() else { return };
-        let t = self.t;
+        let Some((at, target)) = self.ctx_menu.clone() else {
+            if crate::phone::is_phone() {
+                crate::phone::player::track_sheet_leaving(self, ctx);
+            }
+            return;
+        };
+        let Some((items, songs, saved)) = self.menu_items(ctx, &target) else {
+            self.ctx_menu = None;
+            return;
+        };
+        let picked = if crate::phone::is_phone() {
+            crate::phone::player::track_sheet(self, ctx, &target, &items)
+        } else {
+            let mut open = true;
+            let picked = show(ctx, &self.t, "ctx-menu", &mut open, at, self.ctx_keep, &items);
+            if !open || picked.is_some() {
+                self.ctx_menu = None;
+                self.ctx_keep = Rect::NOTHING;
+            }
+            picked
+        };
+        if let Some(pick) = picked {
+            self.run_pick(ctx, at, target, pick, songs, saved);
+        }
+    }
+
+    /// The rows `target`'s menu offers, the songs an item would play (`None` while its page is loading) and whether it is saved.
+    /// `None` when a queue entry is gone.
+    fn menu_items(&mut self, ctx: &Context, target: &Target) -> Option<(Vec<Item<'static>>, Option<Vec<Track>>, Option<bool>)> {
         let mut items = vec![];
         // Songs an album/playlist/artist item would play; `None` while its page is still loading.
         let mut songs: Option<Vec<Track>> = None;
         let mut saved = None;
         // Any source with a radio can stand in for one without.
         let radio = (!self.sources.with_cap("radio").is_empty()).then_some(Item::Action(RADIO, "Start radio", Some(icon!("radio"))));
-        match &target {
+        match target {
             Target::VizStyle => {
                 let n = if crate::viz_pm::available() { crate::viz::STYLES.len() } else { crate::viz::STYLES.len() - 1 };
                 items.push(Item::Heading("Visualizer"));
@@ -333,7 +370,7 @@ impl App {
                 if self.can_file(std::slice::from_ref(tr)) {
                     items.push(Item::Action(ADD, "Add to playlist…", Some(icon!("pl"))));
                 }
-                if matches!(&target, Target::PlTrack(..)) {
+                if matches!(target, Target::PlTrack(..)) {
                     items.push(Item::Action(REMOVE_PL, "Remove from this playlist", Some(icon!("mtrash"))));
                 }
                 if !local {
@@ -391,10 +428,7 @@ impl App {
                 }
             }
             Target::Queue(i) => {
-                let Some(tr) = self.pl.track_at(*i) else {
-                    self.ctx_menu = None;
-                    return;
-                };
+                let tr = self.pl.track_at(*i)?;
                 let cur = self.pl.is_current(&tr);
                 if !cur {
                     items.extend([Item::Action(PLAY, "Play now", Some(icon!("mplay"))), Item::Action(NEXT, "Play next", Some(icon!("mnext"))), Item::Action(REMOVE, "Remove from queue", Some(icon!("x")))]);
@@ -412,12 +446,12 @@ impl App {
                 }
             }
         }
-        if let Target::Item(it) = &target {
+        if let Target::Item(it) = target {
             if self.can_image(it) {
                 items.push(Item::Action(COVER, "Change image…", Some(icon!("mopen"))));
             }
         }
-        let link_src: Option<String> = match &target {
+        let link_src: Option<String> = match target {
             Target::Track(t) | Target::PlTrack(t, _) => Some(t.source.clone()),
             Target::Item(i) => i.source.clone(),
             Target::Queue(i) => self.pl.track_at(*i).map(|t| t.source),
@@ -426,13 +460,11 @@ impl App {
         if linkable(link_src.as_deref()) {
             items.extend([Item::Divider, Item::Action(LINK, "Copy link", Some(icon!("mlink")))]);
         }
-        let mut open = true;
-        let picked = show(ctx, &t, "ctx-menu", &mut open, at, self.ctx_keep, &items);
-        if !open || picked.is_some() {
-            self.ctx_menu = None;
-            self.ctx_keep = Rect::NOTHING;
-        }
-        let Some(pick) = picked else { return };
+        Some((items, songs, saved))
+    }
+
+    /// Runs `pick` (a row of `menu_items`) on `target`; `at` is where a follow-up popup opens.
+    fn run_pick(&mut self, ctx: &Context, at: egui::Pos2, target: Target, pick: usize, songs: Option<Vec<Track>>, saved: Option<bool>) {
         match target {
             Target::VizStyle => self.opts.viz_style = (pick - VIZ_BASE) as u8,
             Target::PlTrack(tr, pid) if pick == REMOVE_PL => self.data.remove_from_playlist(ctx, &pid, &[tr]),
@@ -441,7 +473,7 @@ impl App {
                     PLAY => self.pl.play_tracks(ctx, &ts, 0, false),
                     NEXT | QUEUE => {
                         self.pl.enqueue(ctx, &ts, pick == NEXT);
-                        crate::toast::info(if pick == NEXT { "Playing next" } else { "Added to queue" });
+                        self.queued_toast(pick == NEXT, &ts);
                     }
                     DOWNLOAD => crate::downloads::toggle_all(&ts),
                     ADD => self.pl_pick = Some((at, ts)),
@@ -462,7 +494,7 @@ impl App {
                 PLAY => self.pl.play_tracks(ctx, std::slice::from_ref(&tr), 0, false),
                 NEXT | QUEUE => {
                     self.pl.enqueue(ctx, std::slice::from_ref(&tr), pick == NEXT);
-                    crate::toast::info(if pick == NEXT { "Playing next" } else { "Added to queue" });
+                    self.queued_toast(pick == NEXT, std::slice::from_ref(&tr));
                 }
                 SONG => self.open_song(tr),
                 ARTIST => self.open_artist(tr.artist_id.as_deref().unwrap_or_default()),
@@ -482,7 +514,7 @@ impl App {
                     }
                     NEXT | QUEUE => {
                         self.pl.enqueue(ctx, &v, pick == NEXT);
-                        crate::toast::info(if pick == NEXT { "Playing next" } else { "Added to queue" });
+                        self.queued_toast(pick == NEXT, &v);
                     }
                     OPEN => {
                         if let Some((kind, route)) = crate::live::target(&it) {

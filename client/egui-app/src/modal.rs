@@ -48,14 +48,15 @@ pub fn show(ctx: &Context, t: &Theme, id: &'static str, width: f32, add: impl Fn
     if h > 0. && ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !rect.contains(p))) {
         return true;
     }
+    crate::phone::scroll::block(ctx, scr, true);
     // Faint scrim that also keeps clicks from reaching the page beneath.
     egui::Area::new(Id::NULL.with(("modal-scrim", id))).order(egui::Order::Foreground).fixed_pos(scr.min).show(ctx, |ui| {
-        ui.allocate_rect(scr, egui::Sense::click());
+        ui.allocate_rect(scr, egui::Sense::click_and_drag());
         ui.painter().rect_filled(scr, 0., Color32::from_black_alpha((55. * k) as u8));
     });
     egui::Area::new(Id::NULL.with(("modal-card", id))).order(egui::Order::Foreground).fixed_pos(rect.min).show(ctx, |ui| {
         ui.set_opacity(if h > 0. { k } else { 0. });
-        ui.allocate_rect(rect, egui::Sense::click());
+        ui.allocate_rect(rect, egui::Sense::click_and_drag());
         let p = ui.painter().clone().with_clip_rect(scr);
         shadow(&p, rect, 16., 16, 40, 102);
         p.rect_filled(rect, rad(16.), t.s2);

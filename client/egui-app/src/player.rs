@@ -30,7 +30,7 @@ pub struct Song {
     pub thumbnail: Option<String>,
     pub artist_id: Option<String>,
     pub album_id: Option<String>,
-    explicit: bool,
+    pub(crate) explicit: bool,
     source: String,
     /// Appended by endless mode rather than queued by the user.
     auto: bool,
@@ -56,6 +56,9 @@ fn first_auto(queue: &[Song], c: usize) -> Option<usize> {
     queue.iter().enumerate().skip(c + 1).find(|(_, s)| s.auto).map(|(i, _)| i)
 }
 
+/// The compact header's cover on a phone.
+const PHONE_THUMB: f32 = 54.;
+
 /// Where a song's cover and two text lines sit, so one can travel between the header and a queue row.
 #[derive(Clone, Copy)]
 struct Place {
@@ -70,9 +73,10 @@ struct Place {
 
 impl Place {
     /// `a` is the cover's width over height (1 unless it is a wide video thumbnail).
-    fn header(x0: f32, x1: f32, top: f32, a: f32) -> Place {
-        let art = Rect::from_min_size(pos2(x0, top), vec2(46. * a, 46.));
-        Place { art, tx: art.max.x + 10., title_y: top + 14., artist_y: top + 33., title_size: 15., artist_size: 13., right: x1 - 72. }
+    fn header(x0: f32, x1: f32, top: f32, a: f32, phone: bool) -> Place {
+        let (h, room) = if phone { (PHONE_THUMB, 88.) } else { (46., 72.) };
+        let art = Rect::from_min_size(pos2(x0, top), vec2(h * a, h));
+        Place { art, tx: art.max.x + 10., title_y: top + h / 2. - 9., artist_y: top + h / 2. + 10., title_size: 15., artist_size: 13., right: x1 - room }
     }
 
     /// A list row's layout; History rows have no grip or remove button, so they sit closer to the edges.
@@ -295,9 +299,9 @@ pub struct Player {
     like: Option<(bool, Track, Receiver<Result<(), String>>)>,
     /// A like change for `App` to mirror into the cached Liked songs page (applied the frame it happens).
     pub like_event: Option<(Track, bool)>,
-    scroll: f32,
+    pub(crate) scroll: f32,
     lyr_anim: LyrAnim,
-    card_scroll: f32,
+    pub(crate) card_scroll: f32,
     lyr: Lyr,
     /// The other providers' lyrics for the current song, in cycling order (see `cycle_lyrics`).
     lyr_alts: Vec<Lyrics>,
@@ -319,7 +323,7 @@ pub struct Player {
     queued: Option<Queued>,
 }
 
-fn clock(s: f32) -> String {
+pub(crate) fn clock(s: f32) -> String {
     format!("{}:{:02}", s as u32 / 60, s as u32 % 60)
 }
 
@@ -421,7 +425,7 @@ impl Player {
     }
 
     /// While the queue slides after a jump: the index that was playing and the eased progress.
-    fn qflight(&self, now: f64) -> Option<(usize, f32)> {
+    pub(crate) fn qflight(&self, now: f64) -> Option<(usize, f32)> {
         let (from, t0) = self.qjump?;
         let moving = from != self.cur && from < self.queue.len() && from.abs_diff(self.cur) <= 8 && now - t0 < QSLIDE;
         moving.then(|| (from, ease_out_soft(((now - t0) / QSLIDE) as f32)))
@@ -866,10 +870,24 @@ impl Player {
         self.ahead = Some((id, rx));
     }
 
+    /// Queue index a skip in `dir` lands on (negative: next, positive: the song before); `None` past either end.
+    pub fn neighbour(&self, dir: f32) -> Option<usize> {
+        let playable = |i: &usize| self.off_of(&self.queue[*i]).is_none();
+        if dir < 0. {
+            (self.cur + 1..self.queue.len()).find(playable).or_else(|| (self.repeat == 1).then(|| (0..self.queue.len()).find(playable)).flatten())
+        } else {
+            (0..self.cur).rev().find(playable)
+        }
+    }
+
+    /// A track swipe landed on queue item `i`. It already showed the song arriving, so the queue does not fly it in again.
+    pub fn swipe_to(&mut self, ctx: &egui::Context, i: usize) {
+        self.play_at(ctx, i, 0.);
+        self.qjump = None;
+    }
+
     pub fn next(&mut self, ctx: &egui::Context) {
-        let playable = |i: usize| self.off_of(&self.queue[i]).is_none();
-        let target = (self.cur + 1..self.queue.len()).find(|&i| playable(i)).or_else(|| if self.repeat == 1 { (0..self.queue.len()).find(|&i| playable(i)) } else { None });
-        match target {
+        match self.neighbour(-1.) {
             Some(i) => {
                 let skipped = i.saturating_sub(self.cur + 1);
                 if skipped > 0 {
@@ -882,8 +900,7 @@ impl Player {
     }
 
     pub fn prev(&mut self, ctx: &egui::Context) {
-        let before = (0..self.cur).rev().find(|&i| self.off_of(&self.queue[i]).is_none());
-        match before.filter(|_| self.pos <= 3.) {
+        match self.neighbour(1.).filter(|_| self.pos <= 3.) {
             Some(i) => self.play_at(ctx, i, 0.),
             None => self.seek(0.),
         }
@@ -1371,8 +1388,14 @@ impl Player {
 }
 
 /// Thin progress/volume bar; grows on hover like the scrubber in the mock. Returns the pointer fraction while pressed.
-fn bar(ui: &egui::Ui, key: &str, rect: Rect, track: Color32, fill: Color32, frac: f32, grow: bool, cached: &[(f32, f32)]) -> Option<f32> {
-    let resp = ui.interact(rect.expand2(vec2(0., 6.)), ui.scope_id().with(key), Sense::click_and_drag());
+pub(crate) fn bar(ui: &egui::Ui, key: &str, rect: Rect, track: Color32, fill: Color32, frac: f32, grow: bool, cached: &[(f32, f32)]) -> Option<f32> {
+    bar_hit(ui, key, rect, track, fill, frac, grow, cached, 6.)
+}
+
+/// [`bar`] that a press up to `pad` above or below grabs (a phone needs a taller target).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn bar_hit(ui: &egui::Ui, key: &str, rect: Rect, track: Color32, fill: Color32, frac: f32, grow: bool, cached: &[(f32, f32)], pad: f32) -> Option<f32> {
+    let resp = ui.interact(rect.expand2(vec2(0., pad)), ui.scope_id().with(key), Sense::click_and_drag());
     let base = rect.height().max(4.);
     let h = if grow { base + 2. * ui.ctx().calm_bool_ease(ui.scope_id().with((key, "h")), resp.hovered(), 0.12, ease_out) } else { base };
     let r = Rect::from_center_size(rect.center(), vec2(rect.width(), h));
@@ -1386,7 +1409,11 @@ fn bar(ui: &egui::Ui, key: &str, rect: Rect, track: Color32, fill: Color32, frac
 }
 
 /// Hover affordance for a text link: pointing hand and a 1px underline in the text colour.
-fn link_hover(ctx: &egui::Context, p: &egui::Painter, resp: &egui::Response, r: Rect, col: Color32) {
+pub(crate) fn link_hover(ctx: &egui::Context, p: &egui::Painter, resp: &egui::Response, r: Rect, col: Color32) {
+    // Touch has no hover: a finger resting on or dragging across a label must not underline it.
+    if crate::phone::is_phone() {
+        return;
+    }
     if resp.hovered() {
         ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
         p.line_segment([r.left_bottom() + vec2(0., 1.), r.right_bottom() + vec2(0., 1.)], (1., col));
@@ -1423,15 +1450,15 @@ const GAP_ROW: f32 = 40. + 16.;
 const BROWSE_HOLD: f64 = 5.;
 
 /// Cover, backdrop and video crossfade time.
-const ART_FADE: f32 = 0.25;
+pub(crate) const ART_FADE: f32 = 0.25;
 
 /// Cubic ease-in-out, so a crossfade starts and ends gently instead of ramping linearly.
-fn ease_in_out(t: f32) -> f32 {
+pub(crate) fn ease_in_out(t: f32) -> f32 {
     if t < 0.5 { 4. * t * t * t } else { 1. - (-2. * t + 2.).powi(3) / 2. }
 }
 
 /// `animate_value` with an easing curve: eases from wherever the value is now to `to`; `secs` 0 snaps.
-fn ease_to(ctx: &egui::Context, id: egui::Id, to: f32, secs: f32) -> f32 {
+pub(crate) fn ease_to(ctx: &egui::Context, id: egui::Id, to: f32, secs: f32) -> f32 {
     let now = ctx.input(|i| i.time);
     // (from, to, start time)
     let (from, goal, t0) = ctx.data(|d| d.get_temp::<(f32, f32, f64)>(id)).unwrap_or((to, to, now));
@@ -1448,39 +1475,128 @@ fn ease_to(ctx: &egui::Context, id: egui::Id, to: f32, secs: f32) -> f32 {
 
 /// What the player art shows, kept in egui memory between frames.
 #[derive(Clone, Default)]
-struct ArtFade {
+pub(crate) struct ArtFade {
     /// The cover url being faded in (or fully shown), and the one it replaced while fading.
-    shown: Option<String>,
-    prev: Option<String>,
+    pub shown: Option<String>,
+    pub prev: Option<String>,
     /// Bumped on each switch; `animate_value` eases toward it so the fade runs from `gen - 1` to `gen`.
-    gen: u32,
+    pub gen: u32,
     /// Last video frame, kept (and its texture alive) so the video can fade out after video.rs drops it.
     last: Option<(egui::TextureHandle, f32)>,
 }
 
 /// Opacity of the button backgrounds over the backdrop, low enough for the cover to show through.
-const GLASS: f32 = 0.6;
+pub(crate) const GLASS: f32 = 0.6;
 
 /// The card's ink and surfaces over its tone-mapped backdrop: `dark` (the cover-tinted theme) with light ink, or at
 /// `light` = 1 black ink on a light theme of the same tone. There is no faint tier: small text needs the muted one.
-fn card_ink(dark: Theme, tone: Option<(f32, f32)>, light: f32) -> Theme {
+pub(crate) fn card_ink(dark: Theme, tone: Option<(f32, f32)>, light: f32) -> Theme {
     let hue = dark.hue;
     let muted = oklch(0.82, 0.02, hue);
     let d = Theme { tm: muted, tf: muted, ..dark };
     if light == 0. {
-        return d;
+        return blended(d, 0.);
     }
     let base = tone.map_or_else(|| Theme::idle(false), |t| Theme::tinted(t, false));
     let muted = oklch(0.32, 0.02, hue);
     let l = Theme { tx: oklch(0.18, 0.02, hue), tm: muted, tf: muted, ax: oklch(0.36, 0.12, hue), ..base };
     // `lerp` is opaque, and the light surfaces are translucent black so the backdrop stays bright under them.
     let t = d.lerp(&l, light);
-    Theme { dark: light < 0.5, s2: d.s2.lerp_to_gamma(Color32::from_black_alpha(30), light), s3: d.s3.lerp_to_gamma(Color32::from_black_alpha(46), light), ..t }
+    blended(Theme { dark: light < 0.5, s2: d.s2.lerp_to_gamma(Color32::from_black_alpha(30), light), s3: d.s3.lerp_to_gamma(Color32::from_black_alpha(46), light), ..t }, light)
+}
+
+/// Light ink and surfaces are added onto the blurred cover instead of covering it (BitChord's `additiveChrome`), so its colour
+/// comes through them. Premultiplied alpha 0 is additive; `light` eases back to normal compositing for black ink.
+pub(crate) fn blended(t: Theme, light: f32) -> Theme {
+    // `gain` dims the added ink, which is what keeps muted text apart from the primary.
+    let f = |c: Color32, gain: f32| {
+        let g = gain + (1. - gain) * light;
+        let m = |v: u8| (v as f32 * g).round() as u8;
+        Color32::from_rgba_premultiplied(m(c.r()), m(c.g()), m(c.b()), (c.a() as f32 * light).round() as u8)
+    };
+    // The strengths are BitChord's: much past these, added ink clips to plain white and the cover no longer tints it.
+    Theme { tx: f(t.tx, 0.74), tm: f(t.tm, 0.52), tf: f(t.tf, 0.52), ax: f(t.ax, 0.8), s2: f(t.s2, 1.), s3: f(t.s3, 1.), ..t }
 }
 
 /// Disc behind a header button on the cover: dark under light ink, light under black.
 fn disc_fill(light: f32) -> Color32 {
     Color32::from_black_alpha(140).lerp_to_gamma(Color32::from_white_alpha(191), light)
+}
+
+/// The flying cover's (height, size and x) progress at open fraction `e`. Height lags; size matches it on the way up and holds
+/// until late on the way down. With lyrics or the queue open (`va`) both follow the card exactly.
+fn flight_curves(e: f32, leaving: bool, va: f32) -> (f32, f32) {
+    let rise = e * e;
+    let grow = if leaving { 1. - (1. - e).powi(4) } else { rise };
+    (lerp(rise..=e, va), lerp(grow..=e, va))
+}
+
+const RESYNC_PAD: f32 = 14.;
+
+/// Seconds without a touch before the phone's lyrics take over the controls' room.
+const LYRICS_IDLE: f64 = 5.;
+
+/// How far the lyrics were scrolled last frame, left by `lyrics_view` for [`lyrics_idle`].
+fn lyr_wheel_id() -> egui::Id {
+    egui::Id::NULL.with("lyr-wheel")
+}
+
+/// 0..1: how far the controls have slid away. Scrolling down hides them at once, as does `auto` after a wait; a tap,
+/// a scroll up or `!can` brings them back.
+fn lyrics_idle(ui: &egui::Ui, id: egui::Id, can: bool, auto: bool) -> f32 {
+    let ctx = ui.ctx();
+    let wheel = ctx.data_mut(|d| d.remove_temp::<f32>(lyr_wheel_id())).unwrap_or(0.);
+    let (now, down, tapped) = ctx.input(|i| (i.time, i.pointer.any_down(), i.pointer.any_click()));
+    let mut since = ctx.data(|d| d.get_temp::<f64>(id)).unwrap_or(now);
+    if !can || tapped || wheel > 0. {
+        since = now;
+    } else if wheel < 0. {
+        since = f64::NEG_INFINITY;
+    } else if now - since < LYRICS_IDLE && (down || !auto) {
+        since = now; // a held finger restarts the wait, but doesn't bring hidden controls back: it may be about to scroll
+    }
+    ctx.data_mut(|d| d.insert_temp(id, since));
+    let idle = now - since >= LYRICS_IDLE;
+    if auto && !idle {
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(LYRICS_IDLE - (now - since)));
+    }
+    ctx.calm_bool_ease(id.with("k"), idle, if reduced_motion() { 0. } else { 0.45 }, ease_in_out)
+}
+
+/// Where and how the queue view draws; shared by the desktop card and the phone player.
+#[derive(Clone, Copy)]
+pub(crate) struct QueueSlot {
+    pub body: Rect,
+    pub below: Rect,
+    pub op: f32,
+    pub it: Theme,
+    /// The card rect and the square the backdrop is anchored to (for the fading list edges).
+    pub c: Rect,
+    pub square: Rect,
+    pub blur: Option<egui::TextureId>,
+    /// 1 when the header holds the playing song, so a skip can slide songs through it at `ident_top`.
+    pub va: f32,
+    pub ident_top: f32,
+    /// Phone: bigger hit areas for the grip and the remove button.
+    pub phone: bool,
+}
+
+/// What the phone changes about the sidebar card: it fills the screen, keeps clear of the system bars, scrolls by touch, and has its
+/// collapse and track menu buttons in the header.
+#[derive(Clone, Copy)]
+pub(crate) struct PhoneCard {
+    /// Status bar and gesture bar insets.
+    pub top: f32,
+    pub bottom: f32,
+    pub radius: CornerRadius,
+    /// The player left the fully open state last (else the mini pill), which picks the cover's flight curve.
+    pub leaving: bool,
+    /// The mini pill's cover (a square, or a video's shape), how far open the player is, how far the card is slid down
+    /// from the screen, and the opacity of its backdrop.
+    pub from: Rect,
+    pub e: f32,
+    pub shift: f32,
+    pub fade: f32,
 }
 
 impl App {
@@ -1493,23 +1609,28 @@ impl App {
         }
         // Synced: the card is light in a light app and dark in a dark one, whatever the cover; else the cover picks.
         let force = self.opts.sync_player_theme.then_some(!app_theme.dark);
-        self.player_card(ui, slot, open, app_theme.s0, force);
+        self.player_card(ui, slot, open, app_theme.s0, force, None);
         self.t = app_theme;
     }
 
-    fn player_card(&mut self, ui: &mut egui::Ui, slot: Rect, open: f32, behind: Color32, force: Option<bool>) {
+    pub(crate) fn player_card(&mut self, ui: &mut egui::Ui, slot: Rect, open: f32, behind: Color32, force: Option<bool>, ph: Option<PhoneCard>) {
         let t = self.t;
         let mut owned = App::region(ui, slot);
         let view = self.view;
         // Rounded card inset from the slot like the page card; fixed width so closing just slides it out behind the clip.
-        let c = Rect::from_min_max(pos2(slot.min.x + 10., slot.min.y), pos2(slot.min.x + self.player_w - 10., slot.max.y - 10.));
-        let (x0, x1) = (c.min.x + 18., c.max.x - 18.);
+        let c = if ph.is_some() { slot } else { Rect::from_min_max(pos2(slot.min.x + 10., slot.min.y), pos2(slot.min.x + self.player_w - 10., slot.max.y - 10.)) };
+        let (pt, pb) = ph.map_or((0., 0.), |p| (p.top, p.bottom));
+        let rr = ph.map_or(rad(18.), |p| p.radius);
+        let side = if ph.is_some() { 30. } else { 18. };
+        let (x0, x1) = (c.min.x + side, c.max.x - side);
         let w = x1 - x0;
         // Content scrolls under the card's rounded corners, so the corners are masked afterwards with whatever lies behind the card.
         let outer = owned.painter().clone();
         let corners = |bg: Color32| {
-            round_top_corners(&outer, c, 18., bg);
-            round_bottom_corners(&outer, c, 18., bg);
+            if ph.is_none() {
+                round_top_corners(&outer, c, 18., bg);
+                round_bottom_corners(&outer, c, 18., bg);
+            }
         };
 
         let empty = self.pl.song().is_none();
@@ -1527,41 +1648,72 @@ impl App {
 
         // The whole card scrolls: cover/lyrics/queue slot, then the controls (CTRL_H), then the info cards.
         // `va` morphs the art view (0) into the compact header (1) so the cover and title travel between them.
-        const CTRL_H: f32 = 248.;
+        // On a phone the controls are for thumbs: bigger and further apart, pinned to the bottom of the screen, with the info cards below the fold.
+        let phone = ph.is_some();
+        let user = phone.then(|| self.user_name()).flatten();
+        let s = |d: f32, p: f32| if phone { p } else { d };
+        // Phone controls keep fixed distances from the bottom edge, drawn together a little on short screens.
+        let g = ((c.height() - pt - pb) / 840.).clamp(0.78, 1.);
+        let ctrl_h = if phone { pb + 298. * g + 12. } else { 248. };
+        let head = pt + s(118., 40. + PHONE_THUMB + 14.);
+        let thumb = s(46., PHONE_THUMB);
         let art = view == PlayerView::Art;
         let va = crate::app::anim(ui.ctx(), "pl-view", !art);
         let cards_h = if empty { 0. } else { self.info_cards(ui, c, 0., false) };
         // Lyrics/queue body: shrinks (down to 240) so the controls stay on screen in short windows, caps at 380 so tall ones show the cards.
-        let body_h = (c.height() - 118. - CTRL_H - 6.).clamp(240., 380.);
+        let body_h = (c.height() - head - ctrl_h - 6.).clamp(s(240., 120.), 380.);
         // Framed covers need room for an 18px margin on top and the title row below, so the art view grows past the square.
-        let art_h = c.width() + if self.opts.cover_style == 1 { 42. } else { 0. };
-        let top_h = lerp(art_h..=118. + body_h, va).max(c.height() - CTRL_H - 6. - cards_h);
-        let max_sc = (top_h + CTRL_H + 6. + cards_h - c.height()).max(0.);
+        let art_h = c.width() + if self.opts.cover_style == 1 { 42. + pt } else { 0. };
+        let top_h = lerp(art_h..=head + body_h, va).max(c.height() - ctrl_h - 6. - if phone { 0. } else { cards_h });
+        let max_sc = (top_h + ctrl_h + 6. + cards_h - c.height()).max(0.);
         let sc = self.pl.card_scroll.clamp(0., max_sc);
-        let body_hit = Rect::from_min_max(pos2(x0, c.min.y - sc + 118.), pos2(x1, c.min.y - sc + top_h));
+        let body_hit = Rect::from_min_max(pos2(x0, c.min.y - sc + head), pos2(x1, c.min.y - sc + top_h));
         let wheel = ui.input(|i| i.pointer.hover_pos().filter(|p| c.contains(*p) && (art || !body_hit.contains(*p))).map_or(0., |_| i.smooth_scroll_delta.y));
-        let sc = if open > 0.9 { (sc - wheel).clamp(0., max_sc) } else { sc };
+        let swipe = if ph.is_some() { self.card_swipe(ui, c, ui_id) } else { 0. };
+        let sc = if open > 0.9 { (sc - wheel - swipe).clamp(0., max_sc) } else { sc };
         self.pl.card_scroll = sc;
         let base = c.min.y - sc;
-        let yb = base + top_h + CTRL_H;
+        let yb = base + top_h + ctrl_h;
 
         let square = Rect::from_min_size(pos2(c.min.x, base), vec2(c.width(), c.width()));
 
         // Bottom stack, built upward: error line, mode row, volume, transport, scrubber (14px gaps).
-        let mut y = yb - 12.;
-        y -= 14. + 14.;
-        let modes_y = y - 21.;
-        y -= 42. + 14.;
-        let vol_y = y - 8.;
-        let q_y = vol_y - 8. - 4. - 7.;
-        y -= 16. + 14. + 18.;
-        let tr_y = y - 26.;
-        y -= 52. + 14.;
-        let scrub = Rect::from_min_size(pos2(x0, y - 24.), vec2(w, 24.));
-        let body_bottom = scrub.min.y - 14.;
+        let (modes_y, vol_y, q_y, tr_y, scrub_y) = if phone {
+            let floor = yb + 6. - pb;
+            let modes = floor - 70. * g;
+            let vol = modes - 44. * g;
+            let tr = vol - 86. * g;
+            let seek = tr - 98. * g - 3.5;
+            (modes, vol, vol - 28. * g, tr, seek)
+        } else {
+            let modes = yb - 12. - 28. - 21.;
+            let vol = modes + 21. - 42. - 14. - 8.;
+            let tr = vol + 8. - 16. - 14. - 18. - 26.;
+            (modes, vol, vol - 19., tr, tr + 26. - 52. - 14. - 24.)
+        };
+        // Lyrics left alone while playing: the controls slide off the bottom and the words take the room.
+        let hide = ph.map_or(0., |p| {
+            let synced = matches!(&self.pl.lyr, Lyr::Done(Some(l)) if !l.lines.is_empty());
+            let can = view == PlayerView::Lyrics && matches!(&self.pl.lyr, Lyr::Done(Some(l)) if !l.lines.is_empty()) && sc < 2. && p.e > 0.999;
+            lyrics_idle(ui, ui_id.with("pl-idle"), can, can && self.pl.playing && synced)
+        });
+        let drop = hide * (c.max.y - q_y.min(scrub_y - 22.) + 24.);
+        let scrub = Rect::from_min_size(pos2(x0, scrub_y + drop), vec2(w, 24.));
+        let (modes_y, vol_y, q_y, tr_y) = (modes_y + drop, vol_y + drop, q_y + drop, tr_y + drop);
+        let body_bottom = if phone { lerp(scrub_y - 40.0..=c.max.y - pb - 4., hide) } else { scrub_y - 14. };
+        // Where the art view's title row ends; the cover dissolves into the backdrop above it.
+        let art_bottom = if phone { scrub_y + 3.5 - 96. * g + 27. } else { body_bottom };
+        if phone {
+            let row = |a: f32, b: f32| Rect::from_x_y_ranges(c.x_range(), a..=b);
+            let bars = [row(scrub.min.y - 18., scrub.min.y + 26.), row(vol_y - 20., vol_y + 20.)];
+            ui.ctx().data_mut(|d| {
+                d.insert_temp(crate::phone::player::body_bottom_id(), body_bottom);
+                d.insert_temp(crate::phone::player::bars_id(), bars);
+            });
+        }
 
         // Cover: a square at the top of the art view (a wide video thumbnail floats instead), a 46px thumbnail in the compact header.
-        let ident_top = base + 12. + 32. + 14.;
+        let ident_top = base + pt + s(58., 40.);
         let aspect = url.as_deref().and_then(|u| cover_aspect(ui.ctx(), u, square.size()));
         // A cover that fails to load (a server's URL for a song with no art can 404) must not keep the previous song's cover up
         // forever: the crossfade below only swaps once the new cover has loaded.
@@ -1569,24 +1721,26 @@ impl App {
         let video = aspect.filter(|a| *a > 1.2);
         // "Crop videos" treats a video like a square cover: it is cropped to the square and gets no floating rect.
         let wide = video.filter(|_| self.opts.cover_style != 2);
-        // Framed: every cover floats in an inset frame (a square one gets a square frame) and shrinks while paused.
-        let framed = self.opts.cover_style == 1;
-        let floats = wide.is_some() || framed;
-        let shrink = ui.ctx().calm_bool_ease(ui.scope_id().with("pl-shrink"), framed && !self.pl.playing, if reduced_motion() { 0. } else { 0.35 }, ease_out_soft);
+        // Framed art floats clear of the card's edges and shrinks while paused: every video, and covers too with the
+        // "Framed" setting, which alone parks a square one in an inset frame at the top.
+        let inset = self.opts.cover_style == 1;
+        let framed = inset || wide.is_some();
+        let scale = pause_scale(ui.ctx(), ui.scope_id().with("pl-shrink"), !self.pl.playing);
         // A video's thumbnail is wide: with videos on, the video itself plays in the floating rect (paced by the audio playhead).
         // Videos come from YouTube: with it off the daemon refuses them, so none are asked for.
         let videos = self.sources.can("yt", "video");
-        let want = (videos && self.video_on && video.is_some() && open > 0.5).then(|| self.pl.song().map(|s| s.vid.clone())).flatten().filter(|v| !v.is_empty());
+        let want = (videos && self.video_on && video.is_some() && (open > 0.5 || ph.is_some())).then(|| self.pl.song().map(|s| s.vid.clone())).flatten().filter(|v| !v.is_empty());
         #[cfg(feature = "video")]
         let frame = if self.im.on { None } else { self.video_frame(ui.ctx(), want.as_deref(), self.video_h, false) };
         #[cfg(not(feature = "video"))]
-        let frame: Option<(egui::TextureHandle, f32)> = want.and(None);
+        let frame: Option<(egui::TextureHandle, f32)> = { let _ = &want; None };
 
         // Crossfades: a new cover only replaces the shown one once its cover and blur have loaded; the outgoing layer stays
         // under the incoming one, so the stack is always opaque. The video fades over the cover by `vf`.
         let (ctx, id) = (ui.ctx().clone(), ui.scope_id().with("pl-art"));
         let mut st = ctx.data(|d| d.get_temp::<ArtFade>(id)).unwrap_or_default();
         if url != st.shown && (url.is_none() || ((blur.is_some() || url.as_deref().is_some_and(|u| self.g.tone(u).is_some())) && aspect.is_some())) {
+
             st.prev = if url.is_some() { st.shown.take() } else { None };
             st.shown = url.clone();
             st.gen += 1;
@@ -1607,15 +1761,22 @@ impl App {
         let milk = view == PlayerView::Viz && self.opts.viz_style.max(1) == crate::viz::MILKDROP;
         let bright = !milk && st.shown.as_deref().is_some_and(|u| self.g.card_light(u, force));
         let light = ctx.calm_value(ui_id.with("pl-ink"), if bright { 1. } else { 0. }, 0.4);
-        let it = card_ink(t, tone, light);
+        let mut it = card_ink(t, tone, light);
+        // The ink is added onto what is behind it: over MilkDrop it is plain grey, so the preset colours it and not the cover.
+        if milk {
+            it = blended(Theme::new(0., 0., 0., true), 0.);
+            let muted = Color32::from_gray(102).additive();
+            (it.tm, it.tf) = (muted, muted);
+        }
 
         // Backdrop: the blurred, dimmed cover lined up with the art view's square cover and reflected below it. Scrolls with the card.
+        let bf = ph.map_or(1., |p| p.fade);
         let layers = [old_blur.filter(|_| f < 1.).map(|o| (o, 1.)), cur_blur.map(|b| (b, f))];
         for (tex, a) in layers.into_iter().flatten() {
-            egui::Image::new(sized(tex, 1.)).fit_to_exact_size(c.size()).uv(backdrop_uv(square, c)).corner_radius(rad(18.)).tint(Color32::WHITE.gamma_multiply(a)).paint_at(ui, c);
+            egui::Image::new(sized(tex, 1.)).fit_to_exact_size(c.size()).uv(backdrop_uv(square, c)).corner_radius(rr).tint(Color32::WHITE.gamma_multiply(a * bf)).paint_at(ui, c);
         }
         if cur_blur.is_none() {
-            ui.painter().rect_filled(c, rad(18.), t.s1);
+            ui.painter().rect_filled(c, rr, t.s1.gamma_multiply(bf));
         }
 
         // MilkDrop fills the whole card, under everything else.
@@ -1643,46 +1804,33 @@ impl App {
             ui.painter().add(m);
         }
 
-        // A video's real ratio differs from its thumbnail's: remember it per video so later plays start at it, and never ease thumbnail <-> video.
-        let mem = id.with(("vratio", self.pl.song().map(|s| s.vid.as_str())));
-        if let Some(f) = &frame {
-            ctx.data_mut(|d| d.insert_temp(mem, f.1));
-        }
-        let known = want.is_some().then(|| ctx.data(|d| d.get_temp::<f32>(mem))).flatten();
+        // A video's real ratio differs from its thumbnail's: it is remembered per video, and never eased thumbnail <-> video.
+        let known = want.is_some().then(|| self.pl.song().and_then(|s| ctx.data(|d| d.get_temp::<f32>(vratio_id(&s.vid))))).flatten();
         let wide_a = wide.map(|a| frame.as_ref().map(|f| f.1).or(known).unwrap_or(a));
-        let slot = Rect::from_min_max(pos2(x0, base + 56.), pos2(x1, body_bottom - 62.));
-        // Both change with the song, so the wide rect and its aspect ease instead of snapping.
-        let (wf, wa) = if reduced_motion() { (wide_a.is_some() as u8 as f32, wide_a.unwrap_or(1.)) } else {
-            (ctx.calm_bool_ease(id.with("wide"), wide_a.is_some(), ART_FADE, ease_out_soft), ease_to(&ctx, id.with("wide-a"), wide_a.unwrap_or(1.), ART_FADE))
-        };
-        let plain = if framed {
-            // Margin m on the top and sides (the art view is grown to fit it). Top-anchored, and pausing shrinks it around the
-            // playing frame's centre. The header buttons float over it on hover.
-            let m = (x0 - c.min.x).max(12.);
-            let full = (c.width() - 2. * m).min(body_bottom - 60. - base - m).max(0.);
-            let side = full * lerp(1.0..=0.82, shrink);
-            Rect::from_center_size(pos2(c.center().x, base + m + full / 2.), vec2(side, side))
-        } else {
-            square
-        };
-        let at = wide_a.unwrap_or(1.);
-        let th = (w / at).min(slot.height().max(0.));
-        let (fw, fh) = (ease_to(&ctx, id.with("wide-w"), th * at, ART_FADE), ease_to(&ctx, id.with("wide-h"), th, ART_FADE));
-        let start = if wf > 0. {
-            // Ease the size itself: easing the ratio would move width and height at different rates (h = w / ratio).
-            let k = if framed { lerp(1.0..=0.82, shrink) } else { 1. };
-            let float = Rect::from_center_size(slot.center(), vec2(fw, fh) * k);
-            Rect::from_min_max(plain.min.lerp(float.min, wf), plain.max.lerp(float.max, wf))
-        } else {
-            plain
-        };
+        let geom = ArtGeom { c, square, slot: Rect::from_min_max(pos2(x0, base + pt + 56.), pos2(x1, art_bottom - 62.)), x0, x1, base: base + pt, body_bottom: art_bottom };
+        let ArtRect { start, wa, fl } = art_rect(&ctx, id, &geom, wide_a, framed, scale);
         // A video keeps its shape in the compact header too.
-        let small = Rect::from_min_size(pos2(x0, ident_top), vec2(46. * wa, 46.));
+        let small = Rect::from_min_size(pos2(x0, ident_top), vec2(thumb * wa, thumb));
         let cr = Rect::from_min_max(start.min.lerp(small.min, va), start.max.lerp(small.max, va));
-        let fl = if framed { 1. } else { wf };
-        let (r0, b0) = (lerp(18.0..=12., fl), lerp(0.0..=12., fl));
-        let (top_r, bot_r) = (lerp(r0..=6., va) as u8, lerp(b0..=6., va) as u8);
-        let shown = lerp(1.0..=open, va);
+        // Opening from the mini pill: the cover grows out of the pill's own. Pure functions of `e`, so dragging the player scrubs it.
+        let (cr, flight) = match ph.filter(|p| p.e < 0.999) {
+            Some(p) => {
+                let dest = cr.translate(vec2(0., -p.shift));
+                let (rise, grow) = flight_curves(p.e, p.leaving, va);
+                let (a, b) = (p.from, dest);
+                let center = pos2(lerp(a.center().x..=b.center().x, grow), lerp(a.center().y..=b.center().y, rise));
+                (Rect::from_center_size(center, vec2(lerp(a.width()..=b.width(), grow), lerp(a.height()..=b.height(), grow))), grow)
+            }
+            None => (cr, 1.),
+        };
+        // A sideways drag leans framed art after the finger.
+        let cr = match ph {
+            Some(_) if art => cr.translate(vec2(self.phone.anim.lean.x * fl, 0.)),
+            _ => cr,
+        };
+        let (r0, b0) = (lerp(rr.nw as f32..=12., fl), lerp(0.0..=12., fl));
+        let (top_r, bot_r) = (lerp(lerp(r0..=6., va)..=17., 1. - flight) as u8, lerp(lerp(b0..=6., va)..=17., 1. - flight) as u8);
+        let shown = if ph.is_some() { 1. } else { lerp(1.0..=open, va) };
         let cr_corners = CornerRadius { nw: top_r, ne: top_r, sw: bot_r, se: bot_r };
         let tint = Color32::WHITE.gamma_multiply(shown);
         // In the queue the header is part of the list: skipping moves songs through it, so it neither crossfades nor, while a song
@@ -1690,6 +1838,11 @@ impl App {
         let in_queue = view == PlayerView::Queue && va > 0.99 && !empty;
         let flying = in_queue && self.pl.qflight(ui.input(|i| i.time)).is_some();
         let (f, vf) = if flying { (0., 0.) } else if in_queue { (1., vf) } else { (f, vf) };
+        // In flight the cover is not cut off by the shrinking card.
+        let clip = ui.clip_rect();
+        if flight < 1. {
+            ui.set_clip_rect(ui.ctx().content_rect());
+        }
         if fl > 0. {
             shadow(ui.painter(), cr, 12., 8, 28, (90. * fl * (1. - va)) as u8);
         }
@@ -1714,17 +1867,18 @@ impl App {
             ui.painter().rect_filled(cr, cr_corners, Color32::BLACK.gamma_multiply(0.35 * shown));
             crate::page::spinner(ui.painter(), cr.center(), (cr.height() * 0.1).clamp(8., 16.), time, Color32::WHITE);
         }
+        ui.set_clip_rect(clip);
         if let Some(u) = self.pl.next_song().and_then(|s| s.thumbnail.as_deref()) {
             preload_cover(ui.ctx(), u, square.size());
         }
         // Dissolves the cover's lower half into the backdrop. It follows the cover (not the art-view square) and is gone
         // by mid-morph, so it never sits over the cover as it travels to the header.
-        let dis = (1. - va * 2.).max(0.);
-        if !floats && dis > 0. {
+        let dis = (1. - va * 2.).max(0.) * ph.map_or(1., |p| ease_in_out(((p.e - 0.6) / 0.4).clamp(0., 1.)));
+        if !framed && dis > 0. {
             // Runs a pixel past the cover: at a fractional edge the cover's last row would otherwise show as a bright line.
             let end = cr.max.y + 1.;
             // Solid backdrop from above the title row down: no text sits on the sharp cover.
-            let solid = cr.max.y.min(body_bottom - 50.).max(cr.center().y + 1.);
+            let solid = cr.max.y.min(art_bottom - 50.).max(cr.center().y + 1.);
             let fp = ui.painter().with_clip_rect(Rect::from_min_max(cr.min, pos2(cr.max.x, end)));
             if let Some(o) = old_blur.filter(|_| f < 1.) {
                 fade_blur_under(&fp, o, c, square, cr.center().y, solid, end, dis, f);
@@ -1732,6 +1886,12 @@ impl App {
             if let Some(b) = cur_blur {
                 fade_blur_under(&fp, b, c, square, cr.center().y, solid, end, dis * f, 0.);
             }
+        }
+        if let (Some(p), false) = (ph, framed) {
+            // Keeps the status bar readable over a bright full-bleed cover. It only matters once the card reaches the top, so it
+            // fades in with the last of the expansion instead of darkening the pill-sized card at the start.
+            let k = ease_in_out(((p.e - 0.6) / 0.4).clamp(0., 1.));
+            fade_up(&ui.painter().clone(), Rect::from_min_size(c.min, vec2(c.width(), pt + 70.)), Color32::from_black_alpha((110. * (1. - va) * k) as u8));
         }
         if open < 0.02 {
             corners(behind);
@@ -1750,91 +1910,39 @@ impl App {
                 pending_menu = Some((pos, Target::Track(s.track())));
             }
         }
-        // Video / thumbnail toggle and quality in the floating rect's corner; they fade in while the pointer is over it.
         if videos && video.is_some() && va < 0.5 && cfg!(feature = "video") {
-            let over = ui.rect_contains_pointer(cr);
-            let a = ui.ctx().calm_bool_ease(ui.scope_id().with("pl-vctl"), over, 0.15, ease_in_out);
-            if a > 0. {
-                // On a full-bleed cover the corner holds the like and menu buttons, so the controls sit above them.
-                let at = if floats { pos2(cr.max.x - 24., cr.max.y - 24.) } else { pos2(cr.max.x - 24., (body_bottom - 27.).min(cr.max.y) - 48.) };
-                p.circle_filled(at, 16., Color32::from_black_alpha(140).gamma_multiply(a));
-                let missing = crate::app::ffmpeg_missing();
-                let (ic, tip) = match (missing, self.video_on) {
-                    (true, _) => (icon!("vid"), "Videos are disabled: ffmpeg was not found. Install it and restart"),
-                    (false, true) => (icon!("vidoff"), "Hide the video"),
-                    (false, false) => (icon!("vid"), "Play the video"),
-                };
-                let dim = if missing { 0.4 } else { 1. };
-                if glyph_button(ui, "pl-video", at, 32., ic, 16., Color32::WHITE.gamma_multiply(a * dim)).tip(&self.t, tip).pressed() && !missing {
-                    self.video_on = !self.video_on;
-                }
-                if self.video_on && !missing {
-                    // Quality: a pill left of the toggle; click steps up through the offered heights, right-click steps down.
-                    let label = format!("{}p", self.video_h);
-                    let w = text_w(&p, &label, font_w(11., Weight::Semi)) + 16.;
-                    let pill = Rect::from_center_size(pos2(at.x - 16. - 6. - w / 2., at.y), vec2(w, 24.));
-                    p.rect_filled(pill, rad(12.), Color32::from_black_alpha(140).gamma_multiply(a));
-                    p.text(pill.center(), Align2::CENTER_CENTER, &label, font_w(11., Weight::Semi), Color32::WHITE.gamma_multiply(a));
-                    let r = press(ui, "pl-vq", pill).tip(&self.t, "Video quality (right-click for lower)");
-                    let hs = crate::app::VIDEO_HEIGHTS;
-                    let i = hs.iter().position(|h| *h == self.video_h).unwrap_or(0);
-                    if r.pressed() {
-                        self.video_h = hs[(i + 1) % hs.len()];
-                    } else if r.secondary_clicked() {
-                        self.video_h = hs[(i + hs.len() - 1) % hs.len()];
-                    }
-                }
-            }
+            let over = ui.rect_contains_pointer(cr) || ph.is_some();
+            self.video_controls(ui, cr, framed, art_bottom, over);
         }
 
+        // BitChord colour-dodges some of its chrome, which egui's one blend mode cannot: adding the cover's own hue comes close.
+        // `fill` is for solid shapes (bars, the lit tile), where near-white would hide the tint that thin glyphs still show.
+        let (vivid, fill) = if light < 0.5 { let v = oklch(0.64, if milk { 0. } else { 0.11 }, it.hue).additive(); (v, v.lerp_to_gamma(it.tx, 0.35)) } else { (it.tm, it.tx) };
+        self.scrub_bar(ui, scrub, &Theme { tx: fill, ..it }, s(4., 7.), s(6., 8.));
         let fade = self.fade();
         let pl = &mut self.pl;
         let dur = pl.dur();
         let (title, artist, album) = pl.song().map_or_else(|| ("Nothing playing".to_string(), "Pick a song to start listening".to_string(), String::new()), |s| (s.title.clone(), s.artist_line().to_string(), s.album.clone()));
         let artist_id = pl.song().and_then(|s| s.artist_id.clone());
 
-        // The pointer only moves the shown playhead; playback carries on and the new spot is committed on release.
-        let seek = if self.opts.viz_wave {
-            let ctx = ui.ctx().clone();
-            let lv = crate::viz::levels(&ctx, &pl.engine);
-            crate::viz::repaint(&ctx, &lv);
-            let tag = pl.song().map(|s| (s.title.clone(), s.artist.clone()));
-            let key = ui.scope_id().with(("viz-env", &tag));
-            let mut env: Vec<f32> = ctx.data(|d| d.get_temp(key)).filter(|e: &Vec<f32>| e.len() == crate::viz::WAVE_N).unwrap_or_else(|| vec![0.; crate::viz::WAVE_N]);
-            if lv.active() && dur > 0. {
-                let slot = ((pl.frac() * crate::viz::WAVE_N as f32) as usize).min(crate::viz::WAVE_N - 1);
-                let level = (lv.bands.iter().sum::<f32>() / lv.bands.len() as f32 * 2.5).min(1.);
-                env[slot] += (level - env[slot]) * 0.3;
-                ctx.data_mut(|d| d.insert_temp(key, env.clone()));
-            }
-            let seed = tag.map_or(1, |t| { use std::hash::{Hash, Hasher}; let mut h = std::collections::hash_map::DefaultHasher::new(); t.hash(&mut h); h.finish() });
-            let r = Rect::from_center_size(pos2(scrub.center().x, scrub.min.y + 2.), vec2(w, 18.));
-            crate::viz::waveform(ui.painter(), r, pl.frac(), &lv, &env, seed, it.tx, it.tx.gamma_multiply(0.28));
-            let resp = ui.interact(r.expand2(vec2(0., 4.)), ui.scope_id().with("scrub-wave"), Sense::click_and_drag());
-            resp.is_pointer_button_down_on().then(|| resp.interact_pointer_pos().map(|q| ((q.x - r.min.x) / r.width()).clamp(0., 1.))).flatten()
-        } else {
-            bar(ui, "scrub", Rect::from_min_size(scrub.min, vec2(w, 4.)), it.tx.gamma_multiply(0.25), it.tx, pl.frac(), true, &pl.engine.cached(dur))
-        };
-        if let Some(f) = seek {
-            pl.pos = f * dur;
-            pl.scrub = true;
-        } else if pl.scrub {
-            pl.scrub = false;
-            pl.seek(pl.pos);
-        }
-        p.text(pos2(x0, scrub.min.y + 17.), Align2::LEFT_CENTER, clock(pl.pos), font(11.), it.tf);
-        p.text(pos2(x1, scrub.min.y + 17.), Align2::RIGHT_CENTER, format!("−{}", clock((dur - pl.pos).max(0.))), font(11.), it.tf);
+        p.text(pos2(x0, scrub.min.y + s(17., 21.)), Align2::LEFT_CENTER, clock(pl.pos), font(s(11., 12.)), it.tf);
+        p.text(pos2(x1, scrub.min.y + s(17., 21.)), Align2::RIGHT_CENTER, format!("−{}", clock((dur - pl.pos).max(0.))), font(s(11., 12.)), it.tf);
 
         // Spread across the width like the mode row below, so resizing the player keeps them evenly spaced.
         let tr_x = [x0 + w * 0.15, x0 + w * 0.5, x0 + w * 0.85];
-        let main_icon = if pl.playing { icon!("pause") } else { icon!("play") };
         let buffering = pl.buffering();
-        for (i, (ic, s)) in [(icon!("rw"), 34.), (main_icon, 46.), (icon!("ff"), 34.)].into_iter().enumerate() {
+        for (i, (ic, sz)) in [(icon!("rw"), s(34., 44.)), ("", s(46., 60.)), (icon!("ff"), s(34., 44.))].into_iter().enumerate() {
             let col = if i == 1 && buffering { Color32::TRANSPARENT } else if empty { it.tf } else { it.tx };
             if i == 1 && buffering {
-                crate::page::spinner(ui.painter(), pos2(tr_x[i], tr_y), 14., ui.input(|i| i.time) as f32, it.tx);
+                crate::page::spinner(ui.painter(), pos2(tr_x[i], tr_y), s(14., 18.), ui.input(|i| i.time) as f32, it.tx);
             }
-            if glyph_button(ui, ("tr", i), pos2(tr_x[i], tr_y), 52., ic, s, col).pressed() {
+            let at = pos2(tr_x[i], tr_y);
+            if (i == 0 && pl.neighbour(1.).is_none()) || (i == 2 && pl.neighbour(-1.).is_none()) {
+                icon(ui, ic, at, sz, it.tf.gamma_multiply(0.5));
+                continue;
+            }
+            let hit = if i == 1 { play_button(ui, ("tr", i), at, s(52., 72.), sz, col, pl.playing) } else { glyph_button(ui, ("tr", i), at, s(52., 72.), ic, sz, col) };
+            if hit.pressed() {
                 match i {
                     0 => pl.prev(ui.ctx()),
                     1 => pl.toggle(ui.ctx()),
@@ -1850,40 +1958,38 @@ impl App {
             icon(ui, ic, pos2(x + 6., q_y), 12., it.tm);
             ui.painter().text(pos2(x + 18., q_y), Align2::LEFT_CENTER, label, font, it.tm);
         }
-        icon(ui, icon!("vlo"), pos2(x0 + 8., vol_y), 16., it.tm);
-        icon(ui, icon!("vhi"), pos2(x1 - 8., vol_y), 16., it.tm);
-        if let Some(v) = bar(ui, "vol", Rect::from_min_max(pos2(x0 + 26., vol_y - 2.), pos2(x1 - 26., vol_y + 2.)), it.tx.gamma_multiply(0.25), it.tm, self.volume, false, &[]) {
+        icon(ui, icon!("vlo"), pos2(x0 + 8., vol_y), 16., vivid);
+        icon(ui, icon!("vhi"), pos2(x1 - 8., vol_y), 16., vivid);
+        if let Some(v) = bar(ui, "vol", Rect::from_min_max(pos2(x0 + 26., vol_y - s(2., 3.5)), pos2(x1 - 26., vol_y + s(2., 3.5))), fill.gamma_multiply(0.25), fill, self.volume, false, &[]) {
             self.volume = v;
             pl.engine.set_volume(v * fade);
         }
 
         // Mode row: lyrics | shuffle, repeat pill | queue.
-        for (i, (v, ic, icf, cx)) in [(PlayerView::Lyrics, icon!("lyr"), icon!("lyrf"), tr_x[0]), (PlayerView::Queue, icon!("que"), icon!("quef"), tr_x[2])].into_iter().enumerate() {
-            let r = Rect::from_center_size(pos2(cx, modes_y), vec2(44., 38.));
+        for (i, (v, ic, icf, cx)) in [(PlayerView::Lyrics, icon!("lyr"), icon!("lyrtile"), x0 + w * 0.07), (PlayerView::Queue, icon!("que"), icon!("quetile"), x1 - w * 0.07)].into_iter().enumerate() {
+            let r = Rect::from_center_size(pos2(cx, modes_y), vec2(s(44., 56.), s(38., 48.)));
             let on = view == v;
-            if on {
-                p.rect_filled(r, rad(11.), it.s3.gamma_multiply(GLASS));
-            }
-            if glyph_button(ui, ("mode", i), r.center(), 44., if on { icf } else { ic }, 18., if on { it.tx } else { it.tm }).pressed() {
+            if glyph_button(ui, ("mode", i), r.center(), s(44., 56.), if on { icf } else { ic }, s(18., 22.) / if on { 0.68 } else { 1. }, if on { fill } else { vivid }).pressed() {
                 self.view = if on { PlayerView::Art } else { v };
                 pl.scroll = 0.;
             }
         }
-        let pw = (tr_x[2] - tr_x[0] - 44. - 24.).min(150.);
-        let pill = Rect::from_center_size(pos2(tr_x[1], modes_y), vec2(pw, 42.));
+        let pw = (tr_x[2] - tr_x[0] - s(44., 56.) - s(24., 8.)).min(s(150., 184.));
+        let pill = Rect::from_center_size(pos2(tr_x[1], modes_y), vec2(pw, s(38., 40.)));
         let seg_w = pill.width() / 3.;
-        p.rect_filled(pill, rad(21.), it.s2.gamma_multiply(GLASS));
+        let pr = (pill.height() / 2.) as u8;
+        p.rect_filled(pill, rad(pr as f32), it.s2.gamma_multiply(GLASS));
         let modes = [(icon!("shuf"), pl.shuffle), (if pl.repeat == 2 { icon!("rep1") } else { icon!("rep") }, pl.repeat != 0), (icon!("inf"), pl.endless)];
         for (i, (ic, on)) in modes.into_iter().enumerate() {
             let r = Rect::from_min_size(pos2(pill.min.x + i as f32 * seg_w, pill.min.y), vec2(seg_w, pill.height()));
-            let cr = CornerRadius { nw: if i == 0 { 21 } else { 0 }, sw: if i == 0 { 21 } else { 0 }, ne: if i == 2 { 21 } else { 0 }, se: if i == 2 { 21 } else { 0 } };
+            let cr = CornerRadius { nw: if i == 0 { pr } else { 0 }, sw: if i == 0 { pr } else { 0 }, ne: if i == 2 { pr } else { 0 }, se: if i == 2 { pr } else { 0 } };
             if on {
                 p.rect_filled(r, cr, it.tx.gamma_multiply(0.24));
             }
             if i > 0 {
-                p.rect_filled(Rect::from_min_size(r.min, vec2(1., r.height())), 0., it.s0.gamma_multiply(GLASS));
+                p.rect_filled(Rect::from_min_size(r.min, vec2(1., r.height())), 0., if phone { it.tx.gamma_multiply(0.12) } else { it.s0.gamma_multiply(GLASS) });
             }
-            if glyph_button(ui, ("pm", i), r.center(), r.height().min(seg_w), ic, 20., if on { it.tx } else { it.tm }).pressed() {
+            if glyph_button(ui, ("pm", i), r.center(), r.height().min(seg_w), ic, s(20., 24.), if on { it.tx } else { it.tm }).pressed() {
                 match i {
                     0 => pl.toggle_shuffle(),
                     1 => pl.toggle_repeat(),
@@ -1892,22 +1998,36 @@ impl App {
             }
         }
 
+        if phone {
+            // The running sleep timer sits clear above the seek bar; the output's name under the mode row.
+            crate::phone::sleep_ui::sleep_chip(ui, &self.sleep, pos2(x0, scrub.min.y - 34.), it.tx);
+            crate::phone::output_ui::caption(ui, &it, pos2((x0 + x1) / 2., modes_y + 46. * g), w, user.as_deref());
+        }
+
         // Header: album name (compact views) + hide button.
-        let top = base + 12.;
-        // Framed art has no header strip: the buttons move into the cover's top-right corner and show on hover.
-        let k = if framed { 1. - va } else { 0. };
-        let hover = ui.ctx().calm_bool_ease(ui.scope_id().with("pl-hdr"), ui.rect_contains_pointer(cr), 0.15, ease_out);
-        let ha = lerp(1.0..=hover, k);
+        let top = base + pt + 12.;
+        // The inset frame takes the header strip: the buttons move into the cover's top-right corner and show on hover.
+        let k = if inset { 1. - va } else { 0. };
+        let hover = ui.ctx().calm_bool_ease(ui.scope_id().with("pl-hdr"), ui.rect_contains_pointer(cr) || ph.is_some(), 0.15, ease_out);
+        // A phone has a grab handle instead of the header buttons; its menu sits by the title.
+        let ha = if phone { 0. } else { lerp(1.0..=hover, k) };
         let corner = pos2(cr.max.x - 24., cr.min.y + 24.);
         let hide_at = pos2(x1 - 16., top + 16.).lerp(corner, k);
         if va < 0.99 && ha > 0. {
             let disc = disc_fill(light).gamma_multiply((1. - va) * ha);
             p.circle_filled(hide_at, 16., disc);
         }
-        if va > 0.01 {
+        if va > 0.01 && !phone {
             trunc(&p, pos2(x0 + 4., top + 16.), w - if self.opts.viz_style > 0 { 120. } else { 82. }, if album.is_empty() { &title } else { &album }, font_w(13., Weight::Semi), it.tx.gamma_multiply(va));
         }
-        let hide = ha > 0.05 && glyph_button(ui, "hide", hide_at, 32., icon!("colr"), 16., (if va < 0.5 { it.tx } else { it.tm }).gamma_multiply(ha)).pressed();
+        let hide_hit = ha > 0.05 && glyph_button(ui, "hide", hide_at, 32., icon!("colr"), 16., (if va < 0.5 { it.tx } else { it.tm }).gamma_multiply(ha)).pressed();
+        let hide = hide_hit;
+        let mut collapse = false;
+        if phone {
+            let at = pos2(c.center().x, base + pt + 16.);
+            p.rect_filled(Rect::from_center_size(at, vec2(38., 5.)), rad(2.5), it.tx.gamma_multiply(0.5));
+            collapse = press(ui, "pl-collapse", Rect::from_center_size(at, vec2(96., 32.))).pressed();
+        }
         if self.opts.viz_style > 0 {
             let at = hide_at - vec2(38., 0.);
             let on = view == PlayerView::Viz;
@@ -1922,20 +2042,48 @@ impl App {
             }
         }
         let at = hide_at - vec2(if self.opts.viz_style > 0 { 76. } else { 38. }, 0.);
-        if ha > 0. {
+        if ha > 0. && ph.is_none() {
             p.circle_filled(at, 16., disc_fill(light).gamma_multiply((1. - va) * ha));
         }
-        let expand = ha > 0.05 && glyph_button(ui, "expand", at, 32., icon!("expand"), 16., (if va < 0.5 { it.tx } else { it.tm }).gamma_multiply(ha)).tip(&self.t, "Fullscreen (F)").pressed();
+        let expand = ph.is_none() && ha > 0.05 && glyph_button(ui, "expand", at, 32., icon!("expand"), 16., (if va < 0.5 { it.tx } else { it.tm }).gamma_multiply(ha)).tip(&self.t, "Fullscreen (F)").pressed();
         // Identity row; in the art view it sits on the cover's lower edge. Title and artist are links.
-        let cy = lerp(body_bottom - 50. + 23.0..=ident_top + 23., va);
+        let cy = lerp(art_bottom - 27.0..=ident_top + thumb / 2., va);
         let tx = lerp(x0..=small.max.x + 10., va);
-        let text_w = x1 - 72. - tx;
+        // The compact header has no room for the visualizer button, except to leave the visualizer.
+        let viz_btn = phone && self.opts.viz_style > 0 && (va < 0.5 || view == PlayerView::Viz);
+        let text_w = x1 - if phone { if viz_btn { 130. } else { 88. } } else { 72. } - tx;
         let explicit = pl.song().is_some_and(|s| s.explicit).then_some((16., it.tm));
         let (mut title_r, mut artist_r) = (Rect::NOTHING, Rect::NOTHING);
         if !flying {
-            title_r = title_trunc(ui, &p, pos2(tx, cy - 9.), text_w, &title, font_w(15., Weight::Bold), it.tx, explicit);
-            let mark = pl.song().filter(|_| self.sources.multi()).map_or(0., |s| crate::live::source_mark_at(ui, &self.t, &s.source, &self.sources.name(&s.source), tx, cy + 10., 12., it.tm));
-            artist_r = trunc(&p, pos2(tx + mark, cy + 10.), text_w - mark, &artist, font(13.), it.tm);
+            let pad = lerp(24.0..=10., va);
+            let turn = if phone { self.phone.anim.k } else { 0. };
+            let pitch = text_w + pad + 10.;
+            let beside = (turn != 0.).then(|| pl.neighbour(turn.signum())).flatten().map(|i| (pl.queue[i].title.clone(), pl.queue[i].artist_line().to_string()));
+            let column = Rect::from_min_max(pos2(tx, cy - 20.), pos2(tx + text_w, cy + 20.));
+            (title_r, artist_r) = crate::phone::mini::slid(ui, column, pad, turn * pitch, |ui, dx| {
+                use crate::phone::mini::marquee;
+                if let Some((title, artist)) = &beside {
+                    let tx = tx + dx - turn.signum() * pitch;
+                    marquee(ui, pos2(tx, cy - 9.), text_w, pad, title, font_w(15., Weight::Bold), it.tx, None, None);
+                    marquee(ui, pos2(tx, cy + 10.), text_w, pad, artist, font(13.), it.tm, None, None);
+                }
+                let (p, tx) = (ui.painter().clone(), tx + dx);
+                // A phone scrolls what does not fit; the desktop card cuts it short.
+                let title_r = if phone {
+                    marquee(ui, pos2(tx, cy - 9.), text_w, pad, &title, font_w(15., Weight::Bold), it.tx, explicit, Some("title"))
+                } else {
+                    title_trunc(ui, &p, pos2(tx, cy - 9.), text_w, &title, font_w(15., Weight::Bold), it.tx, explicit)
+                };
+                let mark = pl.song().filter(|_| self.sources.multi()).map_or(0., |s| crate::live::source_mark_at(ui, &self.t, &s.source, &self.sources.name(&s.source), tx, cy + 10., 12., it.tm));
+                let (at, room) = (pos2(tx + mark, cy + 10.), text_w - mark);
+                let artist_r = if phone {
+                    // Beside the source mark there is only its gap to fade into.
+                    marquee(ui, at, room, if mark > 0. { 6. } else { pad }, &artist, font(13.), it.tm, None, Some("artist"))
+                } else {
+                    trunc(&p, at, room, &artist, font(13.), it.tm)
+                };
+                (title_r, artist_r)
+            });
         }
         let (mut title_click, mut artist_click) = (false, false);
         if !empty && !flying {
@@ -1948,17 +2096,41 @@ impl App {
             link_hover(ui.ctx(), &p, &resp, artist_r, it.tm);
             artist_click = resp.pressed();
         }
-        if !empty && glyph_button(ui, "fav", pos2(x1 - 52., cy), 32., if pl.liked { icon!("starf") } else { icon!("star") }, 16., if pl.liked { it.ax } else { it.tm }).pressed() {
+        if !phone && !empty && glyph_button(ui, "fav", pos2(x1 - 52., cy), 32., if pl.liked { icon!("starf") } else { icon!("star") }, 16., if pl.liked { it.ax } else { it.tm }).pressed() {
             pl.set_like(ui.ctx());
         }
+        if phone && !empty {
+            // Round glass buttons beside the title: menu, like, visualizer.
+            let disc = |at: egui::Pos2, on: bool| p.circle_filled(at, 17., it.tx.gamma_multiply(if on { 0.32 } else { 0.14 }));
+            let (more_at, fav_at, viz_at) = (pos2(x1 - 17., cy), pos2(x1 - 59., cy), pos2(x1 - 101., cy));
+            disc(more_at, false);
+            if glyph_button(ui, "pl-more", more_at, 40., icon!("more"), 18., it.tx).clicked() {
+                if let Some(tr) = pl.song().map(Song::track) {
+                    pending_menu = Some((more_at, Target::Track(tr)));
+                    menu_btn = Some(Rect::from_center_size(more_at, vec2(34., 34.)));
+                }
+            }
+            disc(fav_at, pl.liked);
+            if glyph_button(ui, "fav", fav_at, 40., if pl.liked { icon!("starf") } else { icon!("star") }, 18., it.tx).clicked() {
+                pl.set_like(ui.ctx());
+            }
+            if viz_btn {
+                let on = view == PlayerView::Viz;
+                disc(viz_at, on);
+                if glyph_button(ui, "viz", viz_at, 40., icon!("viz"), 18., it.tx).clicked() {
+                    self.view = if on { PlayerView::Art } else { PlayerView::Viz };
+                    pl.scroll = 0.;
+                }
+            }
+        }
         let more = Rect::from_center_size(pos2(x1 - 16., cy), vec2(32., 32.));
-        if !empty && glyph_button(ui, "pl-more", more.center(), 32., icon!("more"), 16., it.tm).pressed() {
+        if ph.is_none() && !empty && glyph_button(ui, "pl-more", more.center(), 32., icon!("more"), 16., it.tm).pressed() {
             if let Some(tr) = pl.song().map(Song::track) {
                 pending_menu = Some((pos2(more.min.x - 200., more.max.y + 6.), Target::Track(tr)));
                 menu_btn = Some(more);
             }
         }
-        let top = ident_top + 46. + 14.;
+        let top = ident_top + thumb + 14.;
 
         // Body (lyrics / queue) fills what is left.
         // An accent of the cover's own hue vanishes into the backdrop under small text.
@@ -1978,6 +2150,37 @@ impl App {
         let pl = &mut self.pl;
         // While the cover travels to the header it still overlaps the body, which must not paint (text, edge fades) over it.
         let below = Rect::everything_below(cr.max.y);
+        if ph.is_some() && view != PlayerView::Art {
+            // The lists scroll by wheel only: a drag over them is fed to them as wheel delta.
+            let r = ui.interact(body, ui_id.with("body-drag"), Sense::drag());
+            let (vid, dt) = (ui_id.with("body-vel"), ui.input(|i| i.stable_dt).clamp(0.004, 0.05));
+            let mut v = ui.ctx().data(|d| d.get_temp::<f32>(vid)).unwrap_or(0.);
+            let closing = self.phone.anim.closing();
+            // drag_delta() locks the context too, so it must not be read inside input_mut.
+            let dy = if closing {
+                v = 0.;
+                0.
+            } else if r.dragged() {
+                let dy = crate::phone::scroll::dy(ui.ctx());
+                v = v * 0.6 + dy / dt * 0.4;
+                dy
+            } else if v.abs() > 30. && !ui.input(|i| i.pointer.any_down()) {
+                // The finger lifted: the list coasts on, slowing like a flung scroller.
+                v *= (-3. * dt).exp();
+                ui.ctx().request_repaint();
+                v * dt
+            } else {
+                v = 0.;
+                0.
+            };
+            ui.ctx().data_mut(|d| {
+                d.insert_temp(vid, v);
+                d.insert_temp(crate::phone::player::fling_id(), v != 0. && !r.dragged());
+            });
+            if dy != 0. {
+                ui.ctx().input_mut(|i| i.smooth_scroll_delta.y += dy);
+            }
+        }
         match view {
             PlayerView::Art => {}
             PlayerView::Viz => {
@@ -1992,325 +2195,7 @@ impl App {
                 }
             }
             PlayerView::Lyrics => self.lyrics_view(ui, body, below, it, op, 1., false, blur.map(|b| (b, c, square))),
-            PlayerView::Queue if pl.queue.is_empty() => {
-                let mut b = App::region(ui, body);
-                b.set_clip_rect(b.clip_rect().intersect(below));
-                b.set_opacity(op);
-                b.painter().text(pos2(x0, body.min.y + 12.), Align2::LEFT_CENTER, "Nothing in the queue", font(14.), it.tm);
-            }
-            PlayerView::Queue => {
-                // How far a held row's highlight reaches left of the text column, so the grip sits as far in as the remove button.
-                const BLEED: f32 = 10.;
-                let mut b = App::region(ui, body.expand2(vec2(BLEED, 0.)));
-                b.set_clip_rect(b.clip_rect().intersect(below));
-                b.set_opacity(op);
-                let bp = b.painter().clone();
-                // Spotify-style tabs: the queue itself, and what already played.
-                let tabs = font_w(20., Weight::Bold);
-                let hist = pl.hist && !pl.played.is_empty();
-                let qw = crate::gfx::text_w(&bp, "Queue", tabs.clone());
-                let hw = crate::gfx::text_w(&bp, "History", tabs.clone());
-                let tab = |label: &str, x: f32, w: f32, on: bool| {
-                    let hit = press(&b, label, Rect::from_min_size(pos2(x - 4., body.min.y), vec2(w + 8., 26.)));
-                    bp.text(pos2(x, body.min.y + 12.), Align2::LEFT_CENTER, label, tabs.clone(), if on { it.tx } else if hit.hovered() { it.tm } else { it.tf });
-                    hit.pressed() && !on
-                };
-                let to_queue = tab("Queue", x0, qw, !hist);
-                let to_hist = !pl.played.is_empty() && tab("History", x0 + qw + 16., hw, hist);
-                if to_queue || to_hist {
-                    pl.hist = to_hist;
-                    pl.scroll = 0.;
-                    pl.tab_t = ui.input(|i| i.time);
-                }
-                let hist = pl.hist && !pl.played.is_empty();
-                // The list fades and slides up into place after a tab change.
-                let tk = if reduced_motion() { 1. } else { ease_out(((ui.input(|i| i.time) - pl.tab_t) / 0.2) as f32).clamp(0., 1.) };
-                if tk < 1. {
-                    ui.ctx().request_repaint();
-                }
-                let list = Rect::from_min_max(pos2(x0 - BLEED, body.min.y + 30.), body.max + vec2(BLEED, 0.));
-                let upcoming = if hist { pl.played.len() } else { pl.queue.len() - pl.cur - 1 };
-                // Endless mode's songs sit under their own heading, which replaces "NEXT UP" when no queued song is left.
-                let auto_at = first_auto(&pl.queue, pl.cur);
-                let content = if hist { 4. } else { 28. } + upcoming as f32 * 54. + if !hist && auto_at.is_some_and(|a| a > pl.cur + 1) { 26. } else { 0. };
-                let max_scroll = (content - list.height()).max(0.);
-                                if b.rect_contains_pointer(list) {
-                    pl.scroll = (pl.scroll - ui.input(|i| i.smooth_scroll_delta.y)).clamp(0., max_scroll);
-                }
-                // Dragging near (or past) the list's top or bottom edge scrolls it, faster the further out.
-                if let (Some(_), Some(py)) = (pl.qdrag, ui.input(|i| i.pointer.interact_pos()).map(|p| p.y)) {
-                    const EDGE: f32 = 56.;
-                    let k = ((list.min.y + EDGE - py) / EDGE).clamp(0., 2.) - ((py - (list.max.y - EDGE)) / EDGE).clamp(0., 2.);
-                    if k != 0. && (k < 0. && pl.scroll < max_scroll || k > 0. && pl.scroll > 0.) {
-                        pl.scroll = (pl.scroll - k * 600. * ui.input(|i| i.stable_dt)).clamp(0., max_scroll);
-                        ui.ctx().request_repaint();
-                    }
-                }
-                let (mut clear, mut undo) = (false, false);
-                let mut save = false;
-                if !hist && pl.queue.len() > 1 {
-                    let r = glyph_button(&b, "q-save", pos2(x1 - 12., body.min.y + 12.), 28., icon!("pl"), 18., it.tm);
-                    crate::tip::tip(&r, &self.t, "Save queue as playlist", false);
-                    save = r.pressed();
-                }
-                let lp = bp.with_clip_rect(list);
-                let slot = list.min.y - pl.scroll + 12. * (1. - tk);
-                // Skipping slides the rows from where they were (`from` playing) to where they are now: the next song travels up
-                // into the header while the old one leaves; going back, the old one travels down out of the header.
-                let now = ui.input(|i| i.time);
-                let (cur, n) = (pl.cur, pl.queue.len());
-                let flight = pl.qflight(now).filter(|_| va > 0.99);
-                let (from, e) = flight.unwrap_or((cur, 1.));
-                if flight.is_some() {
-                    ui.ctx().request_repaint();
-                }
-                let auto_from = first_auto(&pl.queue, from);
-                let shift = |j: usize| (qpos(auto_from, j, from) - qpos(auto_at, j, cur)) * (1. - e);
-                // Rows that can be on screen, padded for the slide after a skip (up to 8 rows) and the autoplay heading.
-                let top_row = cur + 1 + (pl.scroll / 54.) as usize;
-                let seen = if hist { 0..0 } else { top_row.saturating_sub(11).max(from.min(cur))..n.min(top_row + (list.height() / 54.) as usize + 11) };
-                let clip = list;
-                let vp = bp.with_clip_rect(clip);
-                // Returns (clicked, removed, right-click position, drag handle). Only upcoming rows have a remove button and a handle.
-                // Songs from a source that is off play from another one; with no match they are greyed out, dimmed and skipped.
-                let th = self.t;
-                let dead: std::collections::HashMap<String, String> = pl.queue.get(seen.clone()).unwrap_or_default().iter().chain(pl.queue.get(cur)).chain(pl.qdrag.and_then(|i| pl.queue.get(i))).chain(pl.qsettle.and_then(|s| pl.queue.get(s.0))).filter_map(|s| Some((s.id.clone(), pl.off_of(s)?.to_string()))).collect();
-                let names = (self.sources.multi() && crate::sources::mixed(pl.queue.iter().map(Song::source))).then(|| self.sources.names());
-                let row = |b: &mut egui::Ui, id: usize, s: &Song, qy: f32, removable: bool, alpha: f32| -> (bool, bool, Option<egui::Pos2>, Option<egui::Response>) {
-                    let sid = if s.source == "youtube" { "yt" } else { s.source.as_str() };
-                    let why = dead.get(&s.id).map(String::as_str);
-                    let r = Rect::from_min_size(pos2(x0, qy), vec2(w, 52.));
-                    let resp = press(b, ("q", id), r);
-                    if let Some(w) = why {
-                        crate::tip::tip(&resp, &th, w, false);
-                    }
-                    let play = resp.clicked();
-                    let menu = resp.interact_pointer_pos().filter(|_| resp.secondary_clicked());
-                    let cy = r.center().y;
-                    let mut gone = false;
-                    if removable {
-                        gone = glyph_button(b, ("qx", id), pos2(r.max.x - 19., cy), 24., icon!("x"), 14., it.tf).clicked();
-                    }
-                    let handle = removable.then(|| {
-                        // The grip's dots line up with the headings' left edge.
-                        let at = pos2(r.min.x + 5., cy);
-                        let h = b.interact(Rect::from_center_size(at, vec2(22., 44.)), b.scope_id().with(("qh", id)), Sense::drag());
-                        if h.hovered() || h.dragged() {
-                            b.ctx().set_cursor_icon(if h.dragged() { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab });
-                        }
-                        (h, at)
-                    });
-                    b.set_opacity(op * alpha * tk * if why.is_some() { 0.5 } else { 1. });
-                    if let Some((h, at)) = &handle {
-                        icon(b, icon!("grip"), *at, 16., if h.hovered() || h.dragged() { it.tx } else { it.tf });
-                    }
-                    // Every thumbnail is 38 wide so the text lines up; a wide video thumbnail gets shorter instead of wider.
-                    let aspect = s.thumbnail.as_deref().and_then(|u| wide_aspect(b.ctx(), u, vec2(38., 38.))).filter(|&a| a > 1.3).unwrap_or(1.);
-                    let art = Rect::from_center_size(pos2(r.min.x + if hist { 19. } else { 37. }, cy), vec2(38., 38. / aspect));
-                    match &s.thumbnail {
-                        Some(u) if why.is_some() => paint_cover_gray(b, u, art, rad(6.), Color32::WHITE),
-                        Some(u) => paint_cover(b, u, art, rad(6.), Color32::WHITE),
-                        None => {
-                            b.painter().rect_filled(art, rad(6.), it.s3);
-                        }
-                    }
-                    let tx = art.max.x + 10.;
-                    let tw = (r.max.x - if hist { 8. } else { 33. } - tx).max(0.);
-                    let mark = names.as_ref().map_or(0., |n| {
-                        let name = n.iter().find(|(i, _)| i == sid).map_or(sid, |(_, nm)| nm.as_str());
-                        crate::live::source_mark_at(b, &th, sid, name, tx, cy + 9., 12., if why.is_some() { it.tf } else { it.tm })
-                    });
-                    let lp = b.painter().with_clip_rect(clip);
-                    title_trunc(b, &lp, pos2(tx, cy - 8.), tw, &s.title, font_w(13., Weight::Medium), if why.is_some() { it.tf } else { it.tx }, s.explicit.then_some((14., it.tm)));
-                    trunc(&lp, pos2(tx + mark, cy + 9.), tw - mark, s.artist_line(), font(12.), if why.is_some() { it.tf } else { it.tm });
-                    (play, gone, menu, handle.map(|h| h.0))
-                };
-                let mut b = App::region(&mut b, list);
-                b.set_clip_rect(clip);
-                // Headings travel with the row below them.
-                let first = cur + 1;
-                if first < n && !hist {
-                    let text = if auto_at == Some(first) {
-                        "AUTOPLAY".to_string()
-                    } else if album.is_empty() {
-                        "NEXT UP".to_string()
-                    } else {
-                        format!("NEXT FROM {}", album.to_uppercase())
-                    };
-                    // Fixed in place: the rows slide over the headings instead of carrying them along.
-                    let y = slot + qpos(auto_at, first, cur) - 14.;
-                    trunc(&vp, pos2(x0, y), x1 - x0 - 64., &text, font_w(10.5, Weight::Semi), it.tf.gamma_multiply(tk));
-                    // Clear sits on the heading, so it scrolls with the songs it clears.
-                    if flight.is_none() && y > list.min.y - 6. && y < list.max.y {
-                        let f = font_w(10.5, Weight::Semi);
-                        let cw = crate::gfx::text_w(&bp, "CLEAR", f.clone()) + 16.;
-                        let r = Rect::from_center_size(pos2(x1 - cw / 2., y), vec2(cw, 22.));
-                        let hit = press(&b, "q-clear", r);
-                        vp.text(pos2(x1 - 4., y), Align2::RIGHT_CENTER, "CLEAR", f, if hit.hovered() { it.tx } else { it.tf });
-                        clear = hit.clicked();
-                    }
-                    if let Some(a) = auto_at.filter(|&a| a > first) {
-                        let y = slot + qpos(auto_at, a, cur) - 14.;
-                        vp.text(pos2(x0, y), Align2::LEFT_CENTER, "AUTOPLAY", font_w(10.5, Weight::Semi), it.tf);
-                    }
-                }
-                if !hist && upcoming == 0 && flight.is_none() && pl.can_undo() {
-                    let y = slot + 28. + 22.;
-                    vp.text(pos2(x0, y), Align2::LEFT_CENTER, "Queue cleared", font(13.), it.tm);
-                    let f = font_w(13., Weight::Semi);
-                    let cw = crate::gfx::text_w(&bp, "Undo", f.clone()) + 20.;
-                    let r = Rect::from_center_size(pos2(x1 - cw / 2., y), vec2(cw, 26.));
-                    let hit = press(&b, "q-undo", r);
-                    vp.text(r.center(), Align2::CENTER_CENTER, "Undo", f, if hit.hovered() { it.tx } else { it.tm });
-                    undo = hit.pressed();
-                }
-                let (mut play, mut gone, mut hist_play) = (None, None, None);
-                let ptr_y = ui.input(|i| i.pointer.interact_pos()).map(|p| p.y);
-                // Natural row centres, to find where a dragged row would land; the dragged row is drawn last, under the pointer.
-                // The held row is drawn even once scrolling has taken its own slot off screen.
-                let dragged = pl.qdrag.filter(|&j| j > cur && j < n);
-                // The rows the dragged one passes slide a row's height out of its way, opening a gap where it will land.
-                let drag_to = pl.qdrag.zip(ptr_y).map(|(from, py)| {
-                    let mid = (py - pl.qgrab).clamp(list.min.y, list.max.y - 52.) + 26.;
-                    let off = |j: &usize| (slot + qpos(auto_at, *j, cur) + 26. - mid).abs();
-                    let to = seen.clone().filter(|&j| j > cur).min_by(|a, b| off(a).total_cmp(&off(b))).unwrap_or(from);
-                    (from, to)
-                });
-                // A released row eases from where it was let go into its slot, its highlight fading with it.
-                let settle = pl.qsettle.filter(|s| s.1 == pl.qgen && s.0 > cur && s.0 < n).and_then(|(j, _, dy, t0)| {
-                    let k = ((now - t0) / 0.16) as f32;
-                    (k < 1.).then(|| (j, dy, ease_out(k.max(0.))))
-                });
-                for j in seen.clone() {
-                    // The current song lives in the header; the one travelling out of it is drawn last.
-                    if j == cur || (flight.is_some() && j == from) {
-                        continue;
-                    }
-                    if pl.qdrag == Some(j) {
-                        continue;
-                    }
-                    if settle.is_some_and(|s| s.0 == j) {
-                        continue;
-                    }
-                    let y = slot + qpos(auto_at, j, cur) + shift(j);
-                    if y > list.max.y || y + 52. < clip.min.y {
-                        continue;
-                    }
-                    let (removable, alpha) = if j > cur { (true, 1.) } else { (false, 1. - e) };
-                    let want = drag_to.map_or(0., |(f, to)| (shifted(j, f, to) as f32 - j as f32) * 54.);
-                    let off = if removable { slide(ui.ctx(), ui.scope_id().with(("qoff", pl.qgen, j)), want, false) } else { 0. };
-                    let (p_, g_, menu, handle) = row(&mut b, j, &pl.queue[j], y + off, removable, alpha);
-                    if j < cur {
-                        continue;
-                    }
-                    if let Some(at) = menu {
-                        pending_menu = Some((at, Target::Queue(j)));
-                    }
-                    if handle.is_some_and(|h| h.drag_started()) {
-                        pl.qdrag = Some(j);
-                        pl.qgrab = ptr_y.map_or(26., |py| (py - (y + off)).clamp(0., 52.));
-                    }
-                    if p_ { play = Some(j); }
-                    if g_ { gone = Some(j); }
-                }
-                if hist {
-                    // Newest first. When a song joins the log the rows slide down a place, and the one that just left the header
-                    // (drawn with the flight below) lands in the top row.
-                    let pe = if reduced_motion() { 1. } else { ease_out_soft(((now - pl.played_t) / QSLIDE) as f32).clamp(0., 1.) };
-                    if pe < 1. {
-                        ui.ctx().request_repaint();
-                    }
-                    let first_row = (pl.scroll / 54.) as usize;
-                    for i in first_row.saturating_sub(1)..pl.played.len().min(first_row + (list.height() / 54.) as usize + 3) {
-                        let sliding = i > 0 || flight.is_none();
-                        let y = slot + 4. + i as f32 * 54. - 54. * (1. - pe) * sliding as u8 as f32;
-                        if (i == 0 && flight.is_some() && pe < 1.) || y > list.max.y || y + 52. < clip.min.y {
-                            continue;
-                        }
-                        if row(&mut b, 1_000_000 + i, &pl.played[i], y, false, if i == 0 && sliding { pe } else { 1. }).0 {
-                            hist_play = Some(i);
-                        }
-                    }
-                }
-                let mut drop_to = None;
-                if let (Some(i), Some(py)) = (dragged, ptr_y) {
-                    let y = (py - pl.qgrab).clamp(list.min.y, list.max.y - 52.);
-                    let target = drag_to.map_or(i, |d| d.1);
-                    lp.rect_filled(Rect::from_min_size(pos2(x0 - BLEED, y), vec2(w + 2. * BLEED, 52.)), rad(12.), it.tx.gamma_multiply(0.12));
-                    if row(&mut b, i, &pl.queue[i], y, true, 1.).3.is_some_and(|h| h.drag_stopped()) {
-                        drop_to = Some((i, target, y));
-                    }
-                }
-                if let Some((j, dy, e)) = settle {
-                    let y = slot + qpos(auto_at, j, cur) + dy * (1. - e);
-                    vp.rect_filled(Rect::from_min_size(pos2(x0 - BLEED, y), vec2(w + 2. * BLEED, 52.)), rad(12.), it.tx.gamma_multiply(0.12 * (1. - e)));
-                    row(&mut b, j, &pl.queue[j], y, true, 1.);
-                    ui.ctx().request_repaint();
-                }
-                if !ui.input(|i| i.pointer.any_down()) {
-                    pl.qdrag = None;
-                }
-                if flight.is_some() {
-                    let aspect = |s: &Song| s.thumbnail.as_deref().and_then(|u| wide_aspect(ui.ctx(), u, vec2(46., 46.))).filter(|&a| a > 1.2 && self.opts.cover_style != 2).unwrap_or(1.);
-                    let head = |s: &Song| Place::header(x0, x1, ident_top, aspect(s));
-                    let at_row = |s: &Song, y: f32| Place::row(x0, x1, y, aspect(s), hist);
-                    let draw = |s: &Song, at: Place, alpha: f32| {
-                        match &s.thumbnail {
-                            Some(u) => paint_cover(ui, u, at.art, rad(6.), Color32::WHITE.gamma_multiply(alpha)),
-                            None => {
-                                p.rect_filled(at.art, rad(6.), it.s3.gamma_multiply(alpha));
-                            }
-                        }
-                        let tw = (at.right - at.tx).max(0.);
-                        trunc(&p, pos2(at.tx, at.title_y), tw, &s.title, font_w(at.title_size, Weight::Bold), it.tx.gamma_multiply(alpha));
-                        trunc(&p, pos2(at.tx, at.artist_y), tw, s.artist_line(), font(at.artist_size), it.tm.gamma_multiply(alpha));
-                    };
-                    let (new, old) = (&pl.queue[cur], &pl.queue[from]);
-                    if hist {
-                        draw(new, head(new).up(30. * (1. - e)), e);
-                        // A song that never started was not logged, so it just fades out of the header.
-                        match pl.played.front().filter(|_| now - pl.played_t < QSLIDE) {
-                            Some(s) => draw(s, head(s).lerp(at_row(s, slot + 4.), e), 1.),
-                            None => draw(old, head(old).up(30. * e), 1. - e),
-                        }
-                    } else if from < cur {
-                        draw(old, head(old).up(30. * e), 1. - e);
-                        draw(new, at_row(new, slot + qpos(auto_from, cur, from)).lerp(head(new), e), 1.);
-                    } else {
-                        draw(new, head(new).up(30. * (1. - e)), e);
-                        draw(old, head(old).lerp(at_row(old, slot + qpos(auto_at, from, cur)), e), 1.);
-                    }
-                }
-                if let Some(tex) = blur {
-                    if pl.scroll > 0.5 {
-                        fade_blur(&lp, tex, c, square, list.min.y + 32., list.min.y, op);
-                    }
-                    if pl.scroll < max_scroll - 0.5 {
-                        fade_blur(&lp, tex, c, square, list.max.y - 40., list.max.y, op);
-                    }
-                }
-                if save {
-                    pending_save = Some((pos2(x1 - 80., body.min.y + 40.), pl.snapshot().0));
-                } else if undo {
-                    pl.undo_clear();
-                } else if clear {
-                    pl.clear_upcoming();
-                } else if let Some((from, to, y)) = drop_to {
-                    let id = pl.queue.get(from).map(|s| s.id.clone());
-                    pl.move_to(from, to);
-                    let at = (cur + 1..pl.queue.len()).find(|&j| Some(&pl.queue[j].id) == id.as_ref()).unwrap_or(from);
-                    if !reduced_motion() {
-                        pl.qsettle = Some((at, pl.qgen, y - (slot + qpos(first_auto(&pl.queue, cur), at, cur)), now));
-                        ui.ctx().request_repaint();
-                    }
-                } else if let Some(i) = gone {
-                    pl.remove_at(i);
-                } else if let Some(i) = play {
-                    pl.play_at(ui.ctx(), i, 0.);
-                } else if let Some(i) = hist_play {
-                    pl.play_played(ui.ctx(), i);
-                }
-            }
+            PlayerView::Queue => self.queue_view(ui, &QueueSlot { body, below, op, it, c, square, blur, va, ident_top, phone }, &mut pending_menu, &mut pending_save),
         }
         if !empty {
             // The info cards take the app theme; over a bright backdrop they need the card's light one.
@@ -2324,6 +2209,9 @@ impl App {
         corners(behind);
         if hide {
             self.set_player(None);
+        }
+        if collapse {
+            self.phone.anim.close();
         }
         if expand {
             self.set_immersive(ui.ctx(), true);
@@ -2339,6 +2227,9 @@ impl App {
             }
         }
         if let Some(m) = pending_menu {
+            if ph.is_some() {
+                ui.ctx().data_mut(|d| d.insert_temp(crate::phone::player::from_player_id(), true));
+            }
             self.toggle_menu(menu_btn, m);
         }
         if let Some((at, tracks)) = pending_save {
@@ -2346,8 +2237,394 @@ impl App {
         }
     }
 
+    /// Touch scroll of the whole phone card: the drag's vertical delta, then the coasting that follows a release.
+    fn card_swipe(&mut self, ui: &egui::Ui, c: Rect, id: egui::Id) -> f32 {
+        let ctx = ui.ctx();
+        let r = ui.interact(c, id.with("card-drag"), Sense::drag());
+        let vid = id.with("card-vel");
+        let (dt, mut v) = (ctx.input(|i| i.stable_dt).clamp(0.004, 0.05), ctx.data(|d| d.get_temp::<f32>(vid)).unwrap_or(0.));
+        let dy = if r.dragged() {
+            let dy = crate::phone::scroll::dy(ctx);
+            v = v * 0.6 + dy / dt * 0.4;
+            dy
+        } else if v.abs() > 30. {
+            v *= (-4. * dt).exp();
+            ctx.request_repaint();
+            v * dt
+        } else {
+            v = 0.;
+            0.
+        };
+        ctx.data_mut(|d| d.insert_temp(vid, v));
+        dy
+    }
+
+    /// The queue (Next up / History tabs, reorder, remove, autoplay) in `q.body`. Rows and headings keep their desktop sizes.
+    pub(crate) fn queue_view(&mut self, ui: &mut egui::Ui, q: &QueueSlot, pending_menu: &mut Option<(egui::Pos2, Target)>, pending_save: &mut Option<(egui::Pos2, Vec<Track>)>) {
+        let QueueSlot { body, below, op, it, c, square, blur, va, ident_top, phone } = *q;
+        let (x0, x1) = (body.min.x, body.max.x);
+        let w = x1 - x0;
+        let p = ui.painter().clone();
+        let album = self.pl.song().map(|s| s.album.clone()).unwrap_or_default();
+        let pl = &mut self.pl;
+        if pl.queue.is_empty() {
+        let mut b = App::region(ui, body);
+        b.set_clip_rect(b.clip_rect().intersect(below));
+        b.set_opacity(op);
+        b.painter().text(pos2(x0, body.min.y + 12.), Align2::LEFT_CENTER, "Nothing in the queue", font(14.), it.tm);
+            return;
+        }
+        // How far a held row's highlight reaches left of the text column, so the grip sits as far in as the remove button.
+        const BLEED: f32 = 10.;
+        let mut b = App::region(ui, body.expand2(vec2(BLEED, 0.)));
+        b.set_clip_rect(b.clip_rect().intersect(below));
+        b.set_opacity(op);
+        let bp = b.painter().clone();
+        // Spotify-style tabs: the queue itself, and what already played.
+        let tabs = font_w(20., Weight::Bold);
+        let hist = pl.hist && !pl.played.is_empty();
+        let qw = crate::gfx::text_w(&bp, "Queue", tabs.clone());
+        let hw = crate::gfx::text_w(&bp, "History", tabs.clone());
+        let tab = |label: &str, x: f32, w: f32, on: bool| {
+            let hit = press(&b, label, Rect::from_min_size(pos2(x - 4., body.min.y), vec2(w + 8., 26.)));
+            bp.text(pos2(x, body.min.y + 12.), Align2::LEFT_CENTER, label, tabs.clone(), if on { it.tx } else if hit.hovered() { it.tm } else { it.tf });
+            hit.pressed() && !on
+        };
+        let to_queue = tab("Queue", x0, qw, !hist);
+        let to_hist = !pl.played.is_empty() && tab("History", x0 + qw + 16., hw, hist);
+        if to_queue || to_hist {
+            pl.hist = to_hist;
+            pl.scroll = 0.;
+            pl.tab_t = ui.input(|i| i.time);
+        }
+        let hist = pl.hist && !pl.played.is_empty();
+        // The list fades and slides up into place after a tab change.
+        let tk = if reduced_motion() { 1. } else { ease_out(((ui.input(|i| i.time) - pl.tab_t) / 0.2) as f32).clamp(0., 1.) };
+        if tk < 1. {
+            ui.ctx().request_repaint();
+        }
+        let list = Rect::from_min_max(pos2(x0 - BLEED, body.min.y + 30.), body.max + vec2(BLEED, 0.));
+        let upcoming = if hist { pl.played.len() } else { pl.queue.len() - pl.cur - 1 };
+        // Endless mode's songs sit under their own heading, which replaces "NEXT UP" when no queued song is left.
+        let auto_at = first_auto(&pl.queue, pl.cur);
+        let content = if hist { 4. } else { 28. } + upcoming as f32 * 54. + if !hist && auto_at.is_some_and(|a| a > pl.cur + 1) { 26. } else { 0. };
+        let max_scroll = (content - list.height()).max(0.);
+                        ui.ctx().data_mut(|d| d.insert_temp(crate::phone::player::list_top_id(), pl.scroll <= 0.5));
+            if b.rect_contains_pointer(list) || crate::phone::player::flinging(ui.ctx()) {
+            pl.scroll = (pl.scroll - ui.input(|i| i.smooth_scroll_delta.y)).clamp(0., max_scroll);
+        }
+        // Dragging near (or past) the list's top or bottom edge scrolls it, faster the further out.
+        if let (Some(_), Some(py)) = (pl.qdrag, ui.input(|i| i.pointer.interact_pos()).map(|p| p.y)) {
+            const EDGE: f32 = 56.;
+            let k = ((list.min.y + EDGE - py) / EDGE).clamp(0., 2.) - ((py - (list.max.y - EDGE)) / EDGE).clamp(0., 2.);
+            if k != 0. && (k < 0. && pl.scroll < max_scroll || k > 0. && pl.scroll > 0.) {
+                pl.scroll = (pl.scroll - k * 600. * ui.input(|i| i.stable_dt)).clamp(0., max_scroll);
+                ui.ctx().request_repaint();
+            }
+        }
+        let (mut clear, mut undo) = (false, false);
+        let mut save = false;
+        if !hist && pl.queue.len() > 1 {
+            let r = glyph_button(&b, "q-save", pos2(x1 - 12., body.min.y + 12.), 28., icon!("pl"), 18., it.tm);
+            crate::tip::tip(&r, &self.t, "Save queue as playlist", false);
+            save = r.pressed();
+        }
+        let lp = bp.with_clip_rect(list);
+        let slot = list.min.y - pl.scroll + 12. * (1. - tk);
+        // Skipping slides the rows from where they were (`from` playing) to where they are now: the next song travels up
+        // into the header while the old one leaves; going back, the old one travels down out of the header.
+        let now = ui.input(|i| i.time);
+        let (cur, n) = (pl.cur, pl.queue.len());
+        let flight = pl.qflight(now).filter(|_| va > 0.99);
+        let (from, e) = flight.unwrap_or((cur, 1.));
+        if flight.is_some() {
+            ui.ctx().request_repaint();
+        }
+        let auto_from = first_auto(&pl.queue, from);
+        let shift = |j: usize| (qpos(auto_from, j, from) - qpos(auto_at, j, cur)) * (1. - e);
+        // Rows that can be on screen, padded for the slide after a skip (up to 8 rows) and the autoplay heading.
+        let top_row = cur + 1 + (pl.scroll / 54.) as usize;
+        let seen = if hist { 0..0 } else { top_row.saturating_sub(11).max(from.min(cur))..n.min(top_row + (list.height() / 54.) as usize + 11) };
+        let clip = list;
+        let vp = bp.with_clip_rect(clip);
+        // Returns (clicked, removed, right-click position, drag handle). Only upcoming rows have a remove button and a handle.
+        // Songs from a source that is off play from another one; with no match they are greyed out, dimmed and skipped.
+        let th = self.t;
+        let dead: std::collections::HashMap<String, String> = pl.queue.get(seen.clone()).unwrap_or_default().iter().chain(pl.queue.get(cur)).chain(pl.qdrag.and_then(|i| pl.queue.get(i))).chain(pl.qsettle.and_then(|s| pl.queue.get(s.0))).filter_map(|s| Some((s.id.clone(), pl.off_of(s)?.to_string()))).collect();
+        let names = (self.sources.multi() && crate::sources::mixed(pl.queue.iter().map(Song::source))).then(|| self.sources.names());
+        let row = |b: &mut egui::Ui, id: usize, s: &Song, qy: f32, removable: bool, alpha: f32| -> (bool, bool, Option<egui::Pos2>, Option<egui::Response>) {
+            let sid = if s.source == "youtube" { "yt" } else { s.source.as_str() };
+            let why = dead.get(&s.id).map(String::as_str);
+            let r = Rect::from_min_size(pos2(x0, qy), vec2(w, 52.));
+            let resp = press(b, ("q", id), r);
+            if let Some(w) = why {
+                crate::tip::tip(&resp, &th, w, false);
+            }
+            let play = resp.clicked();
+            let menu = resp.interact_pointer_pos().filter(|_| resp.secondary_clicked());
+            let cy = r.center().y;
+            let mut gone = false;
+            if removable {
+                gone = glyph_button(b, ("qx", id), pos2(r.max.x - 19., cy), if phone { 40. } else { 24. }, icon!("x"), 14., it.tf).clicked();
+            }
+            let handle = removable.then(|| {
+                // The grip's dots line up with the headings' left edge.
+                let at = pos2(r.min.x + 5., cy);
+                let h = b.interact(Rect::from_center_size(at, if phone { vec2(40., 52.) } else { vec2(22., 44.) }), b.scope_id().with(("qh", id)), Sense::drag());
+                if h.hovered() || h.dragged() {
+                    b.ctx().set_cursor_icon(if h.dragged() { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab });
+                }
+                (h, at)
+            });
+            b.set_opacity(op * alpha * tk * if why.is_some() { 0.5 } else { 1. });
+            if let Some((h, at)) = &handle {
+                icon(b, icon!("grip"), *at, 16., if h.hovered() || h.dragged() { it.tx } else { it.tf });
+            }
+            // Every thumbnail is 38 wide so the text lines up; a wide video thumbnail gets shorter instead of wider.
+            let aspect = s.thumbnail.as_deref().and_then(|u| wide_aspect(b.ctx(), u, vec2(38., 38.))).filter(|&a| a > 1.3).unwrap_or(1.);
+            let art = Rect::from_center_size(pos2(r.min.x + if hist { 19. } else { 37. }, cy), vec2(38., 38. / aspect));
+            match &s.thumbnail {
+                Some(u) if why.is_some() => paint_cover_gray(b, u, art, rad(6.), Color32::WHITE),
+                Some(u) => paint_cover(b, u, art, rad(6.), Color32::WHITE),
+                None => {
+                    b.painter().rect_filled(art, rad(6.), it.s3);
+                }
+            }
+            let tx = art.max.x + 10.;
+            let tw = (r.max.x - if hist { 8. } else { 33. } - tx).max(0.);
+            let mark = names.as_ref().map_or(0., |n| {
+                let name = n.iter().find(|(i, _)| i == sid).map_or(sid, |(_, nm)| nm.as_str());
+                crate::live::source_mark_at(b, &th, sid, name, tx, cy + 9., 12., if why.is_some() { it.tf } else { it.tm })
+            });
+            let lp = b.painter().with_clip_rect(clip);
+            title_trunc(b, &lp, pos2(tx, cy - 8.), tw, &s.title, font_w(13., Weight::Medium), if why.is_some() { it.tf } else { it.tx }, s.explicit.then_some((14., it.tm)));
+            trunc(&lp, pos2(tx + mark, cy + 9.), tw - mark, s.artist_line(), font(12.), if why.is_some() { it.tf } else { it.tm });
+            (play, gone, menu, handle.map(|h| h.0))
+        };
+        let mut b = App::region(&mut b, list);
+        b.set_clip_rect(clip);
+        // Headings travel with the row below them.
+        let first = cur + 1;
+        if first < n && !hist {
+            let text = if auto_at == Some(first) {
+                "AUTOPLAY".to_string()
+            } else if album.is_empty() {
+                "NEXT UP".to_string()
+            } else {
+                format!("NEXT FROM {}", album.to_uppercase())
+            };
+            // Fixed in place: the rows slide over the headings instead of carrying them along.
+            let y = slot + qpos(auto_at, first, cur) - 14.;
+            trunc(&vp, pos2(x0, y), x1 - x0 - 64., &text, font_w(10.5, Weight::Semi), it.tf.gamma_multiply(tk));
+            // Clear sits on the heading, so it scrolls with the songs it clears.
+            if flight.is_none() && y > list.min.y - 6. && y < list.max.y {
+                let f = font_w(10.5, Weight::Semi);
+                let cw = crate::gfx::text_w(&bp, "CLEAR", f.clone()) + 16.;
+                let r = Rect::from_center_size(pos2(x1 - cw / 2., y), vec2(cw, 22.));
+                let hit = press(&b, "q-clear", r);
+                vp.text(pos2(x1 - 4., y), Align2::RIGHT_CENTER, "CLEAR", f, if hit.hovered() { it.tx } else { it.tf });
+                clear = hit.clicked();
+            }
+            if let Some(a) = auto_at.filter(|&a| a > first) {
+                let y = slot + qpos(auto_at, a, cur) - 14.;
+                vp.text(pos2(x0, y), Align2::LEFT_CENTER, "AUTOPLAY", font_w(10.5, Weight::Semi), it.tf);
+            }
+        }
+        if !hist && upcoming == 0 && flight.is_none() && pl.can_undo() {
+            let y = slot + 28. + 22.;
+            vp.text(pos2(x0, y), Align2::LEFT_CENTER, "Queue cleared", font(13.), it.tm);
+            let f = font_w(13., Weight::Semi);
+            let cw = crate::gfx::text_w(&bp, "Undo", f.clone()) + 20.;
+            let r = Rect::from_center_size(pos2(x1 - cw / 2., y), vec2(cw, 26.));
+            let hit = press(&b, "q-undo", r);
+            vp.text(r.center(), Align2::CENTER_CENTER, "Undo", f, if hit.hovered() { it.tx } else { it.tm });
+            undo = hit.pressed();
+        }
+        let (mut play, mut gone, mut hist_play) = (None, None, None);
+        let ptr_y = ui.input(|i| i.pointer.interact_pos()).map(|p| p.y);
+        // Natural row centres, to find where a dragged row would land; the dragged row is drawn last, under the pointer.
+        // The held row is drawn even once scrolling has taken its own slot off screen.
+        let dragged = pl.qdrag.filter(|&j| j > cur && j < n);
+        // The rows the dragged one passes slide a row's height out of its way, opening a gap where it will land.
+        let drag_to = pl.qdrag.zip(ptr_y).map(|(from, py)| {
+            let mid = (py - pl.qgrab).clamp(list.min.y, list.max.y - 52.) + 26.;
+            let off = |j: &usize| (slot + qpos(auto_at, *j, cur) + 26. - mid).abs();
+            let to = seen.clone().filter(|&j| j > cur).min_by(|a, b| off(a).total_cmp(&off(b))).unwrap_or(from);
+            (from, to)
+        });
+        // A released row eases from where it was let go into its slot, its highlight fading with it.
+        let settle = pl.qsettle.filter(|s| s.1 == pl.qgen && s.0 > cur && s.0 < n).and_then(|(j, _, dy, t0)| {
+            let k = ((now - t0) / 0.16) as f32;
+            (k < 1.).then(|| (j, dy, ease_out(k.max(0.))))
+        });
+        for j in seen.clone() {
+            // The current song lives in the header; the one travelling out of it is drawn last.
+            if j == cur || (flight.is_some() && j == from) {
+                continue;
+            }
+            if pl.qdrag == Some(j) {
+                continue;
+            }
+            if settle.is_some_and(|s| s.0 == j) {
+                continue;
+            }
+            let y = slot + qpos(auto_at, j, cur) + shift(j);
+            if y > list.max.y || y + 52. < clip.min.y {
+                continue;
+            }
+            let (removable, alpha) = if j > cur { (true, 1.) } else { (false, 1. - e) };
+            let want = drag_to.map_or(0., |(f, to)| (shifted(j, f, to) as f32 - j as f32) * 54.);
+            let off = if removable { slide(ui.ctx(), ui.scope_id().with(("qoff", pl.qgen, j)), want, false) } else { 0. };
+            let (p_, g_, menu, handle) = row(&mut b, j, &pl.queue[j], y + off, removable, alpha);
+            if j < cur {
+                continue;
+            }
+            if let Some(at) = menu {
+                *pending_menu = Some((at, Target::Queue(j)));
+            }
+            if handle.is_some_and(|h| h.drag_started()) {
+                pl.qdrag = Some(j);
+                pl.qgrab = ptr_y.map_or(26., |py| (py - (y + off)).clamp(0., 52.));
+            }
+            if p_ { play = Some(j); }
+            if g_ { gone = Some(j); }
+        }
+        if hist {
+            // Newest first. When a song joins the log the rows slide down a place, and the one that just left the header
+            // (drawn with the flight below) lands in the top row.
+            let pe = if reduced_motion() { 1. } else { ease_out_soft(((now - pl.played_t) / QSLIDE) as f32).clamp(0., 1.) };
+            if pe < 1. {
+                ui.ctx().request_repaint();
+            }
+            let first_row = (pl.scroll / 54.) as usize;
+            for i in first_row.saturating_sub(1)..pl.played.len().min(first_row + (list.height() / 54.) as usize + 3) {
+                let sliding = i > 0 || flight.is_none();
+                let y = slot + 4. + i as f32 * 54. - 54. * (1. - pe) * sliding as u8 as f32;
+                if (i == 0 && flight.is_some() && pe < 1.) || y > list.max.y || y + 52. < clip.min.y {
+                    continue;
+                }
+                if row(&mut b, 1_000_000 + i, &pl.played[i], y, false, if i == 0 && sliding { pe } else { 1. }).0 {
+                    hist_play = Some(i);
+                }
+            }
+        }
+        let mut drop_to = None;
+        if let (Some(i), Some(py)) = (dragged, ptr_y) {
+            let y = (py - pl.qgrab).clamp(list.min.y, list.max.y - 52.);
+            let target = drag_to.map_or(i, |d| d.1);
+            lp.rect_filled(Rect::from_min_size(pos2(x0 - BLEED, y), vec2(w + 2. * BLEED, 52.)), rad(12.), it.tx.gamma_multiply(0.12));
+            if row(&mut b, i, &pl.queue[i], y, true, 1.).3.is_some_and(|h| h.drag_stopped()) {
+                drop_to = Some((i, target, y));
+            }
+        }
+        if let Some((j, dy, e)) = settle {
+            let y = slot + qpos(auto_at, j, cur) + dy * (1. - e);
+            vp.rect_filled(Rect::from_min_size(pos2(x0 - BLEED, y), vec2(w + 2. * BLEED, 52.)), rad(12.), it.tx.gamma_multiply(0.12 * (1. - e)));
+            row(&mut b, j, &pl.queue[j], y, true, 1.);
+            ui.ctx().request_repaint();
+        }
+        if !ui.input(|i| i.pointer.any_down()) {
+            pl.qdrag = None;
+        }
+        if flight.is_some() {
+            let aspect = |s: &Song| s.thumbnail.as_deref().and_then(|u| wide_aspect(ui.ctx(), u, vec2(46., 46.))).filter(|&a| a > 1.2 && self.opts.cover_style != 2).unwrap_or(1.);
+            let head = |s: &Song| Place::header(x0, x1, ident_top, aspect(s), phone);
+            let at_row = |s: &Song, y: f32| Place::row(x0, x1, y, aspect(s), hist);
+            let draw = |s: &Song, at: Place, alpha: f32| {
+                match &s.thumbnail {
+                    Some(u) => paint_cover(ui, u, at.art, rad(6.), Color32::WHITE.gamma_multiply(alpha)),
+                    None => {
+                        p.rect_filled(at.art, rad(6.), it.s3.gamma_multiply(alpha));
+                    }
+                }
+                let tw = (at.right - at.tx).max(0.);
+                trunc(&p, pos2(at.tx, at.title_y), tw, &s.title, font_w(at.title_size, Weight::Bold), it.tx.gamma_multiply(alpha));
+                trunc(&p, pos2(at.tx, at.artist_y), tw, s.artist_line(), font(at.artist_size), it.tm.gamma_multiply(alpha));
+            };
+            let (new, old) = (&pl.queue[cur], &pl.queue[from]);
+            if hist {
+                draw(new, head(new).up(30. * (1. - e)), e);
+                // A song that never started was not logged, so it just fades out of the header.
+                match pl.played.front().filter(|_| now - pl.played_t < QSLIDE) {
+                    Some(s) => draw(s, head(s).lerp(at_row(s, slot + 4.), e), 1.),
+                    None => draw(old, head(old).up(30. * e), 1. - e),
+                }
+            } else if from < cur {
+                draw(old, head(old).up(30. * e), 1. - e);
+                draw(new, at_row(new, slot + qpos(auto_from, cur, from)).lerp(head(new), e), 1.);
+            } else {
+                draw(new, head(new).up(30. * (1. - e)), e);
+                draw(old, head(old).lerp(at_row(old, slot + qpos(auto_at, from, cur)), e), 1.);
+            }
+        }
+        if let Some(tex) = blur {
+            if pl.scroll > 0.5 {
+                fade_blur(&lp, tex, c, square, list.min.y + 32., list.min.y, op);
+            }
+            if pl.scroll < max_scroll - 0.5 {
+                fade_blur(&lp, tex, c, square, list.max.y - 40., list.max.y, op);
+            }
+        }
+        if save {
+            *pending_save = Some((pos2(x1 - 80., body.min.y + 40.), pl.snapshot().0));
+        } else if undo {
+            pl.undo_clear();
+        } else if clear {
+            pl.clear_upcoming();
+        } else if let Some((from, to, y)) = drop_to {
+            let id = pl.queue.get(from).map(|s| s.id.clone());
+            pl.move_to(from, to);
+            let at = (cur + 1..pl.queue.len()).find(|&j| Some(&pl.queue[j].id) == id.as_ref()).unwrap_or(from);
+            if !reduced_motion() {
+                pl.qsettle = Some((at, pl.qgen, y - (slot + qpos(first_auto(&pl.queue, cur), at, cur)), now));
+                ui.ctx().request_repaint();
+            }
+        } else if let Some(i) = gone {
+            pl.remove_at(i);
+        } else if let Some(i) = play {
+            pl.play_at(ui.ctx(), i, 0.);
+        } else if let Some(i) = hist_play {
+            pl.play_played(ui.ctx(), i);
+        }
+    }
+
+    /// The seek bar (or waveform) over `scrub` (its top-left is the bar's, its width the bar's); `pad` is how far past the bar a press still grabs it.
+    pub(crate) fn scrub_bar(&mut self, ui: &mut egui::Ui, scrub: Rect, it: &Theme, h: f32, pad: f32) {
+        let (pl, w) = (&mut self.pl, scrub.width());
+        let dur = pl.dur();
+        // The pointer only moves the shown playhead; playback carries on and the new spot is committed on release.
+        let seek = if self.opts.viz_wave {
+            let ctx = ui.ctx().clone();
+            let lv = crate::viz::levels(&ctx, &pl.engine);
+            crate::viz::repaint(&ctx, &lv);
+            let tag = pl.song().map(|s| (s.title.clone(), s.artist.clone()));
+            let key = ui.scope_id().with(("viz-env", &tag));
+            let mut env: Vec<f32> = ctx.data(|d| d.get_temp(key)).filter(|e: &Vec<f32>| e.len() == crate::viz::WAVE_N).unwrap_or_else(|| vec![0.; crate::viz::WAVE_N]);
+            if lv.active() && dur > 0. {
+                let slot = ((pl.frac() * crate::viz::WAVE_N as f32) as usize).min(crate::viz::WAVE_N - 1);
+                let level = (lv.bands.iter().sum::<f32>() / lv.bands.len() as f32 * 2.5).min(1.);
+                env[slot] += (level - env[slot]) * 0.3;
+                ctx.data_mut(|d| d.insert_temp(key, env.clone()));
+            }
+            let seed = tag.map_or(1, |t| { use std::hash::{Hash, Hasher}; let mut h = std::collections::hash_map::DefaultHasher::new(); t.hash(&mut h); h.finish() });
+            let r = Rect::from_center_size(pos2(scrub.center().x, scrub.min.y + 2.), vec2(w, 18.));
+            crate::viz::waveform(ui.painter(), r, pl.frac(), &lv, &env, seed, it.tx, it.tx.gamma_multiply(0.28));
+            let resp = ui.interact(r.expand2(vec2(0., 4. + pad - 6.)), ui.scope_id().with("scrub-wave"), Sense::click_and_drag());
+            resp.is_pointer_button_down_on().then(|| resp.interact_pointer_pos().map(|q| ((q.x - r.min.x) / r.width()).clamp(0., 1.))).flatten()
+        } else {
+            bar_hit(ui, "scrub", Rect::from_min_size(scrub.min, vec2(w, h)), it.tx.gamma_multiply(0.25), it.tx, pl.frac(), true, &pl.engine.cached(dur), pad)
+        };
+        if let Some(f) = seek {
+            pl.pos = f * dur;
+            pl.scrub = true;
+        } else if pl.scrub {
+            pl.scrub = false;
+            pl.seek(pl.pos);
+        }
+    }
+
     /// Synced lyrics in `body`; `size` scales the text, `full` (the fullscreen view) holds the playing line mid-column with no footer, and `fade` is the (backdrop, card, anchor) the edges dissolve into.
-    fn lyrics_view(&mut self, ui: &mut egui::Ui, body: Rect, below: Rect, it: Theme, op: f32, size: f32, full: bool, fade: Option<(egui::TextureId, Rect, Rect)>) {
+    pub(crate) fn lyrics_view(&mut self, ui: &mut egui::Ui, body: Rect, below: Rect, it: Theme, op: f32, size: f32, full: bool, fade: Option<(egui::TextureId, Rect, Rect)>) {
         let (x0, x1) = (body.min.x, body.max.x);
         let w = x1 - x0;
         let p = ui.painter().clone();
@@ -2371,6 +2648,7 @@ impl App {
         if let Some((title, detail, loading)) = msg {
             // The next song's lyrics start from their own top.
             pl.scroll = 0.;
+            ui.ctx().data_mut(|d| d.insert_temp(crate::phone::player::list_top_id(), true));
             // Centred in the space the lyrics would fill: a question mark when there are none (a badge on errors, a spinner while they load), the title, then why.
             let k = if full { size } else { 1. };
             let c = pos2(body.center().x, area.center().y - 24. * k);
@@ -2438,7 +2716,10 @@ impl App {
                 ly_end += if gap { if Some(i) == cur { gap_row } else { 0. } } else { g.size().y + ex(i) + 2. * GLOW_ROOM };
             }
             let max_scroll = (ly + area.height() * 0.8 - area.height()).max(0.);
-            let wheel = if b.rect_contains_pointer(area) { ui.input(|i| i.smooth_scroll_delta.y) } else { 0. };
+            let wheel = if b.rect_contains_pointer(area) || crate::phone::player::flinging(ui.ctx()) { ui.input(|i| i.smooth_scroll_delta.y) } else { 0. };
+            if wheel != 0. {
+                ctx.data_mut(|d| d.insert_temp(lyr_wheel_id(), wheel));
+            }
             let mut offs = vec![pl.scroll; n];
             let mut browsing = false;
             let mut follow = 0.;
@@ -2509,12 +2790,13 @@ impl App {
                 }
                 offs = vec![at; n];
             }
+            ctx.data_mut(|d| d.insert_temp(crate::phone::player::list_top_id(), offs.first().is_none_or(|o| *o <= 1.)));
             let lp = bp.with_clip_rect(area.expand2(vec2(GLOW_ROOM, 0.)));
             let btn = browsing.then(|| {
                 let bw = crate::gfx::text_w(&bp, "Resync", font_w(12., Weight::Semi)) + 28.;
                 Rect::from_min_size(pos2(x1 - bw, area.max.y - 44.), vec2(bw, 30.))
             });
-            let hover_ok = l.synced && self.opts.lyrics_tap_seek && b.rect_contains_pointer(area) && !btn.is_some_and(|r| ui.rect_contains_pointer(r));
+            let hover_ok = l.synced && self.opts.lyrics_tap_seek && b.rect_contains_pointer(area) && !btn.is_some_and(|r| ui.rect_contains_pointer(r.expand(RESYNC_PAD)));
             let scroll_line = cur.unwrap_or(0);
             let lx = |g: &std::sync::Arc<egui::Galley>| match g.job.halign {
                 egui::Align::Min => x0,
@@ -2531,11 +2813,13 @@ impl App {
                 let row = Rect::from_min_size(pos2(x0 - GLOW_ROOM, top), vec2(w + 2. * GLOW_ROOM, rh));
                 let id = ("lyr-line", i);
                 let hit = hover_ok && ui.rect_contains_pointer(row.intersect(area));
+                // A lifted finger leaves no hover, so the tap is read from the row itself, not from `hit`.
+                let tapped = l.synced && self.opts.lyrics_tap_seek && press(ui, id, row.intersect(area)).pressed();
                 let ha = ctx.calm_bool_ease(ui.scope_id().with(id), hit, 0.18, ease_out);
                 if ha > 0. {
                     lp.rect_filled(row, rad(10.), it.tx.gamma_multiply(0.10 * ha));
                 }
-                if hit && press(ui, id, row.intersect(area)).pressed() {
+                if tapped {
                     seek_to = Some(l.lines[i].0);
                     pl.lyr_anim.browse = None;
                 }
@@ -2617,7 +2901,8 @@ impl App {
                 fade_blur(&fp, tex, c, anchor, area.max.y - depth, area.max.y, 1.);
             }
             if let Some(r) = btn {
-                let hit = press(ui, "lyr-sync", r);
+                // A bigger target than the pill, so a near miss doesn't seek to the line behind it.
+                let hit = press(ui, "lyr-sync", r.expand(RESYNC_PAD));
                 bp.rect_filled(r, rad(15.), it.s3.gamma_multiply(if hit.hovered() { 1. } else { 0.9 }));
                 bp.text(r.center(), Align2::CENTER_CENTER, "Resync", font_w(12., Weight::Semi), it.tx);
                 if hit.pressed() {
@@ -2659,5 +2944,118 @@ mod private_host_tests {
         for u in ["https://jf.example.com/Items/x?a=1", "http://8.8.8.8:8096/a", "https://u@media.example.org:443/a"] {
             assert!(!private_host(u), "{u}");
         }
+    }
+}
+
+/// Where the art view's cover sits: full-bleed, or framed (the inset square for a cover, a floating rect for a video).
+pub(crate) struct ArtGeom {
+    /// The player's rect, the full-bleed square and the area a floating video centres in.
+    pub c: Rect,
+    pub square: Rect,
+    pub slot: Rect,
+    /// Side margins of the content and the top of the art view; `body_bottom` limits a framed cover's height.
+    pub x0: f32,
+    pub x1: f32,
+    pub base: f32,
+    pub body_bottom: f32,
+}
+
+pub(crate) struct ArtRect {
+    /// The cover in the art view.
+    pub start: Rect,
+    /// Aspect of the video thumbnail as it eases (1 for none), to size the compact header's thumbnail.
+    pub wa: f32,
+    /// 0 for a full-bleed cover, 1 once it is framed.
+    pub fl: f32,
+}
+
+/// Size multiplier of framed art: eases down to 0.82 while `paused`.
+pub(crate) fn pause_scale(ctx: &egui::Context, id: egui::Id, paused: bool) -> f32 {
+    lerp(1.0..=0.82, ctx.calm_bool_ease(id, paused, 0.35, ease_out_soft))
+}
+
+/// The framed square: margin `m` on the top and sides (the art view is grown to fit it), top-anchored.
+fn inset_rect(g: &ArtGeom) -> Rect {
+    let m = (g.x0 - g.c.min.x).max(12.);
+    let side = (g.c.width() - 2. * m).min(g.body_bottom - 60. - g.base - m).max(0.);
+    Rect::from_center_size(pos2(g.c.center().x, g.base + m + side / 2.), vec2(side, side))
+}
+
+/// A video of aspect `a`, as wide as the content or as tall as the slot.
+fn video_size(g: &ArtGeom, a: f32) -> egui::Vec2 {
+    let h = ((g.x1 - g.x0) / a).min(g.slot.height().max(0.));
+    vec2(h * a, h)
+}
+
+/// Shared by the sidebar card and the phone player. `wide`: the video's aspect, `framed`: floating rather than full-bleed,
+/// `scale`: [`pause_scale`].
+pub(crate) fn art_rect(ctx: &egui::Context, id: egui::Id, g: &ArtGeom, wide: Option<f32>, framed: bool, scale: f32) -> ArtRect {
+    let secs = if reduced_motion() { 0. } else { ART_FADE };
+    // All change with the song, so they ease instead of snapping.
+    let fl = ctx.calm_bool_ease(id.with("framed"), framed, secs, ease_out_soft);
+    let wf = ctx.calm_bool_ease(id.with("wide"), wide.is_some(), secs, ease_out_soft);
+    let wa = ease_to(ctx, id.with("wide-a"), wide.unwrap_or(1.), secs);
+    // Ease the size itself: easing the ratio would move width and height at different rates (h = w / ratio).
+    let size = video_size(g, wide.unwrap_or(1.));
+    let size = vec2(ease_to(ctx, id.with("wide-w"), size.x, secs), ease_to(ctx, id.with("wide-h"), size.y, secs));
+    let mix = |a: Rect, b: Rect, k: f32| Rect::from_min_max(a.min.lerp(b.min, k), a.max.lerp(b.max, k));
+    let float = mix(inset_rect(g), Rect::from_center_size(g.slot.center(), size), wf);
+    let r = mix(g.square, float, fl);
+    ArtRect { start: Rect::from_center_size(r.center(), r.size() * lerp(1.0..=scale, fl)), wa, fl }
+}
+
+impl App {
+    /// Video toggle and quality pill in the corner of the cover `cr`; they fade in with `show` (the pointer over it, or a touch screen's always).
+    pub(crate) fn video_controls(&mut self, ui: &mut egui::Ui, cr: Rect, floats: bool, body_bottom: f32, show: bool) {
+        let p = ui.painter().clone();
+        let a = ui.ctx().calm_bool_ease(ui.scope_id().with("pl-vctl"), show, 0.15, ease_in_out);
+        if a <= 0. {
+            return;
+        }
+        // On a full-bleed cover the corner holds the like and menu buttons, so the controls sit above them.
+            let at = if floats { pos2(cr.max.x - 24., cr.max.y - 24.) } else { pos2(cr.max.x - 24., (body_bottom - 27.).min(cr.max.y) - 48.) };
+            p.circle_filled(at, 16., Color32::from_black_alpha(140).gamma_multiply(a));
+            let missing = crate::app::ffmpeg_missing();
+            let (ic, tip) = match (missing, self.video_on) {
+                (true, _) => (icon!("vid"), "Videos are disabled: ffmpeg was not found. Install it and restart"),
+                (false, true) => (icon!("vidoff"), "Hide the video"),
+                (false, false) => (icon!("vid"), "Play the video"),
+            };
+            let dim = if missing { 0.4 } else { 1. };
+            if glyph_button(ui, "pl-video", at, 32., ic, 16., Color32::WHITE.gamma_multiply(a * dim)).tip(&self.t, tip).pressed() && !missing {
+                self.video_on = !self.video_on;
+            }
+            if self.video_on && !missing {
+                // Quality: a pill left of the toggle; click steps up through the offered heights, right-click steps down.
+                let label = format!("{}p", self.video_h);
+                let w = text_w(&p, &label, font_w(11., Weight::Semi)) + 16.;
+                let pill = Rect::from_center_size(pos2(at.x - 16. - 6. - w / 2., at.y), vec2(w, 24.));
+                p.rect_filled(pill, rad(12.), Color32::from_black_alpha(140).gamma_multiply(a));
+                p.text(pill.center(), Align2::CENTER_CENTER, &label, font_w(11., Weight::Semi), Color32::WHITE.gamma_multiply(a));
+                let r = press(ui, "pl-vq", pill).tip(&self.t, "Video quality (right-click for lower)");
+                let hs = crate::app::VIDEO_HEIGHTS;
+                let i = hs.iter().position(|h| *h == self.video_h).unwrap_or(0);
+                if r.pressed() {
+                    self.video_h = hs[(i + 1) % hs.len()];
+                } else if r.secondary_clicked() {
+                    self.video_h = hs[(i + hs.len() - 1) % hs.len()];
+                }
+            }
+    }
+}
+
+#[cfg(test)]
+mod flight_tests {
+    #[test]
+    fn cover_flight_curves() {
+        let f = super::flight_curves;
+        for (leaving, va) in [(false, 0.), (true, 0.), (true, 1.)] {
+            assert_eq!(f(0., leaving, va), (0., 0.));
+            assert_eq!(f(1., leaving, va), (1., 1.));
+        }
+        // Opening: size matches height. Closing: still nearly full size halfway. Lyrics/queue: matched both ways.
+        assert_eq!(f(0.5, false, 0.).0, f(0.5, false, 0.).1);
+        assert!(f(0.5, true, 0.).1 > 0.9);
+        assert_eq!(f(0.3, true, 1.), (0.3, 0.3));
     }
 }

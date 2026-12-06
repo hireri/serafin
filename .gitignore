@@ -15,3 +15,4 @@ local.properties
 .vscode/
 .DS_Store
 daemon/src/main/resources/lastfm.properties
+android/src/main/jniLibs/
