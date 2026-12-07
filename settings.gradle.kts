@@ -16,8 +16,9 @@ dependencyResolutionManagement {
             forRepository { maven("https://jitpack.io") }
             filter { includeGroup("com.github.MetrolistGroup.innertubex") }
         }
-        mavenCentral()
+        // google() first: AndroidX (media3, compose) is only published there, so Central's 404 (or 429, which CI runners get) per artifact is wasted work.
         google()
+        mavenCentral()
         maven("https://jitpack.io")
     }
     // gradle/libs.versions.toml is picked up as `libs` automatically. Copied from Metrolist v13.7.0; versions are ours to bump now.

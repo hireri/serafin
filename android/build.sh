@@ -27,7 +27,8 @@ if [ ! -f "$SO" ] || [ ! -f "$PM/assets/.done" ]; then
   touch "$PM/assets/.done"
 fi
 VARIANT=${VARIANT:-debug}
-./gradlew ":android:assemble${VARIANT^}" -q
+# Maven repositories rate-limit CI runners (HTTP 429) and do blip; the second try resolves from what the first fetched.
+./gradlew ":android:assemble${VARIANT^}" -q || { sleep 15; ./gradlew ":android:assemble${VARIANT^}" -q; }
 APK=android/build/outputs/apk/$VARIANT/android-$VARIANT.apk
 echo "$APK"
 [ "${1:-}" = install ] && adb install -r "$APK"
