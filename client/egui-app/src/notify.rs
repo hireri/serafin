@@ -25,8 +25,14 @@ pub fn send_quiet(title: &str, body: &str) {
     {
         let (title, body) = (title.to_owned(), body.to_owned());
         std::thread::spawn(move || {
-            use notify_rust::{Hint, Notification, Urgency};
-            if let Err(e) = Notification::new().appname("Serafin").summary(&title).body(&body).urgency(Urgency::Low).hint(Hint::SuppressSound(true)).show() {
+            use notify_rust::{Notification, Urgency};
+            #[allow(unused_mut)] // only the XDG backend below has a `hint` to call
+            let mut n = Notification::new();
+            n.appname("Serafin").summary(&title).body(&body).urgency(Urgency::Low);
+            // Hints are XDG-only in notify-rust; a WinRT toast has no quiet switch.
+            #[cfg(all(unix, not(target_os = "macos")))]
+            n.hint(notify_rust::Hint::SuppressSound(true));
+            if let Err(e) = n.show() {
                 eprintln!("notify: {e}");
             }
         });
