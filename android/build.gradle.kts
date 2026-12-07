@@ -1,5 +1,10 @@
 plugins { id("com.android.application") }
 
+// The release tag, so a local build installs over a released one (versionCode must not go down) and CI needs nothing passed in.
+val tag = System.getenv("GITHUB_REF_NAME")?.takeIf { it.startsWith("v") }
+    ?: providers.exec { commandLine("git", "describe", "--tags", "--abbrev=0"); isIgnoreExitValue = true }.standardOutput.asText.get().trim()
+val version = Regex("""(\d+)\.(\d+)\.(\d+)""").find(tag)?.groupValues
+
 android {
     namespace = "fish.aveline.serafin"
     compileSdk = 37
@@ -7,9 +12,11 @@ android {
         applicationId = "fish.aveline.serafin"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "0.0.0"
+        versionCode = version?.let { it[1].toInt() * 10000 + it[2].toInt() * 100 + it[3].toInt() } ?: 1
+        versionName = tag.removePrefix("v").ifEmpty { "0.0.0" }
     }
+    // Releases are signed with ~/.android/debug.keystore, which CI restores from a secret: an update must carry the same signature.
+    buildTypes { getByName("release") { signingConfig = signingConfigs.getByName("debug") } }
     // Filled by android/build.sh (cargo ndk -o).
     sourceSets["main"].jniLibs.srcDir("src/main/jniLibs")
     sourceSets["main"].assets.srcDir("build/projectm/assets") // MilkDrop presets and textures, also from build.sh

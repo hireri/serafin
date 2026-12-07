@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Rust .so (cargo-ndk) into jniLibs, then Gradle packages it with the Kotlin daemon host. Usage: android/build.sh [install]
+# Rust .so (cargo-ndk) into jniLibs, then Gradle packages it with the Kotlin daemon host. Usage: android/build.sh [install]; VARIANT=release for what CI ships.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 SDK=${ANDROID_HOME:-$HOME/Android/Sdk}
@@ -26,8 +26,9 @@ if [ ! -f "$SO" ] || [ ! -f "$PM/assets/.done" ]; then
   cp -r "$PM/textures-src/textures/." "$PM/assets/textures/"
   touch "$PM/assets/.done"
 fi
-./gradlew :android:assembleDebug -q
-APK=android/build/outputs/apk/debug/android-debug.apk
+VARIANT=${VARIANT:-debug}
+./gradlew ":android:assemble${VARIANT^}" -q
+APK=android/build/outputs/apk/$VARIANT/android-$VARIANT.apk
 echo "$APK"
 [ "${1:-}" = install ] && adb install -r "$APK"
 exit 0

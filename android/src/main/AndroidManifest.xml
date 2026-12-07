@@ -7,10 +7,11 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
-    <application android:name=".SerafinApp" android:label="Serafin" android:usesCleartextTraffic="true">
+    <application android:name=".SerafinApp" android:label="Serafin" android:icon="@mipmap/ic_launcher" android:usesCleartextTraffic="true">
         <activity android:name=".SerafinActivity" android:exported="true"
             android:configChanges="orientation|keyboardHidden|screenSize|screenLayout|uiMode|density"
-            android:launchMode="singleTask">
+            android:launchMode="singleTask"
+            android:enableOnBackInvokedCallback="true">
             <meta-data android:name="android.app.lib_name" android:value="serafin_app" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

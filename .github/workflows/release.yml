@@ -145,8 +145,48 @@ jobs:
             Serafin-*.AppImage
             Serafin-*.AppImage.zsync
 
+  android:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "21" }
+      - uses: gradle/actions/setup-gradle@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: aarch64-linux-android }
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: client, key: android }
+      - uses: taiki-e/install-action@v2
+        with: { tool: cargo-ndk }
+      - name: Last.fm key
+        env:
+          LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
+          LASTFM_SECRET: ${{ secrets.LASTFM_SECRET }}
+        run: |
+          mkdir -p daemon/src/main/resources
+          printf 'LASTFM_API_KEY=%s\nLASTFM_SECRET=%s\n' "$LASTFM_API_KEY" "$LASTFM_SECRET" > daemon/src/main/resources/lastfm.properties
+      - name: Signing key
+        # Without the same key every time, a phone refuses to install an update over the last release.
+        env:
+          ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+        run: |
+          [ -n "$ANDROID_KEYSTORE" ] || { echo "::error::The ANDROID_KEYSTORE secret is not set (base64 of the signing debug.keystore)"; exit 1; }
+          mkdir -p ~/.android
+          echo "$ANDROID_KEYSTORE" | base64 -d > ~/.android/debug.keystore
+      - name: Version from tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: sed -i "0,/^version = .*/s//version = \"${GITHUB_REF_NAME#v}\"/" client/egui-app/Cargo.toml
+      - name: APK
+        run: |
+          VARIANT=release android/build.sh
+          cp android/build/outputs/apk/release/android-release.apk "Serafin-${{ github.ref_name }}-arm64.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android
+          path: Serafin-*.apk
+
   release:
-    needs: build
+    needs: [build, android]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     steps:
