@@ -157,53 +157,82 @@ impl App {
 
 const EXTRA: usize = 900_000;
 
+/// What a menu sheet is about, shown at its top.
+#[derive(Clone)]
+struct Head {
+    title: String,
+    sub: String,
+    art: Option<String>,
+    round: bool,
+}
+
 /// A dismissed track menu, kept so its sheet can slide out after `App::ctx_menu` is already clear: a tap on a ⋯ during the exit
 /// then simply opens the next menu instead of being swallowed until the old one is gone.
-#[derive(Clone)]
-struct Leaving {
-    heading: String,
-    rows: Vec<(String, Option<&'static str>)>,
-}
+type Leaving = (Head, Vec<Item<'static>>);
 
 thread_local! {
     static LEAVING: std::cell::RefCell<Option<Leaving>> = const { std::cell::RefCell::new(None) };
 }
 
+fn menu_sheet(ctx: &Context, t: &crate::theme::Theme, open: &mut bool, head: &Head, items: &[Item<'static>]) -> Option<usize> {
+    let mut hit = None;
+    sheet::sheet(ctx, t, "ctx-sheet", open, |ui| {
+        ui.spacing_mut().item_spacing.y = 0.;
+        sheet::head(ui, t, &head.title, &head.sub, head.art.as_deref(), head.round);
+        for it in items {
+            match it {
+                Item::Divider => sheet::divider(ui, t),
+                Item::Heading(s) => sheet::message(ui, t, s, 13.),
+                Item::Quick(q) => hit = sheet::quick(ui, t, q).or(hit),
+                Item::Action(i, label, ic) => {
+                    let r = sheet::Item::new(label);
+                    if sheet::row(ui, t, &ic.map_or(r, |ic| sheet::Item::new(label).icon(ic)), false).clicked() {
+                        hit = Some(*i);
+                    }
+                }
+                Item::Rich(i, label, sub, ic, art) => {
+                    let mut r = sheet::Item::new(label).desc(sub).icon(ic);
+                    r.art = art.as_deref();
+                    r.round = *ic == icon!("martist");
+                    if sheet::row(ui, t, &r, false).clicked() {
+                        hit = Some(*i);
+                    }
+                }
+                Item::Check(i, label, on) => {
+                    if sheet::row(ui, t, &sheet::Item::new(label), *on).clicked() {
+                        hit = Some(*i);
+                    }
+                }
+                Item::Seg(_) => {}
+            }
+        }
+    });
+    if hit.is_some() {
+        *open = false;
+    }
+    hit
+}
+
 /// The track / item menu as a bottom sheet (`context_menu` on a phone). Returns the picked row of `items`.
 pub(crate) fn track_sheet(app: &mut App, ctx: &Context, target: &Target, items: &[Item<'static>]) -> Option<usize> {
     LEAVING.with(|l| l.borrow_mut().take());
-    let heading = match target {
-        Target::Track(t) | Target::PlTrack(t, _) => t.title.clone(),
-        Target::Item(i) => i.title.clone(),
-        Target::Queue(i) => app.pl.track_at(*i).map_or(String::new(), |t| t.title),
-        Target::Tracks(ts, _) => format!("{} songs", ts.len()),
-        Target::VizStyle => "Visualizer".into(),
+    let song = |t: &crate::data::Track| Head { title: t.title.clone(), sub: t.artists.join(", "), art: t.thumbnail.clone(), round: false };
+    let plain = |title: String| Head { title, sub: String::new(), art: None, round: false };
+    let head = match target {
+        Target::Track(t) | Target::PlTrack(t, _) => song(t),
+        Target::Item(i) => Head { title: i.title.clone(), sub: i.sub().to_string(), art: i.thumbnail.clone(), round: i.r#type == "artist" },
+        Target::Queue(i) => app.pl.track_at(*i).map_or_else(|| plain(String::new()), |t| song(&t)),
+        Target::Tracks(ts, _) => plain(format!("{} songs", ts.len())),
+        Target::VizStyle => plain("Visualizer".into()),
     };
-    // (menu row id, sheet row); headings are rows that do nothing.
-    let mut rows: Vec<(Option<usize>, sheet::Item)> = vec![];
-    for it in items {
-        match it {
-            Item::Heading(s) => rows.push((None, sheet::Item::new(s))),
-            Item::Action(i, label, ic) => {
-                let r = sheet::Item::new(label);
-                rows.push((Some(*i), ic.map_or(r, |ic| sheet::Item::new(label).icon(ic))));
-            }
-            Item::Check(i, label, _) => rows.push((Some(*i), sheet::Item::new(label))),
-            Item::Divider | Item::Seg(_) => {}
-        }
-    }
+    let mut items = items.to_vec();
     if ctx.data(|d| d.get_temp::<bool>(from_player_id())).unwrap_or(false) {
-        rows.push((Some(EXTRA), sheet::Item::new("Listen together").icon(icon!("party"))));
-        rows.push((Some(EXTRA + 1), sheet::Item::new("Sleep timer").icon(icon!("moon"))));
+        items.extend([Item::Divider, Item::Action(EXTRA, "Listen together", Some(icon!("party"))), Item::Action(EXTRA + 1, "Sleep timer", Some(icon!("moon")))]);
     }
-    let (ids, list): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
     let mut open = true;
-    let t = app.t;
-    let hit = sheet::list_sheet(ctx, &t, "ctx-sheet", &mut open, &heading, &list, None);
-    let picked = hit.and_then(|n| ids[n]);
+    let picked = menu_sheet(ctx, &app.t, &mut open, &head, &items);
     if !open {
-        let rows = list.iter().map(|r| (r.label.to_string(), r.icon)).collect();
-        LEAVING.with(|l| *l.borrow_mut() = Some(Leaving { heading, rows }));
+        LEAVING.with(|l| *l.borrow_mut() = Some((head, items)));
         ctx.data_mut(|d| d.remove::<bool>(from_player_id()));
         app.ctx_menu = None;
     }
@@ -222,9 +251,8 @@ pub(crate) fn track_sheet(app: &mut App, ctx: &Context, target: &Target, items: 
 
 /// Draws the dismissed track menu sliding out, until it has gone.
 pub(crate) fn track_sheet_leaving(app: &App, ctx: &Context) {
-    let Some(l) = LEAVING.with(|l| l.borrow().clone()) else { return };
-    let rows: Vec<sheet::Item> = l.rows.iter().map(|(label, ic)| ic.map_or(sheet::Item::new(label), |ic| sheet::Item::new(label).icon(ic))).collect();
-    sheet::list_sheet(ctx, &app.t, "ctx-sheet", &mut false, &l.heading, &rows, None);
+    let Some((head, items)) = LEAVING.with(|l| l.borrow().clone()) else { return };
+    menu_sheet(ctx, &app.t, &mut false, &head, &items);
     if !sheet::visible(ctx, "ctx-sheet") {
         LEAVING.with(|l| l.borrow_mut().take());
     }

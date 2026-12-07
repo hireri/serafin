@@ -55,17 +55,20 @@ impl App {
     }
 
     /// Settings slides in from the right like its own pages, and out again when the route leaves it. Call every frame: it keeps the
-    /// slide at rest off-screen while another page is shown.
-    pub(crate) fn phone_settings_layer(&mut self, ui: &mut Ui, rect: Rect) {
+    /// slide at rest off-screen while another page is shown. `swipe`: how far a back swipe has dragged the page on top.
+    pub(crate) fn phone_settings_layer(&mut self, ui: &mut Ui, rect: Rect, swipe: Option<f32>) {
         let on = self.route == Route::Settings;
-        let x = motion::tick(ui.ctx(), Id::new("phone-settings-slide"), if on { 0. } else { 1. }, motion::P);
+        // The swipe moves the open category if there is one, else all of settings.
+        let deep = ST.with(|s| s.borrow().nav.depth() > 0);
+        let whole = swipe.filter(|_| on && !deep);
+        let x = motion::drag(ui.ctx(), Id::new("phone-settings-slide"), whole, if on { 0. } else { 1. }, motion::PAGE);
         if x < 0.999 {
-            self.phone_settings(ui, rect, x, on);
+            self.phone_settings(ui, rect, x, on, swipe.filter(|_| on && deep));
         }
     }
 
     /// The settings route: covers everything below the status bar, dock and mini player included. `x`: 0 on screen .. 1 gone to the right.
-    fn phone_settings(&mut self, ui: &mut Ui, view: Rect, x: f32, on: bool) {
+    fn phone_settings(&mut self, ui: &mut Ui, view: Rect, x: f32, on: bool, swipe: Option<f32>) {
         let rect = view.translate(vec2(x * view.width(), 0.));
         let ctx = ui.ctx().clone();
         let mut st = ST.with(|s| std::mem::take(&mut *s.borrow_mut()));
@@ -79,17 +82,29 @@ impl App {
         let t = self.t;
         let mut pop = false;
         let mut close = false;
-        egui::Area::new(Id::new("phone-settings")).order(egui::Order::Middle).fixed_pos(rect.min).constrain(false).show(&ctx, |ui| {
+        // Sliding out, it takes no touches: the next tap goes to the page.
+        egui::Area::new(Id::new("phone-settings")).order(egui::Order::Middle).fixed_pos(rect.min).constrain(false).interactable(on).show(&ctx, |ui| {
+            let was = scroll::set_inert(&ctx, !on);
+            scroll::mute(ui);
+            // The shade reaches up behind the status bar; the page itself stays below it.
+            let all = view.with_min_y(screen(&ctx).min.y);
+            ui.set_clip_rect(all);
+            ui.painter().rect_filled(all, 0., super::nav::shade(x));
             ui.set_clip_rect(view);
             ui.painter().rect_filled(rect, 0., t.s0);
-            ui.allocate_rect(rect, Sense::click_and_drag());
+            if on {
+                ui.allocate_rect(rect, Sense::click_and_drag());
+            }
             let mut nav = std::mem::take(&mut st.nav);
-            close |= self.settings_screen(ui, rect, None, &mut st);
-            nav.show(ui, &t, Id::new("phone-settings-nav"), rect, |ui, c| {
+            nav.show(ui, &t, Id::new("phone-settings-nav"), rect, swipe, |ui, c| {
                 let r = ui.max_rect();
-                pop |= self.settings_screen(ui, r, Some(*c), &mut St::default());
+                match c {
+                    None => close |= self.settings_screen(ui, r, None, &mut st),
+                    Some(c) => pop |= self.settings_screen(ui, r, Some(*c), &mut St::default()),
+                }
             });
             st.nav = nav;
+            scroll::set_inert(&ctx, was);
         });
         if let Some(c) = st.go.take() {
             st.nav.push(c);
@@ -118,7 +133,7 @@ impl App {
         let hid = id.with("h");
         let h = ctx.data(|d| d.get_temp::<f32>(hid)).unwrap_or(rect.height());
         let area = super::home::dev_scroll(ScrollArea::vertical().id_salt(id).auto_shrink(false).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden));
-        let (area, pend) = scroll::pre(&ctx, id, area, false, false);
+        let (area, pend) = scroll::pre(ui, id, area, false, false);
         let mut reset = false;
         let mut go = None;
         let po = area.show(&mut App::region(ui, rect), |ui| {

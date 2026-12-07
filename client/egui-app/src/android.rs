@@ -70,6 +70,16 @@ pub fn insets_px() -> [f32; 4] {
     get().unwrap_or([0.; 4])
 }
 
+/// The system's "Touch & hold delay" setting.
+pub fn long_press_secs() -> f64 {
+    let get = || -> Option<i32> {
+        let vm = unsafe { jni::JavaVM::from_raw(app()?.vm_as_ptr().cast()).ok()? };
+        let mut env = vm.attach_current_thread().ok()?;
+        env.call_static_method("android/view/ViewConfiguration", "getLongPressTimeout", "()I", &[]).ok()?.i().ok()
+    };
+    get().map_or(0.4, |ms| ms as f64 / 1000.)
+}
+
 /// The long-lived `App` between two activities. Moved only through the mutex, so one thread owns it at a time.
 struct Parked(crate::app::App);
 unsafe impl Send for Parked {}
@@ -83,6 +93,9 @@ fn android_main(app: AndroidApp) {
     static ONCE: Once = Once::new();
     *APP.lock().unwrap() = Some(app.clone());
     DESTROYED.store(false, Ordering::Relaxed);
+    // A new activity has no back callback yet.
+    BACK_ON.store(2, Ordering::Relaxed);
+    *BACK.lock().unwrap() = (None, false);
     ONCE.call_once(|| {
         forward_stdio_to_logcat();
         VM.store(app.vm_as_ptr() as usize, Ordering::Relaxed);
@@ -118,6 +131,8 @@ fn android_main(app: AndroidApp) {
             }
             drop(slot);
             *ctx.borrow_mut() = Some(cc.egui_ctx.clone());
+            // What `tray::wake` repaints: without it nothing off the UI thread (the back gesture, media commands) gets a frame until a touch.
+            crate::tray::set_ctx(Some(cc.egui_ctx.clone()));
             crate::toast::init(&cc.egui_ctx);
             Ok(Box::new(crate::Carry(shared.clone())))
         }), &el)
@@ -134,6 +149,7 @@ fn android_main(app: AndroidApp) {
         }
     }
     *APP.lock().unwrap() = None;
+    crate::tray::set_ctx(None);
     drop(win);
     *PARKED.lock().unwrap() = shared.borrow_mut().take().map(Parked);
     start_parked_tick();
@@ -161,6 +177,36 @@ pub extern "system" fn Java_fish_aveline_serafin_Playback_nativeDestroy(_env: jn
     DESTROYED.store(true, Ordering::Relaxed);
     if let Some(a) = app() {
         a.create_waker().wake();
+    }
+}
+
+/// The system back gesture: its progress while the finger is down, and whether one completed since the last frame.
+static BACK: Mutex<(Option<f32>, bool)> = Mutex::new((None, false));
+/// What [`set_back`] last told the activity: 0 off, 1 on, 2 nothing yet.
+static BACK_ON: AtomicUsize = AtomicUsize::new(2);
+
+pub fn back_gesture() -> (Option<f32>, bool) {
+    let mut b = BACK.lock().unwrap();
+    (b.0, std::mem::take(&mut b.1))
+}
+
+/// Whether BACK has something in the app to close.
+pub fn set_back(on: bool) {
+    if BACK_ON.swap(on as usize, Ordering::Relaxed) != on as usize {
+        call_activity("setBack", "(Z)V", &[jni::objects::JValue::Bool(on as u8)]);
+    }
+}
+
+/// Kotlin's back callback. `phase`: 0 progressed, 1 cancelled, 2 invoked.
+#[no_mangle]
+pub extern "system" fn Java_fish_aveline_serafin_Playback_nativeBack(_env: jni::JNIEnv, _class: jni::objects::JClass, phase: jni::sys::jint, progress: jni::sys::jfloat) {
+    {
+        let mut b = BACK.lock().unwrap();
+        b.0 = (phase == 0).then_some(progress);
+        b.1 |= phase == 2;
+    }
+    if let Some(wake) = WAKE.lock().unwrap().as_ref() {
+        wake();
     }
 }
 
@@ -427,6 +473,45 @@ pub fn output() -> (u8, String) {
     }
     let name = c.as_ref().map(|(_, n)| n.clone()).unwrap_or_default();
     (!name.is_empty() as u8, name)
+}
+
+/// `SerafinActivity.materialColors`, None before Android 12. Cached: it is a JNI round trip, and only a new wallpaper changes it.
+pub fn material_colours() -> Option<[egui::Color32; 7]> {
+    static C: Mutex<Option<(Instant, Option<[egui::Color32; 7]>)>> = Mutex::new(None);
+    let mut c = C.lock().unwrap();
+    if c.is_none_or(|(at, _)| at.elapsed() > Duration::from_secs(2)) {
+        let get = || -> Option<[egui::Color32; 7]> {
+            let app = app()?;
+            let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()).ok()? };
+            let mut env = vm.attach_current_thread().ok()?;
+            let act = unsafe { jni::objects::JObject::from_raw(app.activity_as_ptr().cast()) };
+            let r: jni::objects::JIntArray = env.call_method(&act, "materialColors", "()[I", &[]).ok()?.l().ok()?.into();
+            let mut argb = [0; 7];
+            env.get_int_array_region(&r, 0, &mut argb).ok()?; // fails on the empty array of an older Android
+            Some(argb.map(|c| egui::Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)))
+        };
+        let got = get();
+        if got.is_none() {
+            let _ = app().map(|a| unsafe { jni::JavaVM::from_raw(a.vm_as_ptr().cast()) }.ok()?.attach_current_thread().ok()?.exception_clear().ok());
+        }
+        *c = Some((Instant::now(), got));
+    }
+    c.and_then(|c| c.1)
+}
+
+pub fn copy_text(text: &str) {
+    let Some(app) = app() else { return };
+    let run = || -> jni::errors::Result<()> {
+        let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast())? };
+        let mut env = vm.attach_current_thread()?;
+        let act = unsafe { jni::objects::JObject::from_raw(app.activity_as_ptr().cast()) };
+        let s = env.new_string(text)?;
+        env.call_method(&act, "copyText", "(Ljava/lang/String;)V", &[(&s).into()])?;
+        Ok(())
+    };
+    if let Err(e) = run() {
+        eprintln!("android: copyText failed: {e}");
+    }
 }
 
 pub fn output_switcher() {

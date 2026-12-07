@@ -126,6 +126,7 @@ const ICONS: &[(&str, &[u8])] = &[
 const ALLO_OPSZ: f32 = 9.;
 
 pub fn install(ctx: &Context) {
+    ctx.add_plugin(BlurFeed);
     egui_extras::install_image_loaders(ctx);
     for (uri, bytes) in ICONS {
         ctx.include_bytes(*uri, *bytes);
@@ -290,7 +291,94 @@ struct Blurred {
     used: u64,
 }
 
-type BlurCache = std::sync::Arc<std::sync::Mutex<std::collections::HashMap<u64, Blurred>>>;
+type BlurCache = std::sync::Arc<std::sync::Mutex<BlurStore>>;
+/// A galley's identity and a strength level.
+type BlurKey = (u64, usize);
+type BlurDone = (BlurKey, Option<(ColorImage, egui::Vec2, egui::Vec2)>);
+
+enum ToBlur {
+    /// A change to the font atlas, for the thread's own copy of it.
+    Atlas(egui::epaint::ImageDelta),
+    Line(BlurKey, std::sync::Arc<egui::Galley>, f32),
+}
+
+#[derive(Default)]
+struct BlurStore {
+    lines: std::collections::HashMap<BlurKey, Blurred>,
+    pending: std::collections::HashSet<BlurKey>,
+    /// Lines asked for this pass, sent once its new glyphs have been.
+    queued: Vec<ToBlur>,
+    thread: Option<(std::sync::mpsc::Sender<ToBlur>, std::sync::mpsc::Receiver<BlurDone>)>,
+}
+
+fn blur_cache(ctx: &Context) -> BlurCache {
+    ctx.data_mut(|d| d.get_temp_mut_or_default::<BlurCache>(egui::Id::unique("blur-cache")).clone())
+}
+
+fn apply_delta(atlas: &mut Option<std::sync::Arc<ColorImage>>, delta: egui::epaint::ImageDelta) {
+    let egui::ImageData::Color(image) = delta.image;
+    match (delta.pos, atlas) {
+        (None, atlas) => *atlas = Some(image),
+        (Some([x, y]), Some(atlas)) => {
+            let atlas = std::sync::Arc::make_mut(atlas);
+            let [w, h] = image.size;
+            for row in 0..h {
+                let at = (y + row) * atlas.size[0] + x;
+                atlas.pixels[at..at + w].copy_from_slice(&image.pixels[row * w..(row + 1) * w]);
+            }
+        }
+        (Some(_), None) => {}
+    }
+}
+
+/// Blurring a big line takes several milliseconds, so it happens off the UI thread. The thread follows the font atlas from
+/// egui's texture updates: copying the whole atlas out of egui took 14 ms on a phone.
+fn blur_thread(ctx: Context) -> (std::sync::mpsc::Sender<ToBlur>, std::sync::mpsc::Receiver<BlurDone>) {
+    let (jobs, rx) = std::sync::mpsc::channel::<ToBlur>();
+    let (tx, done) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut atlas = None;
+        for job in rx {
+            match job {
+                ToBlur::Atlas(delta) => apply_delta(&mut atlas, delta),
+                ToBlur::Line(key, g, sigma) => {
+                    let made = atlas.as_ref().and_then(|a| blur_image(&g, a, g.pixels_per_point, sigma));
+                    if tx.send((key, made)).is_err() {
+                        break;
+                    }
+                    ctx.request_repaint();
+                }
+            }
+        }
+    });
+    (jobs, done)
+}
+
+/// Feeds the blur thread at the end of every pass. It has to see the atlas from the first one.
+struct BlurFeed;
+
+impl egui::Plugin for BlurFeed {
+    fn debug_name(&self) -> &'static str {
+        "blur-feed"
+    }
+
+    fn output_hook(&mut self, ctx: &Context, output: &mut egui::FullOutput) {
+        let cache = blur_cache(ctx);
+        let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+        let BlurStore { queued, thread, .. } = &mut *cache;
+        let (jobs, _) = thread.get_or_insert_with(|| blur_thread(ctx.clone()));
+        for (id, deltas) in output.textures_delta.set.iter() {
+            if *id == TextureId::default() {
+                for d in deltas {
+                    let _ = jobs.send(ToBlur::Atlas(d.clone()));
+                }
+            }
+        }
+        for job in queued.drain(..) {
+            let _ = jobs.send(job);
+        }
+    }
+}
 
 /// Separable Gaussian blur of a `w`-wide coverage image, treating everything outside it as empty.
 fn gaussian(src: &[f32], w: usize, sigma: f32) -> Vec<f32> {
@@ -388,34 +476,42 @@ pub fn blur_galley(p: &Painter, g: &std::sync::Arc<egui::Galley>, pos: Pos2, rgb
     }
 }
 
-/// The cached blurred texture of a galley at a strength level, with its offset and size in physical pixels.
-fn blur_texture(p: &Painter, g: &egui::Galley, level: usize) -> Option<(egui::TextureId, egui::Vec2, egui::Vec2)> {
+/// The cached blurred texture of a galley at a strength level, with its offset and size in physical pixels. While that
+/// level is still being made, the nearest one there is; `None` before any.
+fn blur_texture(p: &Painter, g: &std::sync::Arc<egui::Galley>, level: usize) -> Option<(egui::TextureId, egui::Vec2, egui::Vec2)> {
     use std::hash::{Hash, Hasher};
     let ctx = p.ctx();
     let (ppp, now) = (ctx.pixels_per_point(), ctx.cumulative_pass_nr());
     let mut h = std::collections::hash_map::DefaultHasher::new();
     // The bounds tell apart the same text set in a different font.
     let b = g.mesh_bounds;
-    (&*g.job, level, [ppp, b.min.x, b.min.y, b.max.x, b.max.y].map(f32::to_bits)).hash(&mut h);
-    let key = h.finish();
-    let cache = ctx.data_mut(|d| d.get_temp_mut_or_default::<BlurCache>(egui::Id::unique("blur-cache")).clone());
+    (&*g.job, [ppp, b.min.x, b.min.y, b.max.x, b.max.y].map(f32::to_bits)).hash(&mut h);
+    let key = (h.finish(), level);
+    let cache = blur_cache(ctx);
     let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
-    if !cache.contains_key(&key) {
-        let atlas = ctx.fonts(|f| f.image());
-        let (image, at, size) = blur_image(g, &atlas, ppp, BLUR_LEVELS[level] * ppp)?;
-        // Lines not drawn for a while (an old song, another size) give their textures back.
-        cache.retain(|_, e| now - e.used < 600);
-        let tex = ctx.load_texture("blurred-line", image, egui::TextureOptions::LINEAR);
-        cache.insert(key, Blurred { tex, at, size, used: now });
+    let BlurStore { lines, pending, queued, thread } = &mut *cache;
+    for (k, made) in thread.iter().flat_map(|t| t.1.try_iter()) {
+        pending.remove(&k);
+        if let Some((image, at, size)) = made {
+            // Lines not drawn for a while (an old song, another size) give their textures back.
+            lines.retain(|_, e| now - e.used < 600);
+            let tex = ctx.load_texture("blurred-line", image, egui::TextureOptions::LINEAR);
+            lines.insert(k, Blurred { tex, at, size, used: now });
+        }
     }
-    let e = cache.get_mut(&key)?;
+    if !lines.contains_key(&key) && pending.insert(key) {
+        queued.push(ToBlur::Line(key, g.clone(), BLUR_LEVELS[level] * ppp));
+    }
+    let near = (1..BLUR_LEVELS.len()).filter(|&l| lines.contains_key(&(key.0, l))).min_by_key(|l| l.abs_diff(level))?;
+    let e = lines.get_mut(&(key.0, near))?;
     e.used = now;
     Some((e.tex.id(), e.at, e.size))
 }
 
 /// Paints a galley's cached blur at one strength level.
-pub fn blurred(p: &Painter, g: &egui::Galley, pos: Pos2, color: Color32, level: usize) {
-    let Some((tex, at, size)) = blur_texture(p, g, level) else { return };
+pub fn blurred(p: &Painter, g: &std::sync::Arc<egui::Galley>, pos: Pos2, color: Color32, level: usize) {
+    // Nothing made yet: the sharp text, fainter, stands in for a few frames.
+    let Some((tex, at, size)) = blur_texture(p, g, level) else { return p.galley_with_override_text_color(pos, g.clone(), color.gamma_multiply(0.7)) };
     let ppp = p.ctx().pixels_per_point();
     // Snapped to the pixel grid like the sharp text, so the two line up while crossfading.
     let min = (pos.to_vec2() * ppp).round() + at;
@@ -424,7 +520,7 @@ pub fn blurred(p: &Painter, g: &egui::Galley, pos: Pos2, color: Color32, level: 
 }
 
 /// The strongest blur of `g` as a glow, faded left to right by `mask(x)` (x in points from `pos`, result 0..=1).
-fn glow_wiped(p: &Painter, g: &egui::Galley, pos: Pos2, color: Color32, mask: impl Fn(f32) -> f32) {
+fn glow_wiped(p: &Painter, g: &std::sync::Arc<egui::Galley>, pos: Pos2, color: Color32, mask: impl Fn(f32) -> f32) {
     const COLS: usize = 10;
     let Some((tex, at, size)) = blur_texture(p, g, BLUR_LEVELS.len() - 1) else { return };
     let ppp = p.ctx().pixels_per_point();
@@ -605,6 +701,29 @@ pub fn press(ui: &Ui, key: impl std::hash::Hash + std::fmt::Debug, rect: Rect) -
     resp
 }
 
+/// 0..1, easing in while a finger rests on `resp`; a drag (scroll, swipe) lets go.
+pub fn held(ui: &Ui, resp: &Response) -> f32 {
+    let on = resp.is_pointer_button_down_on() && !ui.input(|i| i.pointer.is_decidedly_dragging());
+    ui.ctx().calm_bool_ease(resp.id.with("held"), on, 0.1, ease_out)
+}
+
+/// Where the next shape goes on `ui`'s layer; take it before painting a control that [`squish`] will scale.
+pub fn mark(ui: &Ui) -> egui::layers::ShapeIdx {
+    ui.ctx().graphics_mut(|g| g.entry(ui.layer_id()).next_idx())
+}
+
+/// Scales everything painted since `from` by `s` about `center`: a pressed control gives as one piece, and its text is
+/// not laid out again.
+pub fn squish(ui: &Ui, from: egui::layers::ShapeIdx, center: Pos2, s: f32) {
+    if s != 1. {
+        let tf = egui::emath::TSTransform::new(center.to_vec2() * (1. - s), s);
+        ui.ctx().graphics_mut(|g| {
+            let list = g.entry(ui.layer_id());
+            list.transform_range(from, list.next_idx(), tf);
+        });
+    }
+}
+
 /// Back and forward chevron buttons at the two centres; `Some(true)` when the forward one is clicked.
 pub fn chevron_pair(ui: &Ui, key: &str, left: Pos2, right: Pos2, size: f32, color: Color32) -> Option<bool> {
     let back = glyph_button(ui, (key, false), left, size * 1.8, icon!("back"), size, color).pressed();
@@ -625,8 +744,11 @@ pub fn glyph_button(ui: &Ui, key: impl std::hash::Hash + std::fmt::Debug, center
     resp
 }
 
-/// The play/pause [`glyph_button`]: on a change the old glyph shrinks and blurs away, then the new one grows into focus.
+/// The play/pause [`glyph_button`]. On a phone a change shrinks and blurs the old glyph away, then the new one grows into focus.
 pub fn play_button(ui: &Ui, key: impl std::hash::Hash + std::fmt::Debug, center: Pos2, size: f32, glyph: f32, color: Color32, playing: bool) -> Response {
+    if !crate::phone::is_phone() {
+        return glyph_button(ui, key, center, size, if playing { icon!("pause") } else { icon!("play") }, glyph, color);
+    }
     let resp = press(ui, key, Rect::from_center_size(center, egui::vec2(size, size)));
     let k = tween(ui.ctx(), resp.id.with("pp"), playing as u8 as f32, if reduced_motion() { 0. } else { 0.34 }, |t| t);
     let (sharp, soft) = if k < 0.5 { (icon!("play"), icon!("playblur")) } else { (icon!("pause"), icon!("pauseblur")) };
@@ -634,7 +756,7 @@ pub fn play_button(ui: &Ui, key: impl std::hash::Hash + std::fmt::Debug, center:
     // Squared, so the old glyph eases away from rest and the new one eases into it, fastest at the swap.
     let out = (1. - (2. * k - 1.).abs()).powi(2);
     let col = if resp.hovered() { color.lerp_to_gamma(Color32::WHITE, 0.45) } else { color };
-    let scale = (1. - 0.45 * out) * if resp.is_pointer_button_down_on() && !crate::phone::is_phone() { 0.9 } else { 1. };
+    let scale = 1. - 0.45 * out;
     // Rasterised once at `glyph` and scaled as a quad, so the animation does not render the SVG at every size.
     let load = egui::vec2(glyph, glyph);
     for (uri, a) in [(sharp, (1. - out) * (1. - out)), (soft, out * (1. - out) * 2.)] {
@@ -1729,6 +1851,17 @@ impl Calm for egui::Context {
 #[cfg(test)]
 mod blur_tests {
     use super::*;
+
+    #[test]
+    fn atlas_patches_land_where_egui_says() {
+        use egui::epaint::ImageDelta;
+        let mut atlas = None;
+        let image = |w, h, c| ColorImage::new([w, h], vec![c; w * h]);
+        apply_delta(&mut atlas, ImageDelta::full(image(4, 3, Color32::BLACK), Default::default()));
+        apply_delta(&mut atlas, ImageDelta::partial([1, 1], image(2, 2, Color32::WHITE), Default::default()));
+        let lit: Vec<usize> = (0..12).filter(|&i| atlas.as_ref().unwrap().pixels[i] == Color32::WHITE).collect();
+        assert_eq!(lit, [5, 6, 9, 10]);
+    }
 
     #[test]
     fn blurred_text_keeps_its_ink_and_place() {

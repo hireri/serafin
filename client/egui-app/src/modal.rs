@@ -55,7 +55,7 @@ pub fn show(ctx: &Context, t: &Theme, id: &'static str, width: f32, add: impl Fn
         ui.painter().rect_filled(scr, 0., Color32::from_black_alpha((55. * k) as u8));
     });
     egui::Area::new(Id::NULL.with(("modal-card", id))).order(egui::Order::Foreground).fixed_pos(rect.min).show(ctx, |ui| {
-        ui.set_opacity(if h > 0. { k } else { 0. });
+        ui.set_opacity(if h > 0. { k * (1. - 0.5 * crate::phone::scroll::peek(ctx)) } else { 0. });
         ui.allocate_rect(rect, egui::Sense::click_and_drag());
         let p = ui.painter().clone().with_clip_rect(scr);
         shadow(&p, rect, 16., 16, 40, 102);

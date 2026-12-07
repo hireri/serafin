@@ -15,7 +15,7 @@ pub const BOTTOM: f32 = 94.;
 pub const SIDE: f32 = 8.;
 /// Horizontal swipe distance that arms prev/next.
 const HTH: f32 = 62.;
-const FLICK: f32 = 650.;
+const FLICK: f32 = 300.;
 const LEAN: f32 = 56.;
 
 /// The player's open/close and mode springs, kept in `App::phone.anim`. The mini pill and the expanded player (phone/player.rs)
@@ -49,9 +49,6 @@ pub struct PlayerAnim {
 #[derive(Clone, Copy)]
 struct Drag {
     o: egui::Pos2,
-    /// Smoothed horizontal velocity, points/s, and the last sample.
-    fx: f32,
-    last: (egui::Pos2, f64),
     /// 0 undecided, 1 horizontal, 2 vertical.
     mode: u8,
     dx: f32,
@@ -100,13 +97,10 @@ impl PlayerAnim {
 
     /// Sideways drag: the neighbouring song comes in with the finger, with a tick on crossing the point where release
     /// changes track. Past an end of the queue it only gives a little.
-    fn track_drag(&mut self, d: &mut Drag, p: Pos2, now: f64) {
+    fn track_drag(&mut self, d: &mut Drag, p: Pos2) {
         d.dx = p.x - d.o.x;
         let there = self.can[(d.dx > 0.) as usize];
         self.k = (if there { d.dx } else { super::gesture::rubber(d.dx, HTH) } / self.width).clamp(-1., 1.);
-        let dt = ((now - d.last.1) as f32 * 1000.).max(8.);
-        d.fx = d.fx * 0.6 + (p.x - d.last.0.x) / dt * 1000. * 0.4;
-        d.last = (p, now);
         let arm = there && d.dx.abs() >= HTH;
         if arm != d.armed {
             d.armed = arm;
@@ -117,9 +111,9 @@ impl PlayerAnim {
     }
 
     /// Release of a sideways drag: past the point, or flicked, it changes track; otherwise `tick` eases everything back.
-    fn track_release(&mut self, d: Drag, now: f64) -> bool {
+    fn track_release(&mut self, d: Drag, vx: f32, now: f64) -> bool {
         let dir = d.dx.signum();
-        let go = self.can[(d.dx > 0.) as usize] && d.dx != 0. && (d.armed || (d.fx.abs() > 600. && d.fx.signum() == dir && d.dx.abs() > 20.));
+        let go = self.can[(d.dx > 0.) as usize] && d.dx != 0. && (d.armed || (vx.abs() > FLICK && vx.signum() == dir && d.dx.abs() > 20.));
         if go {
             haptic(Haptic::Confirm);
             self.swipe = Some(Swipe { t0: now, from: self.k, dir });
@@ -309,6 +303,8 @@ impl App {
         let now = ctx.input(|i| i.time);
         let has = self.pl.song().is_some();
         self.phone.anim.tick(&ctx);
+        // 0..1 as the pill arrives with the first song: it rises and fades in.
+        let shown = tween(&ctx, Id::NULL.with("mini-in"), has as u8 as f32, if crate::gfx::reduced_motion() { 0. } else { 0.4 }, ease);
         if !has {
             // Nothing to show: an open player with no song folds away.
             if self.phone.anim.p.to > 0. {
@@ -351,8 +347,8 @@ impl App {
             let sy = 1. - 0.05 * hx.abs();
             rect = Rect::from_min_max(pos2(l, rect.center().y - rect.height() * sy / 2.), pos2(r, rect.center().y + rect.height() * sy / 2.));
         }
-        let drop = sk * 14.;
-        let fade = 1. - sk.min(1.);
+        let drop = sk * 14. + (1. - shown) * 32.;
+        let fade = (1. - sk.min(1.)) * shown;
         // Hidden entirely while searching and closed.
         if fade < 0.01 && e < 0.01 {
             a.cancel_drag();
@@ -362,7 +358,6 @@ impl App {
         let press = tween(&ctx, Id::NULL.with("mini-press"), pressed as u8 as f32, 0.15, |x| x);
         if e < 0.02 {
             rect = rect.translate(vec2(0., drop));
-            rect = Rect::from_center_size(rect.center(), rect.size() * (1. - 0.018 * press));
         }
         let op = if e < 0.02 { fade } else { 1. };
 
@@ -370,6 +365,7 @@ impl App {
         ui.set_opacity(op);
         let p = ui.painter().clone();
         let rd = self.phone.anim.radius();
+        let from = crate::gfx::mark(ui);
         shadow(&p, rect, rd, 6, 24, 160);
         p.rect_filled(rect, rd, t.s2);
 
@@ -394,7 +390,7 @@ impl App {
                 self.phone_video(ui2, thumb, rad(17. * s), false, egui::Color32::WHITE.gamma_multiply(fo));
             }
             let pp = ui2.painter().clone();
-            let (tx, tw) = (rect.min.x + 66. + extra, rect.width() - 66. - extra - 64.);
+            let (tx, tw) = (rect.min.x + 66. + extra, base.width() - 66. - extra - 64.);
             let column = Rect::from_min_max(pos2(tx, rect.min.y), pos2(tx + tw, rect.max.y));
             let turn = self.phone.anim.k;
             let pitch = tw + 21.;
@@ -435,6 +431,9 @@ impl App {
             }
             ui.set_opacity(op);
         }
+        if e < 0.02 {
+            crate::gfx::squish(ui, from, rect.center(), 1. - 0.018 * press);
+        }
         let fall = base.min.y - full.min.y;
         self.phone_mini_gesture(&ctx, rect, pause, e, fall);
         true
@@ -451,7 +450,7 @@ impl App {
         }
         if pressed && a.drag.is_none() && e < 0.02 && a.swipe.is_none() {
             if let Some(o) = ctx.input(|i| i.pointer.press_origin()).filter(|o| rect.contains(*o) && !super::scroll::covered(ctx, *o)) {
-                a.drag = Some(Drag { o, fx: 0., last: (o, now), mode: 0, dx: 0., armed: false, base: 0., btn: pause.contains(o), close: false });
+                a.drag = Some(Drag { o, mode: 0, dx: 0., armed: false, base: 0., btn: pause.contains(o), close: false });
             }
         }
         let Some(mut d) = a.drag else { return };
@@ -483,7 +482,7 @@ impl App {
             }
             match d.mode {
                 1 => {
-                    a.track_drag(&mut d, p, now);
+                    a.track_drag(&mut d, p);
                     a.h.x = dx.signum() * (1. - (-dx.abs() / 70.).exp());
                     a.h.to = a.h.x;
                 }
@@ -492,9 +491,6 @@ impl App {
                     let up = -dy;
                     a.p.x = (up / fall).clamp(0., 1.);
                     a.p.to = a.p.x;
-                    let dt = ((now - d.last.1) as f32 * 1000.).max(8.);
-                    d.fx = d.fx * 0.6 + (-(p.y - d.last.0.y) / dt * 1000.) * 0.4;
-                    d.last = (p, now);
                     let arm = up >= PULL_OPEN;
                     if arm != d.armed {
                         d.armed = arm;
@@ -521,13 +517,15 @@ impl App {
         match d.mode {
             1 => {
                 a.h.to = 0.;
-                let kick = if a.track_release(d, now) { d.dx.signum() * 3.4 } else { (d.fx * 0.004).clamp(-4., 4.) };
+                let vx = super::scroll::velocity(ctx).x;
+                let kick = if a.track_release(d, vx, now) { d.dx.signum() * 3.4 } else { (vx * 0.004).clamp(-4., 4.) };
                 a.h.kick(kick);
             }
             2 => {
                 // Past the threshold, or a quick flick up, opens; the spring keeps the finger's velocity either way.
-                let v = d.fx / fall;
-                if d.armed && d.fx > -FLICK || d.fx > FLICK {
+                let up = -super::scroll::velocity(ctx).y;
+                let v = up / fall;
+                if d.armed && up > -FLICK || up > FLICK {
                     haptic(Haptic::Confirm);
                     a.open_with(v.max(0.));
                 } else {
@@ -547,7 +545,7 @@ impl App {
 /// or the cover view at scroll top). A sideways drag changes track from anywhere on screen but `sliders` (lists and bars, which keep
 /// their own drags). `enabled` false ignores new presses; a drag in progress always runs to its release, so this must be called every
 /// frame the player is drawn. `fall`: how far the card's top travels down to the mini pill, so the card follows the finger one to
-/// one. Closing commits at 96 points or a flick.
+/// one. Closing commits at [`PULL_CLOSE`] or a flick.
 pub fn player_drag(ctx: &Context, anim: &mut PlayerAnim, zone: Rect, skip: Rect, sliders: &[Rect], enabled: bool, fall: f32) {
     let (down, pos, pressed, released, now) = ctx.input(|i| (i.pointer.any_down(), i.pointer.latest_pos(), i.pointer.any_pressed(), i.pointer.any_released(), i.time));
     if anim.p.to < 0.5 && anim.drag.is_none() {
@@ -559,7 +557,7 @@ pub fn player_drag(ctx: &Context, anim: &mut PlayerAnim, zone: Rect, skip: Rect,
             let close = zone.contains(o) && !skip.contains(o);
             let btn = anim.swipe.is_some() || o.x <= scr.min.x + EDGE || o.x >= scr.max.x - EDGE || sliders.iter().any(|r| r.contains(o));
             if close || !btn {
-                anim.drag = Some(Drag { o, fx: 0., last: (o, now), mode: 0, dx: 0., armed: false, base: 1., btn, close });
+                anim.drag = Some(Drag { o, mode: 0, dx: 0., armed: false, base: 1., btn, close });
             }
         }
     }
@@ -578,15 +576,12 @@ pub fn player_drag(ctx: &Context, anim: &mut PlayerAnim, zone: Rect, skip: Rect,
             }
         }
         if d.mode == 1 {
-            anim.track_drag(&mut d, p, now);
+            anim.track_drag(&mut d, p);
         }
         if d.mode == 2 {
             // The card follows the finger one to one; whether it closes is decided on release.
             anim.p.x = 1. - dy.max(0.) / fall;
             anim.p.to = anim.p.x;
-            let dt = ((now - d.last.1) as f32 * 1000.).max(8.);
-            d.fx = d.fx * 0.6 + (p.y - d.last.0.y) / dt * 1000. * 0.4;
-            d.last = (p, now);
             let arm = dy >= PULL_CLOSE;
             if arm && !d.armed {
                 haptic(Haptic::Tick);
@@ -600,16 +595,17 @@ pub fn player_drag(ctx: &Context, anim: &mut PlayerAnim, zone: Rect, skip: Rect,
     anim.drag = None;
     anim.hold_p = false;
     if released && d.mode == 2 {
-        if d.fx > FLICK || (1. - anim.p.x) * fall >= PULL_CLOSE {
+        let down = super::scroll::velocity(ctx).y;
+        if down > FLICK || (down > -FLICK && (1. - anim.p.x) * fall >= PULL_CLOSE) {
             haptic(Haptic::Confirm);
-            anim.close_with(-(d.fx / fall).max(0.));
+            anim.close_with(-(down / fall).max(0.));
         } else {
             anim.p.to = 1.;
-            anim.p.kick(-d.fx / fall);
+            anim.p.kick(-down / fall);
         }
     } else {
         if released && d.mode == 1 {
-            anim.track_release(d, now);
+            anim.track_release(d, super::scroll::velocity(ctx).x, now);
         }
         anim.p.to = 1.;
     }

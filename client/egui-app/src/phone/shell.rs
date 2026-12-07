@@ -56,8 +56,14 @@ pub struct Dock {
     pub dev: bool,
     /// Top-level page transition: the page shown (tab index, 3 = search), the one fading out, and when it began.
     pub shown: usize,
-    pub prev: Option<usize>,
+    pub prev: Option<(usize, crate::app::Loc)>,
+    /// Where the app was last frame: what `prev` draws once the dock has moved on.
+    pub last: Option<crate::app::Loc>,
     pub t0: f64,
+    /// Page slide in progress: (the page on top, the one under it).
+    pub slide: Option<(crate::app::Loc, crate::app::Loc)>,
+    /// History length last frame, which tells a push from a pop.
+    pub depth: usize,
 }
 
 fn mix(a: f32, b: f32, k: f32) -> f32 {
@@ -76,13 +82,10 @@ pub fn dock_gap(bottom: f32) -> f32 {
 impl App {
     /// Switches the bottom tab: Home and Library are the Home route, History its own.
     pub(crate) fn phone_tab(&mut self, tab: Tab) {
-        let dock = &mut self.phone.dock;
-        dock.tab = tab;
-        dock.searching = false;
+        self.phone.dock.searching = false;
         let route = if tab == Tab::History { Route::History } else { Route::Home };
-        if self.route != route || self.sel.is_some() {
-            // `open` records the page being left in the back history; clearing `sel` first stored it as an Album with nothing selected.
-            self.open(route, None);
+        if self.phone.dock.tab != tab || self.route != route || self.sel.is_some() {
+            self.visit(self.here().tab_root(route, tab));
         }
     }
 
@@ -215,12 +218,14 @@ impl App {
             let ink = if lit { t.tx } else { t.tm }.gamma_multiply(a);
             let dy = if active { mix(-8.5, 0., kv) } else { -8.5 };
             let press = nr.is_pointer_button_down_on() && drag_x.is_none() && ctx.input(|i| i.pointer.interact_pos()).is_some_and(|q| (q.x - cx).abs() < slot / 2.);
-            let s = if press { 0.92 } else { 1. };
-            icon(ui, if active && kv < 0.5 { on } else { off }, pos2(cx, nav.center().y + dy), 24. * s, ink);
+            let down = crate::gfx::Calm::calm_bool_ease(&ctx, Id::NULL.with(("tab-press", i)), press, 0.1, crate::gfx::ease_out);
+            let from = crate::gfx::mark(ui);
+            icon(ui, if active && kv < 0.5 { on } else { off }, pos2(cx, nav.center().y + dy), 24., ink);
             let la = (1. - kv * 2.).max(0.);
             if la > 0. {
                 p.text(pos2(cx, nav.center().y + 13.), Align2::CENTER_CENTER, label, font_w(11., if lit { Weight::Semi } else { Weight::Medium }), ink.gamma_multiply(la));
             }
+            crate::gfx::squish(ui, from, pos2(cx, nav.center().y), 1. - 0.08 * down);
         }
         if nr_on {
             if searching {
@@ -264,6 +269,10 @@ impl App {
                     .align(egui::Align2::LEFT_CENTER).hint_text(egui::RichText::new("Search songs, artists, commands").color(t.tm)).desired_width(edit.width()));
                 if std::mem::take(&mut self.phone.dock.focus) {
                     te.request_focus();
+                }
+                // A page opened from the results takes the keyboard down with it.
+                if !searching {
+                    te.surrender_focus();
                 }
                 if te.changed() {
                     self.phone.dock.q_at = now;

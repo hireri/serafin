@@ -19,6 +19,7 @@ pub mod settings;
 pub mod shell;
 pub mod party_ui;
 pub mod mini;
+pub mod morph;
 pub mod nav;
 pub mod output_ui;
 pub mod player;
@@ -91,6 +92,8 @@ pub struct State {
     pub dock: shell::Dock,
     pub anim: mini::PlayerAnim,
     pub party: party_ui::PartyUi,
+    /// The system's back gesture is holding the player part way down.
+    peek: bool,
 }
 
 impl App {
@@ -124,6 +127,18 @@ impl App {
             }
         }
         scroll::begin_frame(&ctx);
+        // The system's back gesture (Android 14+): how far it is while the finger is down, and whether one just completed.
+        #[cfg(target_os = "android")]
+        let (system, invoked) = crate::android::back_gesture();
+        #[cfg(not(target_os = "android"))]
+        let (system, invoked) = (None::<f32>, false);
+        if invoked {
+            let e = egui::Event::Key { key: egui::Key::BrowserBack, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+            ctx.input_mut(|i| i.events.push(e));
+        }
+        scroll::set_peek(&ctx, system.unwrap_or(0.));
+        self.phone_back_peek(&ctx, system, invoked);
+        let swipe = self.phone_back_swipe(&ctx, full, system);
         let m = layout::metrics(&ctx, full);
         let lift = (m.bottom - 24.).max(0.);
         // The keyboard height glides, and frames keep coming while it can change (Android sends the app no event for it).
@@ -134,17 +149,16 @@ impl App {
         let ime = motion::tick(&ctx, egui::Id::NULL.with("ime"), raw_ime, motion::P);
         self.phone.anim.lift = lift;
         self.phone_back(&ctx);
+        // With nothing left to close the system gets the gesture, and shows its own back-to-home preview.
+        #[cfg(target_os = "android")]
+        crate::android::set_back(!self.back.is_empty() || self.route == crate::app::Route::Settings || self.phone.dock.searching || self.phone.anim.p.to > 0.5 || scroll::modal(&ctx));
 
         // Page area: below the status bar, down to the screen's edge (pages leave room for the dock themselves).
         let top = full.min.y + m.top;
-        let searching = self.phone.dock.searching;
-        let mut page = Rect::from_min_max(pos2(full.min.x, top), full.max);
-        if searching {
-            page.max.y = self.phone.dock.src_top - 8.;
-        }
+        let page = Rect::from_min_max(pos2(full.min.x, top), full.max);
         self.phone_search_tick(&ctx);
-        self.phone_content(ui, page);
-        self.phone_settings_layer(ui, page);
+        self.phone_content(ui, page, swipe);
+        self.phone_settings_layer(ui, page, swipe);
         let e0 = self.phone.anim.e();
         if e0 > 0.01 {
             scroll::block(&ctx, full, false);
@@ -166,6 +180,11 @@ impl App {
         self.phone_src_bar(ui, full, lift, ime, k);
         self.phone_player(ui, full);
 
+        // Everything drawn so far shifts aside as settings slides over it. A layer transform, so taps land where things show.
+        let sx = Self::settings_slide(&ctx);
+        let dx = if sx < 0.999 { nav::under_dx(sx, full.width()) } else { 0. };
+        ctx.set_transform_layer(ui.layer_id(), egui::emath::TSTransform::from_translation(vec2(dx, 0.)));
+
         // What the desktop frame draws after the layout: sheets, popups, toasts.
         self.island_tick(&ctx);
         crate::toast::set_phone_lift(lift + (1. - e) * if self.pl.song().is_some() { 94. + 64. - 16. } else { 70. });
@@ -180,33 +199,195 @@ impl App {
         self.dropped_cover(&ctx);
         super::phone::sleep_ui::show(&ctx, &t, self);
         super::phone::output_ui::show(&ctx, &t, self);
+        // egui's clipboard does nothing on Android, so copies go through the activity.
+        #[cfg(target_os = "android")]
+        ctx.output_mut(|o| {
+            o.commands.retain(|c| match c {
+                egui::OutputCommand::CopyText(s) => {
+                    crate::android::copy_text(s);
+                    false
+                }
+                _ => true,
+            })
+        });
     }
 
-    /// The tab's page or the search results, cross-fading when the top-level page changes.
-    fn phone_content(&mut self, ui: &mut egui::Ui, page: Rect) {
+    /// The system's back gesture over the open player: it sinks a little under the finger, and rises again if let go.
+    fn phone_back_peek(&mut self, ctx: &egui::Context, system: Option<f32>, invoked: bool) {
+        let open = !self.phone.dock.searching && self.phone.anim.p.to > 0.5 && !scroll::modal(ctx);
+        match system {
+            Some(k) if open => {
+                self.phone.anim.p.to = 1. - 0.25 * k;
+                self.phone.peek = true;
+            }
+            None if std::mem::take(&mut self.phone.peek) && !invoked => self.phone.anim.p.to = 1.,
+            _ => {}
+        }
+    }
+
+    /// A drag to the right that goes back, or the system's back gesture (`system`). Returns how far it has dragged the top page; releasing it far enough goes back here.
+    fn phone_back_swipe(&mut self, ctx: &egui::Context, full: Rect, system: Option<f32>) -> Option<f32> {
+        let settings = self.route == crate::app::Route::Settings;
+        let can = settings || (!self.here().is_root() && !self.back.is_empty());
+        let busy = self.phone.dock.searching || self.phone.anim.p.to > 0.5 || self.phone.anim.e() > 0.01 || self.viewer.is_some() || self.ctx_menu.is_some();
+        let page = egui::Id::new("phone-settings");
+        let swipe = scroll::back_swipe(ctx, full, |o| {
+            // Sheets and dialogs sit on layers of their own and keep their drags.
+            can && !busy && ctx.layer_id_at(o).is_none_or(|l| l.order == egui::Order::Background || (settings && l.id == page))
+        });
+        let Some(swipe) = swipe else {
+            return system.filter(|_| can && !busy && !scroll::modal(ctx));
+        };
+        match swipe {
+            scroll::Back::Held(x) => Some(x),
+            scroll::Back::Commit => {
+                gesture::haptic(gesture::Haptic::Confirm);
+                self.phone_pop();
+                None
+            }
+        }
+    }
+
+    /// One step back: an open settings category, else the previous page.
+    fn phone_pop(&mut self) {
+        if self.route == crate::app::Route::Settings && settings::back(self) {
+            return;
+        }
+        self.back();
+    }
+
+    /// The tab's page or the search results. A tab change fades the old page out, then the new one in; opening a page slides it
+    /// over the one it came from, and going back slides it off again.
+    fn phone_content(&mut self, ui: &mut egui::Ui, page: Rect, swipe: Option<f32>) {
+        /// Material fade-through: seconds out, then seconds in.
+        const OUT: f64 = 0.09;
+        const IN: f64 = 0.21;
         let (ctx, now) = (ui.ctx().clone(), ui.ctx().input(|i| i.time));
+        let here = self.here();
+        let depth = self.back.len();
+        let settings = crate::app::Route::Settings;
+        let sp = egui::Id::unique("phone-page-slide");
+        let under = self.back.last().cloned();
         let d = &mut self.phone.dock;
         let key = if d.searching { 3 } else { d.tab.index() };
-        if key != d.shown {
-            (d.prev, d.shown, d.t0) = (Some(d.shown), key, now);
+        let last = d.last.replace(here.clone());
+        let was_depth = std::mem::replace(&mut d.depth, depth);
+
+        // Settings has its own layer; search and tab switches fade.
+        if let Some(last) = last.as_ref().filter(|l| !l.same(&here)) {
+            // Only going somewhere slides: opening or closing search, or leaving it for a tab, leaves the history as long as it was
+            // or lands on a root.
+            let slides = depth != was_depth && last.route() != settings && here.route() != settings && !((last.is_root() || last.search()) && here.is_root());
+            if slides {
+                let pop = (here.is_root() && !last.is_root()) || depth < was_depth;
+                let (top, below) = if pop { (last.clone(), here.clone()) } else { (here.clone(), last.clone()) };
+                // A page opened afresh starts at its top, where its header is.
+                if let Some(id) = top.id().filter(|_| !pop) {
+                    scroll::reset(&ctx, ("phone-detail", id));
+                }
+                // A swipe that just committed is already part way: keep its spring.
+                if !d.slide.as_ref().is_some_and(|s| s.0.same(&top) && s.1.same(&below)) {
+                    ctx.data_mut(|m| m.insert_temp(sp, motion::Spring::new(if pop { 0. } else { 1. }, motion::P.0, motion::P.1)));
+                }
+                d.slide = Some((top, below));
+                (d.shown, d.prev) = (key, None);
+            } else {
+                d.slide = None;
+            }
         }
-        let k = ((now - d.t0) / 0.24).clamp(0., 1.) as f32;
-        let prev = d.prev.filter(|_| k < 1. && !crate::gfx::reduced_motion());
-        let Some(from) = prev else {
-            self.phone.dock.prev = None;
-            return self.phone_content_of(ui, page, key);
+        let swipe = swipe.filter(|_| here.route() != settings);
+        // A swipe during a slide that is not about the page shown (back again while still going back) starts its own.
+        if swipe.is_some() && d.slide.as_ref().is_some_and(|s| !s.0.same(&here)) {
+            d.slide = None;
+        }
+        if let (Some(_), Some(under), None) = (swipe, under, &d.slide) {
+            ctx.data_mut(|m| m.insert_temp(sp, motion::Spring::new(0., motion::P.0, motion::P.1)));
+            d.slide = Some((here.clone(), under));
+        }
+        if let Some((top, below)) = d.slide.clone() {
+            let to = if here.same(&top) { 0. } else { 1. };
+            let x = motion::drag(&ctx, sp, swipe, to, motion::PAGE);
+            if swipe.is_none() && x == to {
+                d.slide = None;
+            } else {
+                let w = page.width();
+                let under_dx = nav::under_dx(x, w);
+                // The page being arrived at takes touches at once (`phone_draw` mutes the other); under a finger neither does.
+                let was = scroll::set_inert(&ctx, swipe.is_some());
+                morph::begin(&ctx);
+                if x > 0.001 {
+                    self.phone_draw(ui, page, under_dx, &below);
+                }
+                let under = morph::between(&ctx);
+                ui.painter().rect_filled(page, 0., nav::shade(x));
+                let r = page.translate(vec2(x * w, 0.));
+                ui.painter().with_clip_rect(page).rect_filled(r, 0., self.t.s0);
+                self.phone_draw(ui, page, x * w, &top);
+                let view = page.with_min_y(page.min.y + shell::TOP_H);
+                self.morph_fly(ui, view, under, top.origin(), x, under_dx, x * w);
+                scroll::set_inert(&ctx, was);
+                return;
+            }
+        }
+        d.slide = None;
+
+        if key != d.shown {
+            // Changing again during the fade-out keeps fading the page that is still on screen.
+            if d.prev.is_none() || now - d.t0 >= OUT {
+                (d.prev, d.t0) = (last.map(|l| (d.shown, l)), now);
+            }
+            d.shown = key;
+        }
+        let at = now - d.t0;
+        if at >= OUT + IN || crate::gfx::reduced_motion() {
+            d.prev = None;
+        }
+        let Some((from, loc)) = d.prev.clone() else {
+            return self.phone_draw(ui, page, 0., &here);
         };
         ctx.request_repaint();
-        // The old page stays whole underneath while the new one fades in over a scrim of the background colour.
-        let route = self.route;
-        self.route = if from == 2 { crate::app::Route::History } else { crate::app::Route::Home };
-        self.phone_content_of(ui, page, from);
-        self.route = route;
-        let k = crate::gfx::ease_out(k);
-        ui.painter().rect_filled(page, 0., self.t.s0.gamma_multiply(k));
-        let mut top = App::region(ui, page);
-        top.set_opacity(k);
-        self.phone_content_of(&mut top, page, key);
+        let hidden = if at < OUT {
+            // Drawn with the search or tab it was under.
+            let tab = if from == 3 { loc.tab() } else { shell::Tab::at(from) };
+            self.phone_draw_as(ui, page, 0., &loc, from, tab);
+            // The leaving page takes no more touches.
+            ui.interact(page, egui::Id::new("phone-leaving"), egui::Sense::click_and_drag());
+            (at / OUT) as f32
+        } else {
+            self.phone_draw(ui, page, 0., &here);
+            1. - crate::gfx::ease_out(((at - OUT) / IN).min(1.) as f32)
+        };
+        ui.painter().rect_filled(page, 0., self.t.s0.gamma_multiply(hidden));
+    }
+
+    /// Draws the page `loc`, `dx` to the side of where it rests.
+    fn phone_draw(&mut self, ui: &mut egui::Ui, page: Rect, dx: f32, loc: &crate::app::Loc) {
+        let key = if loc.search() { 3 } else { loc.tab().index() };
+        self.phone_draw_as(ui, page, dx, loc, key, loc.tab());
+    }
+
+    fn phone_draw_as(&mut self, ui: &mut egui::Ui, page: Rect, dx: f32, loc: &crate::app::Loc, key: usize, tab: shell::Tab) {
+        let r = page.translate(vec2(dx, 0.));
+        let mut c = ui.new_child(egui::UiBuilder::new().id_salt(("phone-page", key == 3, tab.index(), loc.salt())).max_rect(r));
+        c.set_clip_rect(r.intersect(page));
+        // Swapped only for another page: a tap on the current one must change the real location.
+        let mut other = (!self.here().same(loc)).then(|| loc.clone());
+        if let Some(l) = other.as_mut() {
+            self.swap_loc(l);
+        }
+        let was = scroll::inert(c.ctx());
+        scroll::set_inert(c.ctx(), was || other.is_some());
+        scroll::mute(&mut c);
+        // Search results end above the sources bar.
+        let mut body = r;
+        if key == 3 {
+            body.max.y = body.max.y.min(self.phone.dock.src_top - 8.);
+        }
+        self.phone_content_of(&mut c, body, key);
+        scroll::set_inert(c.ctx(), was);
+        if let Some(l) = other.as_mut() {
+            self.swap_loc(l);
+        }
     }
 
     /// One top-level page: `key` is a tab index, or 3 for the search results.
@@ -218,10 +399,10 @@ impl App {
         if self.route == crate::app::Route::Settings {
             // Settings is sliding in over the page it was opened from; once it covers the screen nothing below is drawn.
             if Self::settings_slide(ui.ctx()) > 0.001 {
-                let route = self.route;
-                self.route = if Tab::at(key) == Tab::History { crate::app::Route::History } else { crate::app::Route::Home };
-                self.phone_content_of(ui, page, key);
-                self.route = route;
+                // Not when that is Settings too: it would recurse.
+                if let Some(under) = self.back.last().cloned().filter(|u| u.route() != crate::app::Route::Settings) {
+                    self.phone_draw(ui, page, 0., &under);
+                }
             }
             return;
         }
@@ -234,10 +415,16 @@ impl App {
         }
     }
 
-    /// Android back / Esc: closes search, the player, then goes back a page.
+    /// Android back / Esc: closes a sheet or dialog, then search, the player, then goes back a page.
     fn phone_back(&mut self, ctx: &egui::Context) {
         use egui::{Key, Modifiers};
         if !ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::BrowserBack)) {
+            return;
+        }
+        // Sheets, menus and dialogs are drawn after this and all close on Escape, so hand them the press.
+        if scroll::modal(ctx) {
+            let e = egui::Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+            ctx.input_mut(|i| i.events.push(e));
             return;
         }
         if self.route == crate::app::Route::Settings && settings::back(self) {

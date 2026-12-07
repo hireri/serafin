@@ -493,7 +493,7 @@ fn key(ui: &Ui, id: &str, rect: Rect, face: Color32, edge: Color32, down: bool, 
     if r.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    r.pressed()
+    r.clicked()
 }
 
 fn clock(secs: f32) -> String {

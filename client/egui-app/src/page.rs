@@ -1013,7 +1013,7 @@ impl App {
             if hot || liked {
                 if likable {
                     let col = if liked { t.ax } else { t.tm };
-                    if icon_button(ui, &t, (sid, "row-fav", ix), pos2(cols[5].0 + 14., cy), 28., if liked { icon!("starf") } else { icon!("star") }, 16., col).pressed() {
+                    if icon_button(ui, &t, (sid, "row-fav", ix), pos2(cols[5].0 + 14., cy), 28., if liked { icon!("starf") } else { icon!("star") }, 16., col).clicked() {
                         a.like = Some(ix);
                     }
                 }

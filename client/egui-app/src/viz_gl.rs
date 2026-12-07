@@ -210,12 +210,24 @@ fn build(gl: &glow::Context) -> Result<Program, String> {
 }
 
 pub fn run(sh: &Shared, p: &Params, info: &egui::PaintCallbackInfo, gp: &egui_glow::Painter) {
-    run_at(sh, p, info, gp, None)
+    let ppp = info.pixels_per_point;
+    // Not `viewport_in_pixels`, which is clamped to the window: a rect running past an edge would be squeezed into what is
+    // left of it. GL takes the whole rect and the scissor clips it.
+    let px = |v: f32| (v * ppp).round() as i32;
+    let (area, screen_h) = (info.viewport, info.screen_size_px[1] as i32);
+    run_at(sh, p, gp.gl(), ppp, [px(area.min.x), screen_h - px(area.max.y), px(area.max.x) - px(area.min.x), px(area.max.y) - px(area.min.y)])
 }
 
-/// `at` is `[left, bottom, width, height]` in pixels; `None` means the callback's own rect.
-fn run_at(sh: &Shared, p: &Params, info: &egui::PaintCallbackInfo, gp: &egui_glow::Painter, at: Option<[i32; 4]>) {
-    let gl = gp.gl();
+/// `blit` over a paint callback's own rect.
+pub fn run_blit(sh: &Shared, info: &egui::PaintCallbackInfo, gp: &egui_glow::Painter, tex: glow::Texture, radius: f32, opacity: f32) {
+    let ppp = info.pixels_per_point;
+    let px = |v: f32| (v * ppp).round() as i32;
+    let (area, screen_h) = (info.viewport, info.screen_size_px[1] as i32);
+    blit(sh, gp.gl(), tex, radius, opacity, ppp, [px(area.min.x), screen_h - px(area.max.y), px(area.max.x) - px(area.min.x), px(area.max.y) - px(area.min.y)]);
+}
+
+/// `at` is `[left, bottom, width, height]` in pixels.
+fn run_at(sh: &Shared, p: &Params, gl: &glow::Context, ppp: f32, at: [i32; 4]) {
     let mut st = sh.lock().unwrap();
     if st.failed {
         return;
@@ -231,12 +243,7 @@ fn run_at(sh: &Shared, p: &Params, info: &egui::PaintCallbackInfo, gp: &egui_glo
         }
     }
     let pr = st.prog.as_ref().unwrap();
-    let ppp = info.pixels_per_point;
-    // Not `viewport_in_pixels`, which is clamped to the window: a rect running past an edge would be squeezed into what is
-    // left of it. GL takes the whole rect and the scissor clips it.
-    let px = |v: f32| (v * ppp).round() as i32;
-    let (area, screen_h) = (info.viewport, info.screen_size_px[1] as i32);
-    let [left, bottom, width, height] = at.unwrap_or([px(area.min.x), screen_h - px(area.max.y), px(area.max.x) - px(area.min.x), px(area.max.y) - px(area.min.y)]);
+    let [left, bottom, width, height] = at;
     let [r, g, b, a] = p.col.to_array().map(|c| c as f32 / 255.);
     let un = if a > 0. { 1. / a } else { 0. };
     unsafe {
@@ -269,14 +276,14 @@ fn run_at(sh: &Shared, p: &Params, info: &egui::PaintCallbackInfo, gp: &egui_glo
     }
 }
 
-/// Draws a finished GL texture over the callback's rect (used for projectM's output and for restoring what it overwrote).
-pub fn blit(sh: &Shared, info: &egui::PaintCallbackInfo, gp: &egui_glow::Painter, tex: glow::Texture, radius: f32, opacity: f32, at: Option<[i32; 4]>) {
+/// Draws a finished GL texture at `at` pixels (used for projectM's output and for restoring what it overwrote).
+pub fn blit(sh: &Shared, gl: &glow::Context, tex: glow::Texture, radius: f32, opacity: f32, ppp: f32, at: [i32; 4]) {
     let p = Params { mode: BLIT, bands: [0.; crate::viz::BANDS], peaks: [0.; crate::viz::BANDS], col: Color32::WHITE.gamma_multiply(opacity), p: [radius, 0., 0.], raw_tex: Some(tex), raw_tex2: None };
-    run_at(sh, &p, info, gp, at);
+    run_at(sh, &p, gl, ppp, at);
 }
 
-/// Draws `new` mixed `amount` of the way from `old` over the callback's rect, fully opaque.
-pub fn ease(sh: &Shared, info: &egui::PaintCallbackInfo, gp: &egui_glow::Painter, new: glow::Texture, old: glow::Texture, amount: f32, at: Option<[i32; 4]>) {
+/// Draws `new` mixed `amount` of the way from `old` at `at` pixels, fully opaque.
+pub fn ease(sh: &Shared, gl: &glow::Context, new: glow::Texture, old: glow::Texture, amount: f32, at: [i32; 4]) {
     let p = Params { mode: EASE, bands: [0.; crate::viz::BANDS], peaks: [0.; crate::viz::BANDS], col: Color32::WHITE, p: [0., amount, 0.], raw_tex: Some(new), raw_tex2: Some(old) };
-    run_at(sh, &p, info, gp, at);
+    run_at(sh, &p, gl, 1., at);
 }

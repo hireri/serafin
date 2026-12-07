@@ -117,6 +117,15 @@ impl Theme {
         Theme::new(hue, (chroma * 1.4).clamp(0.06, 0.16), (chroma * 0.2).clamp(0.006, 0.026), dark)
     }
 
+    /// Material You: surfaces tinted from the wallpaper's accent, and the accent roles at Material's own tones.
+    /// `c` is `system_accent1` at 500, 200, 800, 700, 600, 0 and 100.
+    pub fn material(c: [Color32; 7], dark: bool) -> Self {
+        let (_, a, b) = oklab([c[0].r(), c[0].g(), c[0].b()]);
+        let mut t = Theme::tinted((b.atan2(a).to_degrees(), a.hypot(b)), dark);
+        (t.ax, t.on_ax, t.axc) = if dark { (c[1], c[2], c[3]) } else { (c[4], c[5], c[6]) };
+        t
+    }
+
     /// Window and sidebar go true black (OLED); panels and hover keep their tonal steps.
     pub fn pure_black(mut self) -> Self {
         self.s0 = Color32::BLACK;

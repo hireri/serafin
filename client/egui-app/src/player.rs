@@ -302,6 +302,9 @@ pub struct Player {
     /// A like change for `App` to mirror into the cached Liked songs page (applied the frame it happens).
     pub like_event: Option<(Track, bool)>,
     pub(crate) scroll: f32,
+    qscroll: f32,
+    /// How many lyric lines have had their glyphs rasterised ahead of the lyrics view.
+    lyr_warm: usize,
     lyr_anim: LyrAnim,
     pub(crate) card_scroll: f32,
     lyr: Lyr,
@@ -414,7 +417,7 @@ fn own_copy(t: &Track) -> Option<audio::StreamInfo> {
 
 impl Player {
     pub fn new(engine: audio::Engine) -> Self {
-        Player { engine, touches: 0, quality: None, queue: vec![], cur: 0, hist: false, played: Default::default(), played_t: f64::NEG_INFINITY, #[cfg(feature = "testctl")] halted: false, tab_t: f64::NEG_INFINITY, cleared: None, playing: false, pos: 0., loaded: false, scrub: false, seeks: 0, ends: 0, pending: None, req: 0, retried: false, error: None, shuffle: false, repeat: 0, endless: false, radio_off: false, no_dupes: false, skip_on_error: false, off: vec![], alts: Default::default(), alt_job: None, alt_wait: None, fails: 0, qdrag: None, qgen: 0, starts: 0, qgrab: 26., qjump: None, qsettle: None, more: None, seeded: String::new(), radio_job: None, liked: false, like: None, like_event: None, scroll: 0., lyr_anim: LyrAnim::default(), card_scroll: 0., lyr: Lyr::Idle, lyr_alts: vec![], lyr_rx: None, lyr_touched: false, lyr_best: false, lyr_pick: Default::default(), romaji: false, lyr_size: 1., shown: (PlayerView::Art, f64::NEG_INFINITY), ahead: None, queued: None }
+        Player { engine, touches: 0, quality: None, queue: vec![], cur: 0, hist: false, played: Default::default(), played_t: f64::NEG_INFINITY, #[cfg(feature = "testctl")] halted: false, tab_t: f64::NEG_INFINITY, cleared: None, playing: false, pos: 0., loaded: false, scrub: false, seeks: 0, ends: 0, pending: None, req: 0, retried: false, error: None, shuffle: false, repeat: 0, endless: false, radio_off: false, no_dupes: false, skip_on_error: false, off: vec![], alts: Default::default(), alt_job: None, alt_wait: None, fails: 0, qdrag: None, qgen: 0, starts: 0, qgrab: 26., qjump: None, qsettle: None, more: None, seeded: String::new(), radio_job: None, liked: false, like: None, like_event: None, scroll: 0., qscroll: 0., lyr_warm: 0, lyr_anim: LyrAnim::default(), card_scroll: 0., lyr: Lyr::Idle, lyr_alts: vec![], lyr_rx: None, lyr_touched: false, lyr_best: false, lyr_pick: Default::default(), romaji: false, lyr_size: 1., shown: (PlayerView::Art, f64::NEG_INFINITY), ahead: None, queued: None }
     }
 
     /// Drops every stored egui timestamp. A new window's `Context` restarts its clock near zero, so times taken from the
@@ -811,6 +814,7 @@ impl Player {
         self.qjump = Some((self.cur, ctx.input(|i| i.time)));
         self.cur = idx;
         self.scroll = 0.;
+        self.qscroll = 0.;
         self.lyr_anim = LyrAnim::default();
         self.lyr = Lyr::Idle;
         self.retried = false;
@@ -1406,6 +1410,24 @@ impl Player {
         self.lyr_alts = all.split_off(1);
         self.lyr = Lyr::Done(all.pop());
         self.lyr_anim = LyrAnim::default();
+        self.lyr_warm = 0;
+    }
+
+    /// Rasterises a couple of lyric lines' glyphs per frame before the view is opened: a song's worth of CJK at this size
+    /// takes tens of milliseconds, which would otherwise all land in the view's first frame.
+    pub(crate) fn warm_lyrics(&mut self, ctx: &egui::Context) {
+        let Lyr::Done(Some(l)) = &self.lyr else { return };
+        let end = (self.lyr_warm + 2).min(l.lines.len());
+        for i in self.lyr_warm..end {
+            let romaji = l.romaji.get(i).map(|r| (r, 17., Weight::Medium));
+            for (text, px, weight) in std::iter::once((&l.lines[i].1, 30., Weight::Extra)).chain(romaji) {
+                ctx.fonts_mut(|f| f.layout_no_wrap(text.clone(), font_w(px * self.lyr_size, weight), Color32::WHITE));
+            }
+        }
+        if end > self.lyr_warm {
+            self.lyr_warm = end;
+            ctx.request_repaint();
+        }
     }
 }
 
@@ -1505,6 +1527,8 @@ pub(crate) struct ArtFade {
     pub gen: u32,
     /// Last video frame, kept (and its texture alive) so the video can fade out after video.rs drops it.
     last: Option<(egui::TextureHandle, f32)>,
+    /// The pass it was last drawn in.
+    seen: u64,
 }
 
 /// Opacity of the button backgrounds over the backdrop, low enough for the cover to show through.
@@ -1761,6 +1785,12 @@ impl App {
         // under the incoming one, so the stack is always opaque. The video fades over the cover by `vf`.
         let (ctx, id) = (ui.ctx().clone(), ui.scope_id().with("pl-art"));
         let mut st = ctx.data(|d| d.get_temp::<ArtFade>(id)).unwrap_or_default();
+        // Not drawn for a while (collapsed): what it held may be an earlier song's cover, so start on this one, no crossfade.
+        let pass = ctx.cumulative_pass_nr();
+        if st.seen + 1 < pass {
+            st = ArtFade { shown: url.clone(), gen: st.gen.max(1), ..Default::default() };
+        }
+        st.seen = pass;
         if url != st.shown && (url.is_none() || ((blur.is_some() || url.as_deref().is_some_and(|u| self.g.tone(u).is_some())) && aspect.is_some())) {
 
             st.prev = if url.is_some() { st.shown.take() } else { None };
@@ -1964,7 +1994,7 @@ impl App {
                 continue;
             }
             let hit = if i == 1 { play_button(ui, ("tr", i), at, s(52., 72.), sz, col, pl.playing) } else { glyph_button(ui, ("tr", i), at, s(52., 72.), ic, sz, col) };
-            if hit.pressed() {
+            if hit.clicked() {
                 match i {
                     0 => pl.prev(ui.ctx()),
                     1 => pl.toggle(ui.ctx()),
@@ -2044,9 +2074,10 @@ impl App {
         for (i, (v, ic, icf, cx)) in [(PlayerView::Lyrics, icon!("lyr"), icon!("lyrtile"), x0 + w * 0.07), (PlayerView::Queue, icon!("que"), icon!("quetile"), x1 - w * 0.07)].into_iter().enumerate() {
             let r = Rect::from_center_size(pos2(cx, modes_y), vec2(s(44., 56.), s(38., 48.)));
             let on = view == v;
-            if glyph_button(ui, ("mode", i), r.center(), s(44., 56.), if on { icf } else { ic }, s(18., 22.) / if on { 0.68 } else { 1. }, if on { fill } else { vivid }).pressed() {
+            if glyph_button(ui, ("mode", i), r.center(), s(44., 56.), if on { icf } else { ic }, s(18., 22.) / if on { 0.68 } else { 1. }, if on { fill } else { vivid }).clicked() {
                 self.view = if on { PlayerView::Art } else { v };
                 pl.scroll = 0.;
+                pl.qscroll = 0.;
             }
         }
         let pw = (tr_x[2] - tr_x[0] - s(44., 56.) - s(24., 8.)).min(s(150., 184.));
@@ -2064,7 +2095,7 @@ impl App {
             if i > 0 {
                 p.rect_filled(Rect::from_min_size(r.min, vec2(1., r.height())), 0., if phone { it.tx.gamma_multiply(0.12) } else { it.s0.gamma_multiply(GLASS) });
             }
-            if glyph_button(ui, ("pm", i), r.center(), r.height().min(seg_w), ic, s(20., 24.), if on { it.tx } else { it.tm }).pressed() {
+            if glyph_button(ui, ("pm", i), r.center(), r.height().min(seg_w), ic, s(20., 24.), if on { it.tx } else { it.tm }).clicked() {
                 match i {
                     0 => pl.toggle_shuffle(),
                     1 => pl.toggle_repeat(),
@@ -2114,6 +2145,7 @@ impl App {
             if hit {
                 self.view = if on { PlayerView::Art } else { PlayerView::Viz };
                 pl.scroll = 0.;
+                pl.qscroll = 0.;
             }
         }
         let at = hide_at - vec2(if self.opts.viz_style > 0 { 76. } else { 38. }, 0.);
@@ -2171,7 +2203,7 @@ impl App {
             link_hover(ui.ctx(), &p, &resp, artist_r, it.tm);
             artist_click = resp.pressed();
         }
-        if !phone && !empty && glyph_button(ui, "fav", pos2(x1 - 52., cy), 32., if pl.liked { icon!("starf") } else { icon!("star") }, 16., if pl.liked { it.ax } else { it.tm }).pressed() {
+        if !phone && !empty && glyph_button(ui, "fav", pos2(x1 - 52., cy), 32., if pl.liked { icon!("starf") } else { icon!("star") }, 16., if pl.liked { it.ax } else { it.tm }).clicked() {
             pl.set_like(ui.ctx());
         }
         if phone && !empty {
@@ -2195,6 +2227,7 @@ impl App {
                 if glyph_button(ui, "viz", viz_at, 40., icon!("viz"), 18., it.tx).clicked() {
                     self.view = if on { PlayerView::Art } else { PlayerView::Viz };
                     pl.scroll = 0.;
+                    pl.qscroll = 0.;
                 }
             }
         }
@@ -2369,7 +2402,7 @@ impl App {
         let to_hist = !pl.played.is_empty() && tab("History", x0 + qw + 16., hw, hist);
         if to_queue || to_hist {
             pl.hist = to_hist;
-            pl.scroll = 0.;
+            pl.qscroll = 0.;
             pl.tab_t = ui.input(|i| i.time);
         }
         let hist = pl.hist && !pl.played.is_empty();
@@ -2384,16 +2417,18 @@ impl App {
         let auto_at = first_auto(&pl.queue, pl.cur);
         let content = if hist { 4. } else { 28. } + upcoming as f32 * 54. + if !hist && auto_at.is_some_and(|a| a > pl.cur + 1) { 26. } else { 0. };
         let max_scroll = (content - list.height()).max(0.);
-                        ui.ctx().data_mut(|d| d.insert_temp(crate::phone::player::list_top_id(), pl.scroll <= 0.5));
+        // Songs leave the queue under a scrolled list, and a touch screen has no hover to clamp it later.
+        pl.qscroll = pl.qscroll.min(max_scroll);
+                        ui.ctx().data_mut(|d| d.insert_temp(crate::phone::player::list_top_id(), pl.qscroll <= 0.5));
             if b.rect_contains_pointer(list) || crate::phone::player::flinging(ui.ctx()) {
-            pl.scroll = (pl.scroll - ui.input(|i| i.smooth_scroll_delta.y)).clamp(0., max_scroll);
+            pl.qscroll = (pl.qscroll - ui.input(|i| i.smooth_scroll_delta.y)).clamp(0., max_scroll);
         }
         // Dragging near (or past) the list's top or bottom edge scrolls it, faster the further out.
         if let (Some(_), Some(py)) = (pl.qdrag, ui.input(|i| i.pointer.interact_pos()).map(|p| p.y)) {
             const EDGE: f32 = 56.;
             let k = ((list.min.y + EDGE - py) / EDGE).clamp(0., 2.) - ((py - (list.max.y - EDGE)) / EDGE).clamp(0., 2.);
-            if k != 0. && (k < 0. && pl.scroll < max_scroll || k > 0. && pl.scroll > 0.) {
-                pl.scroll = (pl.scroll - k * 600. * ui.input(|i| i.stable_dt)).clamp(0., max_scroll);
+            if k != 0. && (k < 0. && pl.qscroll < max_scroll || k > 0. && pl.qscroll > 0.) {
+                pl.qscroll = (pl.qscroll - k * 600. * ui.input(|i| i.stable_dt)).clamp(0., max_scroll);
                 ui.ctx().request_repaint();
             }
         }
@@ -2405,7 +2440,7 @@ impl App {
             save = r.pressed();
         }
         let lp = bp.with_clip_rect(list);
-        let slot = list.min.y - pl.scroll + 12. * (1. - tk);
+        let slot = list.min.y - pl.qscroll + 12. * (1. - tk);
         // Skipping slides the rows from where they were (`from` playing) to where they are now: the next song travels up
         // into the header while the old one leaves; going back, the old one travels down out of the header.
         let now = ui.input(|i| i.time);
@@ -2418,7 +2453,7 @@ impl App {
         let auto_from = first_auto(&pl.queue, from);
         let shift = |j: usize| (qpos(auto_from, j, from) - qpos(auto_at, j, cur)) * (1. - e);
         // Rows that can be on screen, padded for the slide after a skip (up to 8 rows) and the autoplay heading.
-        let top_row = cur + 1 + (pl.scroll / 54.) as usize;
+        let top_row = cur + 1 + (pl.qscroll / 54.) as usize;
         let seen = if hist { 0..0 } else { top_row.saturating_sub(11).max(from.min(cur))..n.min(top_row + (list.height() / 54.) as usize + 11) };
         let clip = list;
         let vp = bp.with_clip_rect(clip);
@@ -2571,7 +2606,7 @@ impl App {
             if pe < 1. {
                 ui.ctx().request_repaint();
             }
-            let first_row = (pl.scroll / 54.) as usize;
+            let first_row = (pl.qscroll / 54.) as usize;
             for i in first_row.saturating_sub(1)..pl.played.len().min(first_row + (list.height() / 54.) as usize + 3) {
                 let sliding = i > 0 || flight.is_none();
                 let y = slot + 4. + i as f32 * 54. - 54. * (1. - pe) * sliding as u8 as f32;
@@ -2633,10 +2668,10 @@ impl App {
             }
         }
         if let Some(tex) = blur {
-            if pl.scroll > 0.5 {
+            if pl.qscroll > 0.5 {
                 fade_blur(&lp, tex, c, square, list.min.y + 32., list.min.y, op);
             }
-            if pl.scroll < max_scroll - 0.5 {
+            if pl.qscroll < max_scroll - 0.5 {
                 fade_blur(&lp, tex, c, square, list.max.y - 40., list.max.y, op);
             }
         }

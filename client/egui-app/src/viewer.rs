@@ -101,6 +101,7 @@ impl App {
         }
         let secs = if reduced_motion() { 0.001 } else if v.closing { 0.22 } else { 0.3 };
         let k = tween(ctx, anim_id(), if v.closing { 0. } else { 1. }, secs, ease_out_soft);
+        let k = k * (1. - 0.25 * crate::phone::scroll::peek(ctx));
         if v.closing && k <= 0.001 {
             self.viewer = None;
             ctx.request_repaint(); // the hero draws its art again

@@ -1,9 +1,10 @@
 //! MilkDrop-compatible visuals through libprojectM, loaded at run time so the app neither builds nor bundles it:
-//! the style is offered only when the library is installed (`libprojectM-4`). projectM renders into an offscreen
-//! texture inside a GL paint callback; `viz_gl` then blits that texture into the player.
+//! the style is offered only when the library is installed (`libprojectM-4`). projectM renders on its own thread into
+//! textures shared with the app's GL context (`viz_thread`), so starting it and loading presets never stall the UI.
+//! Without EGL (Windows, macOS, GLX) it renders inside the paint callback instead. Either way `viz_gl` blits the result.
 
 use crate::gfx::Pressed;
-use crate::viz_gl;
+use crate::{viz_gl, viz_thread};
 use eframe::egui::{self, pos2, Align2, Color32, FontId, Rect, Sense, Ui};
 use eframe::egui_glow::{self, glow, glow::HasContext};
 use libloading::Library;
@@ -12,28 +13,28 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-type Handle = *mut c_void;
-const MONO: i32 = 1;
+pub(crate) type Handle = *mut c_void;
+pub(crate) const MONO: i32 = 1;
 /// A preset plays this long before the next one fades in.
 const PRESET_SECS: f64 = 35.;
 /// How much of each new frame shows through: presets can flash hard on a beat, and this low-pass (about four frames)
 /// turns a strobe into a soft pulse.
-const EASE: f32 = 0.3;
+pub(crate) const EASE: f32 = 0.3;
 
-struct Lib {
+pub(crate) struct Lib {
     _lib: Library,
     create: unsafe extern "C" fn() -> Handle,
-    window_size: unsafe extern "C" fn(Handle, usize, usize),
-    load_preset: unsafe extern "C" fn(Handle, *const c_char, bool),
-    pcm_add: unsafe extern "C" fn(Handle, *const f32, u32, i32),
-    render: unsafe extern "C" fn(Handle),
-    fps: unsafe extern "C" fn(Handle, i32),
+    pub(crate) window_size: unsafe extern "C" fn(Handle, usize, usize),
+    pub(crate) load_preset: unsafe extern "C" fn(Handle, *const c_char, bool),
+    pub(crate) pcm_add: unsafe extern "C" fn(Handle, *const f32, u32, i32),
+    pub(crate) render: unsafe extern "C" fn(Handle),
+    pub(crate) fps: unsafe extern "C" fn(Handle, i32),
     soft_cut: unsafe extern "C" fn(Handle, f64),
     hard_cut: unsafe extern "C" fn(Handle, bool),
     tex_paths: unsafe extern "C" fn(Handle, *const *const c_char, usize),
 }
 
-fn lib() -> Option<&'static Lib> {
+pub(crate) fn lib() -> Option<&'static Lib> {
     static L: OnceLock<Option<Lib>> = OnceLock::new();
     L.get_or_init(|| unsafe {
         let names: &[&str] = if cfg!(windows) {
@@ -99,6 +100,8 @@ unsafe impl Send for Inst {}
 struct Gpu {
     inst: Option<Inst>,
     failed: bool,
+    /// The render thread, once tried: `None` inside means it can't run here and `inst` is used.
+    worker: Option<Option<viz_thread::Worker>>,
     /// Preset to switch to at the next frame.
     request: Option<PathBuf>,
 }
@@ -189,7 +192,7 @@ pub fn paint(ui: &Ui, rect: Rect, pcm: &[f32], opacity: f32, radius: f32) {
     ctx.request_repaint_after(Duration::from_millis(1000 / fps as u64));
 }
 
-fn make_tex(gl: &glow::Context, w: i32, h: i32, filter: u32) -> Option<glow::Texture> {
+pub(crate) fn make_tex(gl: &glow::Context, w: i32, h: i32, filter: u32) -> Option<glow::Texture> {
     unsafe {
         let tex = gl.create_texture().ok()?;
         gl.bind_texture(glow::TEXTURE_2D, Some(tex));
@@ -202,11 +205,28 @@ fn make_tex(gl: &glow::Context, w: i32, h: i32, filter: u32) -> Option<glow::Tex
 }
 
 /// Copies the framebuffer's lower-left `w`x`h` pixels into `tex`.
-unsafe fn grab(gl: &glow::Context, tex: glow::Texture, w: i32, h: i32) {
+pub(crate) unsafe fn grab(gl: &glow::Context, tex: glow::Texture, w: i32, h: i32) {
     // projectM leaves its own framebuffer bound for reading.
     gl.bind_framebuffer(glow::READ_FRAMEBUFFER, None);
     gl.bind_texture(glow::TEXTURE_2D, Some(tex));
     gl.copy_tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, 0, 0, w, h);
+}
+
+/// A new projectM on the current GL context, null if that context can't run it.
+pub(crate) unsafe fn start(l: &Lib, fps: i32) -> Handle {
+    let handle = (l.create)();
+    if handle.is_null() {
+        return handle;
+    }
+    (l.fps)(handle, fps);
+    (l.soft_cut)(handle, 3.);
+    (l.hard_cut)(handle, false);
+    if let Some(t) = [crate::backend::exe_dir(), Some(crate::backend::data_dir())].into_iter().flatten().map(|d| d.join("textures")).find(|t| t.is_dir()) {
+        if let Ok(c) = CString::new(t.to_string_lossy().as_bytes()) {
+            (l.tex_paths)(handle, &c.as_ptr(), 1);
+        }
+    }
+    handle
 }
 
 // projectM 4.1 always draws its final image to the default framebuffer at the window origin, so it can't be pointed at
@@ -224,6 +244,19 @@ fn run(st: &Arc<Mutex<Gpu>>, gl_shared: &viz_gl::Shared, pcm: &[f32], (radius, o
     let k = (1080. / vp.height_px as f32).min(1.);
     let want = (((vp.width_px as f32 * k) as i32).max(1), ((vp.height_px as f32 * k) as i32).max(1));
     let screen = (info.screen_size_px[0] as i32, info.screen_size_px[1] as i32);
+    if s.worker.is_none() {
+        s.worker = Some(viz_thread::Worker::spawn(gl, fps));
+    }
+    let s = &mut *s;
+    if let Some(Some(worker)) = &mut s.worker {
+        if worker.dead() {
+            s.worker = Some(None);
+        } else {
+            worker.send(want, pcm, s.request.take(), fps);
+            worker.show(|tex, fade| viz_gl::run_blit(gl_shared, info, gp, tex, radius, opacity * fade));
+            return;
+        }
+    }
     unsafe {
         // Resizing reallocates projectM's buffers, so it keeps rendering at the old size (the picture just stretches)
         // until the size has held for a moment. A size larger than the window can't be read back, so that switches at once.
@@ -244,20 +277,12 @@ fn run(st: &Arc<Mutex<Gpu>>, gl_shared: &viz_gl::Shared, pcm: &[f32], (radius, o
         }
         let (w, h) = s.inst.as_ref().map_or(want, |i| i.size);
         if s.inst.is_none() {
-            let handle = (l.create)();
+            let handle = start(l, fps);
             let (tex, save, smooth) = (make_tex(gl, w, h, glow::LINEAR), make_tex(gl, w, h, glow::NEAREST), make_tex(gl, w, h, glow::LINEAR));
             let (Some(tex), Some(save), Some(smooth)) = (tex, save, smooth) else { return s.failed = true };
             if handle.is_null() {
                 eprintln!("viz: projectM could not start (it needs OpenGL 3.3)");
                 return s.failed = true;
-            }
-            (l.fps)(handle, fps);
-            (l.soft_cut)(handle, 3.);
-            (l.hard_cut)(handle, false);
-            if let Some(t) = [crate::backend::exe_dir(), Some(crate::backend::data_dir())].into_iter().flatten().map(|d| d.join("textures")).find(|t| t.is_dir()) {
-                if let Ok(c) = CString::new(t.to_string_lossy().as_bytes()) {
-                    (l.tex_paths)(handle, &c.as_ptr(), 1);
-                }
             }
             (l.window_size)(handle, w as usize, h as usize);
             s.inst = Some(Inst { h: handle, tex, smooth, save, size: (w, h), last: Instant::now() - Duration::from_secs(1), fps, pending: None });
@@ -281,15 +306,15 @@ fn run(st: &Arc<Mutex<Gpu>>, gl_shared: &viz_gl::Shared, pcm: &[f32], (radius, o
             gl.disable(glow::SCISSOR_TEST);
             (l.render)(i.h);
             grab(gl, i.tex, w, h);
-            let origin = Some([0, 0, w, h]);
-            viz_gl::ease(gl_shared, info, gp, i.tex, i.smooth, EASE, origin);
+            let origin = [0, 0, w, h];
+            viz_gl::ease(gl_shared, gl, i.tex, i.smooth, EASE, origin);
             grab(gl, i.smooth, w, h);
-            viz_gl::blit(gl_shared, info, gp, i.save, 0., 1., origin);
+            viz_gl::blit(gl_shared, gl, i.save, 0., 1., 1., origin);
         }
         gl.viewport(vp.left_px, vp.from_bottom_px, vp.width_px, vp.height_px);
         let c = info.clip_rect_in_pixels();
         gl.enable(glow::SCISSOR_TEST);
         gl.scissor(c.left_px, c.from_bottom_px, c.width_px, c.height_px);
-        viz_gl::blit(gl_shared, info, gp, i.smooth, radius, opacity, None);
+        viz_gl::run_blit(gl_shared, info, gp, i.smooth, radius, opacity);
     }
 }

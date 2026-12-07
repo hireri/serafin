@@ -39,7 +39,9 @@ pub fn caption(ui: &mut Ui, t: &Theme, at: Pos2, max_w: f32, user: Option<&str>)
 fn card(ui: &mut Ui, t: &Theme, key: &str, ic: &'static str, title: &str, sub: &str, mark: Option<&'static str>, on: bool) -> bool {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 64.), Sense::hover());
     let hit = press(ui, key, r);
-    ui.painter().rect_filled(r, 16., t.tx.gamma_multiply(if on || hit.is_pointer_button_down_on() { 0.11 } else { 0.06 }));
+    let k = crate::gfx::held(ui, &hit);
+    let from = crate::gfx::mark(ui);
+    ui.painter().rect_filled(r, 16., t.tx.gamma_multiply(if on { 0.11 } else { 0.06 + 0.05 * k }));
     let c = pos2(r.min.x + 34., r.center().y);
     ui.painter().circle_filled(c, 20., t.tx.gamma_multiply(0.08));
     icon(ui, ic, c, 19., t.tx);
@@ -49,6 +51,7 @@ fn card(ui: &mut Ui, t: &Theme, key: &str, ic: &'static str, title: &str, sub: &
     if let Some(m) = mark {
         icon(ui, m, pos2(r.max.x - 24., r.center().y), 16., if on { t.tx } else { t.tm });
     }
+    crate::gfx::squish(ui, from, r.center(), 1. - 0.02 * k);
     ui.add_space(6.);
     hit.clicked()
 }

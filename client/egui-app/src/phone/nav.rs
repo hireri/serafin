@@ -1,9 +1,26 @@
 //! Phone UI: push navigation for settings pages, album and artist pages. Pages slide in from the right over whatever is below (no scrim) and back pops.
 //! The Android back press goes to [`Nav::back`], which says whether it consumed it.
 
-use super::motion::{self, Spring};
+use super::{
+    motion::{self, Spring},
+    scroll,
+};
 use crate::theme::Theme;
-use eframe::egui::{vec2, Id, Rect, Sense, Ui, UiBuilder};
+use eframe::egui::{vec2, Color32, Id, Rect, Sense, Ui, UiBuilder};
+
+/// How far the page underneath is shifted when fully covered, as a share of the width, and how dark it gets (black alpha).
+pub const PARALLAX: f32 = 0.3;
+pub const DIM: f32 = 110.;
+
+/// Offset of the page underneath a slide at `x` (0 covered .. 1 revealed).
+pub fn under_dx(x: f32, w: f32) -> f32 {
+    -(1. - x.clamp(0., 1.)) * PARALLAX * w
+}
+
+/// The shade over the page underneath a slide at `x`.
+pub fn shade(x: f32) -> Color32 {
+    Color32::from_black_alpha((DIM * (1. - x.clamp(0., 1.))) as u8)
+}
 
 pub struct Nav<P> {
     pages: Vec<P>,
@@ -48,49 +65,60 @@ impl<P> Nav<P> {
         self.pages.last()
     }
 
-    /// Draws the open pages over `rect` (nothing when empty). `f` paints one page into its ui.
-    pub fn show(&mut self, ui: &mut Ui, t: &Theme, id: Id, rect: Rect, mut f: impl FnMut(&mut Ui, &mut P)) {
+    /// Draws the root (`f` gets `None`) and the pages pushed over it. `held`: a back swipe drags the top page to this share of the width.
+    pub fn show(&mut self, ui: &mut Ui, t: &Theme, id: Id, rect: Rect, held: Option<f32>, mut f: impl FnMut(&mut Ui, Option<&mut P>)) {
         let ctx = ui.ctx().clone();
         let sp = id.with("x");
-        if self.pages.is_empty() && self.leaving.is_none() {
+        let w = rect.width();
+        let n = self.pages.len();
+        // Level 0 is the root, level i the i-th page.
+        let mut page = |ui: &mut Ui, level: usize, p: Option<&mut P>, dx: f32, live: bool| {
+            let r = rect.translate(vec2(dx, 0.));
+            let mut c = ui.new_child(UiBuilder::new().max_rect(r));
+            c.set_clip_rect(r.intersect(rect));
+            c.painter().rect_filled(r, 0., t.s0);
+            let outer = scroll::inert(c.ctx());
+            let was = scroll::set_inert(c.ctx(), outer || !live);
+            scroll::mute(&mut c);
+            // Registered first so the page's own widgets win, and nothing below gets the touches.
+            if live {
+                c.interact(r, id.with(("block", level)), Sense::click_and_drag());
+            }
+            f(&mut c, p);
+            scroll::set_inert(c.ctx(), was);
+        };
+        if n == 0 && self.leaving.is_none() {
             ctx.data_mut(|d| d.remove::<Spring>(sp));
             self.snap = false;
-            return;
+            return page(ui, 0, None, 0., true);
         }
         if std::mem::take(&mut self.fresh) {
             // Starts off-screen unless a page was still leaving, in which case it keeps its position and turns back.
             let x = ctx.data(|d| d.get_temp::<Spring>(sp)).filter(|_| self.leaving.is_some()).map_or(1., |s| s.x);
             ctx.data_mut(|d| d.insert_temp(sp, Spring::new(x, motion::P.0, motion::P.1)));
+            self.leaving = None;
         }
         if std::mem::take(&mut self.snap) {
             ctx.data_mut(|d| d.insert_temp(sp, Spring::new(0., motion::P.0, motion::P.1)));
         }
-        let x = motion::tick(&ctx, sp, if self.leaving.is_some() { 1. } else { 0. }, motion::P);
-        let w = rect.width();
-        let page = |ui: &mut Ui, p: &mut P, dx: f32, f: &mut dyn FnMut(&mut Ui, &mut P)| {
-            let r = rect.translate(vec2(dx, 0.));
-            let mut c = ui.new_child(UiBuilder::new().max_rect(r));
-            c.set_clip_rect(r.intersect(rect));
-            c.painter().rect_filled(r, 0., t.s0);
-            // Registered first so the page's own widgets win, and nothing below gets the touches.
-            c.interact(r, id.with("block"), Sense::click_and_drag());
-            f(&mut c, p);
-        };
-        if x > 0.001 || self.leaving.is_some() {
-            let n = self.pages.len();
-            if self.leaving.is_some() && n > 0 {
-                page(ui, &mut self.pages[n - 1], 0., &mut f);
-            } else if n >= 2 {
-                page(ui, &mut self.pages[n - 2], 0., &mut f);
-            }
+        let held = held.filter(|_| self.leaving.is_none());
+        let x = motion::drag(&ctx, sp, held, if self.leaving.is_some() { 1. } else { 0. }, motion::PAGE);
+        // The page being arrived at takes touches at once; under a finger neither does.
+        let popping = self.leaving.is_some();
+        // The level that is sliding, over the one below it.
+        let top = if self.leaving.is_some() { n + 1 } else { n };
+        if x > 0.001 {
+            let under = top - 1;
+            let dx = under_dx(x, w);
+            page(ui, under, under.checked_sub(1).map(|i| &mut self.pages[i]), dx, popping);
+            ui.painter().rect_filled(rect, 0., shade(x));
         }
-        if let Some(p) = self.leaving.as_mut() {
-            page(ui, p, x * w, &mut f);
-            if x >= 0.999 {
-                self.leaving = None;
-            }
-        } else if let Some(p) = self.pages.last_mut() {
-            page(ui, p, x * w, &mut f);
+        match self.leaving.as_mut() {
+            Some(p) => page(ui, top, Some(p), x * w, false),
+            None => page(ui, top, self.pages.last_mut(), x * w, held.is_none()),
+        }
+        if x >= 0.999 {
+            self.leaving = None;
         }
     }
 }

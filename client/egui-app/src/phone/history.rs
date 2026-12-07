@@ -41,7 +41,7 @@ impl App {
         let mut more = false;
         let shown_max = self.stats_ui.shown;
         let selected = self.stats_ui.src.clone();
-        let (area, pend) = super::scroll::pre(ui.ctx(), "phone-history", super::home::dev_scroll(ScrollArea::vertical().id_salt("phone-history").auto_shrink(false).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)), false, false);
+        let (area, pend) = super::scroll::pre(ui, "phone-history", super::home::dev_scroll(ScrollArea::vertical().id_salt("phone-history").auto_shrink(false).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)), false, false);
         let po = area.show(&mut App::region(ui, rect), |ui| {
             ui.spacing_mut().item_spacing = vec2(0., 0.);
             let w = rect.width();
@@ -284,7 +284,7 @@ impl App {
                             chrono::Local.timestamp_millis_opt(pl.at).single().map_or(String::new(), |d| d.format("%H:%M").to_string())
                         };
                         let sub = format!("{} · {at}", it.sub());
-                        if self.song_row(ui, row, &it, Some(&sub), ("hist", n)) {
+                        if self.song_row(ui, row, &it, Some(&sub), ("hist", n), n % 2 == 1) {
                             play = Some((recent.clone(), n));
                         }
                     }

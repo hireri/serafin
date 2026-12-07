@@ -30,6 +30,7 @@ pub enum Target {
     VizStyle,
 }
 
+#[derive(Clone)]
 pub enum Item<'a> {
     Heading(&'a str),
     Divider,
@@ -39,6 +40,10 @@ pub enum Item<'a> {
     Action(usize, &'a str, Option<&'static str>),
     /// Icon-only toggle row: (id, icon, tooltip, selected).
     Seg(&'a [(usize, &'static str, &'a str, bool)]),
+    /// Strip of side-by-side actions: (id, icon, short label).
+    Quick(Vec<(usize, &'static str, &'static str)>),
+    /// A row with subtext, led by the picture at the URL, or the icon without one: (id, label, subtext, icon, picture).
+    Rich(usize, &'a str, String, &'static str, Option<String>),
 }
 
 fn height(i: &Item) -> f32 {
@@ -47,6 +52,8 @@ fn height(i: &Item) -> f32 {
         Item::Divider => 9.,
         Item::Check(..) | Item::Action(..) => 35.,
         Item::Seg(_) => 46.,
+        Item::Quick(_) => 56.,
+        Item::Rich(..) => 45.,
     }
 }
 
@@ -74,6 +81,7 @@ pub fn show_sized(ctx: &Context, t: &Theme, id: &'static str, open: &mut bool, a
     crate::phone::scroll::block(ctx, scr, true);
     Area::new(Id::unique(id)).order(Order::Foreground).fixed_pos(pos).show(ctx, |ui| {
         ui.allocate_rect(rect, Sense::click_and_drag()); // swallow clicks so they don't reach widgets beneath
+        ui.set_opacity(1. - 0.5 * crate::phone::scroll::peek(ctx));
         let p = ui.painter().clone();
         shadow(&p, rect, 14., 16, 40, 102);
         p.rect_filled(rect, rad(14.), t.s2);
@@ -114,7 +122,7 @@ pub fn show_sized(ctx: &Context, t: &Theme, id: &'static str, open: &mut bool, a
                         picked = Some(*id);
                     }
                     let lx = if ic.is_some() { 36. } else { 10. };
-                    p.text(pos2(r.min.x + lx, r.center().y), Align2::LEFT_CENTER, label, font(13.), t.tx);
+                    trunc(&p, pos2(r.min.x + lx, r.center().y), r.width() - lx - 6., label, font(13.), t.tx);
                     if let Some(ic) = ic {
                         icon(ui, ic, pos2(r.min.x + 19., r.center().y), 16., t.tm);
                     }
@@ -126,12 +134,42 @@ pub fn show_sized(ctx: &Context, t: &Theme, id: &'static str, open: &mut bool, a
                     let bw = (inner.width() - 2. * (segs.len() as f32 - 1.)) / segs.len() as f32;
                     for (n, (id, ic, tip, on)) in segs.iter().enumerate() {
                         let r = Rect::from_min_size(pos2(inner.min.x + n as f32 * (bw + 2.), inner.min.y), vec2(bw, 34.));
-                        let resp = hot(ui, k * 100 + n, r, *on).tip(t, tip);
+                        let resp = hot(ui, 10_000 + k * 100 + n, r, *on).tip(t, tip);
                         if resp.pressed() {
                             picked = Some(*id);
                         }
                         icon(ui, ic, r.center(), 16., if *on { t.tx } else { t.tm });
                     }
+                }
+                Item::Quick(q) => {
+                    let bw = (x1 - x0) / q.len() as f32;
+                    for (n, (id, ic, label)) in q.iter().enumerate() {
+                        let r = Rect::from_min_size(pos2(x0 + n as f32 * bw, y), vec2(bw, 54.));
+                        if hot(ui, 10_000 + k * 100 + n, r, false).pressed() {
+                            picked = Some(*id);
+                        }
+                        icon(ui, ic, pos2(r.center().x, r.min.y + 19.), 18., t.tx);
+                        p.text(pos2(r.center().x, r.min.y + 40.), Align2::CENTER_CENTER, label, font(10.5), t.tm);
+                    }
+                }
+                Item::Rich(id, label, sub, ic, art) => {
+                    let r = Rect::from_min_size(pos2(x0, y), vec2(x1 - x0, 44.));
+                    if hot(ui, k, r, false).pressed() {
+                        picked = Some(*id);
+                    }
+                    let c = pos2(r.min.x + 22., r.center().y);
+                    match art {
+                        Some(u) => {
+                            let a = Rect::from_center_size(c, vec2(32., 32.));
+                            let corner = rad(if *id == ARTIST { 16. } else { 6. });
+                            p.rect_filled(a, corner, t.s3);
+                            paint_cover(ui, u, a, corner, egui::Color32::WHITE);
+                        }
+                        None => icon(ui, ic, c, 16., t.tm),
+                    }
+                    let (x, w) = (r.min.x + 46., r.width() - 52.);
+                    trunc(&p, pos2(x, r.center().y - 7.5), w, label, font(13.), t.tx);
+                    trunc(&p, pos2(x, r.center().y + 9.), w, sub, font(11.), t.tm);
                 }
             }
             y += hh;
@@ -180,6 +218,13 @@ fn download_item(t: &Track) -> Item<'static> {
         Item::Action(DOWNLOAD, "Remove download", Some(icon!("mtrash")))
     } else {
         Item::Action(DOWNLOAD, "Download", Some(icon!("imp")))
+    }
+}
+
+fn open_item(t: &Track) -> Item<'static> {
+    match &t.album {
+        Some(a) => Item::Rich(SONG, "Open", a.clone(), icon!("mnote"), None),
+        None => Item::Action(SONG, "Open", Some(icon!("mnote"))),
     }
 }
 
@@ -278,12 +323,12 @@ impl App {
         let many = targets.len() > 1;
         let existing = !tracks.is_empty() && !self.pl_new_only;
         // (id, name, source), in the order shown.
-        let mut mine: Vec<(String, String, String)> = vec![];
+        let mut mine: Vec<(String, String, String, String, Option<String>)> = vec![];
         let mut starts = vec![];
         if existing {
             for src in &targets {
                 starts.push(mine.len());
-                mine.extend(self.lib_items.iter().filter(|i| i.kind == 1 && i.editable && i.off.is_none() && i.source.as_deref() == Some(src.as_str())).map(|i| (i.id.clone(), i.title.clone(), src.clone())));
+                mine.extend(self.lib_items.iter().filter(|i| i.kind == 1 && i.editable && i.off.is_none() && i.source.as_deref() == Some(src.as_str())).map(|i| (i.id.clone(), i.title.clone(), src.clone(), i.sub.clone(), i.thumb.clone())));
             }
             starts.push(mine.len());
         }
@@ -294,9 +339,12 @@ impl App {
             }
             if existing {
                 let (from, to) = (starts[k], starts[k + 1]);
-                items.extend(mine[from..to].iter().enumerate().map(|(i, (_, name, _))| Item::Action(PICK_BASE + from + i, name.as_str(), Some(icon!("pl")))));
+                items.extend(mine[from..to].iter().enumerate().map(|(i, (_, name, _, sub, art))| Item::Rich(PICK_BASE + from + i, name.as_str(), sub.clone(), icon!("pl"), art.clone())));
             }
-            items.push(Item::Action(NEW_BASE + k, "New playlist…", Some(icon!("pl"))));
+            if existing {
+                items.push(Item::Divider);
+            }
+            items.push(Item::Action(NEW_BASE + k, "New playlist…", Some(icon!("plus"))));
         }
         let t = self.t;
         let mut open = true;
@@ -308,7 +356,7 @@ impl App {
         match picked {
             Some(p) if p >= NEW_BASE => self.name_ask = Some(crate::app::NameAsk { source: targets[p - NEW_BASE].clone(), tracks, ..Default::default() }),
             Some(p) if p >= PICK_BASE => {
-                if let Some((id, name, src)) = mine.get(p - PICK_BASE) {
+                if let Some((id, name, src, ..)) = mine.get(p - PICK_BASE) {
                     let plan = self.sources.plan(src, &tracks);
                     self.data.put_songs(ctx, src, Some(id), name.clone(), plan);
                 }
@@ -345,6 +393,16 @@ impl App {
         }
     }
 
+    /// "Go to artist" with the artist's picture, once their page has loaded.
+    fn artist_item(&self, ctx: &Context, id: Option<&str>, name: String) -> Option<Item<'static>> {
+        let id = id?;
+        let art = match &*self.data.detail(ctx, "artists", id).lock() {
+            State::Ready(d) => d.item.thumbnail.clone(),
+            _ => None,
+        };
+        Some(Item::Rich(ARTIST, "Go to artist", name, icon!("martist"), art))
+    }
+
     /// The rows `target`'s menu offers, the songs an item would play (`None` while its page is loading) and whether it is saved.
     /// `None` when a queue entry is gone.
     fn menu_items(&mut self, ctx: &Context, target: &Target) -> Option<(Vec<Item<'static>>, Option<Vec<Track>>, Option<bool>)> {
@@ -362,10 +420,16 @@ impl App {
             }
             Target::Track(tr) | Target::PlTrack(tr, _) => {
                 let local = tr.source == crate::local::SOURCE;
-                items.extend([Item::Action(PLAY, "Play", Some(icon!("mplay"))), Item::Action(NEXT, "Play next", Some(icon!("mnext"))), Item::Action(QUEUE, "Add to queue", Some(icon!("que")))]);
+                let mut quick = vec![(PLAY, icon!("mplay"), "Play"), (NEXT, icon!("mnext"), "Play next"), (QUEUE, icon!("que"), "Queue")];
+                if !local && !crate::downloads::busy(tr) {
+                    quick.push(if crate::downloads::has(tr) { (DOWNLOAD, icon!("mtrash"), "Remove") } else { (DOWNLOAD, icon!("imp"), "Download") });
+                }
+                items.extend([Item::Quick(quick), Item::Divider]);
                 if !local {
                     items.extend(radio);
-                    items.push(download_item(tr));
+                    if crate::downloads::busy(tr) {
+                        items.push(Item::Heading("Downloading…"));
+                    }
                 }
                 if self.can_file(std::slice::from_ref(tr)) {
                     items.push(Item::Action(ADD, "Add to playlist…", Some(icon!("pl"))));
@@ -373,12 +437,11 @@ impl App {
                 if matches!(target, Target::PlTrack(..)) {
                     items.push(Item::Action(REMOVE_PL, "Remove from this playlist", Some(icon!("mtrash"))));
                 }
+                items.push(Item::Divider);
                 if !local {
-                    items.extend([Item::Divider, Item::Action(SONG, "Open", Some(icon!("mnote")))]);
+                    items.push(open_item(tr));
                 }
-                if tr.artist_id.is_some() {
-                    items.push(Item::Action(ARTIST, "Go to artist", Some(icon!("martist"))));
-                }
+                items.extend(self.artist_item(ctx, tr.artist_id.as_deref(), tr.artists.join(", ")));
             }
             Target::Item(it) => {
                 if let Some((kind, _)) = crate::live::target(it) {
@@ -389,7 +452,7 @@ impl App {
                 }
                 match &songs {
                     Some(v) if !v.is_empty() => {
-                        items.extend([Item::Action(PLAY, "Play", Some(icon!("mplay"))), Item::Action(SHUFFLE, "Shuffle", Some(icon!("shuf"))), Item::Action(NEXT, "Play next", Some(icon!("mnext"))), Item::Action(QUEUE, "Add to queue", Some(icon!("que")))]);
+                        items.extend([Item::Quick(vec![(PLAY, icon!("mplay"), "Play"), (SHUFFLE, icon!("shuf"), "Shuffle"), (NEXT, icon!("mnext"), "Play next"), (QUEUE, icon!("que"), "Queue")]), Item::Divider]);
                         if matches!(it.r#type.as_str(), "album" | "playlist" | "spotify") {
                             items.extend(download_all_item(v));
                         }
@@ -401,6 +464,11 @@ impl App {
                     items.extend(radio);
                 }
                 items.extend([Item::Divider, Item::Action(OPEN, match it.r#type.as_str() { "artist" => "Go to artist", "album" => "Go to album", _ => "Open playlist" }, Some(icon!("mopen")))]);
+                if it.r#type == "album" {
+                    let first = songs.as_ref().and_then(|v| v.first());
+                    let id = it.artist_id.as_deref().or(first.and_then(|t| t.artist_id.as_deref()));
+                    items.extend(self.artist_item(ctx, id, first.map_or_else(|| it.sub().to_string(), |t| t.artists.join(", "))));
+                }
                 if matches!(it.r#type.as_str(), "album" | "playlist") {
                     let lib = if it.r#type == "album" { 2 } else { 1 };
                     let on = self.lib_items.iter().any(|i| i.kind == lib && i.id == it.id);
@@ -410,19 +478,18 @@ impl App {
                     }
                     if on && it.editable {
                         items.push(Item::Action(RENAME, "Rename…", Some(icon!("mnote"))));
-                        items.push(Item::Action(DELETE, "Delete playlist", Some(icon!("mtrash"))));
+                        items.extend([Item::Divider, Item::Action(DELETE, "Delete playlist", Some(icon!("mtrash")))]);
                     } else if it.source.as_deref().unwrap_or("yt") == "yt" {
                         items.push(Item::Action(SAVE, if on { "Remove from library" } else { "Save to library" }, Some(if on { icon!("munsave") } else { icon!("msave") })));
                     }
                 }
             }
             Target::Tracks(ts, pid) => {
-                items.extend([Item::Action(PLAY, "Play", Some(icon!("mplay"))), Item::Action(NEXT, "Play next", Some(icon!("mnext"))), Item::Action(QUEUE, "Add to queue", Some(icon!("que")))]);
+                items.extend([Item::Quick(vec![(PLAY, icon!("mplay"), "Play"), (NEXT, icon!("mnext"), "Play next"), (QUEUE, icon!("que"), "Queue"), (COPY, icon!("mlink"), "Copy")]), Item::Divider]);
                 items.extend(download_all_item(ts));
                 if self.can_file(ts) {
                     items.extend([Item::Action(ADD, "Add to playlist…", Some(icon!("pl"))), Item::Action(NEWPL, "New playlist…", Some(icon!("pl")))]);
                 }
-                items.push(Item::Action(COPY, "Copy", Some(icon!("mlink"))));
                 if pid.is_some() {
                     items.extend([Item::Divider, Item::Action(REMOVE_PL, "Remove from this playlist", Some(icon!("mtrash")))]);
                 }
@@ -431,19 +498,15 @@ impl App {
                 let tr = self.pl.track_at(*i)?;
                 let cur = self.pl.is_current(&tr);
                 if !cur {
-                    items.extend([Item::Action(PLAY, "Play now", Some(icon!("mplay"))), Item::Action(NEXT, "Play next", Some(icon!("mnext"))), Item::Action(REMOVE, "Remove from queue", Some(icon!("x")))]);
+                    items.extend([Item::Quick(vec![(PLAY, icon!("mplay"), "Play now"), (NEXT, icon!("mnext"), "Play next"), (REMOVE, icon!("x"), "Remove")]), Item::Divider]);
                 }
                 items.extend(radio);
                 if self.can_file(std::slice::from_ref(&tr)) {
                     items.push(Item::Action(ADD, "Add to playlist…", Some(icon!("pl"))));
                 }
-                if !cur {
-                    items.push(Item::Divider);
-                }
-                items.push(Item::Action(SONG, "Open", Some(icon!("mnote"))));
-                if tr.artist_id.is_some() {
-                    items.push(Item::Action(ARTIST, "Go to artist", Some(icon!("martist"))));
-                }
+                items.push(Item::Divider);
+                items.push(open_item(&tr));
+                items.extend(self.artist_item(ctx, tr.artist_id.as_deref(), tr.artists.join(", ")));
             }
         }
         if let Target::Item(it) = target {
@@ -459,6 +522,11 @@ impl App {
         };
         if linkable(link_src.as_deref()) {
             items.extend([Item::Divider, Item::Action(LINK, "Copy link", Some(icon!("mlink")))]);
+        }
+        let mut sep = true;
+        items.retain(|i| !(std::mem::replace(&mut sep, matches!(i, Item::Divider)) && matches!(i, Item::Divider)));
+        if sep {
+            items.pop();
         }
         Some((items, songs, saved))
     }
@@ -515,6 +583,11 @@ impl App {
                     NEXT | QUEUE => {
                         self.pl.enqueue(ctx, &v, pick == NEXT);
                         self.queued_toast(pick == NEXT, &v);
+                    }
+                    ARTIST => {
+                        if let Some(id) = it.artist_id.as_deref().or(v.first().and_then(|t| t.artist_id.as_deref())) {
+                            self.open_artist(id);
+                        }
                     }
                     OPEN => {
                         if let Some((kind, route)) = crate::live::target(&it) {

@@ -105,6 +105,55 @@ pub struct Loc {
     route: Route,
     sel: Option<(&'static str, String)>,
     song: Option<Track>,
+    /// Phone: the cover this page was opened from.
+    origin: Option<crate::phone::morph::Origin>,
+    /// Phone: the search results are up over the route, so opening something from them can come back to them.
+    search: bool,
+    /// Phone dock tab the page was under, so back moves the dock too.
+    tab: crate::phone::shell::Tab,
+}
+
+impl Loc {
+    /// Whether both show the same page, whatever tab they are under.
+    pub(crate) fn same(&self, o: &Loc) -> bool {
+        self.route == o.route && self.sel == o.sel && self.search == o.search
+    }
+
+    pub(crate) fn search(&self) -> bool {
+        self.search
+    }
+
+    pub(crate) fn origin(&self) -> Option<&crate::phone::morph::Origin> {
+        self.origin.as_ref()
+    }
+
+    /// The browse id of the album, artist or playlist page.
+    pub(crate) fn id(&self) -> Option<&str> {
+        self.sel.as_ref().map(|s| s.1.as_str())
+    }
+
+    pub(crate) fn route(&self) -> Route {
+        self.route
+    }
+
+    /// A dock tab's own page, which nothing slides over or back from.
+    pub(crate) fn is_root(&self) -> bool {
+        !self.search && matches!(self.route, Route::Home | Route::History)
+    }
+
+    pub(crate) fn tab(&self) -> crate::phone::shell::Tab {
+        self.tab
+    }
+
+    /// Salt for the page's widget ids, so its scroll positions survive being drawn mid-transition.
+    pub(crate) fn salt(&self) -> (Route, Option<(&'static str, String)>) {
+        (self.route, self.sel.clone())
+    }
+
+    /// The root page of a phone dock tab.
+    pub(crate) fn tab_root(self, route: Route, tab: crate::phone::shell::Tab) -> Loc {
+        Loc { route, sel: None, tab, origin: None, search: false, ..self }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -171,6 +220,9 @@ pub struct App {
     pub lib_shuffle: Option<(u32, bool, std::sync::mpsc::Receiver<Result<Vec<Track>, String>>)>,
     /// The card last opened, so its page can show the cover and title while it loads.
     pub peek: Option<Item>,
+    /// Phone: the shown page's [`Loc`] origin, and the one for the page about to be opened.
+    pub origin: Option<crate::phone::morph::Origin>,
+    pub next_origin: Option<crate::phone::morph::Origin>,
     /// Right-click menu: where it opened and what it is for. Drawn by `menu::context_menu`.
     pub ctx_menu: Option<(egui::Pos2, crate::menu::Target)>,
     /// Button that opened `ctx_menu`: presses on it toggle the menu instead of counting as "outside".
@@ -376,6 +428,8 @@ impl App {
             set_fonts(&cc.egui_ctx, &prefs.opts.font);
         }
         cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        #[cfg(target_os = "android")]
+        cc.egui_ctx.options_mut(|o| o.input_options.max_click_duration = crate::android::long_press_secs());
         crate::settings::set_scale(&cc.egui_ctx, prefs.opts.ui_scale);
         crate::settings::set_scroll_speed(&cc.egui_ctx, prefs.opts.scroll_speed);
         if prefs.opts.custom_titlebar {
@@ -437,6 +491,8 @@ impl App {
             song: None,
             want_play: None, lib_shuffle: None,
             peek: None,
+            origin: None,
+            next_origin: None,
             ctx_menu: None,
             ctx_keep: egui::Rect::NOTHING,
             viewer: None,
@@ -897,7 +953,7 @@ impl App {
                 crate::gfx::icon(ui, ic, c, s, t.tm.gamma_multiply(0.4));
                 continue;
             }
-            if glass_button(ui, &t, ("mini", i), c, 36., ic, s, if buffering { Color32::TRANSPARENT } else if on { t.tx } else { t.tm }).pressed() {
+            if glass_button(ui, &t, ("mini", i), c, 36., ic, s, if buffering { Color32::TRANSPARENT } else if on { t.tx } else { t.tm }).clicked() {
                 match i {
                     0 => self.pl.toggle_shuffle(),
                     1 => self.pl.prev(ui.ctx()),
@@ -916,18 +972,18 @@ impl App {
         let at = |i: usize| pos2(rx - (3 - i) as f32 * 40., tc);
         let rdiv = at(0).x - 32.;
         p.rect_filled(Rect::from_center_size(pos2(rdiv, tc), vec2(1., 28.)), 0., t.s3);
-        if glass_button(ui, &t, "mini-fav", at(0), 36., if self.pl.liked { icon!("starf") } else { icon!("star") }, 18., if self.pl.liked { t.ax } else { t.tx }).pressed() {
+        if glass_button(ui, &t, "mini-fav", at(0), 36., if self.pl.liked { icon!("starf") } else { icon!("star") }, 18., if self.pl.liked { t.ax } else { t.tx }).clicked() {
             self.pl.set_like(ui.ctx());
         }
-        if glass_button(ui, &t, "mini-lyr", at(1), 36., icon!("lyrf"), 18., t.tx).pressed() {
+        if glass_button(ui, &t, "mini-lyr", at(1), 36., icon!("lyrf"), 18., t.tx).clicked() {
             self.set_player(Some(PlayerView::Lyrics));
         }
-        if glass_button(ui, &t, "mini-que", at(2), 36., icon!("quef"), 18., t.tx).pressed() {
+        if glass_button(ui, &t, "mini-que", at(2), 36., icon!("quef"), 18., t.tx).clicked() {
             self.set_player(Some(PlayerView::Queue));
         }
         let vol_btn = Rect::from_center_size(at(3), vec2(36., 36.));
         let vol_resp = glass_button(ui, &t, "mini-vol", at(3), 36., if self.volume < 0.35 { icon!("vlo") } else { icon!("vhi") }, 18., t.tx);
-        if vol_resp.pressed() {
+        if vol_resp.clicked() {
             self.vol_open = !self.vol_open;
         }
         let pop = Rect::from_center_size(pos2(vol_btn.center().x, rect.min.y - 8. - 70.), vec2(44., 140.));
@@ -1041,8 +1097,16 @@ impl App {
         }
     }
 
-    fn here(&self) -> Loc {
-        Loc { route: self.route, sel: self.sel.clone(), song: self.song.clone() }
+    pub(crate) fn here(&self) -> Loc {
+        Loc { route: self.route, sel: self.sel.clone(), song: self.song.clone(), origin: self.origin.clone(), search: self.phone.dock.searching, tab: self.phone.dock.tab }
+    }
+
+    /// Swaps the shown page with `l` without touching history, to draw a page that was just left.
+    pub(crate) fn swap_loc(&mut self, l: &mut Loc) {
+        std::mem::swap(&mut self.route, &mut l.route);
+        std::mem::swap(&mut self.sel, &mut l.sel);
+        std::mem::swap(&mut self.song, &mut l.song);
+        std::mem::swap(&mut self.origin, &mut l.origin);
     }
 
     pub fn reload_custom(&mut self) {
@@ -1073,7 +1137,8 @@ impl App {
         if l.route == Route::Home && self.route != Route::Home && self.data.home_age() > 30 {
             self.data.home_at.store(1, std::sync::atomic::Ordering::Relaxed);
         }
-        (self.route, self.sel, self.song) = (l.route, l.sel, l.song);
+        (self.route, self.sel, self.song, self.origin, self.phone.dock.tab) = (l.route, l.sel, l.song, l.origin, l.tab);
+        self.phone.dock.searching = l.search;
         was
     }
 
@@ -1092,14 +1157,22 @@ impl App {
     }
 
     fn open_with(&mut self, r: Route, sel: Option<(&'static str, String)>, song: Option<Track>) {
-        if r == self.route && sel == self.sel {
-            return;
-        }
-        // A page opened from the player (a title, an artist) is the point: the player folds away to show it.
+        let origin = self.next_origin.take();
+        // A page opened from the player (a title, an artist) is the point: the player folds away to show it, also when that
+        // page is already the one behind it.
         if crate::phone::is_phone() {
             self.phone.anim.close();
         }
-        let was = self.restore(Loc { route: r, sel, song });
+        // From the search results even the page behind them is somewhere to go.
+        if r == self.route && sel == self.sel && !self.phone.dock.searching {
+            return;
+        }
+        self.visit(Loc { route: r, sel, song, origin, search: false, tab: self.phone.dock.tab });
+    }
+
+    /// Makes `l` the current page and records the one left in the back history.
+    pub(crate) fn visit(&mut self, l: Loc) {
+        let was = self.restore(l);
         self.back.push(was);
         self.fwd.clear();
     }
@@ -1114,7 +1187,13 @@ impl App {
 
     /// Songs have no page of their own: one on an album opens that album, a single opens as a one-track playlist.
     pub fn open_song(&mut self, t: Track) {
-        match t.album_id.clone() {
+        // A single's page turns into its album once that is looked up, so ask for the same one here, or opening the song
+        // again would not match the page shown and would stack another copy in the history.
+        let found = || self.data.song_infos.lock().unwrap().get(&t.id).and_then(|r| match &*r.lock() {
+            State::Ready(i) => i.album_id.clone(),
+            _ => None,
+        });
+        match t.album_id.clone().or_else(found) {
             Some(id) => self.open_album(&id),
             None => {
                 let sel = Some(("song", t.id.clone()));
@@ -1444,6 +1523,7 @@ impl App {
         let accent = || Theme::preset(self.opts.accent, dark);
         let t = match self.opts.colours {
             Colours::Accent => accent(),
+            Colours::System => crate::settings::system_colours().map_or_else(accent, |c| Theme::material(c, dark)),
             Colours::Artwork => match self.art_tone {
                 Some(Some(tone)) => Theme::tinted(tone, dark),
                 Some(None) => Theme::idle(dark),
@@ -1460,6 +1540,7 @@ impl App {
     /// Fetches the current and next covers (backdrop + tone) and lyrics ahead of use, and eases the theme toward the current cover's tone.
     pub(crate) fn follow_track(&mut self, ctx: &Context) {
         self.pl.poll_lyrics(ctx);
+        self.pl.warm_lyrics(ctx);
         crate::tray::set_dark(ctx.system_theme() != Some(egui::Theme::Light));
         let cur = self.pl.song().and_then(|s| s.thumbnail.clone());
         for u in [cur.clone(), self.pl.next_song().and_then(|s| s.thumbnail.clone())].into_iter().flatten() {

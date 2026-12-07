@@ -36,7 +36,7 @@ impl App {
         let mut open: Option<(Route, &'static str, String)> = None;
         let mut sort_sheet = self.lib_menu;
         let area = super::home::dev_scroll(ScrollArea::vertical().id_salt("phone-library").auto_shrink(false).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden));
-        let (area, pend) = super::scroll::pre(ui.ctx(), "phone-library", area, false, false);
+        let (area, pend) = super::scroll::pre(ui, "phone-library", area, false, false);
         let po = area.show_viewport(&mut App::region(ui, rect), |ui, vp| {
             ui.spacing_mut().item_spacing = vec2(0., 0.);
             let w = rect.width();
@@ -103,12 +103,15 @@ impl App {
                 let it = &self.lib_items[ix];
                 let off = it.off.is_some();
                 let hit = ui.interact(row, ui.scope_id().with(("lib-row", ix)), Sense::click());
-                if hit.is_pointer_button_down_on() {
-                    ui.painter().rect_filled(row.expand2(vec2(8., 0.)), rad(12.), t.s2);
+                let k = held(ui, &hit);
+                let from = mark(ui);
+                if k > 0. {
+                    ui.painter().rect_filled(row.expand2(vec2(8., 0.)), rad(12.), t.s2.gamma_multiply(k));
                 }
                 let offline = it.id == OFFLINE;
                 let art = Rect::from_min_size(pos2(row.min.x, row.center().y - 24.), vec2(48., 48.));
-                self.thumb_l(ui, it.thumb.as_deref(), art, if it.round() { 24. } else { 10. }, off, crate::live::list_badge(&it.id));
+                let ar = if it.round() { 24. } else { 10. };
+                super::morph::card(ui, "library", &it.id, art, rad(ar), || self.thumb_l(ui, it.thumb.as_deref(), art, ar, off, crate::live::list_badge(&it.id)));
                 let tx = art.max.x + 12.;
                 let tw = row.max.x - tx;
                 let dim = if off { 0.55 } else { 1. };
@@ -121,6 +124,7 @@ impl App {
                 }
                 x += self.source_mark_if(ui, ((lib_mixed || off) && !offline).then_some(it.source.as_deref().unwrap_or("yt")), off, x, sy, t.tm);
                 trunc(ui.painter(), pos2(x, sy), (tx + tw - x).max(0.), &it.sub, font(13.), t.tm.gamma_multiply(dim));
+                squish(ui, from, row.center(), 1. - 0.02 * k);
                 if hit.clicked() {
                     match &it.off {
                         Some(why) => crate::toast::info(why.clone()),
@@ -147,6 +151,9 @@ impl App {
             if r == Route::Downloads {
                 self.go(r);
             } else {
+                if let Some((thumb, badge)) = self.lib_items.iter().find(|i| i.id == id).map(|i| (i.thumb.clone(), crate::live::list_badge(&i.id))) {
+                    self.morph_from("library", &id, thumb.as_deref(), badge);
+                }
                 self.open(r, Some((kind, id)));
             }
         }

@@ -59,6 +59,7 @@ pub fn segmented(ui: &Ui, t: &Theme, id: impl Hash + Debug, rect: Rect, opts: &[
 
 /// Range slider over `rect` (36 high in the mockup): a 6 px track, light fill and a 26 px thumb that stays inside the rect. True when the value changed.
 pub fn slider(ui: &Ui, t: &Theme, id: impl Hash + Debug, rect: Rect, v: &mut f32, min: f32, max: f32, step: f32) -> bool {
+    super::scroll::keep(ui.ctx(), rect);
     let hit = ui.interact(rect, key(ui, &id, "rng"), Sense::click_and_drag());
     let (l, r) = (rect.min.x + 13., rect.max.x - 13.);
     let was = *v;

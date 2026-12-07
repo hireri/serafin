@@ -51,7 +51,7 @@ impl App {
         };
         let area = dev_scroll(ScrollArea::vertical().id_salt(("phone-detail", id)).auto_shrink(false).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden));
         let peek = self.peek.clone().filter(|i| i.id == id);
-        let (area, pend) = super::scroll::pre(ui.ctx(), ("phone-detail", id), area, false, false);
+        let (area, pend) = super::scroll::pre(ui, ("phone-detail", id), area, false, false);
         let po = area.show_viewport(&mut App::region(ui, rect), |ui, vp| {
             ui.spacing_mut().item_spacing = vec2(0., 0.);
             self.back_row(ui, rect, None);
@@ -79,9 +79,25 @@ impl App {
         let (_, r) = ui.allocate_space(vec2(rect.width(), side + 18. + 62. + 14. + 22. + 20. + 18.));
         let art = Rect::from_center_size(pos2(rect.center().x, r.min.y + side / 2.), vec2(side, side));
         let ar = if round { side / 2. } else { 14. };
-        shadow(ui.painter(), art, ar, 8, 24, 80);
         let badge = if one.is_empty() { None } else { crate::live::list_badge(one) };
-        self.thumb_l(ui, cover, art, ar, false, badge);
+        // The picture tapped to get here stays under the page's own until that has loaded, so the swap never blinks.
+        let from = self.origin.as_ref().and_then(|o| o.url.clone()).filter(|u| badge.is_none() && Some(u.as_str()) != cover);
+        let over = from.as_ref().and(cover).map(|u| {
+            let loaded = cover_texture(ui.ctx(), u, art.size()).is_some();
+            (u.to_owned(), ui.ctx().animate_bool_with_time(egui::Id::NULL.with(("hero-fade", u)), loaded, 0.2))
+        });
+        super::morph::hero(ui, art, rad(ar), over.clone(), || {
+            shadow(ui.painter(), art, ar, 8, 24, 80);
+            match &from {
+                Some(u) => {
+                    self.thumb(ui, Some(u), art, ar);
+                    if let Some((u, alpha)) = &over {
+                        paint_cover(ui, u, art, rad(ar), egui::Color32::WHITE.gamma_multiply(*alpha));
+                    }
+                }
+                None => self.thumb_l(ui, cover, art, ar, false, badge),
+            }
+        });
         if let Some(u) = cover.filter(|u| !round && badge.is_none() && cover_aspect(ui.ctx(), u, art.size()).is_some()) {
             let hit = press(ui, "detail-art", art);
             if hit.clicked() {
@@ -218,7 +234,7 @@ impl App {
         for n in visible_rows(ui, vp, body, ROW, tracks.len()) {
             let row = Rect::from_min_size(pos2(rect.min.x + PAD, body.min.y + n as f32 * ROW), vec2(rect.width() - 2. * PAD, ROW));
             let tr = &tracks[n];
-            if self.song_row(ui, row, &tr.item(), None, (key, n)) {
+            if self.song_row(ui, row, &tr.item(), None, (key, n), n % 2 == 1) {
                 play = Some(n);
             }
         }
@@ -259,7 +275,7 @@ impl App {
         let rows = items.len().div_ceil(2);
         let badge = crate::sources::mixed(items.iter().map(|i| i.src()));
         let area = dev_scroll(ScrollArea::vertical().id_salt(("phone-shelf", &title)).auto_shrink(false).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden));
-        let (area, pend) = super::scroll::pre(ui.ctx(), ("phone-shelf", &title), area, false, false);
+        let (area, pend) = super::scroll::pre(ui, ("phone-shelf", &title), area, false, false);
         let po = area.show_viewport(&mut App::region(ui, rect), |ui, vp| {
             ui.spacing_mut().item_spacing = vec2(0., 0.);
             self.back_row(ui, rect, Some(&title));
@@ -271,13 +287,16 @@ impl App {
                     let cell = Rect::from_min_size(pos2(rect.min.x + PAD + c as f32 * (cw + 12.), body.min.y + r as f32 * rh), vec2(cw, rh));
                     let hit = ui.interact(cell, ui.scope_id().with(("shelf-card", r, c)), Sense::click());
                     let art = Rect::from_min_size(cell.min, vec2(cw, cw));
-                    let art = if hit.is_pointer_button_down_on() { art.shrink(3.) } else { art };
-                    self.thumb(ui, it.thumbnail.as_deref(), art, if it.r#type == "artist" { cw / 2. } else { 14. });
+                    let (k, from) = (held(ui, &hit), mark(ui));
+                    let ar = if it.r#type == "artist" { cw / 2. } else { 14. };
+                    super::morph::card(ui, "grid", &it.id, art, rad(ar), || self.thumb(ui, it.thumbnail.as_deref(), art, ar));
                     let ty = cell.min.y + cw + 8. + 10.;
                     title_trunc(ui, ui.painter(), pos2(cell.min.x, ty), cw, &it.title, font_w(14., Weight::Semi), t.tx, (it.explicit && it.r#type == "song").then_some((14., t.tm)));
                     let dx = self.source_mark_if(ui, (badge || it.unavailable).then_some(it.src()), it.unavailable, cell.min.x, ty + 20., t.tm);
                     trunc(ui.painter(), pos2(cell.min.x + dx, ty + 20.), cw - dx, it.sub(), font(13.), t.tm);
+                    squish(ui, from, cell.center(), 1. - 0.04 * k);
                     if hit.clicked() {
+                        self.morph_from("grid", &it.id, it.thumbnail.as_deref(), None);
                         self.open_item(ui.ctx(), it);
                     }
                     self.card_menu(&hit, cell, it);

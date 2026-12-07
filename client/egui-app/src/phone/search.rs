@@ -31,7 +31,7 @@ impl App {
         let keep = |it: &Item| only.as_ref().is_none_or(|n| names.get(it.src()) == Some(n));
         let (songs, albums, artists) = if q.is_empty() { (Err(String::new()), Err(String::new()), Err(String::new())) } else { (found(self, &ctx, &q, "song"), found(self, &ctx, &q, "album"), found(self, &ctx, &q, "artist")) };
         let area = ScrollArea::vertical().id_salt(("phone-search", &q)).auto_shrink(false).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
-        let (area, pend) = super::scroll::pre(ui.ctx(), ("phone-search", &q), area, false, false);
+        let (area, pend) = super::scroll::pre(ui, ("phone-search", &q), area, false, false);
         let po = area.show(&mut App::region(ui, rect), |ui| {
             ui.spacing_mut().item_spacing = vec2(0., 0.);
             let w = rect.width();
@@ -54,7 +54,7 @@ impl App {
                     for (n, it) in refs.iter().enumerate() {
                         let (_, r) = ui.allocate_space(vec2(w, 60.));
                         let row = Rect::from_min_max(pos2(rect.min.x + PAD, r.min.y), pos2(rect.max.x - PAD, r.max.y));
-                        if ui.is_rect_visible(row) && self.song_row(ui, row, it, None, ("search", n)) {
+                        if ui.is_rect_visible(row) && self.song_row(ui, row, it, None, ("search", n), n % 2 == 1) {
                             self.play_item(&ctx, it, &refs);
                         }
                     }

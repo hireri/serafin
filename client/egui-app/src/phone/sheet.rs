@@ -3,9 +3,9 @@
 use super::gesture::{haptic, Haptic};
 use super::layout::{metrics, PAD, ROW_H, SHEET_R};
 use super::motion::{self, Spring};
-use crate::gfx::{font, font_w, icon, press, trunc, Weight};
+use crate::gfx::{font, font_w, held, icon, mark, press, squish, trunc, Weight};
 use crate::theme::Theme;
-use eframe::egui::{self, pos2, vec2, Align2, Color32, Context, CornerRadius, Id, Key, Modifiers, Rect, Sense, Shape, Ui, UiBuilder};
+use eframe::egui::{self, pos2, vec2, Align2, Color32, Context, CornerRadius, Id, Key, Modifiers, Rect, Sense, Ui, UiBuilder};
 
 const HANDLE_H: f32 = 28.;
 const DANGER: Color32 = Color32::from_rgb(0xff, 0x9f, 0xb4);
@@ -15,11 +15,14 @@ pub struct Item<'a> {
     pub desc: Option<&'a str>,
     pub icon: Option<&'static str>,
     pub danger: bool,
+    /// Picture shown in place of the icon.
+    pub art: Option<&'a str>,
+    pub round: bool,
 }
 
 impl<'a> Item<'a> {
     pub fn new(label: &'a str) -> Self {
-        Item { label, desc: None, icon: None, danger: false }
+        Item { label, desc: None, icon: None, danger: false, art: None, round: false }
     }
     pub fn desc(mut self, d: &'a str) -> Self {
         self.desc = Some(d);
@@ -35,37 +38,90 @@ impl<'a> Item<'a> {
     }
 }
 
+/// A sheet's drag state. One number places it: `u`, the points of sheet and content pulled up from below the screen.
+/// Up to the screen it is the sheet's height; past that the sheet stays put and the rest scrolls its content.
+#[derive(Clone, Copy, Default)]
+struct Pos {
+    /// Where the finger has `u`, while it drags.
+    finger: Option<f32>,
+    /// Where a release left it above the opening height; `None` is the opening height.
+    up: Option<f32>,
+    opened: f64,
+}
+
+/// Share of the screen a tall sheet opens to; the rest is reached by pulling up.
+const OPEN_SHARE: f32 = 0.66;
+
 /// Bottom sheet while `*open`; slides in and out with the shared spring. `build` lays out the content (title, rows, buttons) in a ui of the sheet's inner width.
-/// Closes (sets `*open = false`) on scrim tap, Esc, or a handle drag past 90 px / 500 px/s.
+/// Pulling up grows a tall sheet to the top and then scrolls it (a short one gives a little). Closes (sets `*open = false`) on scrim tap, Esc, or a pull down.
 pub fn sheet(ctx: &Context, t: &Theme, id: impl std::hash::Hash + std::fmt::Debug, open: &mut bool, build: impl FnOnce(&mut Ui)) {
     let id = Id::NULL.with(("sheet", id));
-    let (sp, hid) = (id.with("y"), id.with("h"));
+    let (sp, hid, pid) = (id.with("y"), id.with("h"), id.with("pos"));
     let scr = super::layout::screen(ctx);
-    let h = ctx.data(|d| d.get_temp::<f32>(hid)).unwrap_or(0.);
+    let now = ctx.input(|i| i.time);
     let cur = ctx.data(|d| d.get_temp::<Spring>(sp));
     if cur.is_none() {
         if !*open {
             return;
         }
-        ctx.data_mut(|d| d.insert_temp(sp, Spring::new(scr.height(), motion::P.0, motion::P.1)));
-    } else if !*open && cur.is_some_and(|s| s.settled() && s.x > 0.) {
+        ctx.data_mut(|d| {
+            d.insert_temp(sp, Spring::new(0., motion::P.0, motion::P.1));
+            d.insert_temp(pid, Pos { opened: now, ..Default::default() });
+        });
+    } else if !*open && cur.is_some_and(|s| s.settled() && s.x < 0.5) {
         ctx.data_mut(|d| d.remove::<Spring>(sp));
         return;
     }
     if *open && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape) || i.consume_key(Modifiers::NONE, Key::BrowserBack)) {
         *open = false;
     }
-    // A release the handle never saw (finger lifted off the handle's rect, touch cancelled) must not leave the sheet pinned under a dead finger.
-    let held = ctx.data(|d| d.get_temp::<bool>(id.with("held"))).unwrap_or(false) && ctx.input(|i| i.pointer.any_down());
-    let pend = ctx.data(|d| d.get_temp::<f32>(id.with("pend"))).unwrap_or(0.);
-    ctx.data_mut(|d| d.insert_temp(id.with("pend"), 0.));
-    let y = motion::drag(ctx, sp, held.then(|| (cur.map_or(0., |s| s.x) + pend).max(0.)), if *open { 0. } else { h.max(scr.height() * 0.3) + 8. }, motion::P);
     if *open {
         super::scroll::block(ctx, scr, true);
     }
-    let progress = if h > 0. { (1. - y / h).clamp(0., 1.) } else { 0. };
     let m = metrics(ctx, scr);
-    let max_body = scr.height() * 0.8 - HANDLE_H - 16. - m.bottom;
+    let kb = (super::shell::ime(ctx) - m.bottom).max(0.);
+    // The content's whole height (measured last frame), the tallest the sheet gets, and the height it opens to.
+    let all = ctx.data(|d| d.get_temp::<f32>(hid)).unwrap_or(0.);
+    let full = all.min(scr.height() - kb - m.top - 8.);
+    let rest = if kb > 0. { full } else { full.min(scr.height() * OPEN_SHARE) };
+    let mut pos = ctx.data(|d| d.get_temp::<Pos>(pid)).unwrap_or_default();
+    // Only a touch that began on this sheet: not the end of the long press that opened it.
+    let fresh = ctx.input(|i| i.pointer.press_start_time()).is_some_and(|at| at > pos.opened);
+    let pan = super::scroll::vertical_in(ctx, scr, true).filter(|_| *open && fresh);
+    let mut release = None;
+    if let Some((dy, up)) = pan {
+        match up {
+            Some(v) => release = pos.finger.map(|u| (u, -v)),
+            None => pos.finger = Some((pos.finger.unwrap_or_else(|| cur.map_or(0., |s| s.x)) - dy).max(0.)),
+        }
+    } else if !*open || !ctx.input(|i| i.pointer.any_down()) {
+        release = pos.finger.map(|u| (u, 0.));
+    }
+    if let Some((u, v)) = release {
+        pos.finger = None;
+        if u > full + 0.5 {
+            // Scrolled into the content: coast on, but never back into shrinking the sheet.
+            pos.up = Some((u + v * 0.25).clamp(full, all));
+        } else {
+            // Material's bottom sheet thresholds: 125 dp/s or 56 dp of travel settles it the way it went.
+            if u < rest - 0.5 && (v < -125. || (rest - u > 56. && v < 125.)) {
+                haptic(Haptic::Confirm);
+                *open = false;
+            }
+            pos.up = (full > rest && u >= rest && (v > 125. || (v > -125. && u > (rest + full) / 2.))).then_some(full);
+        }
+        motion::kick(ctx, sp, v);
+    }
+    // Past the end it resists.
+    let held = pos.finger.map(|u| if u > all { all + ((u - all) * 0.25).min(48.) } else { u });
+    // The system's back gesture sinks it, and letting go raises it again.
+    let target = if *open { pos.up.map_or(rest, |u| u.clamp(rest, all.max(rest))) * (1. - 0.25 * super::scroll::peek(ctx)) } else { 0. };
+    ctx.data_mut(|d| d.insert_temp(pid, pos));
+    let u = motion::drag(ctx, sp, held, target, motion::P).max(0.);
+    // A sheet with nothing to scroll lifts with the pull; a taller one stops at the top and its content moves instead.
+    let shown = if all <= full + 0.5 { u } else { u.min(full) };
+    let scroll = (u - shown).max(0.);
+    let progress = if rest > 0. { (u / rest).clamp(0., 1.) } else { 0. };
     // One layer for scrim and sheet: as two areas the one last pressed (the scrim, on every dismissal) was raised over the other,
     // and the next sheet opened dimmed under its own scrim, with every tap on it landing on the scrim.
     egui::Area::new(id.with("layer")).order(egui::Order::Foreground).fixed_pos(scr.min).constrain(false).interactable(*open).show(ctx, |ui| {
@@ -75,50 +131,19 @@ pub fn sheet(ctx: &Context, t: &Theme, id: impl std::hash::Hash + std::fmt::Debu
             *open = false;
         }
         ui.painter().rect_filled(scr, 0., Color32::from_black_alpha((140. * progress) as u8));
-        let top = scr.max.y - h + y;
-        let sheet = Rect::from_min_size(pos2(scr.min.x, top), vec2(scr.width(), h.max(1.)));
-        let bg = ui.painter().add(Shape::Noop);
+        let top = scr.max.y - kb * progress - shown;
+        let sheet = Rect::from_min_max(pos2(scr.min.x, top), pos2(scr.max.x, scr.max.y.max(top + 1.)));
+        ui.painter().rect_filled(sheet, CornerRadius { nw: SHEET_R as u8, ne: SHEET_R as u8, sw: 0, se: 0 }, t.s2);
         ui.allocate_rect(sheet, sense);
         let hr = Rect::from_min_size(sheet.min, vec2(sheet.width(), HANDLE_H));
         ui.painter().rect_filled(Rect::from_center_size(hr.center(), vec2(36., 4.)), 2., Color32::from_white_alpha(64));
-        let handle = super::scroll::vertical_in(ctx, hr.expand2(vec2(0., 8.)), true);
-        let inner = Rect::from_min_size(pos2(sheet.min.x + PAD, top + HANDLE_H), vec2(sheet.width() - 2. * PAD, max_body));
-        let mut body = ui.new_child(UiBuilder::new().max_rect(inner));
-        let (area, pending) = super::scroll::pre(ctx, id.with("scroll"), egui::ScrollArea::vertical().id_salt(id.with("scroll")).max_height(max_body).auto_shrink([false, true]), true, held);
-        let shown = area.show(&mut body, |ui| build(ui));
-        let used = shown.content_size.y;
-        let sc = super::scroll::post(ctx, pending, &shown);
-        // Pulling down on the handle, or on the content once it is at its top, drags the sheet; letting go past 90 px or a flick closes it.
-        let (dy, up) = match handle {
-            Some((dy, up)) => (dy, up),
-            None => (if held || (sc.top && sc.dy > 0.) { sc.dy } else { 0. }, sc.released),
-        };
-        if dy != 0. || up.is_some() {
-            if let Some(v) = up {
-                ctx.data_mut(|d| d.insert_temp(id.with("held"), false));
-                if held && (y > 90. || v > 500.) {
-                    haptic(Haptic::Confirm);
-                    *open = false;
-                    motion::kick(ctx, sp, v.max(0.));
-                }
-            } else {
-                ctx.data_mut(|d| {
-                    d.insert_temp(id.with("held"), true);
-                    d.insert_temp(id.with("pend"), dy);
-                });
-            }
-        }
-        let armed = held && y > 90.;
-        if armed != ctx.data(|d| d.get_temp::<bool>(id.with("armed"))).unwrap_or(false) {
-            ctx.data_mut(|d| d.insert_temp(id.with("armed"), armed));
-            if armed {
-                haptic(Haptic::Tick);
-            }
-        }
-        let nh = HANDLE_H + used.min(max_body) + 16. + m.bottom;
-        ui.painter().set(bg, Shape::rect_filled(sheet, CornerRadius { nw: SHEET_R as u8, ne: SHEET_R as u8, sw: 0, se: 0 }, t.s2));
-        if (nh - h).abs() > 0.5 {
-            ctx.data_mut(|d| d.insert_temp(hid, nh));
+        let inner = Rect::from_min_size(pos2(sheet.min.x + PAD, top + HANDLE_H - scroll), vec2(sheet.width() - 2. * PAD, all.max(scr.height())));
+        let mut body = ui.new_child(UiBuilder::new().id_salt(id.with("body")).max_rect(inner));
+        body.set_clip_rect(Rect::from_min_max(pos2(sheet.min.x, top + HANDLE_H), sheet.max));
+        build(&mut body);
+        let new = HANDLE_H + body.min_rect().height() + 16. + m.bottom;
+        if (new - all).abs() > 0.5 {
+            ctx.data_mut(|d| d.insert_temp(hid, new));
             ctx.request_repaint();
         }
     });
@@ -133,8 +158,55 @@ pub fn visible(ctx: &Context, id: impl std::hash::Hash + std::fmt::Debug) -> boo
 pub fn title(ui: &mut Ui, t: &Theme, text: &str) {
     ui.add_space(2.);
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.), Sense::hover());
-    ui.painter().text(r.left_center() + vec2(4., 0.), Align2::LEFT_CENTER, text, font_w(20., Weight::Bold), t.tx);
+    trunc(ui.painter(), r.left_center() + vec2(4., 0.), r.width() - 8., text, font_w(20., Weight::Bold), t.tx);
     ui.add_space(6.);
+}
+
+fn picture(ui: &Ui, t: &Theme, url: &str, r: Rect, round: bool) {
+    let c = crate::gfx::rad(if round { r.width() / 2. } else { 8. });
+    ui.painter().rect_filled(r, c, t.s3);
+    crate::gfx::paint_cover(ui, url, r, c, Color32::WHITE);
+}
+
+/// What the sheet is about: picture, title and subtitle over a separator.
+pub fn head(ui: &mut Ui, t: &Theme, title: &str, sub: &str, art: Option<&str>, round: bool) {
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 60.), Sense::hover());
+    let mut x = r.min.x + 4.;
+    if let Some(u) = art {
+        picture(ui, t, u, Rect::from_min_size(pos2(x, r.center().y - 28.), vec2(56., 56.)), round);
+        x += 70.;
+    }
+    let w = r.max.x - x - 4.;
+    let dy = if sub.is_empty() { 0. } else { 11. };
+    trunc(ui.painter(), pos2(x, r.center().y - dy), w, title, font_w(17., Weight::Bold), t.tx);
+    trunc(ui.painter(), pos2(x, r.center().y + dy), w, sub, font(13.), t.tm);
+    divider(ui, t);
+}
+
+pub fn divider(ui: &mut Ui, t: &Theme) {
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 17.), Sense::hover());
+    ui.painter().hline(r.x_range().shrink(4.), r.center().y, (1., t.s3));
+}
+
+/// Tiles side by side: icon over a short label. Returns the id tapped.
+pub fn quick(ui: &mut Ui, t: &Theme, items: &[(usize, &'static str, &str)]) -> Option<usize> {
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 68.), Sense::hover());
+    let bw = (r.width() - 8. * (items.len() as f32 - 1.)) / items.len() as f32;
+    let mut hit = None;
+    for (n, (id, ic, label)) in items.iter().enumerate() {
+        let b = Rect::from_min_size(pos2(r.min.x + n as f32 * (bw + 8.), r.min.y), vec2(bw, r.height()));
+        let resp = press(ui, ("sheet-quick", id), b);
+        let k = held(ui, &resp);
+        let from = mark(ui);
+        ui.painter().rect_filled(b, 16., t.tx.gamma_multiply(0.06 + 0.08 * k));
+        icon(ui, ic, pos2(b.center().x, b.center().y - 10.), 22., t.tx);
+        ui.painter().text(pos2(b.center().x, b.center().y + 16.), Align2::CENTER_CENTER, label, font(12.), t.tm);
+        squish(ui, from, b.center(), 1. - 0.05 * k);
+        if resp.clicked() {
+            hit = Some(*id);
+        }
+    }
+    hit
 }
 
 /// Wrapped paragraph under the title.
@@ -147,34 +219,44 @@ pub fn message(ui: &mut Ui, t: &Theme, text: &str, size: f32) {
 /// One list row: 56 high, optional icon, label over description, check on the right when `checked`.
 pub fn row(ui: &mut Ui, t: &Theme, it: &Item, checked: bool) -> egui::Response {
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H.max(if it.desc.is_some() { 60. } else { 0. })), Sense::click());
+    let k = held(ui, &resp);
+    let from = mark(ui);
     let p = ui.painter();
-    if resp.is_pointer_button_down_on() {
-        p.rect_filled(r, 16., Color32::from_white_alpha(18));
+    if k > 0. {
+        p.rect_filled(r, 16., Color32::from_white_alpha((18. * k) as u8));
     }
     let col = if it.danger { DANGER } else { t.tx };
     let mut x = r.min.x + 12.;
-    if let Some(ic) = it.icon {
-        icon(ui, ic, pos2(x + 11., r.center().y), 22., col);
-        x += 34.;
+    // Icons and pictures share one centred column, so every label starts on the same line.
+    if it.icon.is_some() || it.art.is_some() {
+        match (it.art, it.icon) {
+            (Some(u), _) => picture(ui, t, u, Rect::from_center_size(pos2(x + 18., r.center().y), vec2(36., 36.)), it.round),
+            (None, Some(ic)) => icon(ui, ic, pos2(x + 18., r.center().y), 22., col),
+            _ => {}
+        }
+        x += 50.;
     }
     let w = r.max.x - x - 12. - if checked { 34. } else { 0. };
     let dy = if it.desc.is_some() { 10. } else { 0. };
-    trunc(p, pos2(x, r.center().y - dy - 6.), w, it.label, font_w(16., Weight::Medium), col);
+    trunc(p, pos2(x, r.center().y - dy), w, it.label, font_w(16., Weight::Medium), col);
     if let Some(d) = it.desc {
-        trunc(p, pos2(x, r.center().y + 5.), w, d, font(13.), t.tm);
+        trunc(p, pos2(x, r.center().y + dy + 1.), w, d, font(13.), t.tm);
     }
     if checked {
         icon(ui, icon!("check"), pos2(r.max.x - 12. - 11., r.center().y), 22., t.tx);
     }
+    squish(ui, from, r.center(), 1. - 0.02 * k);
     resp
 }
 
 /// Pill button (52 high) that shrinks to .96 while pressed.
 pub fn button(ui: &mut Ui, label: &str, bg: Color32, fg: Color32, r: Rect) -> bool {
     let resp = press(ui, ("sheet-btn", label), r);
-    let r = if resp.is_pointer_button_down_on() { Rect::from_center_size(r.center(), r.size() * 0.96) } else { r };
+    let k = held(ui, &resp);
+    let from = mark(ui);
     ui.painter().rect_filled(r, 26., bg);
     ui.painter().text(r.center(), Align2::CENTER_CENTER, label, font_w(15., Weight::Semi), fg);
+    squish(ui, from, r.center(), 1. - 0.04 * k);
     resp.clicked()
 }
 

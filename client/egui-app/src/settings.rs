@@ -25,6 +25,16 @@ pub enum Colours {
     Artwork,
     /// `theme.toml` over a neutral base.
     Custom,
+    /// Android 12+: the wallpaper's Material You colours; the accent preset elsewhere.
+    System,
+}
+
+/// The wallpaper's accent tones for [`crate::theme::Theme::material`], where the platform has them.
+pub(crate) fn system_colours() -> Option<[egui::Color32; 7]> {
+    #[cfg(target_os = "android")]
+    return crate::android::material_colours();
+    #[cfg(not(target_os = "android"))]
+    None
 }
 
 /// Preferences edited on this page; saved with the rest of the UI prefs.
@@ -970,9 +980,10 @@ impl App {
         }
         if let Some(cy) = self.row(ui, pg, "Colours", "Custom reads theme.toml") {
             self.revert(ui, pg, |o, d| o.colours = d.colours);
-            const SOURCES: [Colours; 3] = [Colours::Accent, Colours::Artwork, Colours::Custom];
-            let cur = SOURCES.iter().position(|c| *c == self.opts.colours).unwrap_or(1);
-            let sel = segmented(ui, &self.t, "colours", right, cy, &["Accent", "Artwork", "Custom"], cur);
+            const SOURCES: [Colours; 4] = [Colours::Accent, Colours::Artwork, Colours::Custom, Colours::System];
+            let n = if system_colours().is_some() { 4 } else { 3 };
+            let cur = SOURCES[..n].iter().position(|c| *c == self.opts.colours).unwrap_or(1);
+            let sel = segmented(ui, &self.t, "colours", right, cy, &["Accent", "Artwork", "Custom", "System"][..n], cur);
             if sel != cur {
                 self.opts.colours = SOURCES[sel];
                 self.reload_custom();
@@ -993,7 +1004,11 @@ impl App {
                 }
                 hit.tip(&self.t, name);
             }
-            let why = (self.opts.colours == Colours::Custom).then_some("Custom colours are on; the accent isn’t used");
+            let why = match self.opts.colours {
+                Colours::Custom => Some("Custom colours are on; the accent isn’t used"),
+                Colours::System if system_colours().is_some() => Some("System colours are on; the accent isn’t used"),
+                _ => None,
+            };
             let id = ui.scope_id().with(("settings-gate", "accent"));
             let k = ui.ctx().calm_bool_ease(id, why.is_some(), 0.2, ease_out);
             self.gate_rect(ui, card.shrink2(vec2(0., 1.)), id, k, why);
@@ -2724,6 +2739,7 @@ fn crossfade_graph(ui: &egui::Ui, t: &crate::theme::Theme, panel: Rect, secs: u8
 fn slider(ui: &egui::Ui, t: &crate::theme::Theme, key: &str, l: f32, r: f32, cy: f32, v: &mut u8) -> bool {
     const MAX: f32 = 12.;
     let track = Rect::from_min_max(pos2(l, cy - 12.), pos2(r, cy + 12.));
+    crate::phone::scroll::keep(ui.ctx(), track);
     let hit = ui.interact(track, ui.scope_id().with(("settings", key)), Sense::click_and_drag());
     let was = *v;
     if let (true, Some(pos)) = (hit.dragged() || hit.pressed(), hit.interact_pointer_pos()) {

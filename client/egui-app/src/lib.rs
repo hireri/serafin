@@ -52,6 +52,7 @@ mod video;
 mod viz;
 mod viz_gl;
 mod viz_pm;
+mod viz_thread;
 
 use eframe::egui;
 use std::{cell::{Cell, RefCell}, rc::Rc, time::Duration};
@@ -79,6 +80,9 @@ impl eframe::App for Carry {
     }
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        // egui makes the font atlas this wide, and uploads and copies it by whole rows: at a phone GPU's 16384 that is 16 MB
+        // for 256 rows of glyphs.
+        raw.max_texture_side = raw.max_texture_side.map(|s| s.min(8192));
         if phone::is_phone() {
             hover_before_tap(ctx, raw);
         }

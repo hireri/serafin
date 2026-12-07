@@ -233,6 +233,9 @@ impl App {
     pub(crate) fn card_menu(&mut self, r: &egui::Response, cell: Rect, it: &Item) {
         if (r.secondary_clicked() || r.long_touched()) && it.source.as_deref() != Some(crate::local::SOURCE) {
             let target = if it.r#type == "song" { Target::Track(it.track()) } else { Target::Item(it.clone()) };
+            if r.long_touched() {
+                crate::phone::gesture::haptic(crate::phone::gesture::Haptic::Heavy);
+            }
             self.ctx_menu = Some((r.interact_pointer_pos().unwrap_or(cell.center()), target));
         }
     }

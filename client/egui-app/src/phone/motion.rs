@@ -7,6 +7,8 @@ use eframe::egui::{self, Context, Id, Rect, Ui};
 pub const P: (f32, f32) = (330., 36.);
 pub const M: (f32, f32) = (260., 32.);
 pub const H: (f32, f32) = (380., 15.);
+/// Pages sliding over each other: critically damped, and quicker than the player.
+pub const PAGE: (f32, f32) = (700., 53.);
 
 #[derive(Clone, Copy, Debug)]
 pub struct Spring {
@@ -60,15 +62,26 @@ fn dt(ctx: &Context) -> f32 {
 /// Spring kept in `ctx` under `id`, moved toward `to` this frame (starts at `to`). Interruptible: a new target keeps position and velocity.
 /// Repaints every frame until settled. With reduced motion it jumps.
 pub fn tick(ctx: &Context, id: Id, to: f32, (k, c): (f32, f32)) -> f32 {
-    update(ctx, id, to, k, c, |s| s.to = to)
+    update(ctx, id, to, k, c, |s| {
+        s.to = to;
+        true
+    })
 }
 
 /// Like [`tick`] while `held` is `Some(x)`: the spring follows the finger at `x`; when it is `None` it springs to `to` with the velocity of the drag.
 pub fn drag(ctx: &Context, id: Id, held: Option<f32>, to: f32, (k, c): (f32, f32)) -> f32 {
     let d = dt(ctx);
     update(ctx, id, held.unwrap_or(to), k, c, |s| match held {
-        Some(x) => s.hold(x, d),
-        None => s.to = to,
+        // No step while held: it would carry the spring past the finger by its own velocity, and the next frame would
+        // measure from there, which shows as jitter.
+        Some(x) => {
+            s.hold(x, d);
+            false
+        }
+        None => {
+            s.to = to;
+            true
+        }
     })
 }
 
@@ -81,14 +94,14 @@ pub fn kick(ctx: &Context, id: Id, v: f32) {
     }
 }
 
-fn update(ctx: &Context, id: Id, init: f32, k: f32, c: f32, f: impl FnOnce(&mut Spring)) -> f32 {
+fn update(ctx: &Context, id: Id, init: f32, k: f32, c: f32, f: impl FnOnce(&mut Spring) -> bool) -> f32 {
     let mut s = ctx.data(|d| d.get_temp::<Spring>(id)).unwrap_or_else(|| Spring::new(init, k, c));
     (s.k, s.c) = (k, c);
-    f(&mut s);
+    let free = f(&mut s);
     if crate::gfx::reduced_motion() {
         s.x = s.to;
         s.v = 0.;
-    } else {
+    } else if free {
         s.step(dt(ctx));
     }
     if !s.settled() {
@@ -115,4 +128,17 @@ pub fn gallery(ui: &mut Ui, t: &Theme, full: Rect) {
     }
     super::gesture::gallery(ui, t, full);
     super::sheet::gallery(ui, t, full);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_held_spring_sits_exactly_under_the_finger() {
+        let (ctx, id) = (Context::default(), Id::new("held"));
+        for x in [0., 0.2, 0.5, 0.55] {
+            assert_eq!(drag(&ctx, id, Some(x), 0., P), x);
+        }
+    }
 }

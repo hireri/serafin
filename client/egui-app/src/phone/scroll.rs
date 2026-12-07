@@ -3,14 +3,15 @@
 //! egui's own drag scrolling is switched off, so a vertical drag that starts on a strip scrolls the page, and pills, sheets
 //! and the player never scroll what is behind them.
 
-use eframe::egui::{scroll_area::{DragScroll, ScrollAreaOutput, ScrollSource}, vec2, Context, Id, Pos2, Rect, ScrollArea, Vec2};
+use eframe::egui::{emath::TSTransform, layers::ShapeIdx, scroll_area::{DragScroll, ScrollAreaOutput, ScrollSource}, vec2, Context, Id, LayerId, Pos2, Rect, ScrollArea, Ui, Vec2};
 
 /// Movement before a touch counts as a drag (Android's touch slop).
 const SLOP: f32 = 8.;
-/// Fling friction: velocity decays as e^(-K t), about what Android's scroller does.
-const FRICTION: f32 = 2.4;
-const MIN_FLING: f32 = 60.;
-const MAX_FLING: f32 = 9000.;
+/// `ViewConfiguration`'s fling limits, in dp/s (points are dp on a phone).
+const MIN_FLING: f32 = 50.;
+const MAX_FLING: f32 = 8000.;
+/// A back swipe starting this close to the left edge wins over rows, strips and sliders (the system's own edge gesture sits outside it).
+const BACK_BAND: f32 = 56.;
 
 #[derive(Clone, Copy, Default)]
 struct Pan {
@@ -26,8 +27,12 @@ struct Pan {
     owner: Option<Id>,
     hit_block: bool,
     hit_modal: bool,
+    /// Whether this drag is a back swipe; decided once, when the axis locks.
+    back: Option<bool>,
+    /// A back swipe is past the commit distance.
+    armed: bool,
     /// Recent finger positions with their times, for the release velocity (like Android's VelocityTracker: the last 100 ms).
-    samples: [(f64, Pos2); 8],
+    samples: [(f64, Pos2); 16],
     n: usize,
 }
 
@@ -36,6 +41,8 @@ struct Lists {
     /// (rect, modal): areas whose touches never reach the page behind (dock, mini pill, open player; a sheet is modal).
     blocks: Vec<(Rect, bool)>,
     strips: Vec<(Id, Rect)>,
+    /// Rows and sliders that keep a rightward drag for themselves.
+    keeps: Vec<Rect>,
     /// The last scroll area drawn under the touch: areas are drawn bottom to top, so the topmost one owns the drag (read next frame).
     claim: Option<Id>,
 }
@@ -52,6 +59,11 @@ fn key() -> Id {
 
 /// Call once per frame before anything is drawn.
 pub fn begin_frame(ctx: &Context) {
+    // Every scroll area here gets its offset from this module each frame; egui's own rubber band would spring against
+    // that past the end of a list, which shows as jitter. [`post`] draws the give itself.
+    if ctx.global_style().spacing.scroll.kinetic.rubber_band {
+        ctx.all_styles_mut(|s| s.spacing.scroll.kinetic.rubber_band = false);
+    }
     let mut f: Frames = ctx.data(|d| d.get_temp(key())).unwrap_or_default();
     f.prev = std::mem::take(&mut f.cur);
     let mut p: Pan = ctx.data(|d| d.get_temp(key().with("pan"))).unwrap_or_default();
@@ -68,7 +80,8 @@ pub fn begin_frame(ctx: &Context) {
         }
         p.down = true;
     }
-    if let (true, Some(pos)) = (down, pos) {
+    // Like VelocityTracker, the lift itself is no sample unless the finger moved with it: a repeat of the last position reads as a stop.
+    if let (true, Some(pos)) = (down || (released && p.n > 0 && pos != Some(p.samples[p.n - 1].1)), pos) {
         if p.n < p.samples.len() {
             p.samples[p.n] = (now, pos);
             p.n += 1;
@@ -109,17 +122,124 @@ pub fn begin_frame(ctx: &Context) {
     }
 }
 
-/// Finger velocity at release from the last 100 ms of samples; zero when the finger rested before lifting.
+/// Finger velocity at release, as Android's `VelocityTracker` computes it (its "impulse" strategy) over the last 100 ms; zero when the
+/// finger rested before lifting.
 fn release_velocity(s: &[(f64, Pos2)], now: f64) -> Vec2 {
-    let Some(&(t1, p1)) = s.last() else { return Vec2::ZERO };
+    let Some(&(t1, _)) = s.last() else { return Vec2::ZERO };
     if now - t1 > 0.06 {
         return Vec2::ZERO;
     }
-    let (t0, p0) = s.iter().copied().find(|(t, _)| t1 - t <= 0.1).unwrap_or((t1, p1));
-    if t1 - t0 < 0.01 {
-        return Vec2::ZERO;
+    let s = &s[s.iter().position(|(t, _)| t1 - t <= 0.1).unwrap_or(0)..];
+    let speed = |work: f32| work.signum() * (2. * work.abs()).sqrt();
+    let axis = |of: fn(Pos2) -> f32| {
+        let mut work = 0.;
+        for (i, w) in s.windows(2).enumerate() {
+            let dt = (w[1].0 - w[0].0) as f32;
+            if dt > 0. {
+                let v = (of(w[1].1) - of(w[0].1)) / dt;
+                work += (v - speed(work)) * v.abs();
+                if i == 0 {
+                    work *= 0.5;
+                }
+            }
+        }
+        speed(work)
+    };
+    vec2(axis(|p| p.x), axis(|p| p.y))
+}
+
+/// The release velocity of the drag that ended this frame.
+pub fn velocity(ctx: &Context) -> Vec2 {
+    pan(ctx).v
+}
+
+/// How far the system's back gesture is (0 when there is none), for what a back would close to show it coming.
+pub fn peek(ctx: &Context) -> f32 {
+    ctx.data(|d| d.get_temp(key().with("peek"))).unwrap_or(0.)
+}
+
+pub fn set_peek(ctx: &Context, k: f32) {
+    ctx.data_mut(|d| d.insert_temp(key().with("peek"), k));
+}
+
+/// Android's own fling: `OverScroller`'s spline (AOSP, Apache 2.0), in dp.
+#[derive(Clone, Copy, Default)]
+pub struct Spline {
+    t: f32,
+    duration: f32,
+    distance: f32,
+    done: f32,
+    /// Current velocity; 0 at rest.
+    pub v: f32,
+}
+
+impl Spline {
+    pub fn new(v: f32) -> Self {
+        // ln 0.78 / ln 0.9, and ViewConfiguration's scroll friction times OverScroller's physical coefficient (g, inches, 160 dpi).
+        const DECEL: f32 = 2.358_201_8;
+        const DRAG: f32 = 0.015 * 9.80665 * 39.37 * 160. * 0.84;
+        let v = v.clamp(-MAX_FLING, MAX_FLING);
+        if v.abs() < MIN_FLING {
+            return Spline::default();
+        }
+        let l = (0.35 * v.abs() / DRAG).ln();
+        Spline { t: 0., duration: (l / (DECEL - 1.)).exp(), distance: v.signum() * DRAG * (DECEL / (DECEL - 1.) * l).exp(), done: 0., v }
     }
-    (p1 - p0) / (t1 - t0) as f32
+
+    /// How far it travels in the next `dt` seconds.
+    pub fn step(&mut self, dt: f32) -> f32 {
+        if self.v == 0. {
+            return 0.;
+        }
+        self.t += dt;
+        let a = (self.t / self.duration).min(1.);
+        let at = spline(a);
+        let d = self.distance * at - self.done;
+        self.done += d;
+        self.v = if a < 1. { (spline(a + 0.01) - at) / 0.01 * self.distance / self.duration } else { 0. };
+        d
+    }
+}
+
+/// Share of the distance covered at share `a` of the time: OverScroller's Bezier (inflexion 0.35, tensions 0.5 and 1), solved for `a`.
+fn spline(a: f32) -> f32 {
+    if a >= 1. {
+        return 1.;
+    }
+    let curve = |x: f32, p1: f32, p2: f32| 3. * x * (1. - x) * ((1. - x) * p1 + x * p2) + x * x * x;
+    let (mut lo, mut hi) = (0., 1.);
+    for _ in 0..20 {
+        let x = (lo + hi) / 2.;
+        if curve(x, 0.175, 0.35) > a {
+            hi = x;
+        } else {
+            lo = x;
+        }
+    }
+    curve(lo, 0.5, 1.)
+}
+
+/// While on, what is drawn is only there to be seen (a page sliding away, or both pages under a finger): its scrollers,
+/// strips and rows ignore the touch, and so do its widgets once its `Ui` is passed to [`mute`]. Returns what it was.
+pub fn set_inert(ctx: &Context, on: bool) -> bool {
+    ctx.data_mut(|d| std::mem::replace(d.get_temp_mut_or_default::<bool>(key().with("inert")), on))
+}
+
+pub fn inert(ctx: &Context) -> bool {
+    ctx.data(|d| d.get_temp(key().with("inert"))).unwrap_or(false)
+}
+
+/// Takes an inert page's touches away without dimming it.
+pub fn mute(ui: &mut Ui) {
+    if inert(ui.ctx()) {
+        ui.visuals_mut().disabled_alpha = 1.;
+        ui.disable();
+    }
+}
+
+/// A sheet was up last frame.
+pub fn modal(ctx: &Context) -> bool {
+    ctx.data(|d| d.get_temp::<Frames>(key())).is_some_and(|f| f.prev.blocks.iter().any(|b| b.1))
 }
 
 /// Touches that begin inside `r` never reach the page behind it. `modal`: nothing but modal consumers (sheets) gets them.
@@ -133,6 +253,74 @@ pub fn block(ctx: &Context, r: Rect, modal: bool) {
         f.cur.blocks.push((r, modal));
         d.insert_temp(key(), f);
     });
+}
+
+/// A rightward drag starting inside `r` is its own, not a back swipe.
+pub fn keep(ctx: &Context, r: Rect) {
+    if !super::is_phone() || inert(ctx) {
+        return;
+    }
+    ctx.data_mut(|d| {
+        let mut f: Frames = d.get_temp(key()).unwrap_or_default();
+        f.cur.keeps.push(r);
+        d.insert_temp(key(), f);
+    });
+}
+
+/// The current drag is a back swipe, so nothing else may use it.
+pub fn backing(ctx: &Context) -> bool {
+    pan(ctx).back == Some(true)
+}
+
+/// What a back swipe does this frame.
+#[derive(Clone, Copy)]
+pub enum Back {
+    /// The page follows the finger: this share of the width gone to the right.
+    Held(f32),
+    /// Released far or fast enough: go back.
+    Commit,
+}
+
+/// Call right after [`begin_frame`]. `can`: there is something to go back to, and the layer at the press origin belongs to it.
+/// A drag becomes a back swipe only if it is clearly rightward, so a slanted scroll never turns into one.
+pub fn back_swipe(ctx: &Context, screen: Rect, can: impl FnOnce(Pos2) -> bool) -> Option<Back> {
+    let mut p = pan(ctx);
+    let o = p.origin?;
+    if p.axis != 1 {
+        return None;
+    }
+    if p.back.is_none() {
+        let tot = p.last - o + p.d;
+        let band = o.x < screen.min.x + BACK_BAND;
+        let kept = p.strip.is_some() || ctx.data(|d| d.get_temp::<Frames>(key())).is_some_and(|f| f.prev.keeps.iter().any(|r| r.contains(o)));
+        let yes = tot.x > 0. && tot.x > 1.5 * tot.y.abs() && !p.hit_block && !p.hit_modal && (band || !kept) && can(o);
+        p.back = Some(yes);
+        if yes {
+            p.strip = None;
+        }
+    }
+    let mut out = None;
+    if p.back == Some(true) {
+        let w = screen.width();
+        let dx = (p.last.x - o.x - SLOP).max(0.);
+        let far = dx > w * 0.35;
+        if p.up {
+            // A flick back to the left cancels however far the page went.
+            if (far && p.v.x > -125.) || (p.v.x > 400. && dx > 25.) {
+                out = Some(Back::Commit);
+            }
+        } else {
+            if far != p.armed {
+                p.armed = far;
+                if far {
+                    super::gesture::haptic(super::gesture::Haptic::Tick);
+                }
+            }
+            out = Some(Back::Held((dx / w).min(1.)));
+        }
+    }
+    ctx.data_mut(|d| d.insert_temp(key().with("pan"), p));
+    out
 }
 
 /// True when a layer above the page (settings, a sheet, a dialog) is under `o`. The raw-pointer gestures read presses straight from
@@ -193,6 +381,9 @@ pub struct StripPan {
 
 /// Registers a horizontal strip for this frame and reports what its finger did.
 pub fn strip(ctx: &Context, id: Id, rect: Rect) -> StripPan {
+    if inert(ctx) {
+        return StripPan::default();
+    }
     ctx.data_mut(|d| {
         let mut f: Frames = d.get_temp(key()).unwrap_or_default();
         f.cur.strips.push((id, rect));
@@ -216,9 +407,17 @@ pub fn vertical_in(ctx: &Context, rect: Rect, modal: bool) -> Option<(f32, Optio
 
 #[derive(Clone, Copy, Default)]
 struct Fling {
+    /// Past `max` while the end of the list gives under a finger.
     off: f32,
-    v: f32,
+    /// The furthest the area scrolled last frame.
+    max: f32,
+    fling: Spline,
     rect: Option<Rect>,
+}
+
+/// Forgets where the area `id` was scrolled to.
+pub fn reset(ctx: &Context, id: impl std::hash::Hash + std::fmt::Debug) {
+    ctx.data_mut(|d| d.remove::<Fling>(key().with(("fling", id))));
 }
 
 /// Carried from [`pre`] to [`post`].
@@ -227,6 +426,8 @@ pub struct Pending {
     st: Fling,
     dy: f32,
     released: Option<f32>,
+    /// The area's layer and the first shape it will paint.
+    from: (LayerId, usize),
 }
 
 /// What a drag did to the area this frame.
@@ -241,13 +442,14 @@ pub struct Scrolled {
 
 /// Vertical page scrolling that follows the finger and flings: configure the area with `pre`, show it, then call `post` with its output.
 /// `modal`: a sheet's body, which gets touches even under a modal block. `freeze`: the drag is used elsewhere (a sheet being pulled down).
-pub fn pre(ctx: &Context, id: impl std::hash::Hash + std::fmt::Debug, area: ScrollArea, modal: bool, freeze: bool) -> (ScrollArea, Pending) {
+pub fn pre(ui: &Ui, id: impl std::hash::Hash + std::fmt::Debug, area: ScrollArea, modal: bool, freeze: bool) -> (ScrollArea, Pending) {
+    let ctx = ui.ctx();
     let sid = key().with(("fling", id));
     let mut st: Fling = ctx.data(|d| d.get_temp(sid)).unwrap_or_default();
     let p = pan(ctx);
     let dt = ctx.input(|i| i.stable_dt).min(0.05);
     let open = modal || (!p.hit_block && !p.hit_modal);
-    let inside = p.origin.is_some_and(|o| st.rect.is_some_and(|r| r.contains(o))) && open;
+    let inside = p.origin.is_some_and(|o| st.rect.is_some_and(|r| r.contains(o))) && open && !inert(ctx);
     let mut dy = 0.;
     let mut released = None;
     if inside {
@@ -261,37 +463,88 @@ pub fn pre(ctx: &Context, id: impl std::hash::Hash + std::fmt::Debug, area: Scro
     if p.axis == 2 && inside && owner == Some(sid) {
         if p.up {
             released = Some(p.v.y);
-            if !freeze && p.v.y.abs() > MIN_FLING {
-                st.v = -p.v.y.clamp(-MAX_FLING, MAX_FLING);
+            if !freeze {
+                st.fling = Spline::new(-p.v.y);
             }
         } else if p.down {
             dy = p.d.y;
-            st.v = 0.;
+            st.fling = Spline::default();
         }
     } else if p.origin.is_some() && p.axis == 0 && inside {
-        st.v = 0.; // a touch stops a fling
+        st.fling = Spline::default(); // a touch stops a fling
     }
     if !freeze {
-        st.off -= dy;
-        if st.v.abs() > 20. {
-            st.off += st.v * dt;
-            st.v *= (-FRICTION * dt).exp();
+        use super::home::band;
+        if dy != 0. {
+            st.off = band(band(st.off, st.max, true) - dy, st.max, false).max(0.);
+        }
+        if st.fling.v != 0. {
+            st.off += st.fling.step(dt);
             ctx.request_repaint();
-        } else {
-            st.v = 0.;
+        }
+        // Let go past the end: back to it.
+        let held = p.down && !p.up && inside && owner == Some(sid);
+        let past = st.off - st.max;
+        if !held && st.max > 0. && past > 0. {
+            st.fling = Spline::default();
+            st.off = if past > 0.2 { st.off - past * (1. - (-14. * dt).exp()) } else { st.max };
+            ctx.request_repaint();
         }
     }
     let area = area.scroll_source(ScrollSource { drag: DragScroll::Never, ..Default::default() }).vertical_scroll_offset(st.off.max(0.));
-    (area, Pending { sid, st, dy, released })
+    (area, Pending { sid, st, dy, released, from: (ui.layer_id(), super::morph::next(ui)) })
 }
 
 pub fn post<R>(ctx: &Context, mut pend: Pending, out: &ScrollAreaOutput<R>) -> Scrolled {
     let shown = out.state.clamped_offset().y;
-    if (shown - pend.st.off).abs() > 0.5 {
-        pend.st.v = 0.; // an end of the list: the fling stops there
+    let max = (out.content_size.y - out.inner_rect.height()).max(0.);
+    // Content that just changed height is not being pulled past its end.
+    let over = if max > 0. && (max - pend.st.max).abs() < 1. { (pend.st.off - max).max(0.) } else { 0. };
+    if over > 0. {
+        let (layer, start) = pend.from;
+        let lift = TSTransform::from_translation(vec2(0., -over));
+        ctx.graphics_mut(|g| {
+            let list = g.entry(layer);
+            for i in start..list.next_idx().0 {
+                list.mutate_shape(ShapeIdx(i), |s| {
+                    s.shape.transform(lift);
+                    s.clip_rect = s.clip_rect.translate(lift.translation).intersect(out.inner_rect);
+                });
+            }
+        });
+    } else {
+        if (shown - pend.st.off).abs() > 0.5 {
+            pend.st.fling = Spline::default(); // an end of the list: the fling stops there
+        }
+        pend.st.off = shown;
     }
-    pend.st.off = shown;
+    pend.st.max = max;
     pend.st.rect = Some(out.inner_rect);
     ctx.data_mut(|d| d.insert_temp(pend.sid, pend.st));
     Scrolled { top: shown <= 0.5, dy: pend.dy, released: pend.released }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::egui::pos2;
+
+    #[test]
+    fn a_fling_travels_as_far_as_androids() {
+        let mut s = Spline::new(3000.);
+        let mut far = 0.;
+        let mut t = 0.;
+        while s.v != 0. {
+            far += s.step(1. / 120.);
+            t += 1. / 120.;
+        }
+        assert!((far - 1309.).abs() < 5. && (t - 1.246f32).abs() < 0.02, "{far} in {t}");
+    }
+
+    #[test]
+    fn a_steady_drag_has_its_own_speed() {
+        let s: [(f64, Pos2); 6] = std::array::from_fn(|i| (i as f64 * 0.01, pos2(0., i as f32 * 8.)));
+        assert!((release_velocity(&s, 0.05).y - 800.).abs() < 1.);
+        assert_eq!(release_velocity(&s, 0.2), Vec2::ZERO);
+    }
 }

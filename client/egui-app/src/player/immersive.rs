@@ -542,7 +542,7 @@ impl App {
                 open_artist = resp.pressed();
             }
             let icons_y = cy + 5. * s;
-            if glyph_button(ui, "im-fav", pos2(hx1 - 74. * s, icons_y), 44. * s, if self.pl.liked { icon!("starf") } else { icon!("star") }, 22. * s, if self.pl.liked { th.ax } else { white(1.) }).pressed() {
+            if glyph_button(ui, "im-fav", pos2(hx1 - 74. * s, icons_y), 44. * s, if self.pl.liked { icon!("starf") } else { icon!("star") }, 22. * s, if self.pl.liked { th.ax } else { white(1.) }).clicked() {
                 self.pl.set_like(&ctx);
             }
             let more = Rect::from_center_size(pos2(hx1 - 22. * s, icons_y), vec2(44., 44.) * s);
@@ -583,7 +583,7 @@ impl App {
                 continue;
             }
             let hit = if i == 1 { play_button(ui, ("im-tr", i), at, 56. * s, size * s, col, pl.playing) } else { glyph_button(ui, ("im-tr", i), at, 56. * s, ic, size * s, col) };
-            if hit.pressed() {
+            if hit.clicked() {
                 match i {
                     0 => pl.prev(&ctx),
                     1 => pl.toggle(&ctx),
@@ -597,7 +597,7 @@ impl App {
             if on {
                 p.circle_filled(at, 20. * s, white(0.18));
             }
-            if glyph_button(ui, ("im-pm", i), at, 44. * s, ic, 20. * s, white(if on { 1. } else { 0.75 })).pressed() {
+            if glyph_button(ui, ("im-pm", i), at, 44. * s, ic, 20. * s, white(if on { 1. } else { 0.75 })).clicked() {
                 match i {
                     0 => pl.toggle_shuffle(),
                     _ => pl.toggle_repeat(),

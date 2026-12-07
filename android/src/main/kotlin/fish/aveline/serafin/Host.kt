@@ -24,6 +24,10 @@ import android.net.ConnectivityManager
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
+import android.window.BackEvent
+import android.window.OnBackAnimationCallback
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
 import com.metrolist.music.utils.AppContext
 import dev.metrolist.desktop.PoToken
 import dev.metrolist.desktop.startDaemon
@@ -110,6 +114,29 @@ class SerafinActivity : NativeActivity() {
         super.onDestroy()
     }
 
+    private var back: OnBackInvokedCallback? = null
+
+    /**
+     * Rust: whether BACK has something in the app to close. Registered only then, so that otherwise the system takes the gesture with its own
+     * back-to-home preview. The gesture's progress is Android 14+; 13 only says it happened, and older versions send the key.
+     */
+    fun setBack(on: Boolean) {
+        if (Build.VERSION.SDK_INT < 33) return
+        runOnUiThread {
+            if (on == (back != null)) return@runOnUiThread
+            back = if (on) {
+                (if (Build.VERSION.SDK_INT < 34) OnBackInvokedCallback { Playback.nativeBack(2, 0f) } else object : OnBackAnimationCallback {
+                    override fun onBackProgressed(backEvent: BackEvent) = Playback.nativeBack(0, backEvent.progress)
+                    override fun onBackCancelled() = Playback.nativeBack(1, 0f)
+                    override fun onBackInvoked() = Playback.nativeBack(2, 0f)
+                }).also { onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, it) }
+            } else {
+                onBackInvokedDispatcher.unregisterOnBackInvokedCallback(back!!)
+                null
+            }
+        }
+    }
+
     /** Rust, when BACK has nothing left to close: send the task to the background like a launcher-started app would. */
     fun minimize() = runOnUiThread { moveTaskToBack(true) }
 
@@ -142,7 +169,16 @@ class SerafinActivity : NativeActivity() {
         }
     }
 
-    /** Rust: Android's own output picker; Bluetooth settings where there is none to call. */
+    /** Rust: the wallpaper's `system_accent1` tones 500, 200, 800, 700, 600, 0 and 100; empty before Android 12. */
+    fun materialColors(): IntArray = if (Build.VERSION.SDK_INT < 31) IntArray(0) else intArrayOf(
+        android.R.color.system_accent1_500, android.R.color.system_accent1_200, android.R.color.system_accent1_800, android.R.color.system_accent1_700,
+        android.R.color.system_accent1_600, android.R.color.system_accent1_0, android.R.color.system_accent1_100,
+    ).map { getColor(it) }.toIntArray()
+
+    fun copyText(text: String) = runOnUiThread {
+        getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(android.content.ClipData.newPlainText(null, text))
+    }
+
     fun outputSwitcher() = runOnUiThread {
         if (Build.VERSION.SDK_INT < 34 || !MediaRouter2.getInstance(this).showSystemOutputSwitcher()) {
             startActivity(Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS))
@@ -230,6 +266,7 @@ object Playback {
 
     /** Implemented in Rust (android.rs): the activity is going away, so the UI thread must leave its loop. */
     @JvmStatic external fun nativeDestroy()
+    @JvmStatic external fun nativeBack(phase: Int, progress: Float)
 
     /** True once the daemon thread has been started in this process. */
     @Volatile var daemonUp = false

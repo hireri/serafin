@@ -10,7 +10,7 @@ use eframe::egui::{pos2, vec2, Align2, Color32, Context, Pos2, Rect, Ui};
 pub const SWIPE_TH: f32 = 84.;
 /// Pull distances that commit opening / closing the player, and the finger-to-motion ratio while pulling.
 pub const PULL_OPEN: f32 = 64.;
-pub const PULL_CLOSE: f32 = 96.;
+pub const PULL_CLOSE: f32 = 64.;
 pub const PULL_RES: f32 = 0.42;
 
 #[derive(Clone, Copy)]
@@ -58,7 +58,7 @@ fn start(ui: &Ui, rect: Rect, st: &mut Drag) {
     let o = ctx.input(|i| i.pointer.press_origin().filter(|_| i.pointer.any_pressed()));
     if let Some(o) = o {
         let scr = super::layout::screen(ctx);
-        *st = Drag { down: rect.contains(o) && !super::scroll::covered(ctx, o) && !super::scroll::blocked(ctx) && ui.clip_rect().contains(o) && o.x > scr.min.x + EDGE && o.x < scr.max.x - EDGE, o, ..Default::default() };
+        *st = Drag { down: ui.is_enabled() && rect.contains(o) && !super::scroll::covered(ctx, o) && !super::scroll::blocked(ctx) && ui.clip_rect().contains(o) && o.x > scr.min.x + EDGE && o.x < scr.max.x - EDGE, o, ..Default::default() };
     }
 }
 
@@ -83,6 +83,10 @@ pub fn swipe_row(ui: &Ui, key: impl std::hash::Hash + std::fmt::Debug, rect: Rec
     let id = ui.scope_id().with(("swipe", key));
     let mut st = ctx.data(|d| d.get_temp::<Drag>(id)).unwrap_or_default();
     start(ui, rect, &mut st);
+    if right {
+        super::scroll::keep(ctx, rect.intersect(ui.clip_rect()));
+    }
+    st.down &= !super::scroll::backing(ctx);
     let (mut shown, mut dir, mut fired) = (None, None, None);
     if st.down {
         match pos(ctx) {
