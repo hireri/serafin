@@ -40,7 +40,11 @@ jobs:
           mkdir -p daemon/src/main/resources
           printf 'LASTFM_API_KEY=%s\nLASTFM_SECRET=%s\n' "$LASTFM_API_KEY" "$LASTFM_SECRET" > daemon/src/main/resources/lastfm.properties
       - name: Daemon
-        run: ./gradlew :daemon:installDist
+        # The desktop build needs no Android plugin, but the root build script declares one (for :android), so this resolves
+        # AGP from Google's repository too. A blip there failed a release once (#33) while the Windows job resolved it 80
+        # seconds later, so retry instead of losing the release.
+        run: |
+          ./gradlew :daemon:installDist || { sleep 15; ./gradlew :daemon:installDist; }
       - name: Bundled JRE
         run: |
           lib=daemon/build/install/daemon/lib

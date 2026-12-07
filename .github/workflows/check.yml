@@ -21,3 +21,14 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev libasound2-dev libxkbcommon-dev libwayland-dev libssl-dev
       - run: ./check.sh
+
+  # The Linux check never compiles the cfg(windows) code, which let a Windows-only error (`Notification::hint`, XDG-only in
+  # notify-rust) reach the v0.2.0-rc1 tag.
+  check-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: client, key: windows }
+      - run: cargo check --manifest-path client/Cargo.toml --workspace
