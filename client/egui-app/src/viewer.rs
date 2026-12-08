@@ -6,7 +6,7 @@ use crate::rfd;
 use crate::app::{App, Route};
 use crate::gfx::*;
 use crate::menu::{show_sized, Item};
-use eframe::egui::{self, lerp, pos2, vec2, Area, Color32, Context, Id, Key, Order, Rect, Sense};
+use eframe::egui::{self, lerp, pos2, vec2, Align2, Area, Color32, Context, Id, Key, Order, Rect, Sense, Stroke, StrokeKind};
 use std::io::Read;
 
 const COPY: usize = 0;
@@ -46,15 +46,29 @@ fn fetch(url: &str) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-fn copy(ctx: Context, url: String) {
-    std::thread::spawn(move || match fetch(&url).and_then(|b| image::load_from_memory(&b).ok()) {
-        Some(img) => {
-            let img = img.to_rgba8();
-            ctx.copy_image(egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw()));
-            ctx.request_repaint();
-            crate::toast::info("Image copied");
+fn copy(ctx: Context, url: String, title: String) {
+    std::thread::spawn(move || {
+        let Some(bytes) = fetch(&url) else { return crate::toast::error("Couldn't copy the image") };
+        #[cfg(target_os = "android")]
+        {
+            let _ = &ctx;
+            if crate::android::copy_image(&file_name(&title, &bytes), &bytes) {
+                crate::toast::info("Image copied");
+            } else {
+                crate::toast::error("Couldn't copy the image");
+            }
         }
-        None => crate::toast::error("Couldn't copy the image"),
+        #[cfg(not(target_os = "android"))]
+        match image::load_from_memory(&bytes).ok() {
+            Some(img) => {
+                let _ = &title;
+                let img = img.to_rgba8();
+                ctx.copy_image(egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw()));
+                ctx.request_repaint();
+                crate::toast::info("Image copied");
+            }
+            None => crate::toast::error("Couldn't copy the image"),
+        }
     });
 }
 
@@ -108,26 +122,35 @@ impl App {
             return;
         }
         let scr = ctx.content_rect();
+        let phone = crate::phone::is_phone();
+        let frame = if phone { crate::phone::frame(ctx, scr) } else { scr };
         // The hero's own texture is already loaded; the large one replaces it when it arrives.
         let Some(small) = cover_texture(ctx, &v.url, v.from.size()) else {
             self.viewer = None;
             return;
         };
         let aspect = small.size.x / small.size.y;
-        let h = (scr.height() * 0.82).min(scr.width() * 0.82 / aspect).min(800.);
-        let to = Rect::from_center_size(scr.center(), vec2(h * aspect, h));
+        let max_h = if phone { (frame.height() - 160.).max(160.) * 0.82 } else { frame.height() * 0.82 };
+        let max_w = if phone { frame.width() * 0.88 } else { frame.width() * 0.82 };
+        let h = max_h.min(max_w / aspect).min(800.);
+        let center = if phone { pos2(frame.center().x, frame.center().y - 32.) } else { frame.center() };
+        let to = Rect::from_center_size(center, vec2(h * aspect, h));
         let at = |a: egui::Pos2, b: egui::Pos2| pos2(lerp(a.x..=b.x, k), lerp(a.y..=b.y, k));
         let rect = Rect::from_min_max(at(v.from.min, to.min), at(v.from.max, to.max));
         let corners = rad(lerp(v.radius..=12., k));
         let large = full_url(&v.url);
         touch_cover(ctx, &large);
-        let big = match egui::Image::new(large).load_for_size(ctx, to.size()) {
-            Ok(egui::load::TexturePoll::Ready { texture }) => Some(texture),
+        let big = match egui::Image::new(large.clone()).load_for_size(ctx, to.size()) {
+            Ok(egui::load::TexturePoll::Ready { texture }) => {
+                ctx.loaders().image.lock().iter().for_each(|l| l.forget(&large));
+                Some(texture)
+            }
             _ => None,
         };
 
         let mut dismiss = false;
         let mut right = None;
+        let mut picked = None;
         crate::phone::scroll::block(ctx, scr, true);
         Area::new(Id::unique("viewer")).order(Order::Foreground).fixed_pos(scr.min).show(ctx, |ui| {
             let r = ui.allocate_rect(scr, Sense::click_and_drag()); // also keeps clicks and the wheel off the page
@@ -137,14 +160,49 @@ impl App {
             // Cropped like the hero at the start, the whole picture by the end.
             let uv = crop_uv(tex.size.x / tex.size.y, rect.width() / rect.height());
             egui::Image::new(tex).fit_to_exact_size(rect.size()).uv(uv).corner_radius(corners).paint_at(ui, rect);
-            dismiss = r.pressed();
-            right = r.interact_pointer_pos().filter(|p| r.secondary_clicked() && rect.contains(*p));
+            if phone {
+                let alpha = ((k - 0.35) / 0.65).clamp(0., 1.);
+                let gap = 12.;
+                let btn_w = ((frame.width() - 48. - gap) / 2.).clamp(120., 164.);
+                let btn_h = 44.;
+                let by = (to.max.y + 20.).min(frame.max.y - btn_h - 32.) + (1. - alpha) * 10.;
+                let b0 = Rect::from_min_size(pos2(to.center().x - btn_w - gap / 2., by), vec2(btn_w, btn_h));
+                let b1 = Rect::from_min_size(pos2(to.center().x + gap / 2., by), vec2(btn_w, btn_h));
+                let mut btn_hit = false;
+                if alpha > 0.01 {
+                    let f = font_w(14., Weight::Semi);
+                    for (id, br, ic, label) in [(COPY, b0, icon!("mlink"), "Copy image"), (SAVE, b1, icon!("msave"), "Save image")] {
+                        let hit = if !v.closing && alpha > 0.5 {
+                            Some(ui.interact(br, ui.scope_id().with(("viewer-btn", id)), Sense::click()))
+                        } else {
+                            None
+                        };
+                        let down = hit.as_ref().is_some_and(|h| h.is_pointer_button_down_on());
+                        shadow(ui.painter(), br, 22., 6, 18, (80. * alpha) as u8);
+                        let fill = if down { t.s3 } else { t.s2 }.gamma_multiply(alpha);
+                        ui.painter().rect_filled(br, rad(22.), fill);
+                        ui.painter().rect_stroke(br, rad(22.), Stroke::new(1., t.s3.gamma_multiply(alpha)), StrokeKind::Inside);
+                        let fg = t.tx.gamma_multiply(alpha);
+                        let lead = 18. + 8. + text_w(ui.painter(), label, f.clone());
+                        icon(ui, ic, pos2(br.center().x - lead / 2. + 9., br.center().y), 18., fg);
+                        ui.painter().text(pos2(br.center().x - lead / 2. + 26., br.center().y), Align2::LEFT_CENTER, label, f.clone(), fg);
+                        if hit.is_some_and(|h| h.clicked()) {
+                            picked = Some(id);
+                            btn_hit = true;
+                        }
+                    }
+                }
+                let over_btn = r.interact_pointer_pos().is_some_and(|p| b0.contains(p) || b1.contains(p));
+                dismiss = r.clicked() && !btn_hit && !over_btn;
+            } else {
+                dismiss = r.pressed();
+                right = r.interact_pointer_pos().filter(|p| r.secondary_clicked() && rect.contains(*p));
+            }
         });
 
         // A press outside the menu, or Esc, only closes the menu.
         let had_menu = v.menu.is_some();
         let esc = ctx.input(|i| i.key_pressed(Key::Escape));
-        let mut picked = None;
         if let Some(pos) = v.menu {
             let mut open = true;
             picked = show_sized(ctx, &t, "viewer-menu", &mut open, pos, Rect::NOTHING, &[Item::Action(COPY, "Copy image", Some(icon!("mlink"))), Item::Action(SAVE, "Save image…", Some(icon!("msave")))], 160.);
@@ -159,7 +217,7 @@ impl App {
             ctx.request_repaint();
         }
         match picked {
-            Some(COPY) => copy(ctx.clone(), v.url.clone()),
+            Some(COPY) => copy(ctx.clone(), v.url.clone(), v.title.clone()),
             Some(SAVE) => save(v.url.clone(), v.title.clone()),
             _ => {}
         }

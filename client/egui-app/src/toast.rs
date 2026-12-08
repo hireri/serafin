@@ -12,7 +12,6 @@ const PAD_X: f32 = 18.;
 const PAD_Y: f32 = 10.;
 const MAX: usize = 4;
 const UNDO_LIFETIME: Duration = Duration::from_millis(3800);
-const RICH_LIFETIME: Duration = Duration::from_millis(2200);
 
 struct Toast {
     text: String,
@@ -50,11 +49,6 @@ pub fn info(text: impl Into<String>) {
 /// Toast with an Undo button for 3.8 s; `undo` runs on the thread that calls `show`.
 pub fn undo(text: impl Into<String>, undo: impl FnOnce() + Send + 'static) {
     push_with(Toast { text: text.into(), error: false, until: Instant::now() + UNDO_LIFETIME, life: UNDO_LIFETIME, undo: Some(Box::new(undo)), avatar: None });
-}
-
-/// Toast with a round avatar in front of the text.
-pub fn rich(text: impl Into<String>, initial: char, colour: Color32) {
-    push_with(Toast { text: text.into(), error: false, until: Instant::now() + RICH_LIFETIME, life: RICH_LIFETIME, undo: None, avatar: Some((initial, colour)) });
 }
 
 fn push(text: String, error: bool) {

@@ -74,11 +74,6 @@ fn dock_ease(x: f32) -> f32 {
     bezier(0.3, 0.9, 0.25, 1., x)
 }
 
-/// Bottom of the dock at rest, as the distance above the screen's bottom edge for a gesture bar of `bottom`.
-pub fn dock_gap(bottom: f32) -> f32 {
-    (bottom - 6.).max(DOCK_GAP)
-}
-
 impl App {
     /// Switches the bottom tab: Home and Library are the Home route, History its own.
     pub(crate) fn phone_tab(&mut self, tab: Tab) {

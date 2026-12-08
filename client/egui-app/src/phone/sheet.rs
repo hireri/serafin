@@ -133,7 +133,7 @@ pub fn sheet(ctx: &Context, t: &Theme, id: impl std::hash::Hash + std::fmt::Debu
         ui.painter().rect_filled(scr, 0., Color32::from_black_alpha((140. * progress) as u8));
         let top = scr.max.y - kb * progress - shown;
         let sheet = Rect::from_min_max(pos2(scr.min.x, top), pos2(scr.max.x, scr.max.y.max(top + 1.)));
-        ui.painter().rect_filled(sheet, CornerRadius { nw: SHEET_R as u8, ne: SHEET_R as u8, sw: 0, se: 0 }, t.s2);
+        super::player::paint_modal_bg(ui, sheet, CornerRadius { nw: SHEET_R as u8, ne: SHEET_R as u8, sw: 0, se: 0 }, t);
         ui.allocate_rect(sheet, sense);
         let hr = Rect::from_min_size(sheet.min, vec2(sheet.width(), HANDLE_H));
         ui.painter().rect_filled(Rect::from_center_size(hr.center(), vec2(36., 4.)), 2., Color32::from_white_alpha(64));
@@ -168,8 +168,8 @@ fn picture(ui: &Ui, t: &Theme, url: &str, r: Rect, round: bool) {
     crate::gfx::paint_cover(ui, url, r, c, Color32::WHITE);
 }
 
-/// What the sheet is about: picture, title and subtitle over a separator.
-pub fn head(ui: &mut Ui, t: &Theme, title: &str, sub: &str, art: Option<&str>, round: bool) {
+/// What the sheet is about: picture, title and subtitle, with an optional separator below.
+pub fn head(ui: &mut Ui, t: &Theme, title: &str, sub: &str, art: Option<&str>, round: bool, sep: bool) {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 60.), Sense::hover());
     let mut x = r.min.x + 4.;
     if let Some(u) = art {
@@ -180,12 +180,17 @@ pub fn head(ui: &mut Ui, t: &Theme, title: &str, sub: &str, art: Option<&str>, r
     let dy = if sub.is_empty() { 0. } else { 11. };
     trunc(ui.painter(), pos2(x, r.center().y - dy), w, title, font_w(17., Weight::Bold), t.tx);
     trunc(ui.painter(), pos2(x, r.center().y + dy), w, sub, font(13.), t.tm);
-    divider(ui, t);
+    if sep {
+        divider(ui, t);
+    } else {
+        ui.add_space(12.);
+    }
 }
 
 pub fn divider(ui: &mut Ui, t: &Theme) {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 17.), Sense::hover());
-    ui.painter().hline(r.x_range().shrink(4.), r.center().y, (1., t.s3));
+    let col = if super::player::has_backdrop(ui.ctx()) { t.tx.gamma_multiply(0.12) } else { t.s3 };
+    ui.painter().hline(r.x_range().shrink(4.), r.center().y, (1., col));
 }
 
 /// Tiles side by side: icon over a short label. Returns the id tapped.

@@ -371,8 +371,7 @@ impl App {
 
         let pause = egui::Rect::from_center_size(pos2(base.max.x - 36., base.center().y + drop), vec2(48., 48.));
         // Registered under the buttons: swallows presses on the pill's background so the page below never sees them.
-        ui.interact(rect, ui.id().with("mini-block"), egui::Sense::click());
-        let a = &mut self.phone.anim;
+        ui.interact(rect, ui.scope_id().with("mini-block"), egui::Sense::click());
         if e < 0.25 {
             let h = rect.height();
             let s = h / H_MINI;
@@ -419,7 +418,7 @@ impl App {
             if buf {
                 crate::page::spinner(&p, c, 11., ctx.input(|i| i.time) as f32, t.tx);
             }
-            let hit = ui.interact(pause, ui.id().with("mini-pause"), egui::Sense::click());
+            let hit = ui.interact(pause, ui.scope_id().with("mini-pause"), egui::Sense::click());
             if hit.is_pointer_button_down_on() {
                 p.circle_filled(c, 22., t.tx.gamma_multiply(0.1));
             }

@@ -15,15 +15,6 @@ use crate::menu::{Item, Target};
 use crate::player::{ease_in_out, ART_FADE};
 use eframe::egui::{self, pos2, vec2, Color32, Context, CornerRadius, Id, Rect};
 
-/// Height of the controls block from the seek bar to the segmented pill, without the room strip (mockup `#ctrl`).
-const CTRL_H: f32 = 224.;
-/// Where the title row starts in the cover view (just under the 411 square's last 52 px), and the controls below it.
-const CTRL_TOP: f32 = 415.;
-/// The lyrics / queue body starts here, under the compact header.
-const BODY_TOP: f32 = 144.;
-/// Left and right edges of the leading and trailing icons, from the screen edge.
-const AXIS: f32 = 44.;
-
 /// Whether the lyrics / queue list sits at its top, so a pull down there closes the player instead of scrolling it.
 pub(crate) fn list_top_id() -> Id {
     Id::NULL.with("phone-list-top")
@@ -34,7 +25,8 @@ pub(crate) fn body_bottom_id() -> Id {
     Id::NULL.with("phone-body-bottom")
 }
 
-/// The seek and volume bars' rows this frame, where a sideways drag moves the bar and not the track.
+/// The seek and volume bars' rows this frame, then the room strip's: presses there move the bar (or tap the strip) and never
+/// swipe to another track.
 pub(crate) fn bars_id() -> Id {
     Id::NULL.with("phone-bars")
 }
@@ -42,6 +34,11 @@ pub(crate) fn bars_id() -> Id {
 /// A list is coasting after the finger lifted, so it keeps taking scroll without the pointer over it.
 pub(crate) fn fling_id() -> Id {
     Id::NULL.with("phone-list-fling")
+}
+
+/// Where the card's room strip goes this frame (nothing while it stays hidden), set by `player_card`.
+pub(crate) fn room_id() -> Id {
+    Id::NULL.with("phone-room")
 }
 
 pub(crate) fn flinging(ctx: &Context) -> bool {
@@ -56,6 +53,70 @@ fn sm(x: f32) -> f32 {
 /// A track's ⋯ from the player carries the player-only rows (Listen together, Sleep timer).
 pub(crate) fn from_player_id() -> Id {
     Id::NULL.with("pl-sheet-player")
+}
+
+fn backdrop_id() -> Id {
+    Id::NULL.with("phone-player-backdrop")
+}
+
+/// The expanded player's blurred cover backdrop (or active MilkDrop visualizer) this frame, so modals opened
+/// over it can paint the same blurred background aligned 1:1 in screen space without bleeding player UI controls through.
+#[derive(Clone, Copy)]
+pub(crate) struct Backdrop {
+    pub old: Option<egui::TextureId>,
+    pub cur: Option<egui::TextureId>,
+    pub fade: f32,
+    pub anchor: Rect,
+    pub milk: f32,
+    pub card: Rect,
+}
+
+pub(crate) fn set_backdrop(ctx: &Context, b: Option<Backdrop>) {
+    ctx.data_mut(|d| match b {
+        Some(b) => {
+            d.insert_temp(backdrop_id(), b);
+        }
+        None => d.remove::<Backdrop>(backdrop_id()),
+    });
+}
+
+/// True on a phone when the expanded player's blurred backdrop is active behind modals.
+pub(crate) fn has_backdrop(ctx: &Context) -> bool {
+    super::is_phone() && ctx.data(|d| d.get_temp::<Backdrop>(backdrop_id())).is_some_and(|b| b.cur.is_some() || b.old.is_some() || b.milk > 0.01)
+}
+
+/// Paints a modal/sheet surface using the expanded player's blurred backdrop (or blurred MilkDrop frame)
+/// when open on a phone, otherwise falls back to a solid `t.s2` fill.
+pub(crate) fn paint_modal_bg(ui: &egui::Ui, rect: Rect, corners: CornerRadius, t: &crate::theme::Theme) {
+    let b = super::is_phone()
+        .then(|| ui.ctx().data(|d| d.get_temp::<Backdrop>(backdrop_id())))
+        .flatten()
+        .filter(|b| b.cur.is_some() || b.old.is_some() || b.milk > 0.01);
+    let Some(b) = b else {
+        ui.painter().rect_filled(rect, corners, t.s2);
+        return;
+    };
+    let cover_a = (1. - b.milk).clamp(0., 1.);
+    if cover_a > 0.01 {
+        let uv = backdrop_uv(b.anchor, rect);
+        let layers = [b.old.filter(|_| b.fade < 1.).map(|o| (o, 1.)), b.cur.map(|c| (c, b.fade))];
+        if b.cur.is_none() || (b.fade < 1. && b.old.is_none()) {
+            ui.painter().rect_filled(rect, corners, t.s2);
+        }
+        for (tex, a) in layers.into_iter().flatten() {
+            egui::Image::new(sized(tex, 1.)).fit_to_exact_size(rect.size()).uv(uv).corner_radius(corners).tint(Color32::WHITE.gamma_multiply(a * cover_a)).paint_at(ui, rect);
+        }
+    }
+    if b.milk > 0.01 {
+        let op = ui.opacity();
+        if !crate::viz_pm::paint_blur(ui.painter(), rect, b.card, corners, b.milk * op) && cover_a <= 0.01 {
+            ui.painter().rect_filled(rect, corners, t.s2);
+        }
+    }
+    let tint_a = if t.dark { 0.54 } else { 0.72 };
+    ui.painter().rect_filled(rect, corners, t.s2.gamma_multiply(tint_a));
+    let rim = Color32::from_white_alpha(if t.dark { 24 } else { 80 });
+    ui.painter().rect_stroke(rect, corners, egui::Stroke::new(1., rim), egui::StrokeKind::Inside);
 }
 
 impl App {
@@ -107,9 +168,9 @@ impl App {
         let list_top = ctx.data(|d| d.get_temp::<bool>(list_top_id())).unwrap_or(false);
         let skip = if art || list_top { Rect::NOTHING } else { body };
         let zone = if sc < 2. { full } else { Rect::NOTHING };
-        let [seek, volume] = ctx.data(|d| d.get_temp::<[Rect; 2]>(bars_id())).unwrap_or([Rect::NOTHING; 2]);
+        let [seek, volume, room] = ctx.data(|d| d.get_temp::<[Rect; 3]>(bars_id())).unwrap_or([Rect::NOTHING; 3]);
         let list = if matches!(self.view, PlayerView::Lyrics | PlayerView::Queue) { body } else { Rect::NOTHING };
-        player_drag(&ctx, &mut self.phone.anim, zone, skip, &[list, seek, volume], e > 0.9, base.min.y - full.min.y);
+        player_drag(&ctx, &mut self.phone.anim, zone, skip, &[list, seek, volume, room], e > 0.9, base.min.y - full.min.y);
         if e < 0.001 {
             return;
         }
@@ -119,6 +180,11 @@ impl App {
         let from = self.mini_thumb(&ctx, base);
         let ph = crate::player::PhoneCard { top: mt.top, bottom: mt.bottom, radius: rd, leaving: self.phone.anim.leaving, from, e, shift, fade: fo };
         self.player_card(ui, slot, full_a, self.t.s0, force, Some(ph));
+        // Over the card's controls, in the lane it left for it: the party's room strip, or the "Listen together" nudge.
+        if let Some(r) = ctx.data(|d| d.get_temp::<Rect>(room_id())).filter(|r| r.is_positive()) {
+            ui.set_opacity(full_a);
+            self.room_strip(ui, r);
+        }
     }
 }
 
@@ -178,7 +244,7 @@ fn menu_sheet(ctx: &Context, t: &crate::theme::Theme, open: &mut bool, head: &He
     let mut hit = None;
     sheet::sheet(ctx, t, "ctx-sheet", open, |ui| {
         ui.spacing_mut().item_spacing.y = 0.;
-        sheet::head(ui, t, &head.title, &head.sub, head.art.as_deref(), head.round);
+        sheet::head(ui, t, &head.title, &head.sub, head.art.as_deref(), head.round, !matches!(items.first(), Some(Item::Quick(_))));
         for it in items {
             match it {
                 Item::Divider => sheet::divider(ui, t),

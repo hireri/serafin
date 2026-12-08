@@ -145,7 +145,7 @@ class BandcampSource(override val config: SourceConfig = SourceConfig(ID, "bandc
 
         private val http = HttpClient(OkHttp) {
             install(HttpTimeout) { connectTimeoutMillis = 15_000; requestTimeoutMillis = 30_000; socketTimeoutMillis = 30_000 }
-            engine { config { dropDeadConnections() } }
+            engine { preconfigured = Http.client; config { dropDeadConnections(Http.client.connectionPool) } }
             defaultRequest { header("User-Agent", "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0") }
         }
 

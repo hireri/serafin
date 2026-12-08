@@ -9,11 +9,11 @@
 
 use crate::audio::StreamInfo;
 use crate::data::Track;
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::{Condvar, Mutex};
+use std::sync::Mutex;
 use std::time::Instant;
 
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
@@ -203,19 +203,68 @@ pub fn lrc(t: &Track) -> Option<(String, String)> {
 /// Downloads running at once; an album queues behind this instead of opening a connection per song.
 const PARALLEL: usize = 3;
 
-/// Blocks until one of the `PARALLEL` slots is free; the slot is given back when the guard drops.
-fn gate() -> impl Drop {
-    static BUSY: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
-    struct Slot;
-    impl Drop for Slot {
-        fn drop(&mut self) {
-            *BUSY.0.lock().unwrap() -= 1;
-            BUSY.1.notify_one();
+struct Job {
+    key: String,
+    track: Track,
+}
+
+struct Pool {
+    queue: VecDeque<Job>,
+    workers: usize,
+}
+
+fn enqueue(job: Job) {
+    static POOL: Mutex<Pool> = Mutex::new(Pool { queue: VecDeque::new(), workers: 0 });
+    let mut g = POOL.lock().unwrap();
+    g.queue.push_back(job);
+    if g.workers < PARALLEL {
+        g.workers += 1;
+        std::thread::spawn(|| loop {
+            let job = {
+                let mut g = POOL.lock().unwrap();
+                match g.queue.pop_front() {
+                    Some(j) => j,
+                    None => {
+                        g.workers -= 1;
+                        return;
+                    }
+                }
+            };
+            run_job(job);
+        });
+    }
+}
+
+fn run_job(Job { key: k, track: t }: Job) {
+    // Redrawing every percent is plenty for a row's cover.
+    let last = std::cell::Cell::new(0);
+    let progress = |p: f32| {
+        let step = (p * 100.) as u32;
+        if step != last.replace(step) {
+            if let Some(a) = ACTIVE.lock().unwrap().iter_mut().find(|a| a.key == k) {
+                a.p = Some(p);
+            }
+            crate::tray::wake();
+        }
+    };
+    match fetch(&t, &progress) {
+        Ok(mut e) => {
+            e.skey = crate::data::song_key(&e.track);
+            with(|all| {
+                all.push(e);
+                save(all);
+            });
+            if let Some(a) = ACTIVE.lock().unwrap().iter_mut().find(|a| a.key == k) {
+                (a.p, a.done) = (Some(1.), Some(Instant::now()));
+            }
+            crate::toast::info(format!("Downloaded “{}”", t.title));
+        }
+        Err(e) => {
+            ACTIVE.lock().unwrap().retain(|a| a.key != k);
+            crate::toast::error(format!("Couldn't download “{}”: {e}", t.title));
         }
     }
-    let mut n = BUSY.1.wait_while(BUSY.0.lock().unwrap(), |n| *n >= PARALLEL).unwrap();
-    *n += 1;
-    Slot
+    crate::tray::wake();
 }
 
 /// Whether `t` can be saved for offline listening at all (not a local file, still playable).
@@ -252,38 +301,7 @@ pub fn start(t: Track) {
     act.retain(|a| a.key != k);
     act.push(Active { key: k.clone(), skey: crate::data::song_key(&t), track: t.clone(), p: Some(0.), done: None });
     drop(act);
-    std::thread::spawn(move || {
-        // Redrawing every percent is plenty for a row's cover.
-        let last = std::cell::Cell::new(0);
-        let progress = |p: f32| {
-            let step = (p * 100.) as u32;
-            if step != last.replace(step) {
-                if let Some(a) = ACTIVE.lock().unwrap().iter_mut().find(|a| a.key == k) {
-                    a.p = Some(p);
-                }
-                crate::tray::wake();
-            }
-        };
-        let _slot = gate();
-        match fetch(&t, &progress) {
-            Ok(mut e) => {
-                e.skey = crate::data::song_key(&e.track);
-                with(|all| {
-                    all.push(e);
-                    save(all);
-                });
-                if let Some(a) = ACTIVE.lock().unwrap().iter_mut().find(|a| a.key == k) {
-                    (a.p, a.done) = (Some(1.), Some(Instant::now()));
-                }
-                crate::toast::info(format!("Downloaded “{}”", t.title));
-            }
-            Err(e) => {
-                ACTIVE.lock().unwrap().retain(|a| a.key != k);
-                crate::toast::error(format!("Couldn't download “{}”: {e}", t.title));
-            }
-        }
-        crate::tray::wake();
-    });
+    enqueue(Job { key: k, track: t });
 }
 
 pub fn remove(t: &Track) {

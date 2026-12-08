@@ -30,6 +30,9 @@ const OPUS_RATE: u32 = 48_000;
 const OPUS_MAX_FRAME: usize = 5760;
 /// Decoded audio kept ahead of the output; also what an in-buffer seek can jump within.
 // Also bounds the longest crossfade: the old track's tail must still be in the ring when the next one is mixed over it.
+#[cfg(target_os = "android")]
+const RING_SECS: usize = 8;
+#[cfg(not(target_os = "android"))]
 const RING_SECS: usize = 14;
 /// How long the decode thread waits on a full ring. Seeks and loads cut the wait short, and the ring holds seconds of audio.
 const POLL: Duration = Duration::from_millis(100);
@@ -83,6 +86,9 @@ pub fn chunk_range(pos: u64, chunk: u64, total: Option<u64>) -> (u64, u64) {
 
 /// Chunk cache budget. Opus is ~16 KB/s, so this holds minutes of audio: seeking back over what was just played is
 /// served from memory.
+#[cfg(target_os = "android")]
+const CACHE_BYTES: u64 = 4 << 20;
+#[cfg(not(target_os = "android"))]
 const CACHE_BYTES: u64 = 8 << 20;
 
 #[derive(Default)]
@@ -783,21 +789,28 @@ fn run(shared: &Shared, rx: &Receiver<f32>, info: &StreamInfo, mut epoch: u64, l
             pending.clear();
             eos = false;
             ended = false;
-        } else if !pending.is_empty() {
-            if !shared.try_push(epoch, &mut pending, &mut mix) {
-                woke = rx.recv_timeout(shared.poll()).ok();
+        } else {
+            if let Some((_, _, adv)) = prev {
+                if shared.ring.lock().unwrap().advances != adv {
+                    prev = None;
+                }
             }
-        } else if eos {
-            if shared.drained(epoch) {
-                shared.finish(epoch);
-                ended = true;
-            } else {
-                woke = rx.recv_timeout(shared.poll()).ok();
-            }
-        } else if !s.decode_next(shared, &mut pending)? {
-            match shared.chain(epoch, &mut mix) {
-                Some((next, info, adv)) => prev = Some((std::mem::replace(&mut s, next), info, adv)),
-                None => eos = true,
+            if !pending.is_empty() {
+                if !shared.try_push(epoch, &mut pending, &mut mix) {
+                    woke = rx.recv_timeout(shared.poll()).ok();
+                }
+            } else if eos {
+                if shared.drained(epoch) {
+                    shared.finish(epoch);
+                    ended = true;
+                } else {
+                    woke = rx.recv_timeout(shared.poll()).ok();
+                }
+            } else if !s.decode_next(shared, &mut pending)? {
+                match shared.chain(epoch, &mut mix) {
+                    Some((next, info, adv)) => prev = Some((std::mem::replace(&mut s, next), info, adv)),
+                    None => eos = true,
+                }
             }
         }
     }
@@ -895,11 +908,7 @@ pub fn output_names() -> Vec<String> {
     cpal::default_host().output_devices().into_iter().flatten().filter_map(|d| listed(&d)).collect()
 }
 
-/// The device called `name`, or the default one when `name` is empty or no longer exists.
-fn output_device(name: &str) -> Option<(cpal::Device, SupportedStreamConfig)> {
-    let host = cpal::default_host();
-    let named = || host.output_devices().ok()?.find(|d| listed(d).is_some_and(|n| n == name));
-    let dev = Some(name).filter(|n| !n.is_empty()).and_then(|_| named()).or_else(|| host.default_output_device())?;
+fn best_config(dev: cpal::Device) -> Option<(cpal::Device, SupportedStreamConfig)> {
     let cfg = dev
         .supported_output_configs()
         .ok()?
@@ -908,6 +917,23 @@ fn output_device(name: &str) -> Option<(cpal::Device, SupportedStreamConfig)> {
         .max_by_key(|c| (c.channels() == 2, c.sample_format() == SampleFormat::F32))
         .or_else(|| dev.default_output_config().ok())?;
     Some((dev, cfg))
+}
+
+/// The device called `name`, or the default one when `name` is empty or no longer exists.
+fn output_device(name: &str) -> Option<(cpal::Device, SupportedStreamConfig)> {
+    let host = cpal::default_host();
+    let named = || host.output_devices().ok()?.find(|d| listed(d).is_some_and(|n| n == name));
+    let dev = Some(name).filter(|n| !n.is_empty()).and_then(|_| named()).or_else(|| host.default_output_device())?;
+    best_config(dev)
+}
+
+#[cfg(target_os = "android")]
+fn output_device_by_id(id: Option<i32>) -> Option<(cpal::Device, SupportedStreamConfig)> {
+    let host = cpal::default_host();
+    let dev = id
+        .and_then(|n| host.device_by_id(&cpal::DeviceId::new(cpal::HostId::AAudio, n.to_string())))
+        .or_else(|| host.default_output_device())?;
+    best_config(dev)
 }
 
 /// Clamps to 0..=1, sorts and joins overlapping or touching ranges.
@@ -949,7 +975,16 @@ impl Engine {
 
     /// Like `new`, on the output device called `device` (the default one when empty or gone).
     pub fn on(wake: impl Fn() + Send + Sync + 'static, device: &str) -> Engine {
-        let device = output_device(device);
+        Engine::with_device(wake, output_device(device))
+    }
+
+    /// Android: opens the AAudio stream on a specific `AudioDeviceInfo` id (or system default when `None`).
+    #[cfg(target_os = "android")]
+    pub fn on_device_id(wake: impl Fn() + Send + Sync + 'static, id: Option<i32>) -> Engine {
+        Engine::with_device(wake, output_device_by_id(id))
+    }
+
+    fn with_device(wake: impl Fn() + Send + Sync + 'static, device: Option<(cpal::Device, SupportedStreamConfig)>) -> Engine {
         let (out_rate, out_ch) = match &device {
             Some((_, c)) => (c.sample_rate(), c.channels() as usize),
             None => (OPUS_RATE, 2),

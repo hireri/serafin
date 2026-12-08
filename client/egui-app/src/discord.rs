@@ -1,22 +1,31 @@
 // Discord Rich Presence over the local Discord client's IPC socket (no OAuth: the desktop client is already signed in).
 
+#[cfg(not(target_os = "android"))]
 use std::sync::mpsc::{channel, Receiver};
+#[cfg(not(target_os = "android"))]
 use std::sync::{Arc, Mutex};
+#[cfg(not(target_os = "android"))]
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+#[cfg(not(target_os = "android"))]
 use discord_rich_presence::{
     activity::{Activity, ActivityType, Assets, Button, Party, Secrets, StatusDisplayType, Timestamps},
     DiscordIpc, DiscordIpcClient,
 };
 
+#[cfg(not(target_os = "android"))]
 const APP_ID: &str = "1572980024091345097";
 /// How long to wait before trying to reach Discord again after it was unavailable.
+#[cfg(not(target_os = "android"))]
 const RETRY: Duration = Duration::from_secs(15);
 /// Drift beyond this (vs. extrapolated position) counts as a seek.
+#[cfg(not(target_os = "android"))]
 const JUMP_SECS: f32 = 1.5;
 /// Discord applies at most 5 activity updates per 20 s and silently drops the rest, so a burst of skips could leave a stale song up.
+#[cfg(not(target_os = "android"))]
 const GAP: Duration = Duration::from_secs(4);
 
+#[cfg(not(target_os = "android"))]
 #[derive(PartialEq)]
 struct Shown {
     cover: Option<String>,
@@ -40,6 +49,7 @@ pub struct Profile {
     pub avatar: String,
 }
 
+#[cfg(not(target_os = "android"))]
 fn profile(user: &serde_json::Value) -> Option<Profile> {
     let id = user["id"].as_str()?;
     let name = user["global_name"].as_str().filter(|n| !n.is_empty()).or(user["username"].as_str())?.to_owned();
@@ -51,6 +61,7 @@ fn profile(user: &serde_json::Value) -> Option<Profile> {
     Some(Profile { name, avatar })
 }
 
+#[cfg(not(target_os = "android"))]
 pub struct Discord {
     profile: Arc<Mutex<Option<Profile>>>,
     client: DiscordIpcClient,
@@ -66,6 +77,7 @@ pub struct Discord {
 }
 
 /// Discord rejects text under 2 or over 128 characters: cut long text, pad short with trailing spaces.
+#[cfg(not(target_os = "android"))]
 fn field(s: &str) -> String {
     let mut t: String = s.chars().take(128).collect();
     while t.chars().count() < 2 {
@@ -76,6 +88,7 @@ fn field(s: &str) -> String {
 
 /// Second connection that only listens: the presence client can't read without blocking, and Discord sends ACTIVITY_JOIN to whichever connection subscribed.
 /// Runs for the life of the app, reconnecting after Discord restarts.
+#[cfg(not(target_os = "android"))]
 fn listen(tx: std::sync::mpsc::Sender<String>, ctx: eframe::egui::Context, me: Arc<Mutex<Option<Profile>>>) {
     use serde_json::json;
     loop {
@@ -146,7 +159,7 @@ fn register_launch() {
     reg("\\shell\\open\\command", "", &format!("\"{}\" \"%1\"", exe.display()));
 }
 
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(not(any(target_os = "linux", windows, target_os = "android")))]
 fn register_launch() {}
 
 /// First artist of a joined credit.
@@ -210,6 +223,7 @@ pub fn status_text<'a>(status: u8, title: &'a str, artist: &'a str, album: &'a s
     }
 }
 
+#[cfg(not(target_os = "android"))]
 impl Discord {
     pub fn new() -> Self {
         Discord {
@@ -248,8 +262,7 @@ impl Discord {
 
     /// Starts the listener (join requests and the user's profile) once; it keeps reconnecting by itself.
     pub fn start(&mut self, ctx: &eframe::egui::Context) {
-        // Discord's IPC is a desktop socket; there is nothing to reach on Android.
-        if self.joins.is_none() && !cfg!(target_os = "android") {
+        if self.joins.is_none() {
             std::thread::spawn(register_launch);
             let (tx, rx) = channel();
             let (ctx, me) = (ctx.clone(), self.profile.clone());
@@ -278,9 +291,6 @@ impl Discord {
     /// `kind`: 0 listening, 1 playing. `status` is what the members list shows: 0 track, 1 artist, 2 album, 3 Serafin.
     /// Pushes only when something Discord displays changed. Paused drops the presence unless `keep_paused`.
     pub fn update(&mut self, ctx: &eframe::egui::Context, song: Option<(&str, &str, &str, Option<&str>)>, kind: u8, status: u8, playing: bool, pos: f32, dur: f32, keep_paused: bool, party: Option<(&str, i32, bool)>, links: Vec<(&'static str, String)>) {
-        if cfg!(target_os = "android") {
-            return;
-        }
         let Some((title, artist, album, cover)) = song else {
             return self.clear(ctx);
         };
@@ -380,11 +390,51 @@ impl Discord {
     }
 }
 
+/// Discord's IPC is a desktop socket; there is nothing to reach on Android.
+#[cfg(target_os = "android")]
+pub struct Discord;
+
+#[cfg(target_os = "android")]
+impl Discord {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn start(&mut self, _ctx: &eframe::egui::Context) {}
+
+    pub fn profile(&self) -> Option<Profile> {
+        None
+    }
+
+    pub fn take_join(&self) -> Option<String> {
+        None
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn update(
+        &mut self,
+        _ctx: &eframe::egui::Context,
+        _song: Option<(&str, &str, &str, Option<&str>)>,
+        _kind: u8,
+        _status: u8,
+        _playing: bool,
+        _pos: f32,
+        _dur: f32,
+        _keep_paused: bool,
+        _party: Option<(&str, i32, bool)>,
+        _links: Vec<(&'static str, String)>,
+    ) {
+    }
+
+    pub fn clear(&mut self, _ctx: &eframe::egui::Context) {}
+}
+
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[cfg(not(target_os = "android"))]
     #[test]
     fn field_limits() {
         assert_eq!(field("A"), "A ");

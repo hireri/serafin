@@ -578,17 +578,21 @@ impl Player {
         self.loaded && self.engine.primed()
     }
 
-    /// Fills in what a bare track (a party's: title, artist and maybe a thumbnail) lacks from a full lookup of the same song.
-    pub fn fill_current(&mut self, t: &Track) {
-        let Some(s) = self.queue.get_mut(self.cur).filter(|s| s.vid == t.id) else { return };
-        if t.thumbnail.is_some() {
-            s.thumbnail = t.thumbnail.clone();
+    /// Fills in what a bare track (a party's or a restored queue's: title, artist and maybe a thumbnail) lacks from a full lookup of the same song.
+    pub fn fill_track(&mut self, t: &Track) {
+        for s in &mut self.queue {
+            if s.vid != t.id {
+                continue;
+            }
+            if t.thumbnail.is_some() {
+                s.thumbnail = t.thumbnail.clone();
+            }
+            if s.album.is_empty() {
+                s.album = t.album.clone().unwrap_or_default();
+            }
+            s.artist_id = s.artist_id.take().or_else(|| t.artist_id.clone());
+            s.album_id = s.album_id.take().or_else(|| t.album_id.clone());
         }
-        if s.album.is_empty() {
-            s.album = t.album.clone().unwrap_or_default();
-        }
-        s.artist_id = s.artist_id.take().or_else(|| t.artist_id.clone());
-        s.album_id = s.album_id.take().or_else(|| t.album_id.clone());
     }
 
     /// The current song, with up to `before` songs behind it and `after` ahead.
@@ -1432,6 +1436,104 @@ impl Player {
 }
 
 /// Thin progress/volume bar; grows on hover like the scrubber in the mock. Returns the pointer fraction while pressed.
+/// Horizontal slice `[x0, x1]` of a full-height capsule `full`, coloured per-x by `color_at`.
+/// Clipping to the outer capsule keeps the outer caps rounded while leaving interior ends flat
+/// (so a small fill never collapses into a tiny circle).
+fn paint_capsule_slice(p: &egui::Painter, full: Rect, x0: f32, x1: f32, color_at: &impl Fn(f32) -> Color32) {
+    let xa = x0.clamp(full.min.x, full.max.x);
+    let xb = x1.clamp(full.min.x, full.max.x);
+    if xb - xa <= 0.25 || full.height() <= 0.5 || full.width() <= 0.5 {
+        return;
+    }
+    let rad = (full.height() * 0.5).min(full.width() * 0.5);
+    let cy = full.center().y;
+    const CAP: usize = 6;
+    const BODY: usize = 10;
+    let mut xs = [0.0f32; CAP * 2 + BODY + 4];
+    let mut len = 0usize;
+    let mut push = |x: f32| {
+        if len == 0 || (x - xs[len - 1]).abs() > 1e-3 {
+            xs[len] = x;
+            len += 1;
+        }
+    };
+    push(xa);
+    for i in 1..=CAP {
+        let a = std::f32::consts::FRAC_PI_2 * (i as f32 / CAP as f32);
+        let x = full.min.x + rad * (1.0 - a.cos());
+        if x > xa && x < xb {
+            push(x);
+        }
+    }
+    let body_w = (full.max.x - rad) - (full.min.x + rad);
+    if body_w > 1.0 {
+        for i in 1..BODY {
+            let x = full.min.x + rad + body_w * (i as f32 / BODY as f32);
+            if x > xa && x < xb {
+                push(x);
+            }
+        }
+    }
+    for i in 0..CAP {
+        let a = std::f32::consts::FRAC_PI_2 * (i as f32 / CAP as f32);
+        let x = full.max.x - rad + rad * a.sin();
+        if x > xa && x < xb {
+            push(x);
+        }
+    }
+    push(xb);
+    if len < 2 {
+        return;
+    }
+    let mut mesh = egui::Mesh::default();
+    mesh.vertices.reserve(len * 2);
+    mesh.indices.reserve((len - 1) * 6);
+    for (idx, &x) in xs[..len].iter().enumerate() {
+        let dy = if x < full.min.x + rad {
+            let dx = (full.min.x + rad) - x;
+            (rad * rad - dx * dx).max(0.0).sqrt()
+        } else if x > full.max.x - rad {
+            let dx = x - (full.max.x - rad);
+            (rad * rad - dx * dx).max(0.0).sqrt()
+        } else {
+            rad
+        };
+        let col = color_at(x);
+        mesh.colored_vertex(pos2(x, cy - dy), col);
+        mesh.colored_vertex(pos2(x, cy + dy), col);
+        if idx > 0 {
+            let n = (idx * 2) as u32;
+            mesh.indices.extend_from_slice(&[n - 2, n - 1, n + 1, n - 2, n + 1, n]);
+        }
+    }
+    p.add(mesh);
+}
+
+/// [`bar_hit`] whose track and fill colours follow the local backdrop at each x coordinate.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn bar_hit_grad(
+    ui: &egui::Ui,
+    key: &str,
+    rect: Rect,
+    track_at: impl Fn(f32) -> Color32,
+    fill_at: impl Fn(f32) -> Color32,
+    frac: f32,
+    grow: bool,
+    cached: &[(f32, f32)],
+    pad: f32,
+) -> Option<f32> {
+    let resp = ui.interact(rect.expand2(vec2(0., pad)), ui.scope_id().with(key), Sense::click_and_drag());
+    let base = rect.height().max(4.);
+    let h = if grow { base + 2. * ui.ctx().calm_bool_ease(ui.scope_id().with((key, "h")), resp.hovered(), 0.12, ease_out) } else { base };
+    let r = Rect::from_center_size(rect.center(), vec2(rect.width(), h));
+    paint_capsule_slice(ui.painter(), r, r.min.x, r.max.x, &track_at);
+    for &(a, b) in cached {
+        paint_capsule_slice(ui.painter(), r, r.left() + r.width() * a, r.left() + r.width() * b, &|x| fill_at(x).gamma_multiply(0.35));
+    }
+    paint_capsule_slice(ui.painter(), r, r.min.x, r.min.x + r.width() * frac, &fill_at);
+    resp.is_pointer_button_down_on().then(|| resp.interact_pointer_pos().map(|p| ((p.x - rect.min.x) / rect.width()).clamp(0., 1.))).flatten()
+}
+
 pub(crate) fn bar(ui: &egui::Ui, key: &str, rect: Rect, track: Color32, fill: Color32, frac: f32, grow: bool, cached: &[(f32, f32)]) -> Option<f32> {
     bar_hit(ui, key, rect, track, fill, frac, grow, cached, 6.)
 }
@@ -1445,10 +1547,9 @@ pub(crate) fn bar_hit(ui: &egui::Ui, key: &str, rect: Rect, track: Color32, fill
     let r = Rect::from_center_size(rect.center(), vec2(rect.width(), h));
     ui.painter().rect_filled(r, rad(h / 2.), track);
     for &(a, b) in cached {
-        let seg = Rect::from_min_max(pos2(r.left() + r.width() * a, r.top()), pos2(r.left() + r.width() * b, r.bottom()));
-        ui.painter().rect_filled(seg, rad(h / 2.), fill.gamma_multiply(0.35));
+        paint_capsule_slice(ui.painter(), r, r.left() + r.width() * a, r.left() + r.width() * b, &|_| fill.gamma_multiply(0.35));
     }
-    ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(r.width() * frac, h)), rad(h / 2.), fill);
+    paint_capsule_slice(ui.painter(), r, r.min.x, r.min.x + r.width() * frac, &|_| fill);
     resp.is_pointer_button_down_on().then(|| resp.interact_pointer_pos().map(|p| ((p.x - rect.min.x) / rect.width()).clamp(0., 1.))).flatten()
 }
 
@@ -1533,22 +1634,27 @@ pub(crate) struct ArtFade {
 
 /// Opacity of the button backgrounds over the backdrop, low enough for the cover to show through.
 pub(crate) const GLASS: f32 = 0.6;
+/// The unfilled part of a seek or volume bar: the fill's ink at a fraction of its alpha, so the played part reads against any cover.
+fn track_ink(fill: Color32) -> Color32 {
+    fill.gamma_multiply(0.16)
+}
 
 /// The card's ink and surfaces over its tone-mapped backdrop: `dark` (the cover-tinted theme) with light ink, or at
 /// `light` = 1 black ink on a light theme of the same tone. There is no faint tier: small text needs the muted one.
-pub(crate) fn card_ink(dark: Theme, tone: Option<(f32, f32)>, light: f32) -> Theme {
+pub(crate) fn card_ink(dark: Theme, tone: Option<(f32, f32)>, light: f32, blend: bool) -> Theme {
     let hue = dark.hue;
     let muted = oklch(0.82, 0.02, hue);
     let d = Theme { tm: muted, tf: muted, ..dark };
     if light == 0. {
-        return blended(d, 0.);
+        return if blend { blended(d, 0.) } else { d };
     }
     let base = tone.map_or_else(|| Theme::idle(false), |t| Theme::tinted(t, false));
     let muted = oklch(0.32, 0.02, hue);
     let l = Theme { tx: oklch(0.18, 0.02, hue), tm: muted, tf: muted, ax: oklch(0.36, 0.12, hue), ..base };
     // `lerp` is opaque, and the light surfaces are translucent black so the backdrop stays bright under them.
     let t = d.lerp(&l, light);
-    blended(Theme { dark: light < 0.5, s2: d.s2.lerp_to_gamma(Color32::from_black_alpha(30), light), s3: d.s3.lerp_to_gamma(Color32::from_black_alpha(46), light), ..t }, light)
+    let res = Theme { dark: light < 0.5, s2: d.s2.lerp_to_gamma(Color32::from_black_alpha(30), light), s3: d.s3.lerp_to_gamma(Color32::from_black_alpha(46), light), ..t };
+    if blend { blended(res, light) } else { res }
 }
 
 /// Light ink and surfaces are added onto the blurred cover instead of covering it (BitChord's `additiveChrome`), so its colour
@@ -1700,6 +1806,13 @@ impl App {
         let s = |d: f32, p: f32| if phone { p } else { d };
         // Phone controls keep fixed distances from the bottom edge, drawn together a little on short screens.
         let g = ((c.height() - pt - pb) / 840.).clamp(0.78, 1.);
+        // Phone only: the lyrics/party strip sits just above the scrubber in every view; in list views `body_bottom` stops above it.
+        let strip = if phone { self.room_strip_h(ui.ctx()) } else { 0. };
+        let strip_h = match view {
+            PlayerView::Art => 0.,
+            PlayerView::Lyrics if phone && !self.party_strip_applicable(ui.ctx()) => 0.,
+            _ => strip,
+        };
         let ctrl_h = if phone { pb + 298. * g + 12. } else { 248. };
         let head = pt + s(118., 40. + PHONE_THUMB + 14.);
         let thumb = s(46., PHONE_THUMB);
@@ -1743,18 +1856,26 @@ impl App {
             let can = view == PlayerView::Lyrics && matches!(&self.pl.lyr, Lyr::Done(Some(l)) if !l.lines.is_empty()) && sc < 2. && p.e > 0.999;
             lyrics_idle(ui, ui_id.with("pl-idle"), can, can && self.pl.playing && synced)
         });
-        let drop = hide * (c.max.y - q_y.min(scrub_y - 22.) + 24.);
+        let room_h = crate::phone::party_ui::ROOM_H;
+        let top_ctrl = q_y.min(scrub_y - if strip_h > 0. { 14. + room_h + 8. } else { 22. });
+        let drop = hide * (c.max.y - top_ctrl + 24.);
         let scrub = Rect::from_min_size(pos2(x0, scrub_y + drop), vec2(w, 24.));
         let (modes_y, vol_y, q_y, tr_y) = (modes_y + drop, vol_y + drop, q_y + drop, tr_y + drop);
-        let body_bottom = if phone { lerp(scrub_y - 40.0..=c.max.y - pb - 4., hide) } else { scrub_y - 14. };
+        let body_rest = if strip_h > 0. { scrub_y - 14. - room_h - 8. } else { scrub_y - 40. };
+        let body_bottom = if phone { lerp(body_rest..=c.max.y - pb - 4., hide) } else { scrub_y - 14. };
         // Where the art view's title row ends; the cover dissolves into the backdrop above it.
-        let art_bottom = if phone { scrub_y + 3.5 - 96. * g + 27. } else { body_bottom };
+        let art_gap = if phone && strip > 0. { (96. * g).max(94.) } else { 96. * g };
+        let art_bottom = if phone { scrub_y + 3.5 - art_gap + 27. } else { body_bottom };
         if phone {
+            // Where the lyrics/party strip goes (`room_id`, drawn by `phone_player` over the card): same offset above the scrubber in every view so it never snaps.
+            let room_y = scrub.min.y - 14. - room_h;
+            let room = if strip > 0. { Rect::from_min_size(pos2(x0, room_y), vec2(w, room_h)) } else { Rect::NOTHING };
             let row = |a: f32, b: f32| Rect::from_x_y_ranges(c.x_range(), a..=b);
-            let bars = [row(scrub.min.y - 18., scrub.min.y + 26.), row(vol_y - 20., vol_y + 20.)];
+            let bars = [row(scrub.min.y - 18., scrub.min.y + 26.), row(vol_y - 20., vol_y + 20.), room];
             ui.ctx().data_mut(|d| {
                 d.insert_temp(crate::phone::player::body_bottom_id(), body_bottom);
                 d.insert_temp(crate::phone::player::bars_id(), bars);
+                d.insert_temp(crate::phone::player::room_id(), room);
             });
         }
 
@@ -1813,12 +1934,18 @@ impl App {
         let milk = view == PlayerView::Viz && self.opts.viz_style.max(1) == crate::viz::MILKDROP;
         let bright = !milk && st.shown.as_deref().is_some_and(|u| self.g.card_light(u, force));
         let light = ctx.calm_value(ui_id.with("pl-ink"), if bright { 1. } else { 0. }, 0.4);
-        let mut it = card_ink(t, tone, light);
-        // The ink is added onto what is behind it: over MilkDrop it is plain grey, so the preset colours it and not the cover.
+        let mut it = card_ink(t, tone, light, phone);
+        // Over MilkDrop, ink is neutral grey (additive on phone, plain on desktop) so the preset colours it rather than the cover.
         if milk {
-            it = blended(Theme::new(0., 0., 0., true), 0.);
-            let muted = Color32::from_gray(102).additive();
-            (it.tm, it.tf) = (muted, muted);
+            if phone {
+                it = blended(Theme::new(0., 0., 0., true), 0.);
+                let muted = Color32::from_gray(102).additive();
+                (it.tm, it.tf) = (muted, muted);
+            } else {
+                let base = Theme::new(0., 0., 0., true);
+                let muted = oklch(0.82, 0., 0.);
+                it = Theme { tm: muted, tf: muted, ..base };
+            }
         }
 
         // Backdrop: the blurred, dimmed cover lined up with the art view's square cover and reflected below it. Scrolls with the card.
@@ -1834,6 +1961,9 @@ impl App {
         // MilkDrop fills the whole card, under everything else.
         let viz_style = self.opts.viz_style.max(1);
         let vz = crate::app::anim(ui.ctx(), "pl-viz", view == PlayerView::Viz && viz_style == crate::viz::MILKDROP);
+        if phone && ph.is_some_and(|p| p.e > 0.05) {
+            crate::phone::player::set_backdrop(&ctx, Some(crate::phone::player::Backdrop { old: old_blur, cur: cur_blur, fade: f, anchor: square, milk: vz, card: c }));
+        }
         if vz > 0.01 {
             crate::viz_pm::paint(ui, c, &crate::viz::pcm(&self.pl.engine), vz, 18.);
             // Darkens only behind the header and the controls (nothing in between) so white text stays readable over bright presets.
@@ -1967,10 +2097,72 @@ impl App {
             self.video_controls(ui, cr, framed, art_bottom, over);
         }
 
-        // BitChord colour-dodges some of its chrome, which egui's one blend mode cannot: adding the cover's own hue comes close.
-        // `fill` is for solid shapes (bars, the lit tile), where near-white would hide the tint that thin glyphs still show.
-        let (vivid, fill) = if light < 0.5 { let v = oklch(0.64, if milk { 0. } else { 0.11 }, it.hue).additive(); (v, v.lerp_to_gamma(it.tx, 0.35)) } else { (it.tm, it.tx) };
-        self.scrub_bar(ui, scrub, &Theme { tx: fill, ..it }, s(4., 7.), s(6., 8.));
+        // Local ColorDodge against the tiled/mirrored blurred backdrop (matching BitChord's vibrantChrome) without FBOs:
+        // samples the exact backdrop pixel underneath each icon or bar segment.
+        let buv = backdrop_uv(square, c);
+        let old_grid = st.prev.as_deref().filter(|_| f < 1.).and_then(|url| self.g.card_samples(url, force));
+        let cur_grid = st.shown.as_deref().and_then(|url| self.g.card_samples(url, force));
+        let sample_bg = |pos: egui::Pos2| -> Option<[f32; 3]> {
+            if milk || c.width() <= 0. || c.height() <= 0. {
+                return None;
+            }
+            let u = lerp(buv.min.x..=buv.max.x, (pos.x - c.min.x) / c.width());
+            let v = lerp(buv.min.y..=buv.max.y, (pos.y - c.min.y) / c.height());
+            let uv = pos2(u, v);
+            match (old_grid.as_ref().map(|g| g.sample(uv)), cur_grid.as_ref().map(|g| g.sample(uv))) {
+                (Some(o), Some(n)) => Some([o[0] + (n[0] - o[0]) * f, o[1] + (n[1] - o[1]) * f, o[2] + (n[2] - o[2]) * f]),
+                (_, Some(n)) => Some(n),
+                (Some(o), None) => Some(o),
+                (None, None) => None,
+            }
+        };
+        let dodge_at = |pos: egui::Pos2, ink: f32, solid: bool| -> Color32 {
+            let light_col = if solid { it.tx } else { it.tm };
+            if light >= 0.99 {
+                return light_col;
+            }
+            let dark_col = if milk {
+                Color32::from_gray((ink * 255.).round() as u8).additive()
+            } else if let Some(bg) = sample_bg(pos) {
+                crate::gfx::lift_oklab(bg, solid)
+            } else {
+                Color32::from_gray((ink * 255.).round() as u8).additive()
+            };
+            if light > 0.01 { dark_col.lerp_to_gamma(light_col, light) } else { dark_col }
+        };
+        let track_at = |pos: egui::Pos2| -> Color32 {
+            if light >= 0.99 {
+                return track_ink(it.tx);
+            }
+            let base = dodge_at(pos, 0.69, true);
+            if milk { track_ink(base) } else { base.gamma_multiply(0.24) }
+        };
+        let scrub_fill = dodge_at(scrub.center(), 0.69, true);
+        let scrub_grad = !self.opts.viz_wave && !milk && light < 0.99 && st.shown.is_some();
+        if scrub_grad {
+            let pl = &mut self.pl;
+            let dur = pl.dur();
+            let seek = bar_hit_grad(
+                ui,
+                "scrub",
+                Rect::from_min_size(scrub.min, vec2(scrub.width(), s(4., 7.))),
+                |x| track_at(pos2(x, scrub.min.y + s(2., 3.5))),
+                |x| dodge_at(pos2(x, scrub.min.y + s(2., 3.5)), 0.69, true),
+                pl.frac(),
+                true,
+                &pl.engine.cached(dur),
+                s(6., 8.),
+            );
+            if let Some(f) = seek {
+                pl.pos = f * dur;
+                pl.scrub = true;
+            } else if pl.scrub {
+                pl.scrub = false;
+                pl.seek(pl.pos);
+            }
+        } else {
+            self.scrub_bar(ui, scrub, &Theme { tx: scrub_fill, ..it }, s(4., 7.), s(6., 8.));
+        }
         let fade = self.fade();
         let pl = &mut self.pl;
         let dur = pl.dur();
@@ -1983,17 +2175,17 @@ impl App {
         // Spread across the width like the mode row below, so resizing the player keeps them evenly spaced.
         let tr_x = [x0 + w * 0.15, x0 + w * 0.5, x0 + w * 0.85];
         let buffering = pl.buffering();
-        for (i, (ic, sz)) in [(icon!("rw"), s(34., 44.)), ("", s(46., 60.)), (icon!("ff"), s(34., 44.))].into_iter().enumerate() {
+        for (i, (ic, sz)) in [(icon!("rw"), s(34., 42.)), ("", s(46., 70.)), (icon!("ff"), s(34., 42.))].into_iter().enumerate() {
             let col = if i == 1 && buffering { Color32::TRANSPARENT } else if empty { it.tf } else { it.tx };
             if i == 1 && buffering {
-                crate::page::spinner(ui.painter(), pos2(tr_x[i], tr_y), s(14., 18.), ui.input(|i| i.time) as f32, it.tx);
+                crate::page::spinner(ui.painter(), pos2(tr_x[i], tr_y), s(14., 20.), ui.input(|i| i.time) as f32, it.tx);
             }
             let at = pos2(tr_x[i], tr_y);
             if (i == 0 && pl.neighbour(1.).is_none()) || (i == 2 && pl.neighbour(-1.).is_none()) {
                 icon(ui, ic, at, sz, it.tf.gamma_multiply(0.5));
                 continue;
             }
-            let hit = if i == 1 { play_button(ui, ("tr", i), at, s(52., 72.), sz, col, pl.playing) } else { glyph_button(ui, ("tr", i), at, s(52., 72.), ic, sz, col) };
+            let hit = if i == 1 { play_button(ui, ("tr", i), at, s(52., 80.), sz, col, pl.playing) } else { glyph_button(ui, ("tr", i), at, s(52., 72.), ic, sz, col) };
             if hit.clicked() {
                 match i {
                     0 => pl.prev(ui.ctx()),
@@ -2063,9 +2255,20 @@ impl App {
                 }
             }
         }
-        icon(ui, icon!("vlo"), pos2(x0 + 8., vol_y), 16., vivid);
-        icon(ui, icon!("vhi"), pos2(x1 - 8., vol_y), 16., vivid);
-        if let Some(v) = bar(ui, "vol", Rect::from_min_max(pos2(x0 + 26., vol_y - s(2., 3.5)), pos2(x1 - 26., vol_y + s(2., 3.5))), fill.gamma_multiply(0.25), fill, self.volume, false, &[]) {
+        icon(ui, icon!("vlo"), pos2(x0 + 8., vol_y), 16., dodge_at(pos2(x0 + 8., vol_y), 0.67, false));
+        icon(ui, icon!("vhi"), pos2(x1 - 8., vol_y), 16., dodge_at(pos2(x1 - 8., vol_y), 0.67, false));
+        let vol_rect = Rect::from_min_max(pos2(x0 + 26., vol_y - s(2., 3.5)), pos2(x1 - 26., vol_y + s(2., 3.5)));
+        if let Some(v) = bar_hit_grad(
+            ui,
+            "vol",
+            vol_rect,
+            |x| track_at(pos2(x, vol_y)),
+            |x| dodge_at(pos2(x, vol_y), 0.69, true),
+            self.volume,
+            false,
+            &[],
+            6.,
+        ) {
             self.volume = v;
             pl.engine.set_volume(v * fade);
         }
@@ -2074,7 +2277,8 @@ impl App {
         for (i, (v, ic, icf, cx)) in [(PlayerView::Lyrics, icon!("lyr"), icon!("lyrtile"), x0 + w * 0.07), (PlayerView::Queue, icon!("que"), icon!("quetile"), x1 - w * 0.07)].into_iter().enumerate() {
             let r = Rect::from_center_size(pos2(cx, modes_y), vec2(s(44., 56.), s(38., 48.)));
             let on = view == v;
-            if glyph_button(ui, ("mode", i), r.center(), s(44., 56.), if on { icf } else { ic }, s(18., 22.) / if on { 0.68 } else { 1. }, if on { fill } else { vivid }).clicked() {
+            let col = dodge_at(r.center(), if on { 0.72 } else { 0.67 }, on);
+            if glyph_button(ui, ("mode", i), r.center(), s(44., 56.), if on { icf } else { ic }, s(18., 22.) / if on { 0.68 } else { 1. }, col).clicked() {
                 self.view = if on { PlayerView::Art } else { v };
                 pl.scroll = 0.;
                 pl.qscroll = 0.;
@@ -2106,7 +2310,12 @@ impl App {
 
         if phone {
             // The running sleep timer sits clear above the seek bar; the output's name under the mode row.
-            crate::phone::sleep_ui::sleep_chip(ui, &self.sleep, pos2(x0, scrub.min.y - 34.), it.tx);
+            let sleep_y = if strip > 0. {
+                if art { art_bottom - 56. - 26. } else { scrub.min.y - 14. - room_h - 26. }
+            } else {
+                scrub.min.y - 34.
+            };
+            crate::phone::sleep_ui::sleep_chip(ui, &self.sleep, pos2(x0, sleep_y), it.tx);
             crate::phone::output_ui::caption(ui, &it, pos2((x0 + x1) / 2., modes_y + 46. * g), w, user.as_deref());
         }
 
@@ -2158,7 +2367,11 @@ impl App {
         let tx = lerp(x0..=small.max.x + 10., va);
         // The compact header has no room for the visualizer button, except to leave the visualizer.
         let viz_btn = phone && self.opts.viz_style > 0 && (va < 0.5 || view == PlayerView::Viz);
-        let text_w = x1 - if phone { if viz_btn { 130. } else { 88. } } else { 72. } - tx;
+        // A phone reads its song name from arm's length: bigger than the desktop card's, with the discs beside it shrunk to suit.
+        let (title_f, artist_f) = if phone { (font_w(18., Weight::Bold), font(14.)) } else { (font_w(15., Weight::Bold), font(13.)) };
+        // Line anchors around `cy` (the marquee's is the line's centre), a touch further apart for the phone's larger type.
+        let (title_dy, artist_dy) = if phone { (-10., 11.) } else { (-9., 10.) };
+        let text_w = x1 - if phone { if viz_btn { 118. } else { 80. } } else { 72. } - tx;
         let explicit = pl.song().is_some_and(|s| s.explicit).then_some((16., it.tm));
         let (mut title_r, mut artist_r) = (Rect::NOTHING, Rect::NOTHING);
         if !flying {
@@ -2171,23 +2384,23 @@ impl App {
                 use crate::phone::mini::marquee;
                 if let Some((title, artist)) = &beside {
                     let tx = tx + dx - turn.signum() * pitch;
-                    marquee(ui, pos2(tx, cy - 9.), text_w, pad, title, font_w(15., Weight::Bold), it.tx, None, None);
-                    marquee(ui, pos2(tx, cy + 10.), text_w, pad, artist, font(13.), it.tm, None, None);
+                    marquee(ui, pos2(tx, cy + title_dy), text_w, pad, title, title_f.clone(), it.tx, None, None);
+                    marquee(ui, pos2(tx, cy + artist_dy), text_w, pad, artist, artist_f.clone(), it.tm, None, None);
                 }
                 let (p, tx) = (ui.painter().clone(), tx + dx);
                 // A phone scrolls what does not fit; the desktop card cuts it short.
                 let title_r = if phone {
-                    marquee(ui, pos2(tx, cy - 9.), text_w, pad, &title, font_w(15., Weight::Bold), it.tx, explicit, Some("title"))
+                    marquee(ui, pos2(tx, cy + title_dy), text_w, pad, &title, title_f.clone(), it.tx, explicit, Some("title"))
                 } else {
-                    title_trunc(ui, &p, pos2(tx, cy - 9.), text_w, &title, font_w(15., Weight::Bold), it.tx, explicit)
+                    title_trunc(ui, &p, pos2(tx, cy + title_dy), text_w, &title, title_f.clone(), it.tx, explicit)
                 };
-                let mark = pl.song().filter(|_| self.sources.multi()).map_or(0., |s| crate::live::source_mark_at(ui, &self.t, &s.source, &self.sources.name(&s.source), tx, cy + 10., 12., it.tm));
-                let (at, room) = (pos2(tx + mark, cy + 10.), text_w - mark);
+                let mark = pl.song().filter(|_| self.sources.multi()).map_or(0., |s| crate::live::source_mark_at(ui, &self.t, &s.source, &self.sources.name(&s.source), tx, cy + artist_dy, 12., it.tm));
+                let (at, room) = (pos2(tx + mark, cy + artist_dy), text_w - mark);
                 let artist_r = if phone {
                     // Beside the source mark there is only its gap to fade into.
-                    marquee(ui, at, room, if mark > 0. { 6. } else { pad }, &artist, font(13.), it.tm, None, Some("artist"))
+                    marquee(ui, at, room, if mark > 0. { 6. } else { pad }, &artist, artist_f, it.tm, None, Some("artist"))
                 } else {
-                    trunc(&p, at, room, &artist, font(13.), it.tm)
+                    trunc(&p, at, room, &artist, artist_f, it.tm)
                 };
                 (title_r, artist_r)
             });
@@ -2207,28 +2420,32 @@ impl App {
             pl.set_like(ui.ctx());
         }
         if phone && !empty {
-            // Round glass buttons beside the title: menu, like, visualizer.
-            let disc = |at: egui::Pos2, on: bool| p.circle_filled(at, 17., it.tx.gamma_multiply(if on { 0.32 } else { 0.14 }));
-            let (more_at, fav_at, viz_at) = (pos2(x1 - 17., cy), pos2(x1 - 59., cy), pos2(x1 - 101., cy));
+            // Round buttons beside the title: menu, like, visualizer. The disc is a plain wash of the ink, a good deal stronger
+            // when the button is on, so "liked" and "visualizer on" read at a glance on any cover.
+            let (more_at, fav_at, viz_at) = (pos2(x1 - 15., cy), pos2(x1 - 53., cy), pos2(x1 - 91., cy));
+            let viz_on = view == PlayerView::Viz;
+            let disc = |at: egui::Pos2, on: bool| p.circle_filled(at, 15., it.tx.gamma_multiply(if on { 0.34 } else { 0.12 }));
             disc(more_at, false);
-            if glyph_button(ui, "pl-more", more_at, 40., icon!("more"), 18., it.tx).clicked() {
+            disc(fav_at, pl.liked);
+            if viz_btn {
+                disc(viz_at, viz_on);
+            }
+            let disc_glyph_col = it.tx;
+            if glyph_button(ui, "pl-more", more_at, 40., icon!("more"), 18., disc_glyph_col).clicked() {
                 if let Some(tr) = pl.song().map(Song::track) {
                     pending_menu = Some((more_at, Target::Track(tr)));
                     menu_btn = Some(Rect::from_center_size(more_at, vec2(34., 34.)));
                 }
             }
-            disc(fav_at, pl.liked);
-            if glyph_button(ui, "fav", fav_at, 40., if pl.liked { icon!("starf") } else { icon!("star") }, 18., it.tx).clicked() {
+            if glyph_button(ui, "fav", fav_at, 40., if pl.liked { icon!("starf") } else { icon!("star") }, 18., disc_glyph_col).clicked() {
                 pl.set_like(ui.ctx());
             }
-            if viz_btn {
-                let on = view == PlayerView::Viz;
-                disc(viz_at, on);
-                if glyph_button(ui, "viz", viz_at, 40., icon!("viz"), 18., it.tx).clicked() {
-                    self.view = if on { PlayerView::Art } else { PlayerView::Viz };
-                    pl.scroll = 0.;
-                    pl.qscroll = 0.;
-                }
+            if viz_btn
+                && glyph_button(ui, "viz", viz_at, 40., icon!("viz"), 18., disc_glyph_col).clicked()
+            {
+                self.view = if viz_on { PlayerView::Art } else { PlayerView::Viz };
+                pl.scroll = 0.;
+                pl.qscroll = 0.;
             }
         }
         let more = Rect::from_center_size(pos2(x1 - 16., cy), vec2(32., 32.));
@@ -2702,6 +2919,8 @@ impl App {
     pub(crate) fn scrub_bar(&mut self, ui: &mut egui::Ui, scrub: Rect, it: &Theme, h: f32, pad: f32) {
         let (pl, w) = (&mut self.pl, scrub.width());
         let dur = pl.dur();
+        let fill = it.tx;
+        let track = track_ink(fill);
         // The pointer only moves the shown playhead; playback carries on and the new spot is committed on release.
         let seek = if self.opts.viz_wave {
             let ctx = ui.ctx().clone();
@@ -2718,11 +2937,11 @@ impl App {
             }
             let seed = tag.map_or(1, |t| { use std::hash::{Hash, Hasher}; let mut h = std::collections::hash_map::DefaultHasher::new(); t.hash(&mut h); h.finish() });
             let r = Rect::from_center_size(pos2(scrub.center().x, scrub.min.y + 2.), vec2(w, 18.));
-            crate::viz::waveform(ui.painter(), r, pl.frac(), &lv, &env, seed, it.tx, it.tx.gamma_multiply(0.28));
+            crate::viz::waveform(ui.painter(), r, pl.frac(), &lv, &env, seed, fill, track);
             let resp = ui.interact(r.expand2(vec2(0., 4. + pad - 6.)), ui.scope_id().with("scrub-wave"), Sense::click_and_drag());
             resp.is_pointer_button_down_on().then(|| resp.interact_pointer_pos().map(|q| ((q.x - r.min.x) / r.width()).clamp(0., 1.))).flatten()
         } else {
-            bar_hit(ui, "scrub", Rect::from_min_size(scrub.min, vec2(w, h)), it.tx.gamma_multiply(0.25), it.tx, pl.frac(), true, &pl.engine.cached(dur), pad)
+            bar_hit(ui, "scrub", Rect::from_min_size(scrub.min, vec2(w, h)), track, fill, pl.frac(), true, &pl.engine.cached(dur), pad)
         };
         if let Some(f) = seek {
             pl.pos = f * dur;
@@ -2795,16 +3014,15 @@ impl App {
                 _ if mid => egui::Align::Center,
                 _ => egui::Align::Min,
             };
-            let lay = |i: usize, tx: &str, px: f32, weight: Weight| {
+            let lay = |i: usize, tx: &str, words: &[crate::backend::Word], px: f32, weight: Weight| {
                 let (k, wrap) = (if bg(i) { 0.7 } else { 1. }, if duet { w * 0.85 } else { w });
-                let mut j = egui::text::LayoutJob::simple(tx.to_owned(), font_w(px * k * ls, weight), Color32::WHITE, wrap);
-                j.sections[0].format.italics = bg(i);
-                j.halign = align(i);
-                bp.layout_job(j)
+                let mut fmt = egui::TextFormat::simple(font_w(px * k * ls, weight), Color32::WHITE);
+                fmt.italics = bg(i);
+                bp.layout_job(crate::gfx::lyrics_layout_job(tx, words, fmt, wrap, align(i)))
             };
-            let gs: Vec<_> = l.lines.iter().enumerate().map(|(i, (_, tx))| lay(i, tx, 30., Weight::Extra)).collect();
+            let gs: Vec<_> = l.lines.iter().enumerate().map(|(i, (_, tx))| lay(i, tx, l.words.get(i).map_or(&[], Vec::as_slice), 30., Weight::Extra)).collect();
             // Romaji sits under its line in a smaller face, drawn separately so it can be dimmer.
-            let rs: Vec<_> = (0..n).map(|i| l.romaji.get(i).filter(|r| !r.is_empty()).map(|r| lay(i, r, 17., Weight::Medium))).collect();
+            let rs: Vec<_> = (0..n).map(|i| l.romaji.get(i).filter(|r| !r.is_empty()).map(|r| lay(i, r, &[], 17., Weight::Medium))).collect();
             let ex = |i: usize| rs[i].as_ref().map_or(0., |r| r.size().y + 2.);
             // Instrumental breaks (empty lines) swell open while they play: a row of three dots that fill with the break.
             let until = |i: usize| (i + 1..n).find(|&j| !bg(j)).map_or(f32::INFINITY, |j| l.lines[j].0);

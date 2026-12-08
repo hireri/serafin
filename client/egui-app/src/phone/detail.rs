@@ -12,8 +12,8 @@ use eframe::egui::{self, pos2, vec2, Align2, Rect, ScrollArea, Sense, Ui};
 const ROW: f32 = 60.;
 
 impl App {
-    /// The round back button and (optionally) a title, in the row under the top bar.
-    fn back_row(&mut self, ui: &mut Ui, rect: Rect, title: Option<&str>) {
+    /// The round back button, an optional title, and an optional overflow (`...`) button, in the row under the top bar.
+    fn back_row(&mut self, ui: &mut Ui, rect: Rect, title: Option<&str>, more: Option<Target>) {
         let t = self.t;
         let (_, r) = ui.allocate_space(vec2(rect.width(), TOP + 52.));
         let c = pos2(rect.min.x + 8. + 22., r.max.y - 26.);
@@ -23,7 +23,19 @@ impl App {
         }
         icon(ui, icon!("back"), c, 24., t.tx);
         if let Some(title) = title {
-            trunc(ui.painter(), pos2(c.x + 34., c.y), rect.max.x - PAD - c.x - 34., title, font_w(20., Weight::Bold), t.tx);
+            let right = if more.is_some() { 60. } else { PAD };
+            trunc(ui.painter(), pos2(c.x + 34., c.y), rect.max.x - right - c.x - 34., title, font_w(20., Weight::Bold), t.tx);
+        }
+        if let Some(target) = more {
+            let mc = pos2(rect.max.x - 8. - 22., r.max.y - 26.);
+            let mhit = ui.interact(Rect::from_center_size(mc, vec2(48., 48.)), ui.scope_id().with("detail-more"), Sense::click());
+            if mhit.is_pointer_button_down_on() {
+                ui.painter().circle_filled(mc, 22., t.s2);
+            }
+            icon(ui, icon!("more"), mc, 24., t.tx);
+            if mhit.clicked() {
+                self.ctx_menu = Some((pos2(mc.x, r.max.y), target));
+            }
         }
         if hit.clicked() {
             self.back();
@@ -54,7 +66,7 @@ impl App {
         let (area, pend) = super::scroll::pre(ui, ("phone-detail", id), area, false, false);
         let po = area.show_viewport(&mut App::region(ui, rect), |ui, vp| {
             ui.spacing_mut().item_spacing = vec2(0., 0.);
-            self.back_row(ui, rect, None);
+            self.back_row(ui, rect, None, state.as_ref().ok().map(|p| Target::Item(p.item.clone())));
             match &state {
                 Ok(p) => self.detail_body(ui, rect, vp, kind, id, p),
                 Err(Some(e)) => {
@@ -71,73 +83,191 @@ impl App {
         super::scroll::post(ui.ctx(), pend, &po);
     }
 
-    /// Cover, title, who it is by and the subtitle, all centred. `bones` draws the placeholder lines of a page still loading.
+    /// A song or video with no album, shown like a one-track album page.
+    pub(crate) fn phone_single(&mut self, ui: &mut Ui, rect: Rect, id: &str) {
+        let Some(track) = self.song.clone() else {
+            let area = dev_scroll(ScrollArea::vertical().id_salt(("phone-detail", id)).auto_shrink(false).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden));
+            let (area, pend) = super::scroll::pre(ui, ("phone-detail", id), area, false, false);
+            let po = area.show_viewport(&mut App::region(ui, rect), |ui, _| {
+                ui.spacing_mut().item_spacing = vec2(0., 0.);
+                self.back_row(ui, rect, None, None);
+                let (_, r) = ui.allocate_space(vec2(rect.width(), 80.));
+                trunc(ui.painter(), pos2(rect.min.x + PAD, r.center().y), rect.width() - 2. * PAD, "Pick a song", font(13.), self.t.tf);
+                ui.add_space(BOTTOM);
+            });
+            super::scroll::post(ui.ctx(), pend, &po);
+            return;
+        };
+        let mut artist_id = track.artist_id.clone();
+        let mut loading = false;
+        // Feed items rarely say which album they are on; look it up and, if there is one, show that album instead.
+        if matches!(track.source.as_str(), "yt" | "youtube") && !track.id.is_empty() {
+            let info = self.data.song_info(ui.ctx(), &track.id);
+            let g = info.lock();
+            match &*g {
+                State::Ready(t) if t.album_id.is_some() => {
+                    self.sel = Some(("albums", t.album_id.clone().unwrap_or_default()));
+                    self.song = None;
+                    ui.ctx().request_repaint();
+                    return;
+                }
+                State::Ready(t) => {
+                    if artist_id.is_none() {
+                        artist_id = t.artist_id.clone();
+                    }
+                }
+                State::Failed(_) => {}
+                _ => loading = true,
+            }
+        }
+        let area = dev_scroll(ScrollArea::vertical().id_salt(("phone-detail", id)).auto_shrink(false).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden));
+        let (area, pend) = super::scroll::pre(ui, ("phone-detail", id), area, false, false);
+        let po = area.show_viewport(&mut App::region(ui, rect), |ui, vp| {
+            ui.spacing_mut().item_spacing = vec2(0., 0.);
+            self.back_row(ui, rect, None, (!loading).then(|| Target::Track(track.clone())));
+            if loading {
+                self.detail_head_block(ui, rect, false, &track.title, track.thumbnail.as_deref(), "", None, "", true);
+            } else {
+                let one = std::slice::from_ref(&track);
+                let by = Some(track.artists.first().map_or((crate::data::UNKNOWN_ARTIST, None), |n| (n.as_str(), artist_id.as_deref())));
+                let sub = crate::live::summary(one);
+                self.detail_head_block(ui, rect, false, &track.title, track.thumbnail.as_deref(), &sub, by, "", false);
+                self.detail_actions(ui, rect, one, None, None);
+                ui.add_space(12.);
+                self.track_block(ui, rect, vp, one, "tracks", Some(by.map_or("", |b| b.0)));
+            }
+            ui.add_space(BOTTOM);
+        });
+        super::scroll::post(ui.ctx(), pend, &po);
+    }
+
+    /// Cover, title, who it is by and the subtitle, stacked vertically and centred so the cover can be bigger.
+    /// `bones` draws the placeholder lines of a page still loading.
     #[allow(clippy::too_many_arguments)]
     fn detail_head_block(&mut self, ui: &mut Ui, rect: Rect, round: bool, title: &str, cover: Option<&str>, sub: &str, by: Option<(&str, Option<&str>)>, one: &str, bones: bool) {
         let t = self.t;
         let side = (rect.width() - 96.).clamp(160., 260.);
-        let (_, r) = ui.allocate_space(vec2(rect.width(), side + 18. + 62. + 14. + 22. + 20. + 18.));
-        let art = Rect::from_center_size(pos2(rect.center().x, r.min.y + side / 2.), vec2(side, side));
-        let ar = if round { side / 2. } else { 14. };
-        let badge = if one.is_empty() { None } else { crate::live::list_badge(one) };
-        // The picture tapped to get here stays under the page's own until that has loaded, so the swap never blinks.
-        let from = self.origin.as_ref().and_then(|o| o.url.clone()).filter(|u| badge.is_none() && Some(u.as_str()) != cover);
-        let over = from.as_ref().and(cover).map(|u| {
-            let loaded = cover_texture(ui.ctx(), u, art.size()).is_some();
-            (u.to_owned(), ui.ctx().animate_bool_with_time(egui::Id::NULL.with(("hero-fade", u)), loaded, 0.2))
-        });
-        super::morph::hero(ui, art, rad(ar), over.clone(), || {
-            shadow(ui.painter(), art, ar, 8, 24, 80);
-            match &from {
-                Some(u) => {
-                    self.thumb(ui, Some(u), art, ar);
-                    if let Some((u, alpha)) = &over {
-                        paint_cover(ui, u, art, rad(ar), egui::Color32::WHITE.gamma_multiply(*alpha));
-                    }
-                }
-                None => self.thumb_l(ui, cover, art, ar, false, badge),
-            }
-        });
-        if let Some(u) = cover.filter(|u| !round && badge.is_none() && cover_aspect(ui.ctx(), u, art.size()).is_some()) {
-            let hit = press(ui, "detail-art", art);
-            if hit.clicked() {
-                self.open_viewer(ui.ctx(), u, title, art, ar);
-            }
-        }
         let cx = rect.center().x;
         let w = rect.width() - 2. * PAD;
-        let mut y = art.max.y + 18.;
-        if bones {
-            for (bw, bh) in [(w * 0.6, 22.), (w * 0.35, 14.)] {
-                ui.painter().rect_filled(Rect::from_center_size(pos2(cx, y + bh / 2. + 4.), vec2(bw, bh)), rad(bh / 2.), t.s2);
-                y += bh + 14.;
-            }
-        }
         let mut job = egui::text::LayoutJob::single_section(title.to_owned(), egui::TextFormat { font_id: font_w(26., Weight::Bold), color: t.tx, ..Default::default() });
         (job.wrap.max_width, job.wrap.max_rows, job.halign) = (w, 2, egui::Align::Center);
         job.wrap.overflow_character = Some('…');
         let g = ui.painter().layout_job(job);
         let gh = g.size().y;
-        if !bones {
-            ui.painter().galley(pos2(cx, y), g, t.tx);
-            y += gh;
+        let text_h = if bones {
+            22. + 14. + 14.
+        } else {
+            gh + if by.is_some() { 10. + 22. } else { 0. } + if !sub.is_empty() { 8. + 18. } else { 0. }
+        };
+        // A video's wide thumbnail keeps its shape instead of being cropped square.
+        let wide = cover.filter(|_| !round).and_then(|u| wide_aspect(ui.ctx(), u, vec2(side, side))).filter(|a| *a > 1.3);
+        let art_size = match wide {
+            Some(a) => {
+                let aw = (side * a).min(w);
+                vec2(aw, aw / a)
+            }
+            None => vec2(side, side),
+        };
+        let (_, r) = ui.allocate_space(vec2(rect.width(), art_size.y + 18. + text_h + 10.));
+        let art = Rect::from_center_size(pos2(cx, r.min.y + art_size.y / 2.), art_size);
+        let ar = if round { side / 2. } else { 14. };
+        let badge = if one.is_empty() { None } else { crate::live::list_badge(one) };
+        // While the picture is enlarged it has left its slot; the viewer flies back to wherever the slot is now.
+        if let Some(v) = self.viewer.as_mut().filter(|v| Some(v.url.as_str()) == cover) {
+            (v.from, v.radius) = (art, ar);
+        } else {
+            // The picture tapped to get here stays under the page's own until that has loaded, so the swap never blinks.
+            let from = self.origin.as_ref().and_then(|o| o.url.clone()).filter(|u| badge.is_none() && Some(u.as_str()) != cover);
+            let over = from.as_ref().and(cover).map(|u| {
+                let loaded = cover_texture(ui.ctx(), u, art.size()).is_some();
+                (u.to_owned(), ui.ctx().animate_bool_with_time(egui::Id::NULL.with(("hero-fade", u)), loaded, 0.2))
+            });
+            super::morph::hero(ui, art, rad(ar), over.clone(), || {
+                shadow(ui.painter(), art, ar, 8, 24, 80);
+                match &from {
+                    Some(u) => {
+                        self.thumb(ui, Some(u), art, ar);
+                        if let Some((u, alpha)) = &over {
+                            paint_cover(ui, u, art, rad(ar), egui::Color32::WHITE.gamma_multiply(*alpha));
+                        }
+                    }
+                    None => self.thumb_l(ui, cover, art, ar, false, badge),
+                }
+            });
         }
-        let mut line = y + 14.;
+        if !bones {
+            if let Some(u) = cover.filter(|u| badge.is_none() && cover_aspect(ui.ctx(), u, art.size()).is_some()) {
+                let hit = press(ui, "detail-art", art);
+                if hit.clicked() {
+                    self.open_viewer(ui.ctx(), u, title, art, ar);
+                }
+            }
+        }
+        let mut y = art.max.y + 18.;
+        if bones {
+            for (bw, bh) in [(w * 0.6, 22.), (w * 0.35, 14.)] {
+                ui.painter().rect_filled(Rect::from_center_size(pos2(cx, y + bh / 2.), vec2(bw, bh)), rad(bh / 2.), t.s2);
+                y += bh + 14.;
+            }
+            return;
+        }
+        ui.painter().galley(pos2(cx, y), g, t.tx);
+        y += gh;
         if let Some((name, aid)) = by {
+            y += 10.;
             let f = font_w(15., Weight::Semi);
             let nw = text_w(ui.painter(), name, f.clone()).min(w);
-            let b = Rect::from_center_size(pos2(cx, line), vec2(nw + 8., 28.));
+            let line = y + 11.;
             trunc(ui.painter(), pos2(cx - nw / 2., line), w, name, f, t.tx);
             if let Some(id) = aid {
+                let b = Rect::from_center_size(pos2(cx, line), vec2(nw + 8., 28.));
                 if ui.interact(b, ui.scope_id().with("detail-by"), Sense::click()).clicked() {
                     self.open_artist(id);
                 }
             }
-            line += 22.;
+            y += 22.;
         }
         if !sub.is_empty() {
+            y += 8.;
             let sw = text_w(ui.painter(), sub, font(13.)).min(w);
-            trunc(ui.painter(), pos2(cx - sw / 2., line), w, sub, font(13.), t.tm);
+            trunc(ui.painter(), pos2(cx - sw / 2., y + 9.), w, sub, font(13.), t.tm);
+        }
+    }
+
+    /// Actions row: Shuffle, Play pill in the middle, and Favorite (or Discography for artists), lined up with the songs below.
+    fn detail_actions(&mut self, ui: &mut Ui, rect: Rect, playable: &[Track], save: Option<(&'static str, &str, bool)>, discography: Option<&str>) {
+        let t = self.t;
+        ui.add_space(6.);
+        let (_, r) = ui.allocate_space(vec2(rect.width(), 48.));
+        let has_right = save.is_some() || discography.is_some();
+        let rounds = 1 + has_right as usize;
+        let play_w = rect.width() - 2. * PAD - rounds as f32 * 56.;
+        let mut x = rect.min.x + PAD;
+        if self.round_btn(ui, "shuffle", pos2(x + 24., r.center().y), icon!("shuf"), false) {
+            self.touch_page();
+            self.pl.play_tracks(ui.ctx(), playable, 0, true);
+        }
+        x += 56.;
+        let play = Rect::from_min_size(pos2(x, r.min.y), vec2(play_w, 48.));
+        let hit = ui.interact(play, ui.scope_id().with("detail-play"), Sense::click());
+        ui.painter().rect_filled(play, rad(24.), if hit.is_pointer_button_down_on() { t.ax.gamma_multiply(0.85) } else { t.ax });
+        let label = font_w(16., Weight::Semi);
+        let lead = 20. + 8. + text_w(ui.painter(), "Play", label.clone());
+        icon(ui, icon!("play"), pos2(play.center().x - lead / 2. + 10., play.center().y), 20., t.on_ax);
+        ui.painter().text(pos2(play.center().x - lead / 2. + 28., play.center().y), Align2::LEFT_CENTER, "Play", label, t.on_ax);
+        if hit.clicked() {
+            self.touch_page();
+            self.pl.play_tracks(ui.ctx(), playable, 0, false);
+        }
+        x += play_w + 8.;
+        if let Some((k, sid, on)) = save {
+            if self.round_btn(ui, "save", pos2(x + 24., r.center().y), if on { icon!("starf") } else { icon!("star") }, on) {
+                self.data.save(ui.ctx(), k, sid, !on);
+            }
+        } else if let Some(id) = discography {
+            if self.round_btn(ui, "discography", pos2(x + 24., r.center().y), icon!("alb"), false) {
+                self.open(Route::Discography, Some(("discography", id.to_string())));
+            }
         }
     }
 
@@ -148,74 +278,22 @@ impl App {
         let by = h.by.as_ref().map(|(a, b)| (a.as_str(), b.as_deref()));
         self.pl_ctx = (kind == "playlists" && p.item.editable).then(|| id.to_string());
         self.detail_head_block(ui, rect, h.round, &p.item.title, p.item.thumbnail.as_deref(), &h.sub, by, if p.item.r#type == "playlist" { &p.item.id } else { "" }, false);
-        // Actions: Play, Shuffle, save, more
-        let (_, r) = ui.allocate_space(vec2(rect.width(), 48.));
-        let play_w = 132.;
-        let radio = Some(&p.item).filter(|i| matches!(i.r#type.as_str(), "album" | "artist" | "playlist") && !self.sources.with_cap("radio").is_empty());
-        let saved = h.save.as_ref().map(|s| s.2);
-        let n = 3 + saved.is_some() as usize;
-        let total = play_w + (n - 1) as f32 * 56.;
-        let mut x = rect.center().x - total / 2.;
-        let play = Rect::from_min_size(pos2(x, r.min.y), vec2(play_w, 48.));
-        let hit = ui.interact(play, ui.scope_id().with("detail-play"), Sense::click());
-        ui.painter().rect_filled(play, rad(24.), if hit.is_pointer_button_down_on() { t.ax.gamma_multiply(0.85) } else { t.ax });
-        icon(ui, icon!("play"), pos2(play.min.x + 30., play.center().y), 20., t.on_ax);
-        ui.painter().text(pos2(play.min.x + 50., play.center().y), Align2::LEFT_CENTER, "Play", font_w(16., Weight::Semi), t.on_ax);
-        if hit.clicked() {
-            self.touch_page();
-            self.pl.play_tracks(ui.ctx(), &playable, 0, false);
-        }
-        x += play_w + 8.;
-        if self.round_btn(ui, "shuffle", pos2(x + 24., r.center().y), icon!("shuf"), false) {
-            self.touch_page();
-            self.pl.play_tracks(ui.ctx(), &playable, 0, true);
-        }
-        x += 56.;
-        if let Some((k, sid, on)) = &h.save {
-            if self.round_btn(ui, "save", pos2(x + 24., r.center().y), if *on { icon!("starf") } else { icon!("star") }, *on) {
-                self.data.save(ui.ctx(), k, sid, !on);
-            }
-            x += 56.;
-        }
-        if self.round_btn(ui, "more", pos2(x + 24., r.center().y), icon!("more"), false) {
-            self.ctx_menu = Some((pos2(x + 24., r.max.y), Target::Item(p.item.clone())));
-        }
-        // Chips for the rest of what the desktop header offers
-        let saveable: Vec<&Track> = p.tracks.iter().filter(|t| crate::downloads::can(t)).collect();
-        let mut chips: Vec<&str> = vec![];
-        if radio.is_some() {
-            chips.push("Start radio");
-        }
-        if matches!(p.item.r#type.as_str(), "album" | "playlist" | "spotify") && !saveable.is_empty() {
-            chips.push(if saveable.iter().all(|t| crate::downloads::has(t)) { "Remove downloads" } else { "Download" });
-        }
+        let save = h.save.as_ref().map(|(k, sid, on)| (*k, sid.as_str(), *on));
+        self.detail_actions(ui, rect, &playable, save, (kind == "artists").then_some(id));
+        // Page-specific actions not in the overflow menu
         if kind == "spotify" {
-            chips.push("Export");
-        }
-        if kind == "artists" {
-            chips.push("Discography");
-        }
-        if !chips.is_empty() {
-            ui.add_space(14.);
+            ui.add_space(12.);
             let (_, cr) = ui.allocate_space(vec2(rect.width(), super::home::CHIP_H));
-            let hit = self.chip_row(ui, "detail-chips", rect, cr.min.y, &chips, usize::MAX);
-            if let Some(&c) = chips.get(hit) {
-                match c {
-                    "Start radio" => {
-                        self.touch_page();
-                        self.pl.item_radio(ui.ctx(), &p.item.r#type, &p.item.id, p.item.source.as_deref().unwrap_or("yt"));
-                    }
-                    "Download" | "Remove downloads" => crate::downloads::toggle_all(&p.tracks),
-                    "Export" => self.data.export_spotify(ui.ctx(), &p.item.title, &p.tracks),
-                    _ => self.open(Route::Discography, Some(("discography", id.to_string()))),
-                }
+            let hit = self.chip_row(ui, "detail-chips", rect, cr.min.y, &["Export"], usize::MAX);
+            if hit == 0 {
+                self.data.export_spotify(ui.ctx(), &p.item.title, &p.tracks);
             }
         }
-        ui.add_space(18.);
+        ui.add_space(12.);
         // Songs
         if !p.tracks.is_empty() {
             let tracks = &p.tracks;
-            self.track_block(ui, rect, vp, tracks, "tracks");
+            self.track_block(ui, rect, vp, tracks, "tracks", (kind == "albums").then_some(by.map_or("", |b| b.0)));
         }
         // The page's shelves; an artist's Top songs are rows
         for s in &p.sections {
@@ -228,13 +306,16 @@ impl App {
     }
 
     /// `tracks` as swipe rows, only the visible ones drawn; a tap plays the list from there.
-    pub(crate) fn track_block(&mut self, ui: &mut Ui, rect: Rect, vp: Rect, tracks: &[Track], key: &str) {
+    pub(crate) fn track_block(&mut self, ui: &mut Ui, rect: Rect, vp: Rect, tracks: &[Track], key: &str, album: Option<&str>) {
         let (_, body) = ui.allocate_space(vec2(rect.width(), tracks.len() as f32 * ROW));
         let mut play = None;
         for n in visible_rows(ui, vp, body, ROW, tracks.len()) {
             let row = Rect::from_min_size(pos2(rect.min.x + PAD, body.min.y + n as f32 * ROW), vec2(rect.width() - 2. * PAD, ROW));
             let tr = &tracks[n];
-            if self.song_row(ui, row, &tr.item(), None, (key, n), n % 2 == 1) {
+            let lead = album.map(|_| tr.track_no.unwrap_or(n as u32 + 1));
+            // The album's own artist is on the page already, so a row names one only when it is somebody else.
+            let own = album.is_some_and(|a| tr.artists.is_empty() || tr.artists.join(", ") == a);
+            if self.song_row_as(ui, row, &tr.item(), own.then_some(""), (key, n), n % 2 == 1, lead) {
                 play = Some(n);
             }
         }
@@ -248,7 +329,7 @@ impl App {
         let songs: Vec<Track> = s.items.iter().filter(|i| i.r#type == "song").map(|i| i.track()).collect();
         if top_songs && s.title == "Top songs" && songs.len() == s.items.len() {
             self.section_head(ui, rect, &s.title, None, false);
-            return self.track_block(ui, rect, vp, &songs, "top");
+            return self.track_block(ui, rect, vp, &songs, "top", None);
         }
         let items: Vec<&Item> = s.items.iter().collect();
         if !items.is_empty() {
@@ -278,7 +359,7 @@ impl App {
         let (area, pend) = super::scroll::pre(ui, ("phone-shelf", &title), area, false, false);
         let po = area.show_viewport(&mut App::region(ui, rect), |ui, vp| {
             ui.spacing_mut().item_spacing = vec2(0., 0.);
-            self.back_row(ui, rect, Some(&title));
+            self.back_row(ui, rect, Some(&title), None);
             ui.add_space(8.);
             let (_, body) = ui.allocate_space(vec2(rect.width(), rows as f32 * rh));
             for r in visible_rows(ui, vp, body, rh, rows) {

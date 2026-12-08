@@ -61,6 +61,13 @@ const ICONS: &[(&str, &[u8])] = &[
     ("bytes://icons/moon.svg", include_bytes!("../assets/icons/moon.svg")),
     ("bytes://icons/phone.svg", include_bytes!("../assets/icons/phone.svg")),
     ("bytes://icons/headphones.svg", include_bytes!("../assets/icons/headphones.svg")),
+    ("bytes://icons/cast.svg", include_bytes!("../assets/icons/cast.svg")),
+    ("bytes://icons/bluetooth.svg", include_bytes!("../assets/icons/bluetooth.svg")),
+    ("bytes://icons/speaker.svg", include_bytes!("../assets/icons/speaker.svg")),
+    ("bytes://icons/earbuds.svg", include_bytes!("../assets/icons/earbuds.svg")),
+    ("bytes://icons/usb.svg", include_bytes!("../assets/icons/usb.svg")),
+    ("bytes://icons/tv.svg", include_bytes!("../assets/icons/tv.svg")),
+    ("bytes://icons/car.svg", include_bytes!("../assets/icons/car.svg")),
     ("bytes://icons/eq.svg", include_bytes!("../assets/icons/eq.svg")),
     ("bytes://icons/col.svg", include_bytes!("../assets/icons/col.svg")),
     ("bytes://icons/colr.svg", include_bytes!("../assets/icons/colr.svg")),
@@ -145,24 +152,28 @@ fn system_cjk() -> Option<&'static FontData> {
 /// Allo (bundled default) in every weight, with the installed font called `user` (if any) ahead of it; the default fonts stay as glyph fallback.
 /// Returns false when no installed font has that family name (the UI then keeps Allo).
 pub fn set_fonts(ctx: &Context, user: &str) -> bool {
-    use fontique::{Collection, CollectionOptions, QueryFamily, QueryStatus, SourceCache};
     let mut defs = egui::FontDefinitions::default();
     let fallback = defs.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
     // One font entry per weight so FontId can pick weight through its family.
     let weights = [("400", 400., FontFamily::Proportional), ("500", 500., w(Weight::Medium)), ("600", 600., w(Weight::Semi)), ("650", 650., w(Weight::Bold)), ("800", 800., w(Weight::Extra))];
     let user = user.trim();
-    let mut coll = Collection::new(CollectionOptions { shared: false, system_fonts: !user.is_empty() });
-    let mut cache = SourceCache::new(Default::default());
     let mut ok = true;
     // Japanese glyphs Allo lacks, in a rounded face that suits it.
     defs.font_data.insert("kosugi".into(), FontData::from_static(include_bytes!("../assets/fonts/KosugiMaru-Regular.ttf")).into());
     // Hangul and the rest of CJK: the bundled fonts have none, so use the system's Noto CJK when there is one (always on Android).
     let cjk = system_cjk();
     if let Some(d) = cjk { defs.font_data.insert("cjk".into(), d.clone().into()); }
+    #[cfg(not(target_os = "android"))]
+    let mut font_lookup = (!user.is_empty()).then(|| {
+        use fontique::{Collection, CollectionOptions, SourceCache};
+        (Collection::new(CollectionOptions { shared: false, system_fonts: true }), SourceCache::new(Default::default()))
+    });
     for (tag, wght, fam) in weights {
         // The installed face closest to this weight (a variable font is also set to it); the same family for every weight of the UI.
-        let mine = (!user.is_empty()).then(|| {
-            let mut q = coll.query(&mut cache);
+        #[cfg(not(target_os = "android"))]
+        let mine = font_lookup.as_mut().and_then(|(coll, cache)| {
+            use fontique::{QueryFamily, QueryStatus};
+            let mut q = coll.query(cache);
             q.set_families([QueryFamily::Named(user)]);
             q.set_attributes(fontique::Attributes::new(fontique::FontWidth::NORMAL, fontique::FontStyle::Normal, fontique::FontWeight::new(wght)));
             let mut out = None;
@@ -172,7 +183,9 @@ pub fn set_fonts(ctx: &Context, user: &str) -> bool {
                 QueryStatus::Stop
             });
             out
-        }).flatten();
+        });
+        #[cfg(target_os = "android")]
+        let mine: Option<FontData> = None;
         ok &= mine.is_some() || user.is_empty();
         let data = FontData::from_static(include_bytes!("../assets/fonts/AlloVariable-Round60.ttf"))
             .tweak(egui::FontTweak { coords: VariationCoords::new([(b"wght", wght), (b"opsz", ALLO_OPSZ)]), ..Default::default() });
@@ -296,9 +309,21 @@ type BlurCache = std::sync::Arc<std::sync::Mutex<BlurStore>>;
 type BlurKey = (u64, usize);
 type BlurDone = (BlurKey, Option<(ColorImage, egui::Vec2, egui::Vec2)>);
 
+struct AlphaAtlas {
+    size: [usize; 2],
+    alpha: Vec<u8>,
+}
+
+impl AlphaAtlas {
+    #[cfg(test)]
+    fn from_color(img: &ColorImage) -> Self {
+        Self { size: img.size, alpha: img.pixels.iter().map(|p| p.a()).collect() }
+    }
+}
+
 enum ToBlur {
-    /// A change to the font atlas, for the thread's own copy of it.
-    Atlas(egui::epaint::ImageDelta),
+    /// A change to the font atlas (only the alpha channel), for the thread's own copy of it.
+    Atlas(Option<[usize; 2]>, [usize; 2], Vec<u8>),
     Line(BlurKey, std::sync::Arc<egui::Galley>, f32),
 }
 
@@ -315,16 +340,14 @@ fn blur_cache(ctx: &Context) -> BlurCache {
     ctx.data_mut(|d| d.get_temp_mut_or_default::<BlurCache>(egui::Id::unique("blur-cache")).clone())
 }
 
-fn apply_delta(atlas: &mut Option<std::sync::Arc<ColorImage>>, delta: egui::epaint::ImageDelta) {
-    let egui::ImageData::Color(image) = delta.image;
-    match (delta.pos, atlas) {
-        (None, atlas) => *atlas = Some(image),
+fn apply_delta(atlas: &mut Option<AlphaAtlas>, pos: Option<[usize; 2]>, size: [usize; 2], alpha: Vec<u8>) {
+    match (pos, atlas) {
+        (None, atlas) => *atlas = Some(AlphaAtlas { size, alpha }),
         (Some([x, y]), Some(atlas)) => {
-            let atlas = std::sync::Arc::make_mut(atlas);
-            let [w, h] = image.size;
+            let [w, h] = size;
             for row in 0..h {
                 let at = (y + row) * atlas.size[0] + x;
-                atlas.pixels[at..at + w].copy_from_slice(&image.pixels[row * w..(row + 1) * w]);
+                atlas.alpha[at..at + w].copy_from_slice(&alpha[row * w..(row + 1) * w]);
             }
         }
         (Some(_), None) => {}
@@ -340,7 +363,7 @@ fn blur_thread(ctx: Context) -> (std::sync::mpsc::Sender<ToBlur>, std::sync::mps
         let mut atlas = None;
         for job in rx {
             match job {
-                ToBlur::Atlas(delta) => apply_delta(&mut atlas, delta),
+                ToBlur::Atlas(pos, size, alpha) => apply_delta(&mut atlas, pos, size, alpha),
                 ToBlur::Line(key, g, sigma) => {
                     let made = atlas.as_ref().and_then(|a| blur_image(&g, a, g.pixels_per_point, sigma));
                     if tx.send((key, made)).is_err() {
@@ -363,14 +386,20 @@ impl egui::Plugin for BlurFeed {
     }
 
     fn output_hook(&mut self, ctx: &Context, output: &mut egui::FullOutput) {
+        let now = ctx.cumulative_pass_nr();
         let cache = blur_cache(ctx);
         let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
-        let BlurStore { queued, thread, .. } = &mut *cache;
+        let BlurStore { lines, queued, thread, .. } = &mut *cache;
+        if now % 120 == 0 && !lines.is_empty() {
+            lines.retain(|_, e| now.saturating_sub(e.used) < 600);
+        }
         let (jobs, _) = thread.get_or_insert_with(|| blur_thread(ctx.clone()));
         for (id, deltas) in output.textures_delta.set.iter() {
             if *id == TextureId::default() {
                 for d in deltas {
-                    let _ = jobs.send(ToBlur::Atlas(d.clone()));
+                    let egui::ImageData::Color(img) = &d.image;
+                    let alpha = img.pixels.iter().map(|p| p.a()).collect();
+                    let _ = jobs.send(ToBlur::Atlas(d.pos, img.size, alpha));
                 }
             }
         }
@@ -409,7 +438,7 @@ fn gaussian(src: &[f32], w: usize, sigma: f32) -> Vec<f32> {
 
 /// The galley's glyphs from the font atlas as blurred white coverage; `sigma` is in physical pixels. Stronger blurs are built
 /// at half size, which the sampler stretches back. Returns the image, its offset and its size in physical pixels.
-fn blur_image(g: &egui::Galley, atlas: &egui::ColorImage, ppp: f32, sigma: f32) -> Option<(ColorImage, egui::Vec2, egui::Vec2)> {
+fn blur_image(g: &egui::Galley, atlas: &AlphaAtlas, ppp: f32, sigma: f32) -> Option<(ColorImage, egui::Vec2, egui::Vec2)> {
     if !g.mesh_bounds.is_positive() {
         return None;
     }
@@ -439,7 +468,7 @@ fn blur_image(g: &egui::Galley, atlas: &egui::ColorImage, ppp: f32, sigma: f32) 
                     let u = ((uv0.x + (uv1.x - uv0.x) * tx) as usize).min(aw - 1);
                     let v = ((uv0.y + (uv1.y - uv0.y) * ty) as usize).min(ah - 1);
                     let c = &mut cov[y * fw + x];
-                    *c += atlas.pixels[v * aw + u].a() as f32 / 255. * (1. - *c);
+                    *c += atlas.alpha[v * aw + u] as f32 / 255. * (1. - *c);
                 }
             }
         }
@@ -494,7 +523,7 @@ fn blur_texture(p: &Painter, g: &std::sync::Arc<egui::Galley>, level: usize) -> 
         pending.remove(&k);
         if let Some((image, at, size)) = made {
             // Lines not drawn for a while (an old song, another size) give their textures back.
-            lines.retain(|_, e| now - e.used < 600);
+            lines.retain(|_, e| now.saturating_sub(e.used) < 600);
             let tex = ctx.load_texture("blurred-line", image, egui::TextureOptions::LINEAR);
             lines.insert(k, Blurred { tex, at, size, used: now });
         }
@@ -786,8 +815,8 @@ pub fn crop_uv(src: f32, dst: f32) -> Rect {
 /// egui's image loaders keep bytes, decoded pixels and a GPU texture per URI forever; track last use so `trim_covers` can bound that.
 /// Two tiers: the last `COVER_KEEP` drawn keep a texture; `BYTES_PER_TEXTURE` times that keep only their small downloaded file,
 /// so scrolling back re-decodes them without a download.
-static COVER_KEEP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(96);
-const BYTES_PER_TEXTURE: usize = 8;
+static COVER_KEEP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(if cfg!(target_os = "android") { 48 } else { 96 });
+const BYTES_PER_TEXTURE: usize = if cfg!(target_os = "android") { 2 } else { 3 };
 
 /// uri -> (pass it was last drawn in, whether it may hold a texture).
 type Covers = HashMap<String, (u64, bool)>;
@@ -809,6 +838,20 @@ pub fn clear_covers(ctx: &Context) {
     for uri in all {
         ctx.forget_image(&uri);
     }
+}
+
+/// Drops cached covers, derived gray/ambient textures, and blurred lyric textures.
+#[cfg(target_os = "android")]
+pub fn trim_memory(ctx: &Context) {
+    clear_covers(ctx);
+    ctx.data_mut(|d| {
+        d.remove::<HashMap<String, egui::TextureHandle>>(egui::Id::NULL.with("gray-covers"));
+        d.remove::<HashMap<String, egui::TextureHandle>>(egui::Id::NULL.with("ambient-covers"));
+    });
+    let cache = blur_cache(ctx);
+    let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+    cache.lines.clear();
+    cache.pending.clear();
 }
 
 pub fn touch_cover(ctx: &Context, uri: &str) {
@@ -915,8 +958,8 @@ fn gray_texture(ctx: &Context, uri: &str) -> Option<egui::TextureHandle> {
     let tex = ctx.load_texture(format!("gray:{uri}"), egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw()), egui::TextureOptions::LINEAR);
     ctx.data_mut(|d| {
         let m = d.get_temp_mut_or_default::<HashMap<String, egui::TextureHandle>>(cache);
-        if m.len() >= 64 {
-            m.clear(); // ponytail: wholesale reset past 64 covers; few items are ever greyed at once
+        if m.len() >= 16 {
+            m.clear(); // ponytail: wholesale reset past 16 covers; few items are ever greyed at once
         }
         m.insert(uri.to_owned(), tex.clone());
     });
@@ -1182,6 +1225,91 @@ struct Chunk {
     at: egui::Vec2,
     before: f32,
     width: f32,
+    /// Started on a zero-width ligature continuation glyph (e.g. `lit` + `tle` across a `tt` ligature).
+    continuation: bool,
+}
+
+fn word_chunks(g: &egui::Galley, chars: &[char], words: &[crate::backend::Word]) -> (Vec<Chunk>, Vec<f32>) {
+    let mut owner = vec![usize::MAX; chars.len()];
+    for (k, w) in words.iter().enumerate() {
+        owner[w.from.min(chars.len())..w.to.min(chars.len())].fill(k);
+    }
+    let (mut chunks, mut total, mut ci) = (Vec::<Chunk>::new(), vec![0f32; words.len()], 0usize);
+    for pr in &g.rows {
+        let mut cur: Option<usize> = None;
+        for gl in &pr.row.glyphs {
+            // Map each laid-out glyph back to its char index in `g.text()`, skipping whitespace/control chars elided at wraps.
+            let idx = if ci < chars.len() && chars[ci] == gl.chr {
+                ci
+            } else if let Some(off) = chars[ci..].iter().position(|&c| c == gl.chr).filter(|&o| chars[ci..ci + o].iter().all(|c| c.is_whitespace() || c.is_control())) {
+                ci + off
+            } else if ci < chars.len() {
+                ci
+            } else {
+                continue;
+            };
+            ci = idx + 1;
+            let k = owner[idx];
+            if k >= words.len() {
+                cur = None;
+                continue;
+            }
+            let c = match cur.filter(|&c| chunks[c].word == k && chunks[c].to == idx) {
+                Some(c) => c,
+                None => {
+                    chunks.push(Chunk {
+                        word: k,
+                        from: idx,
+                        to: idx,
+                        at: egui::vec2(pr.pos.x + gl.pos.x, pr.pos.y),
+                        before: total[k],
+                        width: 0.,
+                        continuation: gl.advance_width == 0. && !gl.chr.is_whitespace(),
+                    });
+                    cur = Some(chunks.len() - 1);
+                    chunks.len() - 1
+                }
+            };
+            chunks[c].to = idx + 1;
+            chunks[c].width += gl.advance_width;
+            total[k] += gl.advance_width;
+        }
+    }
+    (chunks, total)
+}
+
+/// Builds a `LayoutJob` for a lyric line, putting each timed word/syllable in its own `LayoutSection`.
+/// HarfBuzz never forms ligatures across section boundaries, so syllables like `lit` + `tle` never merge into a `tt`
+/// ligature in the full line galley and match `word_line`'s per-syllable layout 1:1.
+pub fn lyrics_layout_job(text: &str, words: &[crate::backend::Word], fmt: egui::TextFormat, wrap: f32, halign: egui::Align) -> egui::text::LayoutJob {
+    use egui::text::ByteIndex;
+    let mut j = egui::text::LayoutJob { text: text.to_owned(), wrap: egui::text::TextWrapping { max_width: wrap, ..Default::default() }, halign, ..Default::default() };
+    if words.is_empty() || text.is_empty() {
+        j.sections.push(egui::text::LayoutSection { leading_space: 0., byte_range: ByteIndex(0)..ByteIndex(text.len()), format: fmt });
+        return j;
+    }
+    let byte_of: Vec<usize> = text.char_indices().map(|(b, _)| b).chain(std::iter::once(text.len())).collect();
+    let n = byte_of.len() - 1;
+    let mut pos = 0usize;
+    let mut push = |a: usize, b: usize| {
+        if a < b {
+            j.sections.push(egui::text::LayoutSection { leading_space: 0., byte_range: ByteIndex(byte_of[a])..ByteIndex(byte_of[b]), format: fmt.clone() });
+        }
+    };
+    for w in words {
+        let (a, b) = (w.from.min(n), w.to.min(n));
+        if a < pos || a >= b {
+            continue;
+        }
+        push(pos, a);
+        push(a, b);
+        pos = b;
+    }
+    push(pos, n);
+    if j.sections.is_empty() {
+        j.sections.push(egui::text::LayoutSection { leading_space: 0., byte_range: ByteIndex(0)..ByteIndex(text.len()), format: fmt });
+    }
+    j
 }
 
 /// A synced line drawn word by word at time `t`. Each word is its own piece of text: dim underneath, and over it a lit layer
@@ -1192,51 +1320,35 @@ pub fn word_line(p: &Painter, g: &std::sync::Arc<egui::Galley>, pos: Pos2, words
     let (bright, dim) = (color.gamma_multiply(alpha), color.gamma_multiply(alpha * UNSUNG));
     let Some(font) = g.job.sections.first().map(|s| s.format.font_id.clone()) else { return };
     let chars: Vec<char> = g.text().chars().collect();
-    // Which word each glyph (one per char of the line) belongs to.
-    let n = g.rows.iter().map(|r| r.row.glyphs.len()).sum::<usize>();
-    let mut owner = vec![usize::MAX; n];
-    for (k, w) in words.iter().enumerate() {
-        owner[w.from.min(n)..w.to.min(n)].fill(k);
-    }
-    let (mut chunks, mut total, mut i) = (Vec::<Chunk>::new(), vec![0f32; words.len()], 0);
-    for pr in &g.rows {
-        let mut cur: Option<usize> = None;
-        for gl in &pr.row.glyphs {
-            let k = owner[i];
-            i += 1;
-            if k >= words.len() {
-                cur = None;
-                continue;
-            }
-            let c = match cur.filter(|&c| chunks[c].word == k) {
-                Some(c) => c,
-                None => {
-                    chunks.push(Chunk { word: k, from: i - 1, to: i - 1, at: egui::vec2(pr.pos.x + gl.pos.x, pr.pos.y), before: total[k], width: 0. });
-                    cur = Some(chunks.len() - 1);
-                    chunks.len() - 1
-                }
-            };
-            chunks[c].to = i;
-            chunks[c].width += gl.advance_width;
-            total[k] += gl.advance_width;
-        }
-    }
+    let (chunks, total) = word_chunks(g, &chars, words);
+    let (mut prev_row_y, mut prev_to, mut prev_end_x) = (f32::NAN, usize::MAX, 0.0f32);
     for ch in &chunks {
         let (k, w) = (ch.word, &words[ch.word]);
         let f = ((t - w.s) / (w.e - w.s).max(0.12)).clamp(0., 1.);
         let hop = (f * PI).sin();
-        let origin = pos + ch.at + egui::vec2(0., -lift * hop);
         let word = p.layout_no_wrap(chars[ch.from..ch.to].iter().collect(), font.clone(), Color32::WHITE);
+        let word_w = word.size().x;
+        let at_x = if ch.continuation && (ch.at.y - prev_row_y).abs() < 0.5 && prev_to == ch.from {
+            prev_end_x
+        } else {
+            ch.at.x
+        };
+        prev_row_y = ch.at.y;
+        prev_to = ch.to;
+        prev_end_x = at_x + word_w;
+        let ch_width = if ch.continuation { word_w } else { ch.width };
+        let word_total = if ch.continuation { total[k].max(ch.before + word_w) } else { total[k] };
+        let origin = pos + egui::vec2(at_x, ch.at.y - lift * hop);
         if f <= 0. || f >= 1. {
             p.galley_with_override_text_color(origin, word, if f <= 0. { dim } else { bright });
             continue;
         }
         // The wipe edge runs from the word's start to one edge-width past its end, so it clears both ends. `u` is how far
         // the lit layer has come in at `x` points along this chunk.
-        let edge = (total[k] * 0.6).min(WIPE_PX).max(0.01);
-        let c = f * (total[k] + edge);
+        let edge = (word_total * 0.6).min(WIPE_PX).max(0.01);
+        let c = f * (word_total + edge);
         let u = |x: f32| {
-            let u = ((c - (ch.before + x.clamp(0., ch.width))) / edge).clamp(0., 1.);
+            let u = ((c - (ch.before + x.clamp(0., ch_width))) / edge).clamp(0., 1.);
             u * u * (3. - 2. * u)
         };
         p.galley_with_override_text_color(origin, word.clone(), dim);
@@ -1379,6 +1491,12 @@ pub fn backdrop_uv(anchor: Rect, r: Rect) -> Rect {
     Rect::from_min_max(egui::pos2(u(r.min.x), v(r.min.y)), egui::pos2(u(r.max.x), v(r.max.y)))
 }
 
+/// The square `r` centre-crops to: pass it as [`backdrop_uv`]'s `anchor` to fill `r` (`background-size: cover`) instead of
+/// stretching the cover to its shape. Fullscreen immersive mode uses this; the card keeps the stretch, which tiles the mirror.
+pub fn fill_anchor(r: Rect) -> Rect {
+    Rect::from_center_size(r.center(), egui::Vec2::splat(r.width().max(r.height())))
+}
+
 /// Paints the blurred backdrop texture over `y0..y1` of `card` with alpha rising 0 -> 1, so whatever is beneath dissolves into it.
 /// UVs match [`backdrop_uv`] for the same `anchor`.
 pub fn fade_blur(painter: &Painter, tex: TextureId, card: Rect, anchor: Rect, y0: f32, y1: f32, alpha: f32) {
@@ -1418,13 +1536,74 @@ pub fn fade_blur_under(painter: &Painter, tex: TextureId, card: Rect, anchor: Re
 /// A cover fetched for the player: its blurred, dimmed backdrop (`tex`, the fullscreen view), the sidebar card's
 /// tone-mapped copy (`card`) and whether that one takes black ink (`light`), the same backdrop mapped for the other ink (`alt`),
 /// and its dominant tone (hue degrees, chroma),
+/// Small CPU copy of the 96x192 blurred card backdrop (24x48) in OKLab for local ink lifting without FBO readbacks.
+pub struct SampleGrid {
+    w: usize,
+    h: usize,
+    px: Vec<[f32; 3]>,
+}
+
+impl SampleGrid {
+    fn from_image(img: &ColorImage) -> Self {
+        let [iw, ih] = img.size;
+        let (w, h) = ((iw / 4).max(1), (ih / 4).max(1));
+        let mut px = Vec::with_capacity(w * h);
+        for y in 0..h {
+            let sy = (y * 4 + 2).min(ih - 1);
+            for x in 0..w {
+                let sx = (x * 4 + 2).min(iw - 1);
+                let c = img.pixels[sy * iw + sx];
+                let (l, a, b) = crate::theme::oklab([c.r(), c.g(), c.b()]);
+                px.push([l, a, b]);
+            }
+        }
+        Self { w, h, px }
+    }
+
+    pub fn sample(&self, uv: Pos2) -> [f32; 3] {
+        let mirror = |t: f32| {
+            let m = t.rem_euclid(2.0);
+            if m <= 1.0 { m } else { 2.0 - m }
+        };
+        let u = mirror(uv.x) * (self.w - 1) as f32;
+        let v = mirror(uv.y) * (self.h - 1) as f32;
+        let (x0, y0) = ((u.floor() as usize).min(self.w - 1), (v.floor() as usize).min(self.h - 1));
+        let (x1, y1) = ((x0 + 1).min(self.w - 1), (y0 + 1).min(self.h - 1));
+        let (fx, fy) = (u - x0 as f32, v - y0 as f32);
+        let at = |x, y| self.px[y * self.w + x];
+        let (c00, c10, c01, c11) = (at(x0, y0), at(x1, y0), at(x0, y1), at(x1, y1));
+        let mut out = [0.0; 3];
+        for ch in 0..3 {
+            let top = c00[ch] * (1.0 - fx) + c10[ch] * fx;
+            let bot = c01[ch] * (1.0 - fx) + c11[ch] * fx;
+            out[ch] = top * (1.0 - fy) + bot * fy;
+        }
+        out
+    }
+}
+
+/// Lifts a sampled OKLab backdrop colour into readable foreground ink without sRGB channel clipping.
+pub fn lift_oklab([l, a, b]: [f32; 3], solid: bool) -> Color32 {
+    let c = (a * a + b * b).sqrt();
+    let (l_out, max_c, boost) = if solid {
+        ((0.80 + l * 0.18).clamp(0.80, 0.90), 0.12, 1.35)
+    } else {
+        ((0.72 + l * 0.24).clamp(0.72, 0.86), 0.14, 1.45)
+    };
+    let scale = if c > 1e-4 { (c * boost).min(max_c) / c } else { 0.0 };
+    crate::theme::oklab_to_srgb(l_out, a * scale, b * scale)
+}
+
 /// `None` for a grey cover.
 struct Art {
     tex: TextureHandle,
     card: TextureHandle,
     alt: TextureHandle,
+    card_px: std::sync::Arc<SampleGrid>,
+    alt_px: std::sync::Arc<SampleGrid>,
     light: bool,
     tone: Option<(f32, f32)>,
+    used: u64,
 }
 
 struct Backdrop {
@@ -1438,15 +1617,17 @@ struct Backdrop {
 /// What a backdrop worker sends back; `None` when the cover could not be fetched.
 type Fetched = (String, Option<Backdrop>);
 
+const MAX_ARTS: usize = if cfg!(target_os = "android") { 12 } else { 24 };
+
 pub struct Gfx {
     /// Header wash and the (s1, accent) it was drawn for.
     wash: Option<(Color32, Color32, TextureHandle)>,
     /// Cover URLs asked for (also the ones that failed, so they are not refetched) and the ones that arrived.
     asked: HashSet<String>,
-    // ponytail: never evicted; each entry is a 96px texture, add an LRU if sessions get very long.
     arts: HashMap<String, Art>,
     /// Covers whose fetch failed, and when; they theme like a grey cover instead of leaving the last song's colours up, until retried.
     failed: HashMap<String, std::time::Instant>,
+    tick: u64,
     tx: Sender<Fetched>,
     rx: Receiver<Fetched>,
 }
@@ -1454,7 +1635,21 @@ pub struct Gfx {
 impl Gfx {
     pub fn new() -> Self {
         let (tx, rx) = channel();
-        Gfx { wash: None, asked: HashSet::new(), arts: HashMap::new(), failed: HashMap::new(), tx, rx }
+        Gfx { wash: None, asked: HashSet::new(), arts: HashMap::new(), failed: HashMap::new(), tick: 0, tx, rx }
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn trim(&mut self) {
+        self.arts.clear();
+        self.asked.clear();
+        self.failed.clear();
+    }
+
+    fn touch_art(&mut self, url: &str) {
+        if let Some(a) = self.arts.get_mut(url) {
+            self.tick += 1;
+            a.used = self.tick;
+        }
     }
 
     /// Header wash tinted by the cover at `url` (the theme's accent until its tone arrives or when it is grey), redrawn as the
@@ -1462,6 +1657,7 @@ impl Gfx {
     pub fn wash(&mut self, ctx: &Context, t: &Theme, url: Option<&str>) -> TextureId {
         if let Some(u) = url {
             self.fetch(ctx, u);
+            self.touch_art(u);
         }
         let want = match url.and_then(|u| self.tone(u)) {
             Some(Some(tone)) => Theme::tinted(tone, t.dark).ax,
@@ -1504,19 +1700,31 @@ impl Gfx {
         while let Ok((k, r)) = self.rx.try_recv() {
             match r {
                 Some(b) => {
+                    if !self.arts.contains_key(&k) && self.arts.len() >= MAX_ARTS {
+                        if let Some(oldest) = self.arts.iter().min_by_key(|(_, a)| a.used).map(|(u, _)| u.clone()) {
+                            self.arts.remove(&oldest);
+                            self.asked.remove(&oldest);
+                        }
+                    }
+                    self.tick += 1;
+                    let used = self.tick;
+                    let card_px = std::sync::Arc::new(SampleGrid::from_image(&b.card));
+                    let alt_px = std::sync::Arc::new(SampleGrid::from_image(&b.alt));
                     let load = |name, img| ctx.load_texture(name, img, TextureOptions { wrap_mode: egui::TextureWrapMode::MirroredRepeat, ..TextureOptions::LINEAR });
-                    self.arts.insert(k, Art { tex: load("backdrop", b.dim), card: load("backdrop-card", b.card), alt: load("backdrop-alt", b.alt), light: b.light, tone: b.tone });
+                    self.arts.insert(k, Art { tex: load("backdrop", b.dim), card: load("backdrop-card", b.card), alt: load("backdrop-alt", b.alt), card_px, alt_px, light: b.light, tone: b.tone, used });
                 }
                 None => {
                     self.failed.insert(k, std::time::Instant::now());
                 }
             }
         }
+        self.touch_art(url);
     }
 
     /// Blurred cover for the player backdrop; `None` until it has loaded.
     pub fn backdrop(&mut self, ctx: &Context, url: &str) -> Option<TextureId> {
         self.fetch(ctx, url);
+        self.touch_art(url);
         self.arts.get(url).map(|a| a.tex.id())
     }
 
@@ -1531,7 +1739,13 @@ impl Gfx {
     /// The sidebar card's backdrop, in the bright or dark kind when `force` says so (else whichever suits the cover); `None` until it has loaded.
     pub fn card_backdrop(&mut self, ctx: &Context, url: &str, force: Option<bool>) -> Option<TextureId> {
         self.fetch(ctx, url);
+        self.touch_art(url);
         self.arts.get(url).map(|a| if force.is_some_and(|l| l != a.light) { a.alt.id() } else { a.card.id() })
+    }
+
+    /// CPU sample grid matching what `card_backdrop` draws for `url` and `force`.
+    pub fn card_samples(&self, url: &str, force: Option<bool>) -> Option<std::sync::Arc<SampleGrid>> {
+        self.arts.get(url).map(|a| if force.is_some_and(|l| l != a.light) { a.alt_px.clone() } else { a.card_px.clone() })
     }
 
     /// Whether the card's backdrop at `url` is the bright kind that takes black ink, given the same `force`.
@@ -1713,8 +1927,8 @@ mod tests {
         let mut m: super::Covers = (0..20).map(|i| (i.to_string(), (i, true))).collect();
         let (untexture, forget) = super::evict_covers(&mut m, 2, 100);
         assert_eq!(untexture.len(), 18);
-        // 18 file-only entries, 16 allowed: the two oldest go.
-        assert_eq!(forget, ["0", "1"]);
+        let expected_forget: Vec<String> = (0..(18 - 2 * super::BYTES_PER_TEXTURE)).map(|i| i.to_string()).collect();
+        assert_eq!(forget, expected_forget);
         assert!(m["19"].1 && m["18"].1 && !m["17"].1);
         // Covers on screen are never evicted.
         let mut m: super::Covers = (0..20).map(|i| (i.to_string(), (100, true))).collect();
@@ -1795,7 +2009,7 @@ mod tests {
     #[test]
     fn card_backdrop_contrasts_with_its_ink_for_any_pixel() {
         for hue in [0., 60., 120., 180., 240., 300.] {
-            // The faintest ink on each side (see `card_ink`).
+            // Primary and muted inks on dark (see `card_ink`), and faintest ink on light.
             let (on_dark, on_light) = (crate::theme::oklch(0.82, 0.02, hue), crate::theme::oklch(0.32, 0.02, hue));
             for r in (0..=255).step_by(15) {
                 for g in (0..=255).step_by(15) {
@@ -1827,6 +2041,19 @@ mod tests {
         let below = backdrop_uv(anchor, anchor.translate(egui::vec2(0., 100.)));
         assert!((below.min.y - 0.5).abs() < 1e-6 && (below.max.y - 1.).abs() < 1e-6);
     }
+
+    #[test]
+    fn fill_anchor_makes_the_cover_crop_instead_of_stretching() {
+        // A tall rect filled: the cover keeps its proportions, so u shrinks and the whole cover height shows.
+        let r = Rect::from_min_size(egui::pos2(0., 0.), egui::vec2(50., 200.));
+        let uv = backdrop_uv(fill_anchor(r), r);
+        assert!((uv.height() - 0.5).abs() < 1e-6, "the cover's full height, no reflection");
+        assert!((uv.width() - 0.25).abs() < 1e-6, "sides cropped: 50 of the 200 square");
+        assert!((uv.center().y - 0.25).abs() < 1e-6);
+        // Square: identical to anchoring on the rect itself.
+        let sq = Rect::from_min_size(egui::pos2(0., 0.), egui::vec2(80., 80.));
+        assert_eq!(backdrop_uv(fill_anchor(sq), sq), backdrop_uv(sq, sq));
+    }
 }
 
 /// egui's `animate_*` with the duration forced to zero under "Reduce motion", so every transition snaps.
@@ -1854,12 +2081,10 @@ mod blur_tests {
 
     #[test]
     fn atlas_patches_land_where_egui_says() {
-        use egui::epaint::ImageDelta;
         let mut atlas = None;
-        let image = |w, h, c| ColorImage::new([w, h], vec![c; w * h]);
-        apply_delta(&mut atlas, ImageDelta::full(image(4, 3, Color32::BLACK), Default::default()));
-        apply_delta(&mut atlas, ImageDelta::partial([1, 1], image(2, 2, Color32::WHITE), Default::default()));
-        let lit: Vec<usize> = (0..12).filter(|&i| atlas.as_ref().unwrap().pixels[i] == Color32::WHITE).collect();
+        apply_delta(&mut atlas, None, [4, 3], vec![0; 12]);
+        apply_delta(&mut atlas, Some([1, 1]), [2, 2], vec![255; 4]);
+        let lit: Vec<usize> = (0..12).filter(|&i| atlas.as_ref().unwrap().alpha[i] == 255).collect();
         assert_eq!(lit, [5, 6, 9, 10]);
     }
 
@@ -1869,7 +2094,7 @@ mod blur_tests {
         let mut out = None;
         let mut frame = ctx.run_ui(Default::default(), |ui| {
             let g = ui.painter().layout_no_wrap("Blurred lyrics".into(), FontId::proportional(30.), Color32::WHITE);
-            let atlas = ui.ctx().fonts(|f| f.image());
+            let atlas = AlphaAtlas::from_color(&ui.ctx().fonts(|f| f.image()));
             // Barely any blur against a strong, half-size one.
             out = Some([0.2, 4.8].map(|s| blur_image(&g, &atlas, 1., s).unwrap()));
         });
@@ -1890,6 +2115,43 @@ mod blur_tests {
         // 8-bit rounding eats a little of the faint tails.
         assert!((b.0 / a.0 - 1.).abs() < 0.1, "{a:?} {b:?}");
         assert!((a.1 - b.1).length() < 1., "{a:?} {b:?}");
+    }
+
+    #[test]
+    fn syllable_splits_never_form_ligatures_or_overlap() {
+        let ctx = Context::default();
+        set_fonts(&ctx, "");
+        let text = "Standing in the rain, my little girl";
+        let words = [
+            crate::backend::Word { s: 0., e: 1., from: 0, to: 8 },
+            crate::backend::Word { s: 1., e: 1.5, from: 9, to: 11 },
+            crate::backend::Word { s: 1.5, e: 2., from: 12, to: 15 },
+            crate::backend::Word { s: 2., e: 2.5, from: 16, to: 21 },
+            crate::backend::Word { s: 2.5, e: 3., from: 22, to: 24 },
+            crate::backend::Word { s: 3., e: 3.3, from: 25, to: 28 }, // "lit"
+            crate::backend::Word { s: 3.3, e: 3.7, from: 28, to: 31 }, // "tle"
+            crate::backend::Word { s: 3.7, e: 4.5, from: 32, to: 36 }, // "girl"
+        ];
+        let chars: Vec<char> = text.chars().collect();
+        let mut frame = ctx.run_ui(Default::default(), |ui| {
+            let fmt = egui::TextFormat::simple(font_w(30., Weight::Extra), Color32::WHITE);
+            for wrap in [f32::INFINITY, 260.] {
+                let g = ui.painter().layout_job(lyrics_layout_job(text, &words, fmt.clone(), wrap, egui::Align::Min));
+                let (chunks, _) = word_chunks(&g, &chars, &words);
+                let lit = chunks.iter().find(|c| c.word == 5).expect("lit");
+                let tle = chunks.iter().find(|c| c.word == 6).expect("tle");
+                let girl = chunks.iter().find(|c| c.word == 7).expect("girl");
+                assert!(!tle.continuation, "tt ligature should not form across lit|tle");
+                assert!((lit.at.y - tle.at.y).abs() < 0.5, "lit and tle wrapped apart");
+                let lit_end = lit.at.x + lit.width;
+                let tle_end = tle.at.x + tle.width;
+                assert!((tle.at.x - lit_end).abs() < 1.5, "tle detached from lit: lit_end={lit_end} tle_x={}", tle.at.x);
+                if (tle.at.y - girl.at.y).abs() < 0.5 {
+                    assert!(tle_end < girl.at.x, "tle overlaps girl: tle_end={tle_end} girl_x={}", girl.at.x);
+                }
+            }
+        });
+        frame.textures_delta.clear();
     }
 }
 

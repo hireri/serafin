@@ -891,6 +891,58 @@ impl Log {
     }
 }
 
+/// Bounded LRU cache keyed by string, evicting the least-recently-used entry past `cap`.
+pub struct Cache<V> {
+    map: HashMap<String, (u64, V)>,
+    tick: u64,
+    cap: usize,
+}
+
+impl<V> Cache<V> {
+    pub fn new(cap: usize) -> Self {
+        Self { map: HashMap::new(), tick: 0, cap }
+    }
+
+    pub fn get(&mut self, key: &str) -> Option<&V> {
+        let (used, v) = self.map.get_mut(key)?;
+        self.tick += 1;
+        *used = self.tick;
+        Some(v)
+    }
+
+    pub fn get_or_insert_with(&mut self, key: String, f: impl FnOnce() -> V) -> V
+    where
+        V: Clone,
+    {
+        self.tick += 1;
+        let t = self.tick;
+        if let Some((used, v)) = self.map.get_mut(&key) {
+            *used = t;
+            return v.clone();
+        }
+        if self.cap > 0 && self.map.len() >= self.cap {
+            if let Some(oldest) = self.map.iter().min_by_key(|(_, (u, _))| *u).map(|(k, _)| k.clone()) {
+                self.map.remove(&oldest);
+            }
+        }
+        let v = f();
+        self.map.insert(key, (t, v.clone()));
+        v
+    }
+
+    pub fn remove(&mut self, key: &str) -> Option<V> {
+        self.map.remove(key).map(|(_, v)| v)
+    }
+
+    pub fn retain(&mut self, mut f: impl FnMut(&str, &mut V) -> bool) {
+        self.map.retain(|k, (_, v)| f(k, v));
+    }
+
+    pub fn clear(&mut self) {
+        self.map.clear();
+    }
+}
+
 pub struct Data {
     pub status: Remote<backend::Status>,
     pub settings: Remote<crate::settings::Daemon>,
@@ -905,21 +957,21 @@ pub struct Data {
     /// Unix seconds when Home last finished loading (0 = never).
     pub home_at: AtomicU64,
     /// Song search results by query.
-    pub searches: Mutex<HashMap<String, Arc<Remote<Vec<Track>>>>>,
+    pub searches: Mutex<Cache<Arc<Remote<Vec<Track>>>>>,
     /// Album and artist search results by `type/query`.
-    pub item_searches: Mutex<HashMap<String, Arc<Remote<Vec<Item>>>>>,
+    pub item_searches: Mutex<Cache<Arc<Remote<Vec<Item>>>>>,
     /// Artist discographies (each release with its tracks), by artist id.
-    pub discos: Mutex<HashMap<String, Arc<Remote<Vec<Detail>>>>>,
+    pub discos: Mutex<Cache<Arc<Remote<Vec<Detail>>>>>,
     /// Error from the last library save, shown on the album page.
-    pub details: Mutex<HashMap<String, Arc<Remote<Detail>>>>,
+    pub details: Mutex<Cache<Arc<Remote<Detail>>>>,
     /// Search suggestions by query.
-    pub suggests: Mutex<HashMap<String, Arc<Remote<Suggest>>>>,
+    pub suggests: Mutex<Cache<Arc<Remote<Suggest>>>>,
     matcher: Arc<SpotifyMatcher>,
     exporting: Arc<AtomicBool>,
     /// A sign-in or sign-out finished: the sources list is out of date.
     pub account_changed: AtomicBool,
     /// Songs looked up by id, to learn which album a feed item sits on.
-    pub song_infos: Mutex<HashMap<String, Arc<Remote<Track>>>>,
+    pub song_infos: Mutex<Cache<Arc<Remote<Track>>>>,
     /// Likes and unlikes made here, by song id; they win over what the source sent, also before the liked list has loaded.
     pub provider_likes: Mutex<HashMap<String, bool>>,
     /// Prefixed ids of the favorites on SoundCloud, Jellyfin and Navidrome: SoundCloud never flags them on its tracks,
@@ -950,15 +1002,15 @@ impl Data {
             library: Remote::new(),
             lib_rev: AtomicUsize::new(0),
             home_at: AtomicU64::new(0),
-            searches: Default::default(),
-            item_searches: Default::default(),
-            discos: Default::default(),
-            details: Default::default(),
-            suggests: Default::default(),
+            searches: Mutex::new(Cache::new(16)),
+            item_searches: Mutex::new(Cache::new(16)),
+            discos: Mutex::new(Cache::new(if cfg!(target_os = "android") { 12 } else { 24 })),
+            details: Mutex::new(Cache::new(if cfg!(target_os = "android") { 32 } else { 48 })),
+            suggests: Mutex::new(Cache::new(32)),
             matcher: SpotifyMatcher::start(),
             exporting: Default::default(),
             account_changed: Default::default(),
-            song_infos: Default::default(),
+            song_infos: Mutex::new(Cache::new(48)),
             provider_likes: Default::default(),
             source_likes: Remote::new(),
             busy: Default::default(),
@@ -968,7 +1020,7 @@ impl Data {
     /// `kind` is the endpoint segment: albums | artists | playlists, or `spotify` for an imported playlist.
     pub fn detail(&self, ctx: &Context, kind: &'static str, id: &str) -> Arc<Remote<Detail>> {
         let key = format!("{kind}/{id}");
-        let r = self.details.lock().unwrap().entry(key.clone()).or_insert_with(|| Arc::new(Remote::new())).clone();
+        let r = self.details.lock().unwrap().get_or_insert_with(key.clone(), || Arc::new(Remote::new()));
         if kind == "spotify" {
             let path = format!("/spotify/playlists/{id}/tracks");
             let item = match &*self.spotify.lock() {
@@ -1247,14 +1299,14 @@ impl Data {
     }
 
     pub fn song_info(&self, ctx: &Context, id: &str) -> Arc<Remote<Track>> {
-        let r = self.song_infos.lock().unwrap().entry(id.to_string()).or_insert_with(|| Arc::new(Remote::new())).clone();
+        let r = self.song_infos.lock().unwrap().get_or_insert_with(id.to_string(), || Arc::new(Remote::new()));
         let path = format!("/music/song/{}", backend::enc(id));
         r.ensure(ctx, move || backend::get(&path));
         r
     }
 
     pub fn search(&self, ctx: &Context, q: &str) -> Arc<Remote<Vec<Track>>> {
-        let r = self.searches.lock().unwrap().entry(q.to_string()).or_insert_with(|| Arc::new(Remote::new())).clone();
+        let r = self.searches.lock().unwrap().get_or_insert_with(q.to_string(), || Arc::new(Remote::new()));
         let path = format!("/mix/search?q={}", backend::enc(q));
         r.ensure(ctx, move || backend::get::<Vec<Track>>(&path).map(|mut v| {
             v.retain(|t| !hidden(t.explicit, t.video));
@@ -1264,7 +1316,7 @@ impl Data {
     }
 
     pub fn suggest(&self, ctx: &Context, q: &str) -> Arc<Remote<Suggest>> {
-        let r = self.suggests.lock().unwrap().entry(q.to_string()).or_insert_with(|| Arc::new(Remote::new())).clone();
+        let r = self.suggests.lock().unwrap().get_or_insert_with(q.to_string(), || Arc::new(Remote::new()));
         let path = format!("/mix/suggest?q={}", backend::enc(q));
         r.ensure(ctx, move || backend::get::<Suggest>(&path).map(|mut s| {
             s.items.retain(|i| !hidden(i.explicit, i.video));
@@ -1290,7 +1342,7 @@ impl Data {
 
     /// Page `page` of the results of one type (`kind`: song | video | album | artist | top) matching `q`.
     pub fn search_items(&self, ctx: &Context, q: &str, kind: &'static str, page: usize) -> Arc<Remote<Vec<Item>>> {
-        let r = self.item_searches.lock().unwrap().entry(format!("{kind}/{page}/{q}")).or_insert_with(|| Arc::new(Remote::new())).clone();
+        let r = self.item_searches.lock().unwrap().get_or_insert_with(format!("{kind}/{page}/{q}"), || Arc::new(Remote::new()));
         let path = format!("/mix/search/items?q={}&type={kind}&page={page}", backend::enc(q));
         r.ensure(ctx, move || backend::get::<Vec<Item>>(&path).map(|mut v| {
             v.retain(|i| !hidden(i.explicit, i.video));
@@ -1301,10 +1353,20 @@ impl Data {
 
     /// Every album, EP and single of an artist with its tracks, newest first.
     pub fn discography(&self, ctx: &Context, artist_id: &str) -> Arc<Remote<Vec<Detail>>> {
-        let r = self.discos.lock().unwrap().entry(artist_id.to_string()).or_insert_with(|| Arc::new(Remote::new())).clone();
+        let r = self.discos.lock().unwrap().get_or_insert_with(artist_id.to_string(), || Arc::new(Remote::new()));
         let path = format!("/music/discography/{}", backend::enc(artist_id));
         r.ensure(ctx, move || backend::get::<Vec<Detail>>(&path).map(|v| v.into_iter().map(Detail::clean).filter(|d| !d.tracks.is_empty()).collect()));
         r
+    }
+
+    /// Clears transient detail, discography, search, suggestion and song-info caches while keeping library, home, history and account state.
+    pub fn trim_caches(&self) {
+        self.searches.lock().unwrap().clear();
+        self.item_searches.lock().unwrap().clear();
+        self.suggests.lock().unwrap().clear();
+        self.song_infos.lock().unwrap().clear();
+        self.discos.lock().unwrap().clear();
+        self.details.lock().unwrap().clear();
     }
 
     /// Drops what was fetched under the old content filters so it is fetched again (Spotify imports keep their match progress).
@@ -1352,11 +1414,8 @@ impl Data {
         self.library.reset();
         self.source_likes.reset();
         self.provider_likes.lock().unwrap().clear();
-        self.searches.lock().unwrap().clear();
-        self.item_searches.lock().unwrap().clear();
-        self.details.lock().unwrap().clear();
+        self.trim_caches();
         self.matcher.clear();
-        self.song_infos.lock().unwrap().clear();
         PAGES_GEN.fetch_add(1, Ordering::SeqCst);
         // Tests call this too; they must not wipe the real cache.
         if !cfg!(test) {
@@ -1656,5 +1715,35 @@ mod log_tests {
         assert_eq!((st.plays, st.songs, st.artists), (5, 3, 2));
         assert_eq!((st.top_songs[0].1, st.top_artists[0].2), (3, 4));
         assert_eq!(plain("スープを盗む（うた：琴葉茜）"), "スープを盗む うた 琴葉茜");
+    }
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+
+    #[test]
+    fn lru_evicts_oldest_and_bumps_on_hit() {
+        let mut c = Cache::new(2);
+        assert_eq!(c.get_or_insert_with("a".into(), || 1), 1);
+        assert_eq!(c.get_or_insert_with("b".into(), || 2), 2);
+        // Hit "a" so "b" becomes the least recently used.
+        assert_eq!(c.get("a"), Some(&1));
+        assert_eq!(c.get_or_insert_with("c".into(), || 3), 3);
+        assert_eq!(c.get("a"), Some(&1));
+        assert_eq!(c.get("b"), None);
+        assert_eq!(c.get("c"), Some(&3));
+    }
+
+    #[test]
+    fn trim_caches_clears_transient_maps_only() {
+        let d = Data::new();
+        d.library.replace(Arc::new(vec![]));
+        d.details.lock().unwrap().get_or_insert_with("albums/1".into(), || Arc::new(Remote::new()));
+        d.searches.lock().unwrap().get_or_insert_with("q".into(), || Arc::new(Remote::new()));
+        d.trim_caches();
+        assert!(d.details.lock().unwrap().get("albums/1").is_none());
+        assert!(d.searches.lock().unwrap().get("q").is_none());
+        assert!(d.library.ready().is_some());
     }
 }

@@ -22,7 +22,6 @@ import kotlinx.serialization.json.long
 import timber.log.Timber
 import java.io.File
 import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.time.Duration
@@ -44,16 +43,32 @@ object PoToken {
     private const val USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) " +
         "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.3"
 
-    private val http = OkHttpClient.Builder().connectTimeout(Duration.ofSeconds(10)).callTimeout(Duration.ofSeconds(20)).build()
+    private val http = Http.client.newBuilder().connectTimeout(Duration.ofSeconds(10)).callTimeout(Duration.ofSeconds(20)).build()
     private val lock = Mutex()
     private var page: Page? = null
     private var idle: Job? = null
 
     /** How long the webview (some 260 MB across its processes) outlives the last request. A var so the test can shorten it. */
-    internal var idleMs = 10 * 60_000L
+    internal var idleMs = 2 * 60_000L
 
     fun install() {
         PoTokenGenerator.provider = { videoId, visitorData -> mint(videoId, visitorData) }
+    }
+
+    /** Reclaims an idle page right away when memory is tight; skipped if a mint currently holds the lock. */
+    fun trim() {
+        if (!lock.tryLock()) return
+        try {
+            idle?.cancel()
+            idle = null
+            if (page != null) {
+                Timber.tag(TAG).d("Trimming idle PoToken page")
+                page?.close()
+                page = null
+            }
+        } finally {
+            lock.unlock()
+        }
     }
 
     /** A script page the BotGuard code runs in: `eval` runs an async function body and returns what it `return`s. */

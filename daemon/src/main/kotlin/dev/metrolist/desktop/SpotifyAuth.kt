@@ -23,7 +23,6 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.File
@@ -46,8 +45,8 @@ object SpotifyAuth {
     private const val REJECTED = 2
     private const val UNREACHABLE = "Couldn't reach Spotify. Try again in a moment."
     private val json = Json { ignoreUnknownKeys = true }
-    private val http = OkHttpClient.Builder().connectTimeout(20, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS)
-        .dropDeadConnections().build()
+    private val http = Http.client.newBuilder().connectTimeout(20, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS)
+        .dropDeadConnections(Http.client.connectionPool).build()
 
     class Tokens(val bearer: String, val clientToken: String?)
     private class Token(val login: SpotifyLogin, val tokens: Tokens, val expiresAt: Long)

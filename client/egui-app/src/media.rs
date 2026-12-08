@@ -3,7 +3,9 @@
 
 #[cfg(not(target_os = "android"))]
 use std::sync::mpsc::{self, Receiver};
-use std::time::{Duration, Instant};
+#[cfg(any(not(target_os = "android"), test))]
+use std::time::Duration;
+use std::time::Instant;
 
 #[cfg(not(target_os = "android"))]
 use souvlaki::{

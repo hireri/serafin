@@ -24,7 +24,6 @@ struct Pan {
     up: bool,
     down: bool,
     strip: Option<Id>,
-    owner: Option<Id>,
     hit_block: bool,
     hit_modal: bool,
     /// Whether this drag is a back swipe; decided once, when the axis locks.
@@ -424,20 +423,8 @@ pub fn reset(ctx: &Context, id: impl std::hash::Hash + std::fmt::Debug) {
 pub struct Pending {
     sid: Id,
     st: Fling,
-    dy: f32,
-    released: Option<f32>,
     /// The area's layer and the first shape it will paint.
     from: (LayerId, usize),
-}
-
-/// What a drag did to the area this frame.
-pub struct Scrolled {
-    /// The vertical drag delta while this area owns the drag (downwards positive), also while frozen.
-    pub dy: f32,
-    /// The area sits at its top.
-    pub top: bool,
-    /// The drag ended this frame, with this vertical velocity.
-    pub released: Option<f32>,
 }
 
 /// Vertical page scrolling that follows the finger and flings: configure the area with `pre`, show it, then call `post` with its output.
@@ -451,7 +438,6 @@ pub fn pre(ui: &Ui, id: impl std::hash::Hash + std::fmt::Debug, area: ScrollArea
     let open = modal || (!p.hit_block && !p.hit_modal);
     let inside = p.origin.is_some_and(|o| st.rect.is_some_and(|r| r.contains(o))) && open && !inert(ctx);
     let mut dy = 0.;
-    let mut released = None;
     if inside {
         ctx.data_mut(|d| {
             let mut f: Frames = d.get_temp(key()).unwrap_or_default();
@@ -462,7 +448,6 @@ pub fn pre(ui: &Ui, id: impl std::hash::Hash + std::fmt::Debug, area: ScrollArea
     let owner = ctx.data(|d| d.get_temp::<Frames>(key())).and_then(|f| f.prev.claim);
     if p.axis == 2 && inside && owner == Some(sid) {
         if p.up {
-            released = Some(p.v.y);
             if !freeze {
                 st.fling = Spline::new(-p.v.y);
             }
@@ -492,10 +477,10 @@ pub fn pre(ui: &Ui, id: impl std::hash::Hash + std::fmt::Debug, area: ScrollArea
         }
     }
     let area = area.scroll_source(ScrollSource { drag: DragScroll::Never, ..Default::default() }).vertical_scroll_offset(st.off.max(0.));
-    (area, Pending { sid, st, dy, released, from: (ui.layer_id(), super::morph::next(ui)) })
+    (area, Pending { sid, st, from: (ui.layer_id(), super::morph::next(ui)) })
 }
 
-pub fn post<R>(ctx: &Context, mut pend: Pending, out: &ScrollAreaOutput<R>) -> Scrolled {
+pub fn post<R>(ctx: &Context, mut pend: Pending, out: &ScrollAreaOutput<R>) {
     let shown = out.state.clamped_offset().y;
     let max = (out.content_size.y - out.inner_rect.height()).max(0.);
     // Content that just changed height is not being pulled past its end.
@@ -521,7 +506,6 @@ pub fn post<R>(ctx: &Context, mut pend: Pending, out: &ScrollAreaOutput<R>) -> S
     pend.st.max = max;
     pend.st.rect = Some(out.inner_rect);
     ctx.data_mut(|d| d.insert_temp(pend.sid, pend.st));
-    Scrolled { top: shown <= 0.5, dy: pend.dy, released: pend.released }
 }
 
 #[cfg(test)]

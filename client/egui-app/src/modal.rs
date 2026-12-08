@@ -59,7 +59,7 @@ pub fn show(ctx: &Context, t: &Theme, id: &'static str, width: f32, add: impl Fn
         ui.allocate_rect(rect, egui::Sense::click_and_drag());
         let p = ui.painter().clone().with_clip_rect(scr);
         shadow(&p, rect, 16., 16, 40, 102);
-        p.rect_filled(rect, rad(16.), t.s2);
+        crate::phone::player::paint_modal_bg(ui, rect, rad(16.), t);
         let mut c = Card { ui, t, p, l: x0 + PAD, w: width - 2. * PAD, y: rect.min.y + PAD };
         add(&mut c);
         let nh = c.y + PAD - rect.min.y;
@@ -98,7 +98,8 @@ impl Card<'_> {
         self.y += 14.;
         let r = Rect::from_min_size(pos2(self.l, self.y), vec2(self.w, 36.));
         let fid = self.ui.scope_id().with(id);
-        self.p.rect_filled(r, rad(10.), self.t.s1);
+        let field_bg = if crate::phone::player::has_backdrop(self.ui.ctx()) { self.t.tx.gamma_multiply(0.08) } else { self.t.s1 };
+        self.p.rect_filled(r, rad(10.), field_bg);
         let focused = self.ui.memory(|m| m.has_focus(fid));
         if focused {
             self.p.rect_stroke(r, rad(10.), egui::Stroke::new(2., self.t.ax), egui::StrokeKind::Inside);

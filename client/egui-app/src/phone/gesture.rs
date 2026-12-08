@@ -73,7 +73,6 @@ pub struct Swipe {
     pub armed: Option<Dir>,
     /// Set on the frame the finger is released while armed.
     pub fired: Option<Dir>,
-    pub dragging: bool,
 }
 
 /// Horizontal swipe on a list row occupying `rect`: paint the row at `rect.translate(vec2(sw.dx, 0.))` and the underlay with [`swipe_actions`].
@@ -129,7 +128,7 @@ pub fn swipe_row(ui: &Ui, key: impl std::hash::Hash + std::fmt::Debug, rect: Rec
     }
     ctx.data_mut(|m| m.insert_temp(id, st));
     let dx = motion::drag(ctx, id.with("x"), shown, 0., motion::P);
-    Swipe { dx, armed: if st.armed { dir } else { None }, fired, dragging: st.on }
+    Swipe { dx, armed: if st.armed { dir } else { None }, fired }
 }
 
 /// Underlay of a swiped row: the accent "Play next" lane on the left, the "Add to queue" lane on the right. Call before painting the row.
@@ -160,7 +159,6 @@ pub struct Pull {
     pub lift: f32,
     /// True once, on the frame the threshold is crossed (mid-drag).
     pub fired: bool,
-    pub dragging: bool,
 }
 
 /// Vertical pull started inside `rect`: up to open (threshold [`PULL_OPEN`]), down to close ([`PULL_CLOSE`]). Commits as soon as the threshold is crossed.
@@ -197,7 +195,7 @@ pub fn pull_commit(ui: &Ui, key: impl std::hash::Hash + std::fmt::Debug, rect: R
     }
     ctx.data_mut(|m| m.insert_temp(id, st));
     let lift = motion::drag(ctx, id.with("y"), held, 0., motion::P);
-    Pull { lift, fired, dragging: st.on && !st.done }
+    Pull { lift, fired }
 }
 
 /// Swipe rows and the pull, drawn below the springs in the `motion` gallery.

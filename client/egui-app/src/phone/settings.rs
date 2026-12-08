@@ -51,7 +51,7 @@ const MAIN: [(&str, &[(&str, &str, Cat)]); 3] = [
 impl App {
     /// How far settings is off-screen to the right last frame (1 = gone); `phone_content_of` draws the page below while it is on its way in.
     pub(crate) fn settings_slide(ctx: &egui::Context) -> f32 {
-        ctx.data(|d| d.get_temp::<motion::Spring>(Id::new("phone-settings-slide"))).map_or(1., |s| s.x)
+        ctx.data(|d| d.get_temp::<motion::Spring>(Id::unique("phone-settings-slide"))).map_or(1., |s| s.x)
     }
 
     /// Settings slides in from the right like its own pages, and out again when the route leaves it. Call every frame: it keeps the
@@ -61,7 +61,7 @@ impl App {
         // The swipe moves the open category if there is one, else all of settings.
         let deep = ST.with(|s| s.borrow().nav.depth() > 0);
         let whole = swipe.filter(|_| on && !deep);
-        let x = motion::drag(ui.ctx(), Id::new("phone-settings-slide"), whole, if on { 0. } else { 1. }, motion::PAGE);
+        let x = motion::drag(ui.ctx(), Id::unique("phone-settings-slide"), whole, if on { 0. } else { 1. }, motion::PAGE);
         if x < 0.999 {
             self.phone_settings(ui, rect, x, on, swipe.filter(|_| on && deep));
         }
@@ -83,7 +83,7 @@ impl App {
         let mut pop = false;
         let mut close = false;
         // Sliding out, it takes no touches: the next tap goes to the page.
-        egui::Area::new(Id::new("phone-settings")).order(egui::Order::Middle).fixed_pos(rect.min).constrain(false).interactable(on).show(&ctx, |ui| {
+        egui::Area::new(Id::unique("phone-settings")).order(egui::Order::Middle).fixed_pos(rect.min).constrain(false).interactable(on).show(&ctx, |ui| {
             let was = scroll::set_inert(&ctx, !on);
             scroll::mute(ui);
             // The shade reaches up behind the status bar; the page itself stays below it.
@@ -96,7 +96,7 @@ impl App {
                 ui.allocate_rect(rect, Sense::click_and_drag());
             }
             let mut nav = std::mem::take(&mut st.nav);
-            nav.show(ui, &t, Id::new("phone-settings-nav"), rect, swipe, |ui, c| {
+            nav.show(ui, &t, Id::unique("phone-settings-nav"), rect, swipe, |ui, c| {
                 let r = ui.max_rect();
                 match c {
                     None => close |= self.settings_screen(ui, r, None, &mut st),
@@ -127,7 +127,7 @@ impl App {
     fn settings_screen(&mut self, ui: &mut Ui, rect: Rect, cat: Option<Cat>, st: &mut St) -> bool {
         let t = self.t;
         let ctx = ui.ctx().clone();
-        let id = Id::new(("phone-settings-page", cat));
+        let id = Id::unique(("phone-settings-page", cat));
         let m = metrics(&ctx, screen(&ctx));
         let x = (rect.min.x + PAD, rect.max.x - PAD);
         let hid = id.with("h");
@@ -185,7 +185,7 @@ impl App {
             st.go = go;
         }
         // Sticky bar: its backing and title fade in as the large title scrolls away.
-        let p = ((po.state.offset().y - 4.) / 40.).clamp(0., 1.);
+        let p = ((po.state.clamped_offset().y - 4.) / 40.).clamp(0., 1.);
         let bar = Rect::from_min_size(rect.min, vec2(rect.width(), BAR_H));
         let pt = ui.painter();
         pt.rect_filled(bar, 0., t.s0.gamma_multiply(p));
@@ -242,7 +242,7 @@ impl App {
     /// The "Search settings" field; returns its height.
     fn search_field(&self, ui: &mut Ui, r: Rect, q: &mut String) -> f32 {
         let t = self.t;
-        let sid = Id::new("phone-settings-search");
+        let sid = Id::unique("phone-settings-search");
         let focus = ui.memory(|m| m.has_focus(sid));
         ui.painter().rect_filled(r, rad(26.), t.s2);
         if focus {

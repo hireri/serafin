@@ -5,7 +5,7 @@
 
 use crate::gfx::Pressed;
 use crate::{viz_gl, viz_thread};
-use eframe::egui::{self, pos2, Align2, Color32, FontId, Rect, Sense, Ui};
+use eframe::egui::{self, pos2, Align2, Color32, Context, FontId, Rect, Sense, Ui};
 use eframe::egui_glow::{self, glow, glow::HasContext};
 use libloading::Library;
 use std::ffi::{c_char, c_void, CString};
@@ -24,6 +24,7 @@ pub(crate) const EASE: f32 = 0.3;
 pub(crate) struct Lib {
     _lib: Library,
     create: unsafe extern "C" fn() -> Handle,
+    pub(crate) destroy: unsafe extern "C" fn(Handle),
     pub(crate) window_size: unsafe extern "C" fn(Handle, usize, usize),
     pub(crate) load_preset: unsafe extern "C" fn(Handle, *const c_char, bool),
     pub(crate) pcm_add: unsafe extern "C" fn(Handle, *const f32, u32, i32),
@@ -58,6 +59,7 @@ pub(crate) fn lib() -> Option<&'static Lib> {
         }
         Some(Lib {
             create: sym!("projectm_create"),
+            destroy: sym!("projectm_destroy"),
             window_size: sym!("projectm_set_window_size"),
             load_preset: sym!("projectm_load_preset_file"),
             pcm_add: sym!("projectm_pcm_add_float"),
@@ -93,7 +95,18 @@ struct Inst {
     pending: Option<((i32, i32), Instant)>,
 }
 
-// The handle is only ever touched from the render thread, inside the paint callback. It lives until the process exits.
+impl Inst {
+    unsafe fn teardown(self, gl: &glow::Context, l: &Lib) {
+        gl.delete_texture(self.tex);
+        gl.delete_texture(self.save);
+        gl.delete_texture(self.smooth);
+        if !self.h.is_null() {
+            (l.destroy)(self.h);
+        }
+    }
+}
+
+// The handle is only ever touched from the render thread, inside the paint callback.
 unsafe impl Send for Inst {}
 
 #[derive(Default)]
@@ -104,6 +117,55 @@ struct Gpu {
     worker: Option<Option<viz_thread::Worker>>,
     /// Preset to switch to at the next frame.
     request: Option<PathBuf>,
+    last_used: Option<Instant>,
+    teardown: bool,
+}
+
+fn gpu_id() -> egui::Id {
+    egui::Id::unique("viz-pm")
+}
+
+/// Drops the background projectM thread and GL/EGL context once it has been idle for `max_idle_secs`.
+pub fn trim_idle(ctx: &Context, max_idle_secs: f64) {
+    let id = gpu_id();
+    let Some(st) = ctx.data(|d| d.get_temp::<Arc<Mutex<Gpu>>>(id)) else { return };
+    let remove = {
+        let mut s = st.lock().unwrap();
+        if !s.last_used.is_some_and(|t| t.elapsed().as_secs_f64() > max_idle_secs) {
+            return;
+        }
+        s.worker = None;
+        s.request = None;
+        s.last_used = None;
+        if s.inst.is_some() {
+            s.teardown = true;
+            false
+        } else {
+            true
+        }
+    };
+    if remove {
+        ctx.data_mut(|d| {
+            d.remove::<Arc<Mutex<Gpu>>>(id);
+        });
+    }
+}
+
+/// Immediately drops the projectM worker and clears its cached GPU state.
+#[cfg(target_os = "android")]
+pub fn drop_now(ctx: &Context) {
+    let id = gpu_id();
+    let Some(st) = ctx.data(|d| d.get_temp::<Arc<Mutex<Gpu>>>(id)) else { return };
+    {
+        let mut s = st.lock().unwrap();
+        s.worker = None;
+        s.request = None;
+        s.last_used = None;
+        s.teardown = true;
+    }
+    ctx.data_mut(|d| {
+        d.remove::<Arc<Mutex<Gpu>>>(id);
+    });
 }
 
 /// Preset list and what is playing; UI side.
@@ -170,11 +232,15 @@ pub fn paint(ui: &Ui, rect: Rect, pcm: &[f32], opacity: f32, radius: f32) {
     }
     let now = ctx.input(|i| i.time);
     let resp = ui.interact(rect, id.with("hit"), Sense::click());
-    let st: Arc<Mutex<Gpu>> = ctx.data_mut(|d| d.get_temp_mut_or_insert_with::<Arc<Mutex<Gpu>>>(egui::Id::unique("viz-pm"), Default::default).clone());
-    if !deck.started || resp.pressed() || now - deck.since > PRESET_SECS {
-        deck.cur = if deck.started { (deck.cur + 1 + pcg(now.to_bits()) as usize % deck.list.len().max(2).saturating_sub(1)) % deck.list.len() } else { pcg(now.to_bits()) as usize % deck.list.len() };
-        (deck.since, deck.started) = (now, true);
-        st.lock().unwrap().request = Some(deck.list[deck.cur].clone());
+    let st: Arc<Mutex<Gpu>> = ctx.data_mut(|d| d.get_temp_mut_or_insert_with::<Arc<Mutex<Gpu>>>(gpu_id(), Default::default).clone());
+    {
+        let mut g = st.lock().unwrap();
+        g.last_used = Some(Instant::now());
+        if !deck.started || resp.pressed() || now - deck.since > PRESET_SECS {
+            deck.cur = if deck.started { (deck.cur + 1 + pcg(now.to_bits()) as usize % deck.list.len().max(2).saturating_sub(1)) % deck.list.len() } else { pcg(now.to_bits()) as usize % deck.list.len() };
+            (deck.since, deck.started) = (now, true);
+            g.request = Some(deck.list[deck.cur].clone());
+        }
     }
     ctx.data_mut(|d| d.insert_temp(id, deck.clone()));
     // Presets are stepped per frame, so a fixed rate keeps their speed the same whatever the frame rate setting or focus.
@@ -190,6 +256,35 @@ pub fn paint(ui: &Ui, rect: Rect, pcm: &[f32], opacity: f32, radius: f32) {
         p.text(pos2(rect.min.x + 16., rect.min.y + 118.), Align2::LEFT_TOP, name, FontId::proportional(12.), Color32::WHITE.gamma_multiply(0.8 * shown * opacity));
     }
     ctx.request_repaint_after(Duration::from_millis(1000 / fps as u64));
+}
+
+/// Paints the live MilkDrop frame blurred inside `rect` (aligned 1:1 with `card`), for modals over the visualizer.
+pub fn paint_blur(painter: &egui::Painter, rect: Rect, card: Rect, corners: egui::CornerRadius, opacity: f32) -> bool {
+    let ctx = painter.ctx();
+    if !viz_gl::usable(ctx) || !rect.is_positive() || !card.is_positive() || opacity <= 0.001 {
+        return false;
+    }
+    let Some(st) = ctx.data(|d| d.get_temp::<Arc<Mutex<Gpu>>>(gpu_id())) else { return false };
+    let uv_map = [
+        (rect.min.x - card.min.x) / card.width(),
+        (card.max.y - rect.max.y) / card.height(),
+        rect.width() / card.width(),
+        rect.height() / card.height(),
+        26. / card.width(),
+        26. / card.height(),
+    ];
+    let (top_r, bot_r) = (corners.nw as f32, corners.sw as f32);
+    let gl_shared = viz_gl::shared(ctx);
+    let cb = egui_glow::CallbackFn::new(move |info, gp| {
+        let mut s = st.lock().unwrap();
+        if let Some(Some(worker)) = &mut s.worker {
+            worker.show(|tex, fade| viz_gl::run_blur_glass(&gl_shared, &info, gp, tex, uv_map, top_r, bot_r, opacity * fade));
+        } else if let Some(i) = &s.inst {
+            viz_gl::run_blur_glass(&gl_shared, &info, gp, i.smooth, uv_map, top_r, bot_r, opacity);
+        }
+    });
+    painter.add(egui::PaintCallback { rect, callback: Arc::new(cb) });
+    true
 }
 
 pub(crate) fn make_tex(gl: &glow::Context, w: i32, h: i32, filter: u32) -> Option<glow::Texture> {
@@ -236,9 +331,19 @@ fn run(st: &Arc<Mutex<Gpu>>, gl_shared: &viz_gl::Shared, pcm: &[f32], (radius, o
     let Some(l) = lib() else { return };
     let gl = gp.gl();
     let mut s = st.lock().unwrap();
+    if s.teardown {
+        s.teardown = false;
+        if let Some(i) = s.inst.take() {
+            unsafe { i.teardown(gl, l) };
+        }
+    }
     if s.failed {
+        if let Some(i) = s.inst.take() {
+            unsafe { i.teardown(gl, l) };
+        }
         return;
     }
+    s.last_used = Some(Instant::now());
     let vp = info.viewport_in_pixels();
     // Rendered at no more than 1080 lines and stretched by the blit: presets are soft enough that more pixels only cost GPU.
     let k = (1080. / vp.height_px as f32).min(1.);
@@ -270,7 +375,16 @@ fn run(st: &Arc<Mutex<Gpu>>, gl_shared: &viz_gl::Shared, pcm: &[f32], (radius, o
                 gl.delete_texture(i.tex);
                 gl.delete_texture(i.save);
                 gl.delete_texture(i.smooth);
-                let (Some(tex), Some(save), Some(smooth)) = (make_tex(gl, want.0, want.1, glow::LINEAR), make_tex(gl, want.0, want.1, glow::NEAREST), make_tex(gl, want.0, want.1, glow::LINEAR)) else { return s.failed = true };
+                let (tex, save, smooth) = (make_tex(gl, want.0, want.1, glow::LINEAR), make_tex(gl, want.0, want.1, glow::NEAREST), make_tex(gl, want.0, want.1, glow::LINEAR));
+                let (Some(tex), Some(save), Some(smooth)) = (tex, save, smooth) else {
+                    for t in [tex, save, smooth].into_iter().flatten() {
+                        gl.delete_texture(t);
+                    }
+                    if let Some(i) = s.inst.take() {
+                        (l.destroy)(i.h);
+                    }
+                    return s.failed = true;
+                };
                 (i.tex, i.save, i.smooth, i.size, i.pending) = (tex, save, smooth, want, None);
                 (l.window_size)(i.h, want.0 as usize, want.1 as usize);
             }
@@ -278,12 +392,18 @@ fn run(st: &Arc<Mutex<Gpu>>, gl_shared: &viz_gl::Shared, pcm: &[f32], (radius, o
         let (w, h) = s.inst.as_ref().map_or(want, |i| i.size);
         if s.inst.is_none() {
             let handle = start(l, fps);
-            let (tex, save, smooth) = (make_tex(gl, w, h, glow::LINEAR), make_tex(gl, w, h, glow::NEAREST), make_tex(gl, w, h, glow::LINEAR));
-            let (Some(tex), Some(save), Some(smooth)) = (tex, save, smooth) else { return s.failed = true };
             if handle.is_null() {
                 eprintln!("viz: projectM could not start (it needs OpenGL 3.3)");
                 return s.failed = true;
             }
+            let (tex, save, smooth) = (make_tex(gl, w, h, glow::LINEAR), make_tex(gl, w, h, glow::NEAREST), make_tex(gl, w, h, glow::LINEAR));
+            let (Some(tex), Some(save), Some(smooth)) = (tex, save, smooth) else {
+                for t in [tex, save, smooth].into_iter().flatten() {
+                    gl.delete_texture(t);
+                }
+                (l.destroy)(handle);
+                return s.failed = true;
+            };
             (l.window_size)(handle, w as usize, h as usize);
             s.inst = Some(Inst { h: handle, tex, smooth, save, size: (w, h), last: Instant::now() - Duration::from_secs(1), fps, pending: None });
         }

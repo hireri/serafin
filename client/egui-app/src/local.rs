@@ -246,6 +246,20 @@ fn read(p: &Path, mtime: u64, size: u64) -> Option<Entry> {
     Some(Entry { mtime, size, no, track })
 }
 
+/// Shrinks embedded art larger than 800px on either side to JPEG so huge covers don't bloat RAM/VRAM.
+fn downscale_cover(data: &[u8]) -> Option<Vec<u8>> {
+    let reader = image::ImageReader::new(std::io::Cursor::new(data)).with_guessed_format().ok()?;
+    let (w, h) = reader.into_dimensions().ok()?;
+    if w <= 800 && h <= 800 {
+        return None;
+    }
+    let img = image::load_from_memory(data).ok()?;
+    let rgb = img.resize(800, 800, image::imageops::FilterType::Triangle).into_rgb8();
+    let mut out = Vec::new();
+    rgb.write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 85)).ok()?;
+    Some(out)
+}
+
 /// The folder's cover image if it has one, else the file's embedded art saved once per album to the cover cache.
 fn cover(p: &Path, album: Option<&str>, tag: Option<&lofty::tag::Tag>) -> Option<String> {
     let dir = p.parent()?;
@@ -253,18 +267,32 @@ fn cover(p: &Path, album: Option<&str>, tag: Option<&lofty::tag::Tag>) -> Option
         return Some(format!("file://{}", c.display()));
     }
     let pic = tag?.pictures().first()?;
-    let ext = match pic.data().get(..2)? {
+    let data = pic.data();
+    let ext = match data.get(..2)? {
         [0xFF, 0xD8] => "jpg",
         [0x89, b'P'] => "png",
         _ => return None,
     };
     let mut h = std::collections::hash_map::DefaultHasher::new();
     (dir, album).hash(&mut h);
-    let out = crate::backend::data_dir().join("cache").join("covers").join(format!("{:016x}.{ext}", h.finish()));
-    if !out.exists() {
-        fs::create_dir_all(out.parent()?).ok()?;
-        fs::write(&out, pic.data()).ok()?;
-    }
+    let hash = h.finish();
+    let dir_cache = crate::backend::data_dir().join("cache").join("covers");
+    let jpg = dir_cache.join(format!("{hash:016x}.jpg"));
+    let orig = dir_cache.join(format!("{hash:016x}.{ext}"));
+    let out = if jpg.exists() {
+        jpg
+    } else if orig.exists() {
+        orig
+    } else {
+        fs::create_dir_all(&dir_cache).ok()?;
+        let resized = downscale_cover(data);
+        let (path, bytes) = match &resized {
+            Some(b) => (&jpg, b.as_slice()),
+            None => (&orig, data),
+        };
+        fs::write(path, bytes).ok()?;
+        path.clone()
+    };
     Some(format!("file://{}", out.display()))
 }
 

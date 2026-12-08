@@ -136,7 +136,7 @@ mod tests {
 
     #[test]
     fn a_held_spring_sits_exactly_under_the_finger() {
-        let (ctx, id) = (Context::default(), Id::new("held"));
+        let (ctx, id) = (Context::default(), Id::unique("held"));
         for x in [0., 0.2, 0.5, 0.55] {
             assert_eq!(drag(&ctx, id, Some(x), 0., P), x);
         }

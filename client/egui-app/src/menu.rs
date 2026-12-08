@@ -84,7 +84,7 @@ pub fn show_sized(ctx: &Context, t: &Theme, id: &'static str, open: &mut bool, a
         ui.set_opacity(1. - 0.5 * crate::phone::scroll::peek(ctx));
         let p = ui.painter().clone();
         shadow(&p, rect, 14., 16, 40, 102);
-        p.rect_filled(rect, rad(14.), t.s2);
+        crate::phone::player::paint_modal_bg(ui, rect, rad(14.), t);
         let (x0, x1) = (rect.min.x + 6., rect.max.x - 6.);
         let mut y = rect.min.y + 6.;
         let hot = |ui: &egui::Ui, k: usize, r: Rect, on: bool| {
@@ -104,7 +104,8 @@ pub fn show_sized(ctx: &Context, t: &Theme, id: &'static str, open: &mut bool, a
                     p.text(pos2(x0 + 10., y + 8. + 7.), Align2::LEFT_CENTER, s.to_uppercase(), font_w(10.5, Weight::Semi), t.tf);
                 }
                 Item::Divider => {
-                    p.rect_filled(Rect::from_min_max(pos2(x0 + 4., y + 4.), pos2(x1 - 4., y + 5.)), 0., t.s3);
+                    let col = if crate::phone::player::has_backdrop(ui.ctx()) { t.tx.gamma_multiply(0.12) } else { t.s3 };
+                    p.rect_filled(Rect::from_min_max(pos2(x0 + 4., y + 4.), pos2(x1 - 4., y + 5.)), 0., col);
                 }
                 Item::Check(id, label, on) => {
                     let r = Rect::from_min_size(pos2(x0, y), vec2(x1 - x0, 34.));
@@ -209,16 +210,6 @@ const NEW_BASE: usize = 100_000;
 /// Tracks and items from YouTube Music or Spotify have a public link; a server's or SoundCloud's do not (yet).
 fn linkable(src: Option<&str>) -> bool {
     matches!(src, None | Some("yt" | "youtube" | "spotify"))
-}
-
-fn download_item(t: &Track) -> Item<'static> {
-    if crate::downloads::busy(t) {
-        Item::Heading("Downloading…")
-    } else if crate::downloads::has(t) {
-        Item::Action(DOWNLOAD, "Remove download", Some(icon!("mtrash")))
-    } else {
-        Item::Action(DOWNLOAD, "Download", Some(icon!("imp")))
-    }
 }
 
 fn open_item(t: &Track) -> Item<'static> {
@@ -441,7 +432,12 @@ impl App {
                 if !local {
                     items.push(open_item(tr));
                 }
-                items.extend(self.artist_item(ctx, tr.artist_id.as_deref(), tr.artists.join(", ")));
+                let artist_id = tr.artist_id.clone().or_else(|| {
+                    (matches!(tr.source.as_str(), "yt" | "youtube") && !tr.id.is_empty())
+                        .then(|| self.data.song_info(ctx, &tr.id).ready().and_then(|t| t.artist_id.clone()))
+                        .flatten()
+                });
+                items.extend(self.artist_item(ctx, artist_id.as_deref(), tr.artists.join(", ")));
             }
             Target::Item(it) => {
                 if let Some((kind, _)) = crate::live::target(it) {
@@ -495,7 +491,13 @@ impl App {
                 }
             }
             Target::Queue(i) => {
-                let tr = self.pl.track_at(*i)?;
+                let mut tr = self.pl.track_at(*i)?;
+                if tr.artist_id.is_none() && matches!(tr.source.as_str(), "yt" | "youtube") && !tr.id.is_empty() {
+                    if let Some(info) = self.data.song_info(ctx, &tr.id).ready() {
+                        self.pl.fill_track(&info);
+                        tr = self.pl.track_at(*i)?;
+                    }
+                }
                 let cur = self.pl.is_current(&tr);
                 if !cur {
                     items.extend([Item::Quick(vec![(PLAY, icon!("mplay"), "Play now"), (NEXT, icon!("mnext"), "Play next"), (REMOVE, icon!("x"), "Remove")]), Item::Divider]);
@@ -565,7 +567,16 @@ impl App {
                     self.queued_toast(pick == NEXT, std::slice::from_ref(&tr));
                 }
                 SONG => self.open_song(tr),
-                ARTIST => self.open_artist(tr.artist_id.as_deref().unwrap_or_default()),
+                ARTIST => {
+                    let id = tr.artist_id.clone().or_else(|| {
+                        (matches!(tr.source.as_str(), "yt" | "youtube") && !tr.id.is_empty())
+                            .then(|| self.data.song_info(ctx, &tr.id).ready().and_then(|t| t.artist_id.clone()))
+                            .flatten()
+                    });
+                    if let Some(id) = id.as_deref() {
+                        self.open_artist(id);
+                    }
+                }
                 _ => {
                     ctx.copy_text(track_link(&tr));
                     crate::toast::info("Link copied");

@@ -29,6 +29,8 @@ fun Route.sourceRoutes() {
         val cfg = Sources.configs().firstOrNull { it.type == "soundcloud" } ?: return@post call.respond(HttpStatusCode.NotFound, SourceError("no SoundCloud source"))
         val token = call.receive<TokenReq>().token.trim()
         if (token.isEmpty()) return@post call.respond(HttpStatusCode.BadRequest, SourceError("empty token"))
+        val check = Sources.build(cfg.copy(secret = token)).test()
+        if (!check.ok) return@post call.respond(HttpStatusCode.Unauthorized, SourceError(check.error ?: "SoundCloud rejected the token"))
         Sources.patch(cfg.id, SourceReq(secret = token))
         call.respond(Sources.status(Sources.configs().first { it.id == cfg.id }))
     }

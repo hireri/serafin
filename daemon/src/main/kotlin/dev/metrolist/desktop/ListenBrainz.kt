@@ -30,7 +30,6 @@ import java.net.URI
 import java.net.URLDecoder
 import java.net.URLEncoder
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.security.MessageDigest
@@ -63,7 +62,7 @@ object ListenBrainz {
     private val NowPlayingKey = booleanPreferencesKey("listenbrainzUseNowPlaying")
     private val store = com.metrolist.music.utils.appContext().dataStore
     private val creds = CredentialStore()
-    private val http = OkHttpClient.Builder().connectTimeout(Duration.ofSeconds(10)).callTimeout(Duration.ofSeconds(15)).build()
+    private val http = Http.client.newBuilder().connectTimeout(Duration.ofSeconds(10)).callTimeout(Duration.ofSeconds(15)).build()
     private val refreshLock = Mutex()
     @Volatile private var server: HttpServer? = null
     @Volatile private var error: String? = null

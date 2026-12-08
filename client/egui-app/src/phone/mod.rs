@@ -175,6 +175,9 @@ impl App {
         player::dev_open(self);
         self.phone_mini(ui, full, sk);
         let e = self.phone.anim.e();
+        if e <= 0.05 {
+            player::set_backdrop(&ctx, None);
+        }
         let k = self.phone_dock(ui, full, lift, e, ime);
         self.phone.dock.search_k = k;
         self.phone_src_bar(ui, full, lift, ime, k);
@@ -230,7 +233,7 @@ impl App {
         let settings = self.route == crate::app::Route::Settings;
         let can = settings || (!self.here().is_root() && !self.back.is_empty());
         let busy = self.phone.dock.searching || self.phone.anim.p.to > 0.5 || self.phone.anim.e() > 0.01 || self.viewer.is_some() || self.ctx_menu.is_some();
-        let page = egui::Id::new("phone-settings");
+        let page = egui::Id::unique("phone-settings");
         let swipe = scroll::back_swipe(ctx, full, |o| {
             // Sheets and dialogs sit on layers of their own and keep their drags.
             can && !busy && ctx.layer_id_at(o).is_none_or(|l| l.order == egui::Order::Background || (settings && l.id == page))
@@ -351,7 +354,7 @@ impl App {
             let tab = if from == 3 { loc.tab() } else { shell::Tab::at(from) };
             self.phone_draw_as(ui, page, 0., &loc, from, tab);
             // The leaving page takes no more touches.
-            ui.interact(page, egui::Id::new("phone-leaving"), egui::Sense::click_and_drag());
+            ui.interact(page, egui::Id::unique("phone-leaving"), egui::Sense::click_and_drag());
             (at / OUT) as f32
         } else {
             self.phone_draw(ui, page, 0., &here);

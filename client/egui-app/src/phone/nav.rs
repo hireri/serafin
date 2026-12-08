@@ -61,10 +61,6 @@ impl<P> Nav<P> {
         self.pages.len()
     }
 
-    pub fn top(&self) -> Option<&P> {
-        self.pages.last()
-    }
-
     /// Draws the root (`f` gets `None`) and the pages pushed over it. `held`: a back swipe drags the top page to this share of the width.
     pub fn show(&mut self, ui: &mut Ui, t: &Theme, id: Id, rect: Rect, held: Option<f32>, mut f: impl FnMut(&mut Ui, Option<&mut P>)) {
         let ctx = ui.ctx().clone();

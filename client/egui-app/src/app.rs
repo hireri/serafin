@@ -320,16 +320,18 @@ pub struct App {
     pub lfm_buf: Option<[String; 2]>,
     /// Phone shell state (tab, search, player animation); unused on desktop.
     pub(crate) phone: crate::phone::State,
+    /// Last YouTube song whose missing artist/album ids were filled from `song_info`.
+    filled_song: String,
 }
 
 /// Selectable video heights; the player's floating rect is at most ~720px wide, so 480 is the default.
 /// No 360p or lower: YouTube's SABR stream for those takes ~12 s to start or hangs.
 pub const VIDEO_HEIGHTS: [u32; 3] = [480, 720, 1080];
 
-/// UI state kept between runs (eframe storage).
+/// UI state kept between runs (eframe storage, or `prefs.json` on Android, where eframe has no data directory).
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
-struct Prefs {
+pub(crate) struct Prefs {
     lib_open: bool,
     player_open: bool,
     lib_w: f32,
@@ -368,6 +370,15 @@ impl Default for Prefs {
 
 const PREFS: &str = "prefs";
 
+/// The Android prefs file is JSON: a field that JSON cannot carry (a map with non-string keys, a NaN) would silently stop
+/// the settings from being saved there.
+#[test]
+fn prefs_round_trip_as_json() {
+    let json = serde_json::to_string(&Prefs::default()).unwrap();
+    let back: Prefs = serde_json::from_str(&json).unwrap();
+    assert_eq!(json, serde_json::to_string(&back).unwrap());
+}
+
 /// Win32 window handle, which SMTC needs; other platforms take none.
 #[cfg(target_os = "windows")]
 fn os_window(cc: &eframe::CreationContext<'_>) -> Option<*mut std::ffi::c_void> {
@@ -402,6 +413,10 @@ pub fn anim(ctx: &Context, id: &str, on: bool) -> f32 {
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         install(&cc.egui_ctx);
+        // eframe finds no data directory on Android, so the phone UI keeps its prefs in a file of its own (`android::saved_prefs`).
+        #[cfg(target_os = "android")]
+        let mut prefs: Prefs = crate::android::saved_prefs().unwrap_or_default();
+        #[cfg(not(target_os = "android"))]
         let mut prefs: Prefs = cc.storage.and_then(|s| eframe::get_value(s, PREFS)).unwrap_or_default();
         prefs.opts.sanitize();
         let volume = prefs.volume.clamp(0., 1.);
@@ -556,6 +571,7 @@ impl App {
             clip: Default::default(),
             lfm_buf: None,
             phone: Default::default(),
+            filled_song: String::new(),
         };
         if let Some(saved) = saved {
             app.party_rejoin(&cc.egui_ctx, saved);
@@ -1173,6 +1189,9 @@ impl App {
     /// Makes `l` the current page and records the one left in the back history.
     pub(crate) fn visit(&mut self, l: Loc) {
         let was = self.restore(l);
+        if self.back.len() >= 50 {
+            self.back.remove(0);
+        }
         self.back.push(was);
         self.fwd.clear();
     }
@@ -1401,6 +1420,8 @@ impl App {
         self.pl.tick(ctx);
         if self.pl.engine.lost() {
             self.opts.output.clear();
+            #[cfg(target_os = "android")]
+            crate::android::select_output(None);
             self.set_output(ctx);
             crate::toast::info("Audio device disconnected, using the default output");
         }
@@ -1412,10 +1433,25 @@ impl App {
         }
         self.load_likes(ctx);
         self.pl.liked = self.pl.like_track().is_some_and(|t| self.data.is_liked(&t));
+        self.fill_current_song(ctx);
         self.resolve_play(ctx);
         self.headless = true;
         self.sync_media(ctx);
         self.headless = false;
+    }
+
+    /// Backfills missing artist/album ids on a YouTube song (from a party or a resumed queue); retries automatically after transient failures.
+    fn fill_current_song(&mut self, ctx: &Context) {
+        let Some(vid) = self.pl.song().filter(|s| s.source() == "yt" && !s.vid().is_empty() && s.artist_id.is_none()).map(|s| s.vid().to_string()) else {
+            return;
+        };
+        if self.filled_song == vid {
+            return;
+        }
+        if let Some(t) = self.data.song_info(ctx, &vid).ready() {
+            self.pl.fill_track(&t);
+            self.filled_song = vid;
+        }
     }
 
     /// Mirrors the current song to the OS controls and applies their commands. Runs every frame, also while the sidebar is collapsed.
@@ -1666,6 +1702,28 @@ impl App {
         }
         self.player_open = open_on.is_some();
     }
+
+    /// Releases transient UI, image, visualizer and data caches on memory pressure or when backgrounded.
+    #[cfg(target_os = "android")]
+    pub fn trim_memory(&mut self, ctx: Option<&egui::Context>) {
+        self.g.trim();
+        self.data.trim_caches();
+        #[cfg(feature = "video")]
+        if !self.pl.playing || ctx.is_none() {
+            self.video = None;
+        }
+        if let Some(ctx) = ctx {
+            crate::gfx::trim_memory(ctx);
+            crate::viz_pm::drop_now(ctx);
+        }
+    }
+
+    /// Everything a restart restores: eframe's `save` writes it on desktop, the Android activity to its own file.
+    pub(crate) fn prefs(&self) -> Prefs {
+        let (queue, queue_cur) = if self.opts.restore_queue { self.pl.snapshot() } else { Default::default() };
+        let played = if self.opts.restore_queue { self.pl.played_tracks() } else { Vec::new() };
+        Prefs { lib_open: self.lib_open || self.narrow.auto[0], player_open: self.player_open || self.narrow.auto[1], lib_w: self.lib_pref, player_w: self.player_pref, lib_sort: self.lib_sort, lib_view: self.lib_view, view: self.view, volume: self.volume, opts: self.opts.clone(), recents: self.recents.clone(), pin_flipped: self.pin_flipped.clone(), lib_played: self.lib_played.clone(), shuffle: self.opts.remember_modes && self.pl.shuffle, repeat: if self.opts.remember_modes { self.pl.repeat } else { 0 }, guest: self.guest.clone(), me: self.me.clone(), party: self.party.saved(), queue, queue_cur, played, queue_pos: self.pl.pos, lyr_pick: self.pl.lyr_pick.clone() }
+    }
 }
 
 impl eframe::App for App {
@@ -1675,10 +1733,7 @@ impl eframe::App for App {
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
-        let (queue, queue_cur) = if self.opts.restore_queue { self.pl.snapshot() } else { Default::default() };
-        let played = if self.opts.restore_queue { self.pl.played_tracks() } else { Vec::new() };
-        let p = Prefs { lib_open: self.lib_open || self.narrow.auto[0], player_open: self.player_open || self.narrow.auto[1], lib_w: self.lib_pref, player_w: self.player_pref, lib_sort: self.lib_sort, lib_view: self.lib_view, view: self.view, volume: self.volume, opts: self.opts.clone(), recents: self.recents.clone(), pin_flipped: self.pin_flipped.clone(), lib_played: self.lib_played.clone(), shuffle: self.opts.remember_modes && self.pl.shuffle, repeat: if self.opts.remember_modes { self.pl.repeat } else { 0 }, guest: self.guest.clone(), me: self.me.clone(), party: self.party.saved(), queue, queue_cur, played, queue_pos: self.pl.pos, lyr_pick: self.pl.lyr_pick.clone() };
-        eframe::set_value(storage, PREFS, &p);
+        eframe::set_value(storage, PREFS, &self.prefs());
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -1713,6 +1768,7 @@ impl eframe::App for App {
             crate::tray::quit();
         }
         crate::gfx::trim_covers(&ctx);
+        crate::viz_pm::trim_idle(&ctx, 5.0);
         if self.opts.auto_update && !cfg!(target_os = "android") {
             crate::update::check(&ctx, false);
         }

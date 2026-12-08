@@ -29,14 +29,14 @@ object CoverArt {
     internal var caaBase = "https://coverartarchive.org"
     internal var itunesBase = "https://itunes.apple.com"
     private const val MISS_MS = 3_600_000L
+    private const val MAX_CACHE = 500
 
     private val http = HttpClient(OkHttp) {
         install(HttpTimeout) { connectTimeoutMillis = 8_000; requestTimeoutMillis = 8_000; socketTimeoutMillis = 8_000 }
-        engine { config { dropDeadConnections() } }
+        engine { preconfigured = Http.client; config { dropDeadConnections(Http.client.connectionPool) } }
         defaultRequest { header("User-Agent", "Serafin/1.0 (https://github.com/hireri/serafin)") }
     }
     private val gate = RateGate(1, 1_100)
-    // ponytail: unbounded map; a desktop session sees few distinct songs, add eviction if that changes.
     private val cache = ConcurrentHashMap<String, Pair<String?, Long>>()
 
     internal fun clear() = cache.clear()
@@ -45,6 +45,7 @@ object CoverArt {
         val key = "${artist.lowercase()}|${album.lowercase()}|${title.lowercase()}"
         cache[key]?.let { (url, at) -> if (url != null || System.currentTimeMillis() - at < MISS_MS) return CoverDto(url) }
         val url = runCatching { find(artist.trim(), album.trim(), title.trim()) }.getOrNull()
+        if (cache.size >= MAX_CACHE) cache.clear()
         cache[key] = url to System.currentTimeMillis()
         return CoverDto(url)
     }

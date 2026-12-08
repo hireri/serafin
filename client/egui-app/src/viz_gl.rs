@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 pub const GLOW: i32 = 6;
 const BLIT: i32 = 8;
 const EASE: i32 = 9;
+const BLUR_GLASS: i32 = 10;
 
 const VERT: &str = r#"
 out vec2 v_uv;
@@ -61,6 +62,28 @@ void emit(float a) { o = vec4(u_col.rgb * a * u_col.a, a * u_col.a); }
 void main() {
     vec2 p = v_uv * u_px;
     float k = u_ppp;
+    if (u_mode == 10) { // blurred backdrop texture inside a rounded rect (u_p.x = top radius, u_p.y = bottom radius in points)
+        vec2 uv = vec2(u_b[0], u_b[1]) + v_uv * vec2(u_b[2], u_b[3]);
+        vec2 step_uv = vec2(u_b[4], u_b[5]);
+        vec3 col = texture(u_tex, clamp(uv, 0.0, 1.0)).rgb * 2.0;
+        float wsum = 2.0;
+        for (int r = 1; r <= 2; r++) {
+            float rf = float(r) * 0.5;
+            float w = r == 1 ? 1.5 : 1.0;
+            for (int i = 0; i < 8; i++) {
+                float ang = (float(i) + float(r) * 0.5) * (PI * 0.25);
+                vec2 off = vec2(cos(ang), sin(ang)) * step_uv * rf;
+                col += texture(u_tex, clamp(uv + off, 0.0, 1.0)).rgb * w;
+                wsum += w;
+            }
+        }
+        col /= wsum;
+        float rad = (v_uv.y > 0.5 ? u_p.x : u_p.y) * u_ppp;
+        rad = min(rad, min(u_px.x, u_px.y) * 0.5);
+        float a = cov(box(p, u_px * 0.5, u_px * 0.5, rad)) * u_col.a;
+        o = vec4(col * a, a);
+        return;
+    }
     if (u_mode == 9) { // u_tex eased toward by u_p.y from u_tex2 (a flash limiter)
         o = vec4(mix(texture(u_tex2, v_uv).rgb, texture(u_tex, v_uv).rgb, u_p.y), 1.0);
         return;
@@ -286,4 +309,12 @@ pub fn blit(sh: &Shared, gl: &glow::Context, tex: glow::Texture, radius: f32, op
 pub fn ease(sh: &Shared, gl: &glow::Context, new: glow::Texture, old: glow::Texture, amount: f32, at: [i32; 4]) {
     let p = Params { mode: EASE, bands: [0.; crate::viz::BANDS], peaks: [0.; crate::viz::BANDS], col: Color32::WHITE, p: [0., amount, 0.], raw_tex: Some(new), raw_tex2: Some(old) };
     run_at(sh, &p, gl, 1., at);
+}
+
+/// Draws `tex` blurred over a paint callback's own rect, sampling the sub-rect mapped by `uv_map` (`[u0, v0, du, dv, blur_u, blur_v]`).
+pub fn run_blur_glass(sh: &Shared, info: &egui::PaintCallbackInfo, gp: &egui_glow::Painter, tex: glow::Texture, uv_map: [f32; 6], top_r: f32, bot_r: f32, opacity: f32) {
+    let mut bands = [0.; crate::viz::BANDS];
+    bands[..6].copy_from_slice(&uv_map);
+    let p = Params { mode: BLUR_GLASS, bands, peaks: [0.; crate::viz::BANDS], col: Color32::WHITE.gamma_multiply(opacity), p: [top_r, bot_r, 0.], raw_tex: Some(tex), raw_tex2: None };
+    run(sh, &p, info, gp);
 }

@@ -4,7 +4,7 @@
 use android_activity::AndroidApp;
 use crate::media::Cmd;
 use eframe::egui;
-use std::{cell::RefCell, rc::Rc, sync::{atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering}, Mutex, Once, OnceLock}, time::{Duration, Instant}};
+use std::{cell::RefCell, rc::Rc, sync::{atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering}, Condvar, Mutex, Once, OnceLock}, time::{Duration, Instant}};
 
 /// The current activity's glue; None while no activity exists, so JNI calls cannot reach a destroyed one.
 static APP: Mutex<Option<AndroidApp>> = Mutex::new(None);
@@ -13,6 +13,39 @@ static VM: AtomicUsize = AtomicUsize::new(0);
 static HOST: OnceLock<jni::objects::GlobalRef> = OnceLock::new();
 /// Set by `Playback.nativeDestroy` (Kotlin's `onDestroy`).
 static DESTROYED: AtomicBool = AtomicBool::new(false);
+/// Set by `Playback.nativeStop` (Kotlin's `onStop`) so prefs hit disk before a recents swipe can kill the process.
+static SAVE_NOW: AtomicBool = AtomicBool::new(false);
+/// Set by `Playback.nativeTrimMemory` (Kotlin's `onTrimMemory`) when the UI owns `App`.
+static TRIM_REQUESTED: AtomicBool = AtomicBool::new(false);
+/// Set once the prefs are on disk, which `onDestroy` waits for before it lets Android kill the process.
+static SAVED: AtomicBool = AtomicBool::new(false);
+/// True while audio is playing; background loops sleep longer when paused so Android does not kill the process for idle wakeups.
+static PLAYING: AtomicBool = AtomicBool::new(false);
+/// Wakes `start_parked_tick` immediately when a media-session command arrives while no activity exists.
+static PARKED_WAKE: OnceLock<(Mutex<()>, Condvar)> = OnceLock::new();
+
+fn wake_parked() {
+    if let Some((_, cv)) = PARKED_WAKE.get() {
+        cv.notify_all();
+    }
+}
+
+/// Runs `f` inside a JNI local frame on the current activity so local references do not accumulate on the permanently-attached thread.
+fn with_activity<T>(f: impl FnOnce(&mut jni::JNIEnv, &jni::objects::JObject) -> jni::errors::Result<T>) -> jni::errors::Result<T> {
+    let app = app().ok_or(jni::errors::Error::NullPtr("no activity"))?;
+    let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast())? };
+    let mut env = vm.attach_current_thread()?;
+    let act = unsafe { jni::objects::JObject::from_raw(app.activity_as_ptr().cast()) };
+    env.with_local_frame(16, |env| f(env, &act))
+}
+
+/// Like `with_activity`, on the `Application` object (which exists while no activity does).
+fn with_host<T>(f: impl FnOnce(&mut jni::JNIEnv, &jni::objects::JObject) -> jni::errors::Result<T>) -> jni::errors::Result<T> {
+    let host = HOST.get().ok_or(jni::errors::Error::NullPtr("no host"))?;
+    let vm = unsafe { jni::JavaVM::from_raw(VM.load(Ordering::Relaxed) as *mut _)? };
+    let mut env = vm.attach_current_thread()?;
+    env.with_local_frame(16, |env| f(env, host.as_obj()))
+}
 
 fn app() -> Option<AndroidApp> {
     APP.lock().unwrap().clone()
@@ -50,15 +83,17 @@ unsafe fn ndk_log(tag: &std::ffi::CStr, msg: &std::ffi::CStr) {
 }
 
 /// System bar / cutout insets (stable ones: the keyboard is left out, since resizing the layout under a focused field closes the keyboard) in physical pixels as (left, top, right, bottom). The window is drawn edge to edge,
-/// so without them the titlebar sits under the status bar and swallows its taps.
+/// so without them the titlebar sits under the status bar and swallows its taps. Cached briefly: it is called every frame.
 pub fn insets_px() -> [f32; 4] {
-    use jni::objects::JObject;
-    let Some(app) = app() else { return [0.; 4] };
-    let get = || -> jni::errors::Result<[f32; 4]> {
-        let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast())? };
-        let mut env = vm.attach_current_thread()?;
-        let act = unsafe { JObject::from_raw(app.activity_as_ptr().cast()) };
-        let window = env.call_method(&act, "getWindow", "()Landroid/view/Window;", &[])?.l()?;
+    static C: Mutex<Option<(Instant, [f32; 4])>> = Mutex::new(None);
+    let mut c = C.lock().unwrap();
+    if let Some((at, v)) = *c {
+        if at.elapsed() < Duration::from_millis(500) {
+            return v;
+        }
+    }
+    let v = with_activity(|env, act| {
+        let window = env.call_method(act, "getWindow", "()Landroid/view/Window;", &[])?.l()?;
         let decor = env.call_method(&window, "getDecorView", "()Landroid/view/View;", &[])?.l()?;
         let wi = env.call_method(&decor, "getRootWindowInsets", "()Landroid/view/WindowInsets;", &[])?.l()?;
         if wi.is_null() {
@@ -66,18 +101,15 @@ pub fn insets_px() -> [f32; 4] {
         }
         let mut side = |name: &str| -> jni::errors::Result<f32> { Ok(env.call_method(&wi, name, "()I", &[])?.i()? as f32) };
         Ok([side("getStableInsetLeft")?, side("getStableInsetTop")?, side("getStableInsetRight")?, side("getStableInsetBottom")?])
-    };
-    get().unwrap_or([0.; 4])
+    }).unwrap_or([0.; 4]);
+    *c = Some((Instant::now(), v));
+    v
 }
 
 /// The system's "Touch & hold delay" setting.
 pub fn long_press_secs() -> f64 {
-    let get = || -> Option<i32> {
-        let vm = unsafe { jni::JavaVM::from_raw(app()?.vm_as_ptr().cast()).ok()? };
-        let mut env = vm.attach_current_thread().ok()?;
-        env.call_static_method("android/view/ViewConfiguration", "getLongPressTimeout", "()I", &[]).ok()?.i().ok()
-    };
-    get().map_or(0.4, |ms| ms as f64 / 1000.)
+    let ms = with_activity(|env, _| env.call_static_method("android/view/ViewConfiguration", "getLongPressTimeout", "()I", &[])?.i()).ok();
+    ms.map_or(0.4, |ms| ms as f64 / 1000.)
 }
 
 /// The long-lived `App` between two activities. Moved only through the mutex, so one thread owns it at a time.
@@ -93,6 +125,7 @@ fn android_main(app: AndroidApp) {
     static ONCE: Once = Once::new();
     *APP.lock().unwrap() = Some(app.clone());
     DESTROYED.store(false, Ordering::Relaxed);
+    SAVED.store(false, Ordering::Relaxed);
     // A new activity has no back callback yet.
     BACK_ON.store(2, Ordering::Relaxed);
     *BACK.lock().unwrap() = (None, false);
@@ -106,14 +139,11 @@ fn android_main(app: AndroidApp) {
             std::env::set_var("XDG_CONFIG_HOME", dir.join("config"));
             std::env::set_var("XDG_CACHE_HOME", dir.join("cache"));
         }
-        let _ = (|| -> jni::errors::Result<()> {
-            let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast())? };
-            let mut env = vm.attach_current_thread()?;
-            let act = unsafe { jni::objects::JObject::from_raw(app.activity_as_ptr().cast()) };
-            let host = env.call_method(&act, "getApplication", "()Landroid/app/Application;", &[])?.l()?;
+        let _ = with_activity(|env, act| {
+            let host = env.call_method(act, "getApplication", "()Landroid/app/Application;", &[])?.l()?;
             let _ = HOST.set(env.new_global_ref(host)?);
             Ok(())
-        })();
+        });
     });
     let mut el = match winit::event_loop::EventLoop::<eframe::UserEvent>::with_user_event().with_android_app(app).build() {
         Ok(el) => el,
@@ -139,8 +169,20 @@ fn android_main(app: AndroidApp) {
     };
     // eframe draws nothing while the activity is stopped, so without this tick the player would not see media-session commands or advance its queue.
     while !DESTROYED.load(Ordering::Relaxed) {
-        if let eframe::EframePumpStatus::Exit(_) = win.pump_eframe_app(&mut el, Some(Duration::from_millis(250))) {
+        let idle = frames_stopped() && !PLAYING.load(Ordering::Relaxed);
+        let wait = if idle { Duration::from_secs(5) } else { Duration::from_millis(250) };
+        if let eframe::EframePumpStatus::Exit(_) = win.pump_eframe_app(&mut el, Some(wait)) {
             break;
+        }
+        if SAVE_NOW.swap(false, Ordering::Relaxed) {
+            if let Some(a) = shared.borrow().as_ref() {
+                save_prefs(a);
+            }
+        }
+        if TRIM_REQUESTED.swap(false, Ordering::AcqRel) {
+            if let Some(a) = shared.borrow_mut().as_mut() {
+                a.trim_memory(ctx.borrow().as_ref());
+            }
         }
         if frames_stopped() {
             if let (Some(a), Some(ctx)) = (shared.borrow_mut().as_mut(), ctx.borrow().as_ref()) {
@@ -148,6 +190,11 @@ fn android_main(app: AndroidApp) {
             }
         }
     }
+    // A task removal kills the process as soon as the activity is gone, so what the next start restores has to be on disk now.
+    if let Some(a) = shared.borrow().as_ref() {
+        save_prefs(a);
+    }
+    SAVED.store(true, Ordering::Relaxed);
     *APP.lock().unwrap() = None;
     crate::tray::set_ctx(None);
     drop(win);
@@ -161,14 +208,83 @@ fn start_parked_tick() {
     ONCE.call_once(|| {
         std::thread::spawn(|| {
             let ctx = egui::Context::default();
+            let mut saved = Instant::now();
+            let (lock, cv) = PARKED_WAKE.get_or_init(|| (Mutex::new(()), Condvar::new()));
             loop {
                 if let Some(Parked(a)) = PARKED.lock().unwrap().as_mut() {
+                    if TRIM_REQUESTED.swap(false, Ordering::AcqRel) {
+                        a.trim_memory(None);
+                    }
                     a.headless(&ctx);
+                    // Nothing but the sleep timer and the playhead moves here; settings are saved when an activity goes away.
+                    if saved.elapsed() > Duration::from_secs(300) {
+                        save_prefs(a);
+                        saved = Instant::now();
+                    }
                 }
-                std::thread::sleep(Duration::from_millis(250));
+                let wait = if PLAYING.load(Ordering::Relaxed) { Duration::from_millis(250) } else { Duration::from_secs(5) };
+                let g = lock.lock().unwrap();
+                let _ = cv.wait_timeout(g, wait);
             }
         });
     });
+}
+
+/// Where the UI prefs live. eframe finds no data directory on Android (`storage_dir` is `None` there), so they sit next to
+/// the daemon's own files: prefs.json instead of eframe's app.ron.
+fn prefs_file() -> std::path::PathBuf {
+    crate::backend::data_dir().join("prefs.json")
+}
+
+pub fn saved_prefs() -> Option<crate::app::Prefs> {
+    let path = prefs_file();
+    let json = std::fs::read_to_string(&path).ok()?;
+    serde_json::from_str(&json).map_err(|e| eprintln!("android: {}: {e}", path.display())).ok()
+}
+
+/// Writes what the next start restores, and only when it changed.
+pub fn save_prefs(a: &crate::app::App) {
+    static LAST: Mutex<String> = Mutex::new(String::new());
+    let Ok(json) = serde_json::to_string(&a.prefs()) else { return };
+    let mut last = LAST.lock().unwrap();
+    if *last == json {
+        return;
+    }
+    let path = prefs_file();
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let tmp = path.with_extension("json.tmp");
+    if std::fs::write(&tmp, &json).is_ok() && std::fs::rename(&tmp, &path).is_ok() {
+        *last = json;
+    }
+}
+
+/// Kotlin's `SerafinActivity.onStop`, on the main thread: wake `android_main` so changed prefs are saved before a recents swipe.
+#[no_mangle]
+pub extern "system" fn Java_fish_aveline_serafin_Playback_nativeStop(_env: jni::JNIEnv, _class: jni::objects::JClass) {
+    SAVE_NOW.store(true, Ordering::Relaxed);
+    if let Some(a) = app() {
+        a.create_waker().wake();
+    }
+}
+
+/// Kotlin's `SerafinApp.onTrimMemory`, on the main thread: shed caches now if parked, or wake `android_main` to do it.
+#[no_mangle]
+pub extern "system" fn Java_fish_aveline_serafin_Playback_nativeTrimMemory(
+    _env: jni::JNIEnv,
+    _class: jni::objects::JClass,
+    _level: jni::sys::jint,
+) {
+    if let Some(Parked(a)) = PARKED.lock().unwrap().as_mut() {
+        TRIM_REQUESTED.store(false, Ordering::Relaxed);
+        a.trim_memory(None);
+        return;
+    }
+    TRIM_REQUESTED.store(true, Ordering::Release);
+    if let Some(a) = app() {
+        a.create_waker().wake();
+    }
 }
 
 /// Kotlin's `SerafinActivity.onDestroy`, on the main thread just before NativeActivity blocks until `android_main` returns.
@@ -177,6 +293,13 @@ pub extern "system" fn Java_fish_aveline_serafin_Playback_nativeDestroy(_env: jn
     DESTROYED.store(true, Ordering::Relaxed);
     if let Some(a) = app() {
         a.create_waker().wake();
+    }
+    // The task may be swiped from recents right after this returns, killing the process: wait for the prefs, but never long.
+    for _ in 0..100 {
+        if SAVED.load(Ordering::Relaxed) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
     }
 }
 
@@ -242,34 +365,28 @@ pub extern "system" fn Java_fish_aveline_serafin_Playback_nativeCommand(_env: jn
     if let Some(w) = WAKE.lock().unwrap().as_ref() {
         w();
     }
+    if let Some(a) = app() {
+        a.create_waker().wake();
+    }
+    wake_parked();
 }
 
 /// Calls a method on the activity. The activity is used instead of looking up an app class because a thread
 /// attached from native code only sees the system class loader.
 fn call_activity(name: &str, sig: &str, args: &[jni::objects::JValue]) {
-    let Some(app) = app() else { return };
-    let run = || -> jni::errors::Result<()> {
-        let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast())? };
-        let mut env = vm.attach_current_thread()?;
-        let act = unsafe { jni::objects::JObject::from_raw(app.activity_as_ptr().cast()) };
-        env.call_method(&act, name, sig, args)?;
-        Ok(())
-    };
-    if let Err(e) = run() {
-        eprintln!("android: {name} failed: {e}");
+    if let Err(e) = with_activity(|env, act| { env.call_method(act, name, sig, args)?; Ok(()) }) {
+        if !matches!(e, jni::errors::Error::NullPtr(_)) {
+            eprintln!("android: {name} failed: {e}");
+        }
     }
 }
 
 /// Like `call_activity` but on the `Application` object, which exists while the UI does not.
 fn call_host(name: &str, sig: &str, args: &[jni::objects::JValue]) {
-    let Some(host) = HOST.get() else { return };
-    let run = || -> jni::errors::Result<()> {
-        let vm = unsafe { jni::JavaVM::from_raw(VM.load(Ordering::Relaxed) as *mut _)? };
-        vm.attach_current_thread()?.call_method(host.as_obj(), name, sig, args)?;
-        Ok(())
-    };
-    if let Err(e) = run() {
-        eprintln!("android: {name} failed: {e}");
+    if let Err(e) = with_host(|env, host| { env.call_method(host, name, sig, args)?; Ok(()) }) {
+        if !matches!(e, jni::errors::Error::NullPtr(_)) {
+            eprintln!("android: {name} failed: {e}");
+        }
     }
 }
 
@@ -292,17 +409,22 @@ pub fn set_metadata(title: &str, artist: &str, album: &str, cover: &str, duratio
 
 fn set_metadata_now(title: &str, artist: &str, album: &str, cover: &str, duration_ms: i64) {
     use jni::objects::JValue;
-    let Ok(vm) = (unsafe { jni::JavaVM::from_raw(VM.load(Ordering::Relaxed) as *mut _) }) else { return };
-    let Ok(mut env) = vm.attach_current_thread() else { return };
-    let s: Vec<_> = [title, artist, album, cover].iter().filter_map(|t| env.new_string(t).ok()).collect();
-    if s.len() == 4 {
-        call_host("setMetadata", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;J)V", &[JValue::Object(&s[0]), JValue::Object(&s[1]), JValue::Object(&s[2]), JValue::Object(&s[3]), JValue::Long(duration_ms)]);
+    if let Err(e) = with_host(|env, host| {
+        let (t, a, al, c) = (env.new_string(title)?, env.new_string(artist)?, env.new_string(album)?, env.new_string(cover)?);
+        env.call_method(host, "setMetadata", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;J)V", &[JValue::Object(&t), JValue::Object(&a), JValue::Object(&al), JValue::Object(&c), JValue::Long(duration_ms)])?;
+        Ok(())
+    }) {
+        if !matches!(e, jni::errors::Error::NullPtr(_)) {
+            eprintln!("android: setMetadata failed: {e}");
+        }
     }
 }
 
 /// `state`: 0 stopped, 1 paused, 2 playing.
 pub fn set_playback(state: i32, pos_ms: i64) {
     use jni::objects::JValue;
+    PLAYING.store(state == 2, Ordering::Relaxed);
+    wake_parked();
     offload(move || call_host("setPlayback", "(IJ)V", &[JValue::Int(state), JValue::Long(pos_ms)]));
 }
 
@@ -321,24 +443,17 @@ pub fn frames_stopped() -> bool {
 }
 
 fn call_activity_int(name: &str, sig: &str, args: &[jni::objects::JValue]) -> Option<i32> {
-    let app = app()?;
-    let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()).ok()? };
-    let mut env = vm.attach_current_thread().ok()?;
-    let act = unsafe { jni::objects::JObject::from_raw(app.activity_as_ptr().cast()) };
-    env.call_method(&act, name, sig, args).ok()?.i().ok()
+    with_activity(|env, act| env.call_method(act, name, sig, args)?.i()).ok()
 }
 
 /// Blocking: shows the service's sign-in page (LoginActivity) and waits for it to finish. The page posts the credentials to the daemon itself.
 pub fn sign_in(service: &str, url: &str, token: &str) -> Result<(), String> {
     use jni::objects::JValue;
-    let app = app().ok_or("no activity")?;
-    let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()).map_err(|e| e.to_string())? };
-    let mut env = vm.attach_current_thread().map_err(|e| e.to_string())?;
-    let args: Vec<_> = [service, url, token].iter().filter_map(|t| env.new_string(t).ok()).collect();
-    if args.len() != 3 {
-        return Err("could not start sign-in".into());
-    }
-    call_activity("startLogin", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V", &[JValue::Object(&args[0]), JValue::Object(&args[1]), JValue::Object(&args[2])]);
+    with_activity(|env, act| {
+        let (s, u, t) = (env.new_string(service)?, env.new_string(url)?, env.new_string(token)?);
+        env.call_method(act, "startLogin", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V", &[JValue::Object(&s), JValue::Object(&u), JValue::Object(&t)])?;
+        Ok(())
+    }).map_err(|e| e.to_string())?;
     std::thread::sleep(Duration::from_millis(500)); // let the activity reset the state before the first poll
     for _ in 0..(20 * 60 * 3) {
         match call_activity_int("loginState", "()I", &[]) {
@@ -352,12 +467,11 @@ pub fn sign_in(service: &str, url: &str, token: &str) -> Result<(), String> {
 
 pub fn open_url(url: &str) {
     use jni::objects::JValue;
-    let Some(app) = app() else { return };
-    let Ok(vm) = (unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) }) else { return };
-    let Ok(mut env) = vm.attach_current_thread() else { return };
-    if let Ok(s) = env.new_string(url) {
-        call_activity("openUrl", "(Ljava/lang/String;)V", &[JValue::Object(&s)]);
-    }
+    let _ = with_activity(|env, act| {
+        let s = env.new_string(url)?;
+        env.call_method(act, "openUrl", "(Ljava/lang/String;)V", &[JValue::Object(&s)])?;
+        Ok(())
+    });
 }
 
 
@@ -369,17 +483,25 @@ pub fn login_state() -> i32 {
 /// Shows `url` in the sign-in page (Spotify's authorize link).
 pub fn open_login_page(url: &str) {
     use jni::objects::JValue;
-    let Some(app) = app() else { return };
-    let Ok(vm) = (unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) }) else { return };
-    let Ok(mut env) = vm.attach_current_thread() else { return };
-    let args: Vec<_> = ["spotify", url, ""].iter().filter_map(|t| env.new_string(t).ok()).collect();
-    if args.len() == 3 {
-        call_activity("startLogin", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V", &[JValue::Object(&args[0]), JValue::Object(&args[1]), JValue::Object(&args[2])]);
-    }
+    let _ = with_activity(|env, act| {
+        let (s, u, t) = (env.new_string("spotify")?, env.new_string(url)?, env.new_string("")?);
+        env.call_method(act, "startLogin", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V", &[JValue::Object(&s), JValue::Object(&u), JValue::Object(&t)])?;
+        Ok(())
+    });
 }
 
 pub fn finish_login(ok: bool) {
     call_activity("finishLogin", "(Z)V", &[jni::objects::JValue::Bool(ok as u8)]);
+}
+
+/// Signing out: drops what the service left in the app's WebView cookie jar (the desktop removes its webview profile instead).
+pub fn clear_webview(service: &str) {
+    use jni::objects::JValue;
+    let _ = with_activity(|env, act| {
+        let s = env.new_string(service)?;
+        env.call_method(act, "clearSession", "(Ljava/lang/String;)V", &[JValue::Object(&s)])?;
+        Ok(())
+    });
 }
 
 pub fn notify(title: &str, body: &str) {
@@ -393,47 +515,44 @@ pub fn notify_quiet(title: &str, body: &str) {
 
 fn post(method: &str, title: &str, body: &str) {
     use jni::objects::JValue;
-    let Ok(vm) = (unsafe { jni::JavaVM::from_raw(VM.load(Ordering::Relaxed) as *mut _) }) else { return };
-    let Ok(mut env) = vm.attach_current_thread() else { return };
-    let s: Vec<_> = [title, body].iter().filter_map(|t| env.new_string(t).ok()).collect();
-    if s.len() == 2 {
-        call_host(method, "(Ljava/lang/String;Ljava/lang/String;)V", &[JValue::Object(&s[0]), JValue::Object(&s[1])]);
-    }
+    let _ = with_host(|env, host| {
+        let (t, b) = (env.new_string(title)?, env.new_string(body)?);
+        env.call_method(host, method, "(Ljava/lang/String;Ljava/lang/String;)V", &[JValue::Object(&t), JValue::Object(&b)])?;
+        Ok(())
+    });
 }
 
 /// Blocks on the system picker (the activity runs on its own thread, so the UI thread may wait); `kind` is "folder" or "image".
 pub fn pick(kind: &str) -> Option<std::path::PathBuf> {
-    let app = app()?;
-    let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()).ok()? };
-    let mut env = vm.attach_current_thread().ok()?;
-    let act = unsafe { jni::objects::JObject::from_raw(app.activity_as_ptr().cast()) };
-    let k = env.new_string(kind).ok()?;
-    let r = env.call_method(&act, "pickPath", "(Ljava/lang/String;)Ljava/lang/String;", &[jni::objects::JValue::Object(&k)]).ok()?.l().ok()?;
-    let path: String = env.get_string(&r.into()).ok()?.into();
+    let path: String = with_activity(|env, act| {
+        let k = env.new_string(kind)?;
+        let r = env.call_method(act, "pickPath", "(Ljava/lang/String;)Ljava/lang/String;", &[jni::objects::JValue::Object(&k)])?.l()?;
+        Ok(env.get_string(&r.into())?.into())
+    }).ok()?;
     (!path.is_empty()).then(|| path.into())
 }
 
 pub fn save_image(name: &str, bytes: &[u8]) -> bool {
-    let Some(app) = app() else { return false };
-    let go = || -> jni::errors::Result<bool> {
-        let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast())? };
-        let mut env = vm.attach_current_thread()?;
-        let act = unsafe { jni::objects::JObject::from_raw(app.activity_as_ptr().cast()) };
+    with_activity(|env, act| {
         let (n, b) = (env.new_string(name)?, env.byte_array_from_slice(bytes)?);
-        env.call_method(&act, "saveImage", "(Ljava/lang/String;[B)Z", &[jni::objects::JValue::Object(&n), jni::objects::JValue::Object(&b)])?.z()
-    };
-    go().unwrap_or(false)
+        env.call_method(act, "saveImage", "(Ljava/lang/String;[B)Z", &[jni::objects::JValue::Object(&n), jni::objects::JValue::Object(&b)])?.z()
+    }).unwrap_or(false)
+}
+
+pub fn copy_image(name: &str, bytes: &[u8]) -> bool {
+    with_activity(|env, act| {
+        let (n, b) = (env.new_string(name)?, env.byte_array_from_slice(bytes)?);
+        env.call_method(act, "copyImage", "(Ljava/lang/String;[B)Z", &[jni::objects::JValue::Object(&n), jni::objects::JValue::Object(&b)])?.z()
+    }).unwrap_or(false)
 }
 
 pub fn video_open(id: i32, url: &str, token: &str) {
     use jni::objects::JValue;
-    let Some(app) = app() else { return };
-    let Ok(vm) = (unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) }) else { return };
-    let Ok(mut env) = vm.attach_current_thread() else { return };
-    let s: Vec<_> = [url, token].iter().filter_map(|t| env.new_string(t).ok()).collect();
-    if s.len() == 2 {
-        call_activity("videoOpen", "(ILjava/lang/String;Ljava/lang/String;)V", &[JValue::Int(id), JValue::Object(&s[0]), JValue::Object(&s[1])]);
-    }
+    let _ = with_activity(|env, act| {
+        let (u, t) = (env.new_string(url)?, env.new_string(token)?);
+        env.call_method(act, "videoOpen", "(ILjava/lang/String;Ljava/lang/String;)V", &[JValue::Int(id), JValue::Object(&u), JValue::Object(&t)])?;
+        Ok(())
+    });
 }
 
 pub fn video_close(id: i32) {
@@ -442,37 +561,62 @@ pub fn video_close(id: i32) {
 
 /// Haptic feedback on the window (`HapticFeedbackConstants`: 0 long press, 4 clock tick, 16 confirm).
 pub fn haptic(kind: i32) {
-    let Some(app) = app() else { return };
-    let go = || -> jni::errors::Result<()> {
-        let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast())? };
-        let mut env = vm.attach_current_thread()?;
-        let act = unsafe { jni::objects::JObject::from_raw(app.activity_as_ptr().cast()) };
-        let window = env.call_method(&act, "getWindow", "()Landroid/view/Window;", &[])?.l()?;
+    let _ = with_activity(|env, act| {
+        let window = env.call_method(act, "getWindow", "()Landroid/view/Window;", &[])?.l()?;
         let decor = env.call_method(&window, "getDecorView", "()Landroid/view/View;", &[])?.l()?;
         env.call_method(&decor, "performHapticFeedback", "(I)Z", &[jni::objects::JValue::Int(kind)])?;
         Ok(())
-    };
-    let _ = go();
+    });
 }
 
-/// Where media sound goes, as (0 phone / 1 other, device name). Cached for a second: it is a JNI round trip.
-pub fn output() -> (u8, String) {
-    static C: Mutex<Option<(Instant, String)>> = Mutex::new(None);
-    let mut c = C.lock().unwrap();
-    if c.as_ref().is_none_or(|(at, _)| at.elapsed() > Duration::from_secs(1)) {
-        let get = || -> Option<String> {
-            let app = app()?;
-            let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()).ok()? };
-            let mut env = vm.attach_current_thread().ok()?;
-            let act = unsafe { jni::objects::JObject::from_raw(app.activity_as_ptr().cast()) };
-            let r = env.call_method(&act, "outputName", "()Ljava/lang/String;", &[]).ok()?.l().ok()?;
-            let name: String = env.get_string(&r.into()).ok()?.into();
-            Some(name)
-        };
-        *c = Some((Instant::now(), get().unwrap_or_default()));
+/// Set by `Playback.nativeOutputsChanged` whenever Android's audio output list or active route changes.
+static OUTPUTS_GEN: AtomicU64 = AtomicU64::new(1);
+
+/// Kotlin's `AudioDeviceCallback` / broadcast receiver: invalidate the cached output list and repaint.
+#[no_mangle]
+pub extern "system" fn Java_fish_aveline_serafin_Playback_nativeOutputsChanged(_env: jni::JNIEnv, _class: jni::objects::JClass) {
+    OUTPUTS_GEN.fetch_add(1, Ordering::AcqRel);
+    if let Some(wake) = WAKE.lock().unwrap().as_ref() {
+        wake();
     }
-    let name = c.as_ref().map(|(_, n)| n.clone()).unwrap_or_default();
-    (!name.is_empty() as u8, name)
+}
+
+/// Every available music output device on this Android device, in display order.
+/// Cached until `OUTPUTS_GEN` bumps (or 5 s as a safety fallback).
+pub fn outputs() -> Vec<crate::phone::output_ui::OutputDevice> {
+    use crate::phone::output_ui::{BtForm, OutputDevice, OutputKind};
+    static C: Mutex<Option<(u64, Instant, Vec<OutputDevice>)>> = Mutex::new(None);
+    let gen = OUTPUTS_GEN.load(Ordering::Acquire);
+    let mut c = C.lock().unwrap();
+    if c.as_ref().is_none_or(|(g, at, _)| *g != gen || at.elapsed() > Duration::from_millis(5000)) {
+        let raw: String = with_activity(|env, act| {
+            let r = env.call_method(act, "audioOutputs", "()Ljava/lang/String;", &[])?.l()?;
+            Ok(env.get_string(&r.into())?.into())
+        }).unwrap_or_default();
+        let list = raw
+            .lines()
+            .filter_map(|line| {
+                let mut parts = line.splitn(5, '\t');
+                let id: i32 = parts.next()?.parse().ok()?;
+                let kind = OutputKind::from_u8(parts.next()?.parse().ok()?);
+                let form = BtForm::from_u8(parts.next()?.parse().ok()?);
+                let active = parts.next()? == "1";
+                let name = parts.next().unwrap_or_default().to_owned();
+                Some(OutputDevice { id, kind, form, active, name })
+            })
+            .collect();
+        *c = Some((gen, Instant::now(), list));
+    }
+    c.as_ref().map(|(_, _, v)| v.clone()).unwrap_or_default()
+}
+
+pub fn select_output(id: Option<i32>) {
+    OUTPUTS_GEN.fetch_add(1, Ordering::AcqRel);
+    call_activity("selectAudioOutput", "(I)V", &[jni::objects::JValue::Int(id.unwrap_or(-1))]);
+}
+
+pub fn request_bt_permission() {
+    call_activity("requestBluetoothPermission", "()V", &[]);
 }
 
 /// `SerafinActivity.materialColors`, None before Android 12. Cached: it is a JNI round trip, and only a new wallpaper changes it.
@@ -480,42 +624,34 @@ pub fn material_colours() -> Option<[egui::Color32; 7]> {
     static C: Mutex<Option<(Instant, Option<[egui::Color32; 7]>)>> = Mutex::new(None);
     let mut c = C.lock().unwrap();
     if c.is_none_or(|(at, _)| at.elapsed() > Duration::from_secs(2)) {
-        let get = || -> Option<[egui::Color32; 7]> {
-            let app = app()?;
-            let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()).ok()? };
-            let mut env = vm.attach_current_thread().ok()?;
-            let act = unsafe { jni::objects::JObject::from_raw(app.activity_as_ptr().cast()) };
-            let r: jni::objects::JIntArray = env.call_method(&act, "materialColors", "()[I", &[]).ok()?.l().ok()?.into();
+        let got = with_activity(|env, act| {
+            let r: jni::objects::JIntArray = env.call_method(act, "materialColors", "()[I", &[])?.l()?.into();
             let mut argb = [0; 7];
-            env.get_int_array_region(&r, 0, &mut argb).ok()?; // fails on the empty array of an older Android
-            Some(argb.map(|c| egui::Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)))
-        };
-        let got = get();
-        if got.is_none() {
-            let _ = app().map(|a| unsafe { jni::JavaVM::from_raw(a.vm_as_ptr().cast()) }.ok()?.attach_current_thread().ok()?.exception_clear().ok());
-        }
+            if env.get_int_array_region(&r, 0, &mut argb).is_err() {
+                let _ = env.exception_clear();
+                return Ok(None);
+            }
+            Ok(Some(argb.map(|c| egui::Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8))))
+        }).ok().flatten();
         *c = Some((Instant::now(), got));
     }
     c.and_then(|c| c.1)
 }
 
 pub fn copy_text(text: &str) {
-    let Some(app) = app() else { return };
-    let run = || -> jni::errors::Result<()> {
-        let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast())? };
-        let mut env = vm.attach_current_thread()?;
-        let act = unsafe { jni::objects::JObject::from_raw(app.activity_as_ptr().cast()) };
+    if let Err(e) = with_activity(|env, act| {
         let s = env.new_string(text)?;
-        env.call_method(&act, "copyText", "(Ljava/lang/String;)V", &[(&s).into()])?;
+        env.call_method(act, "copyText", "(Ljava/lang/String;)V", &[(&s).into()])?;
         Ok(())
-    };
-    if let Err(e) = run() {
-        eprintln!("android: copyText failed: {e}");
+    }) {
+        if !matches!(e, jni::errors::Error::NullPtr(_)) {
+            eprintln!("android: copyText failed: {e}");
+        }
     }
 }
 
-pub fn output_switcher() {
-    call_activity("outputSwitcher", "()V", &[]);
+pub fn open_cast() {
+    call_activity("openCast", "()V", &[]);
 }
 
 /// Height of the soft keyboard in physical pixels (0 when hidden, or before Android 11). Cached for a few frames: it is a JNI round trip.
@@ -527,12 +663,8 @@ pub fn ime_px() -> f32 {
             return v;
         }
     }
-    let Some(app) = app() else { return 0. };
-    let get = || -> jni::errors::Result<f32> {
-        let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast())? };
-        let mut env = vm.attach_current_thread()?;
-        let act = unsafe { jni::objects::JObject::from_raw(app.activity_as_ptr().cast()) };
-        let window = env.call_method(&act, "getWindow", "()Landroid/view/Window;", &[])?.l()?;
+    let v = with_activity(|env, act| {
+        let window = env.call_method(act, "getWindow", "()Landroid/view/Window;", &[])?.l()?;
         let decor = env.call_method(&window, "getDecorView", "()Landroid/view/View;", &[])?.l()?;
         let wi = env.call_method(&decor, "getRootWindowInsets", "()Landroid/view/WindowInsets;", &[])?.l()?;
         if wi.is_null() {
@@ -541,8 +673,7 @@ pub fn ime_px() -> f32 {
         // WindowInsets.Type.ime() is 1 << 3.
         let ins = env.call_method(&wi, "getInsets", "(I)Landroid/graphics/Insets;", &[jni::objects::JValue::Int(8)])?.l()?;
         Ok(env.get_field(&ins, "bottom", "I")?.i()? as f32)
-    };
-    let v = get().unwrap_or(0.);
+    }).unwrap_or(0.);
     *c = Some((Instant::now(), v));
     v
 }

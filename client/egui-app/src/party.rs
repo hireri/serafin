@@ -643,11 +643,9 @@ pub struct Party {
     /// When this connection was started, for the timing lines in the terminal.
     t0: Option<Instant>,
     /// Listeners shown as bubbles on the titlebar button, including ones still shrinking away.
-    faces: Vec<bubbles::Face>,
+    pub(crate) faces: Vec<bubbles::Face>,
     /// Counts arrivals on the button.
     serial: u32,
-    /// The song whose full details (cover, album, artist links) were looked up.
-    filled: String,
     /// Songs from other sources by their id: the YouTube Music song the room gets instead, or None when nothing is close enough.
     matches: HashMap<String, Option<Track>>,
     matching: Option<(String, Receiver<Option<Track>>)>,
@@ -1311,7 +1309,7 @@ impl App {
             let cut = local.iter().position(|t| needs_stand_in(&t.source) && self.party.stand_in(t).is_none()).unwrap_or(local.len());
             let mut tracks: Vec<Track> = queue
                 .iter()
-                .map(|q| local[..cut].iter().find(|t| self.party.stand_in(t).is_some_and(|s| s.id == q.id)).cloned().unwrap_or_else(|| pb::to_track(q)))
+                .map(|q| local[..cut].iter().find(|t| t.id == q.id || self.party.stand_in(t).is_some_and(|s| s.id == q.id)).cloned().unwrap_or_else(|| pb::to_track(q)))
                 .collect();
             tracks.extend_from_slice(&local[cut..]);
             self.pl.set_upcoming(&tracks);
@@ -1326,7 +1324,9 @@ impl App {
         let Some(t) = track.filter(|t| !t.id.is_empty()) else { return };
         // A queue restored from the last run has the song but no stream, so it is loaded too.
         if self.current_shared().is_none_or(|c| c.id != t.id) || !self.pl.loaded() {
-            let list: Vec<Track> = std::iter::once(&t).chain(&queue).map(pb::to_track).collect();
+            let existing = self.pl.snapshot().0;
+            let keep = |q: &pb::TrackInfo| existing.iter().find(|e| e.id == q.id || self.party.stand_in(e).is_some_and(|s| s.id == q.id)).cloned().unwrap_or_else(|| pb::to_track(q));
+            let list: Vec<Track> = std::iter::once(&t).chain(&queue).map(keep).collect();
             self.pl.play_tracks(ctx, &list, 0, false);
             self.pl.playing = false;
             self.party.ready_sent.clear();
@@ -1343,19 +1343,6 @@ impl App {
 
     fn party_follow_tick(&mut self, ctx: &Context) {
         let Some(vid) = self.current_shared().map(|t| t.id) else { return };
-        // Our own copy of the room's song keeps its own details.
-        if self.pl.song().is_some_and(|s| needs_stand_in(s.source())) {
-            return self.party_apply(ctx, vid);
-        }
-        // The room only carries title, artist and a thumbnail; the rest comes from looking the song up, as a normal play has it.
-        if self.party.filled != vid {
-            match &*self.data.song_info(ctx, &vid).lock() {
-                crate::data::State::Ready(t) => self.pl.fill_current(t),
-                crate::data::State::Failed(_) => {}
-                _ => return self.party_apply(ctx, vid),
-            }
-            self.party.filled = vid.clone();
-        }
         self.party_apply(ctx, vid)
     }
 
@@ -1504,7 +1491,7 @@ const POP_W: f32 = 320.;
 
 /// A ring with a plus: room for someone. The plus is two polygons: a "+" glyph does not sit centred, and egui snaps
 /// lines and rects to the pixel grid, which pushes something this small off centre.
-fn empty_seat(p: &egui::Painter, c: egui::Pos2, r: f32, ring: egui::Color32, plus: egui::Color32) {
+pub(crate) fn empty_seat(p: &egui::Painter, c: egui::Pos2, r: f32, ring: egui::Color32, plus: egui::Color32) {
     p.circle_stroke(c, r, egui::Stroke::new(1.5, ring));
     let (arm, half) = (r * 0.42, 0.75);
     for v in [vec2(arm, half), vec2(half, arm)] {

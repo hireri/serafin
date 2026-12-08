@@ -18,7 +18,6 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.RandomAccessFile
 import java.net.URI
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.time.Duration
 
@@ -42,7 +41,7 @@ object Hls {
     /** Insertion-ordered so the oldest stream is the one evicted. */
     private val entries = java.util.Collections.synchronizedMap(LinkedHashMap<String, Entry>())
     // OkHttp, not java.net.http: the latter does not exist on Android.
-    private val http = OkHttpClient.Builder().connectTimeout(Duration.ofSeconds(10)).callTimeout(Duration.ofSeconds(20)).build()
+    private val http = Http.client.newBuilder().connectTimeout(Duration.ofSeconds(10)).callTimeout(Duration.ofSeconds(20)).build()
     private const val KEEP = 8
     private val dir get() = File(DesktopPaths.dataDir, "cache/hls")
 

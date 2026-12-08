@@ -391,7 +391,7 @@ fn phone() -> bool {
 
 /// Phone rows publish their rect here so wide controls can sit under the title: `[left, right, bottom, top]`.
 fn row_id() -> egui::Id {
-    egui::Id::new("phone-settings-row")
+    egui::Id::unique("phone-settings-row")
 }
 
 /// Phone: the strip under the row's title for a wide control of height `h`; the row grows to hold it before the next one is laid out.
@@ -2506,6 +2506,17 @@ impl App {
     /// Reopens the audio output on `opts.output` and carries the engine settings over.
     pub fn set_output(&mut self, ctx: &egui::Context) {
         let e = crate::audio::Engine::on(crate::tray::wake, &self.opts.output);
+        self.apply_engine(ctx, e);
+    }
+
+    /// Android: reopens the audio output on a specific `AudioDeviceInfo` id without persisting it.
+    #[cfg(target_os = "android")]
+    pub fn set_output_id(&mut self, ctx: &egui::Context, id: Option<i32>) {
+        let e = crate::audio::Engine::on_device_id(crate::tray::wake, id);
+        self.apply_engine(ctx, e);
+    }
+
+    fn apply_engine(&mut self, ctx: &egui::Context, e: crate::audio::Engine) {
         e.set_volume(self.volume);
         e.set_crossfade(self.opts.crossfade as f32);
         e.set_gapless(self.opts.gapless);

@@ -7,12 +7,18 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.bluetooth.BluetoothDevice
+import android.content.BroadcastReceiver
+import android.content.ComponentCallbacks2
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.AudioAttributes
+import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioManager
@@ -23,7 +29,10 @@ import android.media.session.PlaybackState
 import android.net.ConnectivityManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
+import android.os.PowerManager
 import android.window.BackEvent
 import android.window.OnBackAnimationCallback
 import android.window.OnBackInvokedCallback
@@ -53,6 +62,25 @@ class SerafinApp : android.app.Application() {
     override fun onCreate() {
         super.onCreate()
         android.system.Os.setenv("SERAFIN_LOGIN_HELPER", File(applicationInfo.nativeLibraryDir, "libserafin_login.so").path, true)
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            PoToken.trim()
+            Playback.nativeTrimMemory(level)
+            if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND || level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) {
+                Playback.clearArt(force = level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onLowMemory() {
+        super.onLowMemory()
+        @Suppress("DEPRECATION")
+        onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
     }
 
     // Called from Rust over JNI (android.rs), on its own thread.
@@ -90,6 +118,52 @@ class SerafinActivity : NativeActivity() {
         windowManager.defaultDisplay.supportedModes.filter { it.physicalWidth == cur.physicalWidth && it.physicalHeight == cur.physicalHeight }.maxByOrNull { it.refreshRate }?.let { best ->
             window.attributes = window.attributes.also { it.preferredDisplayModeId = best.modeId; it.preferredRefreshRate = best.refreshRate }
         }
+        registerOutputObserver()
+    }
+
+    private val outputHandler = Handler(Looper.getMainLooper())
+    private var outputCallback: AudioDeviceCallback? = null
+    private var outputReceiver: BroadcastReceiver? = null
+    private var askedBt = false
+
+    private fun notifyOutputsSoon() {
+        Playback.nativeOutputsChanged()
+        for (delay in longArrayOf(350L, 1_200L, 2_500L)) {
+            outputHandler.postDelayed({ Playback.nativeOutputsChanged() }, delay)
+        }
+    }
+
+    private fun registerOutputObserver() {
+        val am = getSystemService(AudioManager::class.java)
+        val cb = object : AudioDeviceCallback() {
+            override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>?) = notifyOutputsSoon()
+            override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>?) = notifyOutputsSoon()
+        }
+        am.registerAudioDeviceCallback(cb, outputHandler)
+        outputCallback = cb
+
+        val rx = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) = notifyOutputsSoon()
+        }
+        val filter = IntentFilter().apply {
+            addAction(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+            addAction(AudioManager.ACTION_HEADSET_PLUG)
+            addAction(AudioManager.ACTION_HDMI_AUDIO_PLUG)
+            addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
+            addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
+        }
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(rx, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("UnspecifiedRegisterReceiverFlag")
+            registerReceiver(rx, filter)
+        }
+        outputReceiver = rx
+    }
+
+    override fun onResume() {
+        super.onResume()
+        Playback.nativeOutputsChanged()
     }
 
     /** MilkDrop reads its presets and textures as files, where `viz_pm.rs` looks for them. Copied once. */
@@ -108,8 +182,19 @@ class SerafinActivity : NativeActivity() {
         }
     }
 
+    /** Persist UI prefs when leaving the foreground, before a recents swipe can kill the process without calling onDestroy. */
+    override fun onStop() {
+        Playback.nativeStop()
+        super.onStop()
+    }
+
     /** winit ignores onDestroy and NativeActivity then waits for the Rust thread to end, so tell it to leave its event loop first. */
     override fun onDestroy() {
+        outputCallback?.let { getSystemService(AudioManager::class.java).unregisterAudioDeviceCallback(it) }
+        outputCallback = null
+        outputReceiver?.let { runCatching { unregisterReceiver(it) } }
+        outputReceiver = null
+        outputHandler.removeCallbacksAndMessages(null)
         Playback.nativeDestroy()
         super.onDestroy()
     }
@@ -153,20 +238,21 @@ class SerafinActivity : NativeActivity() {
         Login.current?.let { a -> a.runOnUiThread { a.finish() } }
     }
 
-    /** Rust: the name of the headset or speaker media plays on, "" for the phone itself. */
-    fun outputName(): String {
-        val am = getSystemService(AudioManager::class.java)
-        val devices = if (Build.VERSION.SDK_INT >= 33) {
-            am.getAudioDevicesForAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build())
-        } else {
-            am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).toList()
-        }
-        val phone = setOf(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER, AudioDeviceInfo.TYPE_BUILTIN_EARPIECE, AudioDeviceInfo.TYPE_TELEPHONY)
-        val d = devices.firstOrNull { it.type !in phone } ?: return ""
-        return when (d.type) {
-            AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_WIRED_HEADSET -> "Wired headphones"
-            else -> d.productName.toString()
-        }
+    /** Rust: tab-separated lines (`id\tkind\tform\tactive\tname`) of every available music output. */
+    fun audioOutputs(): String = AudioRouting.encode(getSystemService(AudioManager::class.java))
+
+    /** Rust: selects an Android AudioDeviceInfo id (`< 0` clears the explicit choice back to system default). */
+    fun selectAudioOutput(id: Int) {
+        AudioRouting.select(if (id < 0) null else id)
+        Playback.nativeOutputsChanged()
+    }
+
+    /** Rust: asks once per session for BLUETOOTH_CONNECT on Android 12+ so paired devices expose their form/name. */
+    fun requestBluetoothPermission() = runOnUiThread {
+        if (askedBt || Build.VERSION.SDK_INT < 31) return@runOnUiThread
+        if (checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED) return@runOnUiThread
+        askedBt = true
+        requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), 2)
     }
 
     /** Rust: the wallpaper's `system_accent1` tones 500, 200, 800, 700, 600, 0 and 100; empty before Android 12. */
@@ -179,9 +265,15 @@ class SerafinActivity : NativeActivity() {
         getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(android.content.ClipData.newPlainText(null, text))
     }
 
-    fun outputSwitcher() = runOnUiThread {
-        if (Build.VERSION.SDK_INT < 34 || !MediaRouter2.getInstance(this).showSystemOutputSwitcher()) {
-            startActivity(Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS))
+    /** Rust, at sign-out: drops the session the service's sign-in pages left in the app's cookie jar (the desktop deletes its profile). */
+    fun clearSession(service: String) = runOnUiThread { clearSiteCookies(service) }
+
+    fun openCast() = runOnUiThread {
+        val cast = Intent(android.provider.Settings.ACTION_CAST_SETTINGS)
+        if (runCatching { startActivity(cast) }.isFailure) {
+            if (Build.VERSION.SDK_INT < 34 || !MediaRouter2.getInstance(this).showSystemOutputSwitcher()) {
+                runCatching { startActivity(Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS)) }
+            }
         }
     }
 
@@ -214,6 +306,7 @@ class SerafinActivity : NativeActivity() {
 
     override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, results: IntArray) {
         if (code == 1) asking?.complete(results.firstOrNull() == PackageManager.PERMISSION_GRANTED)
+        else if (code == 2) Playback.nativeOutputsChanged()
         else super.onRequestPermissionsResult(code, perms, results)
     }
 
@@ -244,6 +337,37 @@ class SerafinActivity : NativeActivity() {
         val uri = contentResolver.insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v)!!
         contentResolver.openOutputStream(uri)!!.use { it.write(bytes) }
     }.isSuccess
+
+    /** Rust: writes an image to cache and places its content URI on the clipboard. */
+    fun copyImage(name: String, bytes: ByteArray): Boolean = runCatching {
+        val dir = File(cacheDir, "clip").apply { mkdirs() }
+        dir.listFiles()?.forEach { it.delete() }
+        File(dir, name).writeBytes(bytes)
+        val uri = android.net.Uri.Builder().scheme("content").authority("$packageName.images").appendPath(name).build()
+        runOnUiThread {
+            getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(android.content.ClipData.newUri(contentResolver, name, uri))
+        }
+    }.isSuccess
+}
+
+/** Serves cached clipboard images as read-only content URIs for ClipData.newUri. */
+class ImageProvider : android.content.ContentProvider() {
+    override fun onCreate() = true
+    override fun getType(uri: android.net.Uri): String = when (uri.lastPathSegment?.substringAfterLast('.', "")?.lowercase()) {
+        "png" -> "image/png"
+        "webp" -> "image/webp"
+        else -> "image/jpeg"
+    }
+    override fun openFile(uri: android.net.Uri, mode: String): android.os.ParcelFileDescriptor {
+        val name = uri.lastPathSegment?.takeIf { !it.contains('/') && !it.contains("..") } ?: throw java.io.FileNotFoundException()
+        val f = File(File(context!!.cacheDir, "clip"), name)
+        if (!f.isFile) throw java.io.FileNotFoundException(name)
+        return android.os.ParcelFileDescriptor.open(f, android.os.ParcelFileDescriptor.MODE_READ_ONLY)
+    }
+    override fun query(uri: android.net.Uri, p: Array<out String>?, s: String?, a: Array<out String>?, o: String?) = null
+    override fun insert(uri: android.net.Uri, v: android.content.ContentValues?) = null
+    override fun delete(uri: android.net.Uri, s: String?, a: Array<out String>?) = 0
+    override fun update(uri: android.net.Uri, v: android.content.ContentValues?, s: String?, a: Array<out String>?) = 0
 }
 
 /** What the media session and its notification show; the Rust player is the source of truth and is only mirrored here. */
@@ -264,9 +388,18 @@ object Playback {
     /** Implemented in Rust (android.rs); queues the command for the UI thread. */
     @JvmStatic external fun nativeCommand(code: Int, arg: Float)
 
+    /** Implemented in Rust (android.rs): the activity is going to the background, so flush changed prefs to disk. */
+    @JvmStatic external fun nativeStop()
+
     /** Implemented in Rust (android.rs): the activity is going away, so the UI thread must leave its loop. */
     @JvmStatic external fun nativeDestroy()
     @JvmStatic external fun nativeBack(phase: Int, progress: Float)
+
+    /** Implemented in Rust (android.rs): Android is asking the process to shed caches. */
+    @JvmStatic external fun nativeTrimMemory(level: Int)
+
+    /** Implemented in Rust (android.rs): audio output devices or selection changed; invalidate cache and wake UI. */
+    @JvmStatic external fun nativeOutputsChanged()
 
     /** True once the daemon thread has been started in this process. */
     @Volatile var daemonUp = false
@@ -282,16 +415,36 @@ object Playback {
     }
 
     private fun fetchArt(url: String) {
-        val bmp = runCatching { URL(url).openStream().use(BitmapFactory::decodeStream) }.getOrNull() ?: return
+        val bmp = runCatching {
+            val bytes = URL(url).openStream().use { it.readBytes() }
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+            var sample = 1
+            val longest = maxOf(opts.outWidth, opts.outHeight)
+            while (longest / sample > 512) sample *= 2
+            opts.inJustDecodeBounds = false
+            opts.inSampleSize = sample
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+        }.getOrNull() ?: return
         synchronized(this) {
             if (url == cover) { art = bmp; publish() }
         }
     }
 
+    @Synchronized fun clearArt(force: Boolean = false) {
+        if (!force && state == PlaybackState.STATE_PLAYING) return
+        if (art == null && cover.isEmpty()) return
+        art = null
+        cover = ""
+        publish()
+    }
+
     @Synchronized fun setPlayback(state: Int, posMs: Long) {
         this.state = when (state) { 2 -> PlaybackState.STATE_PLAYING; 1 -> PlaybackState.STATE_PAUSED; else -> PlaybackState.STATE_STOPPED }
         this.posMs = posMs
-        if (this.state == PlaybackState.STATE_PLAYING) takeFocus() else if (!resumeOnGain) dropFocus()
+        val playing = this.state == PlaybackState.STATE_PLAYING
+        service?.setWakeLock(playing)
+        if (playing) takeFocus() else if (!resumeOnGain) dropFocus()
         publish()
     }
 
@@ -348,6 +501,15 @@ object Playback {
 class DaemonService : Service() {
     private var started = false
     lateinit var session: MediaSession
+    private var wakeLock: PowerManager.WakeLock? = null
+
+    fun setWakeLock(held: Boolean) {
+        val wl = wakeLock ?: return
+        synchronized(wl) {
+            if (held && !wl.isHeld) wl.acquire()
+            else if (!held && wl.isHeld) wl.release()
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -359,6 +521,9 @@ class DaemonService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        wakeLock = getSystemService(PowerManager::class.java)
+            ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Serafin::Playback")
+            ?.apply { setReferenceCounted(false) }
         session = MediaSession(this, "Serafin").apply {
             setCallback(object : MediaSession.Callback() {
                 override fun onPlay() = Playback.nativeCommand(PLAY, 0f)
@@ -373,6 +538,7 @@ class DaemonService : Service() {
     }
 
     override fun onDestroy() {
+        setWakeLock(false)
         Playback.service = null
         session.release()
         super.onDestroy()
@@ -396,7 +562,12 @@ class DaemonService : Service() {
         if (intent?.action == "cmd") Playback.nativeCommand(intent.getIntExtra("code", PAUSE), 0f)
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel("playback", "Playback", NotificationManager.IMPORTANCE_LOW))
-        startForeground(1, notification("", "", null, false), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+        val notif = notification("", "", null, false)
+        if (Build.VERSION.SDK_INT >= 29) {
+            startForeground(1, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+        } else {
+            startForeground(1, notif)
+        }
         if (!started) {
             started = true
             thread(name = "daemon") {

@@ -14,8 +14,6 @@ path = "src/main.rs"
 [dependencies]
 # glow (OpenGL) instead of the default wgpu: far lower idle RAM/VRAM for a 2D UI; no accesskit (system_fonts stays for CJK fallback; Inter has no CJK glyphs).
 eframe = { version = "0.37", default-features = false, features = ["persistence", "glow", "default_fonts", "system_fonts", "clipboard", "links", "wayland", "x11", "android-native-activity"] }
-# Same build as egui_system_font_provider uses, to look a font up by its family name.
-fontique = { version = "0.11", default-features = false, features = ["system", "fontconfig-dlopen"] }
 egui_extras = { version = "0.37", features = ["svg", "http", "image", "file"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
@@ -26,16 +24,13 @@ toml = { version = "0.8", default-features = false, features = ["parse"] }
 cpal = "0.18"
 symphonia = { version = "0.6", features = ["mkv", "isomp4", "aac", "mp3", "alac"] }
 opus = "0.4"
-souvlaki = { version = "0.9", default-features = false, features = ["use_zbus"] }
 raw-window-handle = "0.6"
-discord-rich-presence = "1.1.0"
 tungstenite = { version = "0.30", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }
 prost = "0.14"
 flate2 = "1"
 # Checks the update installer against the digest GitHub publishes for the asset.
 sha2 = "0.10"
 libloading = "0.8"
-notify-rust = { version = "4.19.0", default-features = false, features = ["z"] }
 # Already in the tree via egui; reads decoded video straight into texture pixels.
 bytemuck = "1"
 lofty = "0.25.5"
@@ -61,6 +56,11 @@ winresource = "0.1"
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 rfd = "0.18.0"
+# Same build as egui_system_font_provider uses, to look a font up by its family name.
+fontique = { version = "0.11", default-features = false, features = ["system", "fontconfig-dlopen"] }
+souvlaki = { version = "0.9", default-features = false, features = ["use_zbus"] }
+discord-rich-presence = "1.1.0"
+notify-rust = { version = "4.19.0", default-features = false, features = ["z"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 android-activity = { version = "0.6", features = ["native-activity"] }

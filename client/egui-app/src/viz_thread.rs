@@ -1,7 +1,7 @@
 //! projectM on its own thread: an EGL context sharing textures with the app's, drawing into a pbuffer.
 
 use crate::viz_gl;
-use crate::viz_pm::{self, Handle, Lib};
+use crate::viz_pm::{self, Handle};
 use eframe::egui_glow::{glow, glow::HasContext};
 use libloading::Library;
 use std::ffi::{c_char, c_void, CString};
@@ -20,6 +20,7 @@ struct Egl {
     bind_api: unsafe extern "system" fn(u32) -> u32,
     choose_config: unsafe extern "system" fn(Ptr, *const i32, *mut Ptr, i32, *mut i32) -> u32,
     create_context: unsafe extern "system" fn(Ptr, Ptr, Ptr, *const i32) -> Ptr,
+    destroy_context: unsafe extern "system" fn(Ptr, Ptr) -> u32,
     create_pbuffer: unsafe extern "system" fn(Ptr, Ptr, *const i32) -> Ptr,
     destroy_surface: unsafe extern "system" fn(Ptr, Ptr) -> u32,
     make_current: unsafe extern "system" fn(Ptr, Ptr, Ptr, Ptr) -> u32,
@@ -45,6 +46,7 @@ fn egl() -> Option<&'static Egl> {
             bind_api: sym!(b"eglBindAPI\0"),
             choose_config: sym!(b"eglChooseConfig\0"),
             create_context: sym!(b"eglCreateContext\0"),
+            destroy_context: sym!(b"eglDestroyContext\0"),
             create_pbuffer: sym!(b"eglCreatePbufferSurface\0"),
             destroy_surface: sym!(b"eglDestroySurface\0"),
             make_current: sym!(b"eglMakeCurrent\0"),
@@ -74,16 +76,26 @@ struct Setup {
 unsafe impl Send for Setup {}
 
 pub(crate) struct Worker {
-    tx: Sender<Msg>,
+    tx: Option<Sender<Msg>>,
     /// The newest finished frame.
     frame: Arc<Mutex<Option<glow::Texture>>>,
     /// When the first frame came through.
     ready: Option<Instant>,
-    thread: std::thread::JoinHandle<()>,
+    thread: Option<std::thread::JoinHandle<()>>,
     sent: Instant,
     /// The size being rendered, and a different one that has not held still long enough to switch to.
     size: Option<(i32, i32)>,
     pending: Option<((i32, i32), Instant)>,
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        // Drop the sender first so `rx.recv()` unblocks and the render thread can destroy its GL/EGL state before joining.
+        self.tx.take();
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
 }
 
 impl Worker {
@@ -124,12 +136,12 @@ impl Worker {
                 *out.lock().unwrap() = None;
             })
             .ok()?;
-        Some(Worker { tx, frame, thread, sent: Instant::now() - Duration::from_secs(1), size: None, pending: None, ready: None })
+        Some(Worker { tx: Some(tx), frame, thread: Some(thread), sent: Instant::now() - Duration::from_secs(1), size: None, pending: None, ready: None })
     }
 
     /// The thread gave up; the caller renders in line from then on.
     pub(crate) fn dead(&self) -> bool {
-        self.thread.is_finished()
+        self.thread.as_ref().is_none_or(|t| t.is_finished())
     }
 
     /// Hands the newest frame to `draw` with how far it has faded in: the first one can arrive well after the view opened.
@@ -162,7 +174,9 @@ impl Worker {
             }
         };
         self.size = Some(size);
-        let _ = self.tx.send(Msg { size, pcm: pcm.to_vec(), preset, fps });
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(Msg { size, pcm: pcm.to_vec(), preset, fps });
+        }
     }
 }
 
@@ -178,15 +192,24 @@ struct Target {
 }
 
 fn run(e: &Egl, s: Setup, rx: Receiver<Msg>, out: &Mutex<Option<glow::Texture>>, mut fps: i32) -> Result<(), &'static str> {
-    let l: &Lib = viz_pm::lib().ok_or("no projectM")?;
+    let Some(l) = viz_pm::lib() else {
+        unsafe { (e.destroy_context)(s.display, s.context) };
+        return Err("no projectM");
+    };
     // WIDTH, HEIGHT.
     let pbuffer = |w, h| unsafe { (e.create_pbuffer)(s.display, s.config, [0x3057, w, 0x3056, h, 0x3038].as_ptr()) };
     // glow queries the context as it loads, so one has to be current already (release builds abort on its panic).
-    let first = unsafe {
+    let mut first = unsafe {
         (e.bind_api)(s.api);
         pbuffer(1, 1)
     };
     if first.is_null() || unsafe { (e.make_current)(s.display, first, first, s.context) } == 0 {
+        unsafe {
+            if !first.is_null() {
+                (e.destroy_surface)(s.display, first);
+            }
+            (e.destroy_context)(s.display, s.context);
+        }
         return Err("no pbuffer");
     }
     let gl = unsafe {
@@ -195,58 +218,99 @@ fn run(e: &Egl, s: Setup, rx: Receiver<Msg>, out: &Mutex<Option<glow::Texture>>,
     let shader = viz_gl::Shared::default();
     let mut target: Option<Target> = None;
     let mut handle: Handle = std::ptr::null_mut();
-    while let Ok(mut m) = rx.recv() {
-        // A slow preset load leaves requests queued: only the newest matters, but a preset change must not be lost.
-        for next in rx.try_iter() {
-            let preset = next.preset.clone().or(m.preset.take());
-            m = Msg { preset, ..next };
-        }
-        let (w, h) = m.size;
-        let mut retired = None;
-        unsafe {
-            if target.as_ref().is_none_or(|t| t.size != m.size) {
-                let surface = pbuffer(w, h);
-                if surface.is_null() || (e.make_current)(s.display, surface, surface, s.context) == 0 {
-                    return Err("no pbuffer");
-                }
-                retired = target.take();
-                let tex = || viz_pm::make_tex(&gl, w, h, glow::LINEAR).ok_or("no texture");
-                target = Some(Target { surface, raw: tex()?, ring: [tex()?, tex()?, tex()?], at: 0, size: m.size });
-                if handle.is_null() {
-                    handle = viz_pm::start(l, fps);
-                    if handle.is_null() {
-                        return Err("projectM could not start");
+    let res = (|| -> Result<(), &'static str> {
+        while let Ok(mut m) = rx.recv() {
+            // A slow preset load leaves requests queued: only the newest matters, but a preset change must not be lost.
+            for next in rx.try_iter() {
+                let preset = next.preset.clone().or(m.preset.take());
+                m = Msg { preset, ..next };
+            }
+            let (w, h) = m.size;
+            let mut retired = None;
+            unsafe {
+                if target.as_ref().is_none_or(|t| t.size != m.size) {
+                    let surface = pbuffer(w, h);
+                    if surface.is_null() || (e.make_current)(s.display, surface, surface, s.context) == 0 {
+                        if !surface.is_null() {
+                            (e.destroy_surface)(s.display, surface);
+                        }
+                        return Err("no pbuffer");
                     }
+                    if !first.is_null() {
+                        (e.destroy_surface)(s.display, first);
+                        first = std::ptr::null_mut();
+                    }
+                    let (raw, r0, r1, r2) = (
+                        viz_pm::make_tex(&gl, w, h, glow::LINEAR),
+                        viz_pm::make_tex(&gl, w, h, glow::LINEAR),
+                        viz_pm::make_tex(&gl, w, h, glow::LINEAR),
+                        viz_pm::make_tex(&gl, w, h, glow::LINEAR),
+                    );
+                    let (Some(raw), Some(r0), Some(r1), Some(r2)) = (raw, r0, r1, r2) else {
+                        for tex in [raw, r0, r1, r2].into_iter().flatten() {
+                            gl.delete_texture(tex);
+                        }
+                        (e.make_current)(s.display, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+                        (e.destroy_surface)(s.display, surface);
+                        return Err("no texture");
+                    };
+                    retired = target.replace(Target { surface, raw, ring: [r0, r1, r2], at: 0, size: m.size });
+                    if handle.is_null() {
+                        handle = viz_pm::start(l, fps);
+                        if handle.is_null() {
+                            return Err("projectM could not start");
+                        }
+                    }
+                    (l.window_size)(handle, w as usize, h as usize);
                 }
-                (l.window_size)(handle, w as usize, h as usize);
-            }
-            let t = target.as_mut().unwrap();
-            if let Some(c) = m.preset.and_then(|p| CString::new(p.to_string_lossy().as_bytes()).ok()) {
-                (l.load_preset)(handle, c.as_ptr(), true);
-            }
-            if fps != m.fps {
-                fps = m.fps;
-                (l.fps)(handle, fps);
-            }
-            (l.pcm_add)(handle, m.pcm.as_ptr(), m.pcm.len() as u32, viz_pm::MONO);
-            gl.disable(glow::SCISSOR_TEST);
-            (l.render)(handle);
-            viz_pm::grab(&gl, t.raw, w, h);
-            let next = (t.at + 1) % t.ring.len();
-            viz_gl::ease(&shader, &gl, t.raw, t.ring[t.at], viz_pm::EASE, [0, 0, w, h]);
-            viz_pm::grab(&gl, t.ring[next], w, h);
-            t.at = next;
-            // The other context may only sample the texture once this one is done with it.
-            gl.finish();
-            *out.lock().unwrap() = Some(t.ring[next]);
-            // Only now: until this frame the old size's last one was still on screen.
-            if let Some(old) = retired {
-                for tex in old.ring.into_iter().chain([old.raw]) {
-                    gl.delete_texture(tex);
+                let t = target.as_mut().unwrap();
+                if let Some(c) = m.preset.and_then(|p| CString::new(p.to_string_lossy().as_bytes()).ok()) {
+                    (l.load_preset)(handle, c.as_ptr(), true);
                 }
-                (e.destroy_surface)(s.display, old.surface);
+                if fps != m.fps {
+                    fps = m.fps;
+                    (l.fps)(handle, fps);
+                }
+                (l.pcm_add)(handle, m.pcm.as_ptr(), m.pcm.len() as u32, viz_pm::MONO);
+                gl.disable(glow::SCISSOR_TEST);
+                (l.render)(handle);
+                viz_pm::grab(&gl, t.raw, w, h);
+                let next = (t.at + 1) % t.ring.len();
+                viz_gl::ease(&shader, &gl, t.raw, t.ring[t.at], viz_pm::EASE, [0, 0, w, h]);
+                viz_pm::grab(&gl, t.ring[next], w, h);
+                t.at = next;
+                // The other context may only sample the texture once this one is done with it.
+                gl.finish();
+                *out.lock().unwrap() = Some(t.ring[next]);
+                // Only now: until this frame the old size's last one was still on screen.
+                if let Some(old) = retired {
+                    for tex in old.ring.into_iter().chain([old.raw]) {
+                        gl.delete_texture(tex);
+                    }
+                    (e.destroy_surface)(s.display, old.surface);
+                }
             }
         }
+        Ok(())
+    })();
+    *out.lock().unwrap() = None;
+    unsafe {
+        if !handle.is_null() {
+            (l.destroy)(handle);
+        }
+        if let Some(t) = target.take() {
+            for tex in t.ring.into_iter().chain([t.raw]) {
+                gl.delete_texture(tex);
+            }
+            (e.make_current)(s.display, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+            (e.destroy_surface)(s.display, t.surface);
+        } else {
+            (e.make_current)(s.display, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+        }
+        if !first.is_null() {
+            (e.destroy_surface)(s.display, first);
+        }
+        (e.destroy_context)(s.display, s.context);
     }
-    Ok(())
+    res
 }

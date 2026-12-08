@@ -110,8 +110,7 @@ const BOARD: egui::Vec2 = vec2(1440., 900.);
 const PORTRAIT: egui::Vec2 = vec2(900., 1440.);
 
 fn white(a: f32) -> Color32 {
-    // Additive: the backdrop shows through as a tint instead of being covered.
-    Color32::WHITE.gamma_multiply(a * 0.76).additive()
+    Color32::WHITE.gamma_multiply(a)
 }
 
 /// The board's scale, size and the mapping from board coordinates to the window.
@@ -420,7 +419,7 @@ impl App {
         for (tex, a) in layers.into_iter().flatten() {
             // The texture comes dimmed to 150/255; ambient mode wants 55% of the undimmed cover.
             let tint = if youtube { Color32::from_rgba_premultiplied((238. * a) as u8, (238. * a) as u8, (238. * a) as u8, (140. * a) as u8) } else { white(a) };
-            egui::Image::new(sized(tex, 1.)).fit_to_exact_size(full.size()).uv(backdrop_uv(full, full)).tint(tint).paint_at(ui, full);
+            egui::Image::new(sized(tex, 1.)).fit_to_exact_size(full.size()).uv(backdrop_uv(fill_anchor(full), full)).tint(tint).paint_at(ui, full);
         }
         if youtube && milk_k < 1. {
             // Ambient mode follows a playing video live: the room takes its colours and its edges spill out of it as it plays.
@@ -505,10 +504,10 @@ impl App {
                 };
                 let mut region = App::region(ui, clip);
                 region.set_opacity(t * la);
-                let edge = cur.filter(|_| !youtube && vk == 0.).map(|tex| (tex, full, full));
+                let edge = cur.filter(|_| !youtube && vk == 0.).map(|tex| (tex, full, fill_anchor(full)));
                 std::mem::swap(&mut self.pl.lyr_anim, &mut self.im.anim);
                 std::mem::swap(&mut self.pl.scroll, &mut self.im.scroll);
-                self.lyrics_view(&mut region, body, clip, crate::player::blended(th, 0.), t * la, size, true, edge);
+                self.lyrics_view(&mut region, body, clip, th, t * la, size, true, edge);
                 std::mem::swap(&mut self.pl.lyr_anim, &mut self.im.anim);
                 std::mem::swap(&mut self.pl.scroll, &mut self.im.scroll);
             }

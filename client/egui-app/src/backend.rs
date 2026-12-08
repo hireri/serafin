@@ -592,6 +592,9 @@ pub fn sign_out(svc: &str) -> Result<(), String> {
     }
     ureq::delete(&format!("{url}/auth/{svc}")).set("X-Metrolist-Token", token).call().map_err(|e| e.to_string())?;
     let _ = std::fs::remove_dir_all(data_dir().join("webview").join(svc));
+    // Android keeps sign-ins in the app's shared WebView cookie jar instead of a profile folder.
+    #[cfg(target_os = "android")]
+    crate::android::clear_webview(svc);
     Ok(())
 }
 

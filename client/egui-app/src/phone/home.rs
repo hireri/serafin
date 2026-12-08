@@ -204,6 +204,12 @@ impl App {
     /// A song row 60 high: cover, title over `sub` (the artist), a ⋯ button. Swipe right = Play next, left = Add to queue.
     /// True when the row was tapped; playing is up to the caller, which knows the queue.
     pub(crate) fn song_row(&mut self, ui: &mut Ui, row: Rect, it: &Item, sub: Option<&str>, key: impl std::hash::Hash + std::fmt::Debug, stripe: bool) -> bool {
+        self.song_row_as(ui, row, it, sub, key, stripe, None)
+    }
+
+    /// `song_row`, or with `number` the album layout: the track number where the cover goes, the length before the ⋯.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn song_row_as(&mut self, ui: &mut Ui, row: Rect, it: &Item, sub: Option<&str>, key: impl std::hash::Hash + std::fmt::Debug, stripe: bool, number: Option<u32>) -> bool {
         let t = self.t;
         let id = ui.scope_id().with(("song-row", &key));
         let sw = swipe_row(ui, &key, row, true, true);
@@ -219,12 +225,29 @@ impl App {
             p.rect_filled(body.expand2(vec2(8., 0.)), rad(12.), base.lerp_to_gamma(t.s3, k));
         }
         let art = Rect::from_min_size(pos2(body.min.x, body.center().y - 24.), vec2(48., 48.));
-        cover_at(ui, &t, it.thumbnail.as_deref(), art, rad(10.));
-        let tx = art.max.x + 12.;
-        let tw = body.max.x - 44. - tx;
-        title_trunc(ui, &p, pos2(tx, body.center().y - 10.), tw, &it.title, font_w(15., Weight::Semi), t.tx, it.explicit.then_some((14., t.tm)));
-        let dx = self.source_mark_if(ui, self.sources.multi().then_some(it.src()), false, tx, body.center().y + 11., t.tm);
-        trunc(&p, pos2(tx + dx + if dx > 0. { 2. } else { 0. }, body.center().y + 11.), tw - dx, sub.unwrap_or(it.sub()), font(13.), t.tm);
+        let (tx, mut tw) = match number {
+            Some(n) => {
+                p.text(pos2(body.min.x + 16., body.center().y), Align2::CENTER_CENTER, n.to_string(), font_w(15., Weight::Medium), t.tm);
+                (body.min.x + 44., body.max.x - 44. - body.min.x - 44.)
+            }
+            None => {
+                cover_at(ui, &t, it.thumbnail.as_deref(), art, rad(10.));
+                (art.max.x + 12., body.max.x - 44. - art.max.x - 12.)
+            }
+        };
+        if let Some(secs) = it.duration_sec.filter(|_| number.is_some()) {
+            let d = format!("{}:{:02}", secs / 60, secs % 60);
+            let dw = text_w(&p, &d, font(13.));
+            p.text(pos2(body.max.x - 44., body.center().y), Align2::RIGHT_CENTER, d, font(13.), t.tm);
+            tw -= dw + 8.;
+        }
+        if number.is_some() && sub == Some("") {
+            title_trunc(ui, &p, pos2(tx, body.center().y), tw, &it.title, font_w(15., Weight::Semi), t.tx, it.explicit.then_some((14., t.tm)));
+        } else {
+            title_trunc(ui, &p, pos2(tx, body.center().y - 10.), tw, &it.title, font_w(15., Weight::Semi), t.tx, it.explicit.then_some((14., t.tm)));
+            let dx = self.source_mark_if(ui, self.sources.multi().then_some(it.src()), false, tx, body.center().y + 11., t.tm);
+            trunc(&p, pos2(tx + dx + if dx > 0. { 2. } else { 0. }, body.center().y + 11.), tw - dx, sub.unwrap_or(it.sub()), font(13.), t.tm);
+        }
         let more = Rect::from_center_size(pos2(body.max.x - 22., body.center().y), vec2(44., 44.));
         let m = ui.interact(more, id.with("more"), Sense::click());
         if m.is_pointer_button_down_on() {
@@ -470,9 +493,13 @@ impl App {
             Route::Home => self.phone_home(ui, rect),
             Route::History => self.phone_history(ui, rect),
             Route::Shelf => self.phone_shelf(ui, rect),
-            Route::Album | Route::Artist if self.sel.as_ref().is_some_and(|s| s.0 != "song") => {
+            Route::Album | Route::Artist if self.sel.is_some() => {
                 let (kind, id) = self.sel.clone().unwrap();
-                self.phone_detail(ui, rect, kind, &id);
+                if kind == "song" {
+                    self.phone_single(ui, rect, &id);
+                } else {
+                    self.phone_detail(ui, rect, kind, &id);
+                }
             }
             _ => return false,
         }

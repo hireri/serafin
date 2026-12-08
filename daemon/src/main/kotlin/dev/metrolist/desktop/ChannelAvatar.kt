@@ -9,7 +9,6 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.util.concurrent.ConcurrentHashMap
@@ -20,8 +19,9 @@ import java.util.concurrent.TimeUnit
  * shape was uploaded, which the artist page uses as its banner.
  */
 object ChannelAvatar {
+    private const val MAX_CACHE = 500
     // Short, since the artist page waits for it and can do without.
-    private val http = OkHttpClient.Builder().callTimeout(5, TimeUnit.SECONDS).build()
+    private val http = Http.client.newBuilder().callTimeout(5, TimeUnit.SECONDS).build()
     private val cache = ConcurrentHashMap<String, String>()
 
     /** Anonymous; null when the channel has none or can't be reached. */
@@ -38,7 +38,10 @@ object ChannelAvatar {
                 .post(body.toRequestBody("application/json".toMediaType()))
                 .build()
             client.newCall(request).execute().use { parse(it.body.string()) }
-        }.getOrNull()?.also { cache[channelId] = it }
+        }.getOrNull()?.also {
+            if (cache.size >= MAX_CACHE) cache.clear()
+            cache[channelId] = it
+        }
     }
 
     /** The avatar in a channel's browse response, as a 1200px square in the `=wN-hN` form the client can resize. */

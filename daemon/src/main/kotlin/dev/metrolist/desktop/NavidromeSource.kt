@@ -286,7 +286,7 @@ class NavidromeSource(override val config: SourceConfig) : MusicSource {
         val STARRED_ITEM = ItemDto("playlist", STARRED, "Starred songs")
         val http = HttpClient(OkHttp) {
             install(HttpTimeout) { requestTimeoutMillis = 20_000; connectTimeoutMillis = 8_000 }
-            engine { config { dropDeadConnections() } }
+            engine { preconfigured = Http.client; config { dropDeadConnections(Http.client.connectionPool) } }
         }
         fun JsonObject.str(k: String) = (this[k] as? JsonPrimitive)?.contentOrNull
         fun JsonObject.int(k: String) = (this[k] as? JsonPrimitive)?.intOrNull

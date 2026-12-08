@@ -405,7 +405,7 @@ class JellyfinSource(override val config: SourceConfig) : MusicSource {
         val json = Json { ignoreUnknownKeys = true }
         val http = HttpClient(OkHttp) {
             install(HttpTimeout) { connectTimeoutMillis = 10_000; requestTimeoutMillis = 30_000; socketTimeoutMillis = 30_000 }
-            engine { config { dropDeadConnections() } }
+            engine { preconfigured = Http.client; config { dropDeadConnections(Http.client.connectionPool) } }
             expectSuccess = false
         }
 
