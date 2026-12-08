@@ -116,6 +116,8 @@ pub struct Opts {
     pub pure_black: bool,
     /// Scale each track toward the loudness target using the loudness YouTube reports.
     pub normalize: bool,
+    /// Android: the expanded player's volume slider controls app volume instead of device media volume.
+    pub independent_volume: bool,
     /// Installed font family used for the UI ahead of Allo; empty keeps Allo.
     pub font: String,
     /// Show a romaji line under Japanese lyrics.
@@ -223,7 +225,7 @@ pub struct Opts {
 
 impl Default for Opts {
     fn default() -> Self {
-        Opts { compact: false, hide_off: false, home_layout: 0, tint: true, mode: 0, colours: Colours::Artwork, custom: false, auto_theme: true, accent: 0, spotify_direct: false, spotify_connect: false, crossfade: 0, gapless: true, endless: false, video: true, video_h: VIDEO_HEIGHTS[0], discord: true, discord_paused: false, discord_party: true, discord_join: false, discord_type: 0, discord_status: 0, discord_link: 0, discord_link2: 0, party_auto_accept: false, party_auto_sync: true, party_fallback: true, notify_requests: true, notify_people: false, notify_ended: true, notify_background: true, cache_mb: 512, local_dirs: Vec::new(), shuffle_local: false, hide_explicit: false, hide_video: false, show_bio: true, show_subs: true, show_monthly: true, artist_banner: true, pure_black: false, normalize: true, font: String::new(), romaji: false, lyrics_best: false, lyrics_size: 100, lyrics_center: false, lyrics_follow: true, lyrics_tap_seek: true, reduce_motion: false, close_tray: true, start_minimized: false, autostart: false, seek_step: 5, vol_step: 5, no_dupes: false, add_top: false, keep_search: true, ui_scale: 100, opacity: 100, scroll_speed: 100, target_lufs: -14, eq: Default::default(), eq_presets: Vec::new(), remember_modes: false, sleep_fade: false, sleep_extend: true, sleep_auto: false, sleep_at: 23 * 60, sleep_wk: false, sleep_at_wk: 24 * 60 - 30, sleep_log: Vec::new(), sleep_told: 0, progressive_seek: false, image_cache: 96, hide_recents: false, hide_moods: false, hide_top_picks: false, hide_shorts: false, music_only: false, auto_playlists: true, auto_update: true, restore_queue: true, skip_on_error: false, output: String::new(), viz_style: 1, viz_logo: true, logo: 1, viz_ambient: false, viz_wave: false, viz_fps: 60, cover_style: 0, immersive_style: 0, immersive_window: false, sync_player_theme: false, crop_videos: false, custom_titlebar: true }
+        Opts { compact: false, hide_off: false, home_layout: 0, tint: true, mode: 0, colours: Colours::Artwork, custom: false, auto_theme: true, accent: 0, spotify_direct: false, spotify_connect: false, crossfade: 0, gapless: true, endless: false, video: true, video_h: VIDEO_HEIGHTS[0], discord: true, discord_paused: false, discord_party: true, discord_join: false, discord_type: 0, discord_status: 0, discord_link: 0, discord_link2: 0, party_auto_accept: false, party_auto_sync: true, party_fallback: true, notify_requests: true, notify_people: false, notify_ended: true, notify_background: true, cache_mb: 512, local_dirs: Vec::new(), shuffle_local: false, hide_explicit: false, hide_video: false, show_bio: true, show_subs: true, show_monthly: true, artist_banner: true, pure_black: false, normalize: true, independent_volume: false, font: String::new(), romaji: false, lyrics_best: false, lyrics_size: 100, lyrics_center: false, lyrics_follow: true, lyrics_tap_seek: true, reduce_motion: false, close_tray: true, start_minimized: false, autostart: false, seek_step: 5, vol_step: 5, no_dupes: false, add_top: false, keep_search: true, ui_scale: 100, opacity: 100, scroll_speed: 100, target_lufs: -14, eq: Default::default(), eq_presets: Vec::new(), remember_modes: false, sleep_fade: false, sleep_extend: true, sleep_auto: false, sleep_at: 23 * 60, sleep_wk: false, sleep_at_wk: 24 * 60 - 30, sleep_log: Vec::new(), sleep_told: 0, progressive_seek: false, image_cache: 96, hide_recents: false, hide_moods: false, hide_top_picks: false, hide_shorts: false, music_only: false, auto_playlists: true, auto_update: true, restore_queue: true, skip_on_error: false, output: String::new(), viz_style: 1, viz_logo: true, logo: 1, viz_ambient: false, viz_wave: false, viz_fps: 60, cover_style: 0, immersive_style: 0, immersive_window: false, sync_player_theme: false, crop_videos: false, custom_titlebar: true }
     }
 }
 
@@ -364,6 +366,10 @@ struct Page {
     /// Background slot and top of the open section card.
     card: Option<(egui::layers::ShapeIdx, f32)>,
     rows: usize,
+    /// Rows in the current card, for rounding the first and last row highlights on phone.
+    card_rows: usize,
+    /// Pending phone row highlight slot, base rect, and whether it is first in the card.
+    last_row: Option<(egui::layers::ShapeIdx, Rect, bool)>,
     /// Extra left inset of a row's text, for rows that carry their own leading art.
     pad: f32,
     /// Where the last row's revert arrow goes: just past its title.
@@ -397,8 +403,14 @@ fn row_id() -> egui::Id {
 /// Phone: the strip under the row's title for a wide control of height `h`; the row grows to hold it before the next one is laid out.
 fn under(ui: &egui::Ui, h: f32) -> Rect {
     let [l, r, b, _] = ui.data(|d| d.get_temp::<[f32; 4]>(row_id())).unwrap_or_default();
-    ui.data_mut(|d| d.insert_temp(row_id().with("extra"), h + 6.));
-    Rect::from_min_max(pos2(l, b - 8.), pos2(r, b - 8. + h))
+    let extra = ui.data(|d| d.get_temp::<f32>(row_id().with("extra"))).unwrap_or(0.);
+    let (y, new_extra) = if extra == 0. {
+        (b - 6., h + 10.)
+    } else {
+        (b - 6. + extra, extra + h + 8.)
+    };
+    ui.data_mut(|d| d.insert_temp(row_id().with("extra"), new_extra));
+    Rect::from_min_max(pos2(l, y), pos2(r, y + h))
 }
 
 /// Phone: the heading of the current row, for the picker sheets.
@@ -408,15 +420,22 @@ fn row_title(ui: &egui::Ui) -> String {
 
 /// Phone: a value pill under the title that opens a list sheet; true when tapped.
 fn pill_under(ui: &egui::Ui, t: &crate::theme::Theme, key: impl std::hash::Hash + std::fmt::Debug, text: &str) -> bool {
-    let r = under(ui, 44.);
+    let r = under(ui, 48.);
     let hit = press(ui, key, r);
+    let k = held(ui, &hit);
+    let m = mark(ui);
     let p = ui.painter();
-    p.rect_filled(r, rad(22.), t.s3);
+    p.rect_filled(r, rad(24.), t.s3.lerp_to_gamma(t.tx, 0.10 * k));
     trunc(p, pos2(r.min.x + 18., r.center().y), r.width() - 56., text, font_w(15., Weight::Medium), t.tx);
     let (c, st) = (pos2(r.max.x - 24., r.center().y), egui::Stroke::new(2., t.tf));
     p.line_segment([c + vec2(-5., -3.), c + vec2(0., 3.)], st);
     p.line_segment([c + vec2(0., 3.), c + vec2(5., -3.)], st);
-    hit.clicked()
+    squish(ui, m, r.center(), 1. - 0.015 * k);
+    let clicked = hit.clicked() || crate::phone::scroll::touch_hold_tap(ui, hit.rect).1;
+    if clicked {
+        crate::phone::gesture::haptic(crate::phone::gesture::Haptic::Tick);
+    }
+    clicked
 }
 
 /// Phone: a value pill under the title that opens the options as a sheet; returns the selected index.
@@ -466,7 +485,7 @@ impl Cat {
 impl App {
     /// The rows of one phone settings page (or, with `cat` unset, every searchable one) from `x0..x1` down from `y`; returns the height used.
     pub(crate) fn phone_body(&mut self, ui: &mut egui::Ui, (x0, x1): (f32, f32), y: f32, cat: Option<Cat>, q: &str) -> f32 {
-        let mut pg = Page { x0, x1, y, q: q.trim().to_lowercase(), tab: "", head: None, card: None, rows: 0, pad: 0., mark: Default::default(), narrow: true };
+        let mut pg = Page { x0, x1, y, q: q.trim().to_lowercase(), tab: "", head: None, card: None, rows: 0, card_rows: 0, last_row: None, pad: 0., mark: Default::default(), narrow: true };
         for c in Cat::ALL.into_iter().filter(|c| cat.is_none_or(|k| k == *c)) {
             pg.tab = c.title();
             match c {
@@ -541,7 +560,7 @@ impl App {
             let hid = ui.scope_id().with(("settings-h", tab, !q.is_empty()));
             let h = ui.data(|d| d.get_temp::<f32>(hid)).unwrap_or(area.height());
             let (_, virt) = ui.allocate_space(vec2(area.width(), h));
-            let mut pg = Page { x0: virt.min.x, x1: virt.max.x, y: virt.min.y + 4., q, tab: TABS[tab], head: None, card: None, rows: 0, pad: 0., mark: Default::default(), narrow: false };
+            let mut pg = Page { x0: virt.min.x, x1: virt.max.x, y: virt.min.y + 4., q, tab: TABS[tab], head: None, card: None, rows: 0, card_rows: 0, last_row: None, pad: 0., mark: Default::default(), narrow: false };
             if pg.q.is_empty() {
                 match tab {
                     0 => self.appearance(ui, &mut pg),
@@ -684,7 +703,7 @@ impl App {
 
     /// Fills in the open section's card behind its rows.
     fn close(&self, ui: &egui::Ui, pg: &mut Page) {
-        self.settle(ui, pg);
+        self.settle_row(ui, pg, true);
         if let Some((slot, y0)) = pg.card.take() {
             ui.painter().set(slot, egui::Shape::rect_filled(Rect::from_min_max(pos2(pg.x0, y0), pos2(pg.x1, pg.y)), self.card_style(pg).0, self.card_style(pg).1));
             pg.y += 22.;
@@ -696,10 +715,27 @@ impl App {
         if pg.narrow { (rad(20.), self.t.s1) } else { (rad(16.), self.t.s2) }
     }
 
-    /// Phone: makes room for the wide control the last row put under its title.
-    fn settle(&self, ui: &egui::Ui, pg: &mut Page) {
-        if pg.narrow {
-            pg.y += ui.data_mut(|d| d.remove_temp::<f32>(row_id().with("extra"))).unwrap_or(0.);
+    /// Phone: makes room for wide controls under the last row and paints any pending highlight/gate with rounded card corners.
+    fn settle_row(&self, ui: &egui::Ui, pg: &mut Page, is_last: bool) {
+        if !pg.narrow {
+            return;
+        }
+        let extra = ui.data_mut(|d| d.remove_temp::<f32>(row_id().with("extra"))).unwrap_or(0.);
+        pg.y += extra;
+        if let Some((hl_slot, mut rect, is_first)) = pg.last_row.take() {
+            rect.max.y += extra;
+            let r = egui::CornerRadius {
+                nw: if is_first { 20 } else { 0 },
+                ne: if is_first { 20 } else { 0 },
+                sw: if is_last { 20 } else { 0 },
+                se: if is_last { 20 } else { 0 },
+            };
+            if let Some(hl_color) = ui.data_mut(|d| d.remove_temp::<Color32>(row_id().with("hl_color"))) {
+                ui.painter().set(hl_slot, egui::Shape::rect_filled(rect, r, hl_color));
+            }
+            if let Some(Some((gate_slot, gate_color))) = ui.data_mut(|d| d.remove_temp::<Option<(egui::layers::ShapeIdx, Color32)>>(row_id().with("gate"))) {
+                ui.painter().set(gate_slot, egui::Shape::rect_filled(rect, r, gate_color));
+            }
         }
     }
 
@@ -723,6 +759,8 @@ impl App {
         }
         self.head(ui, pg);
         pg.card = Some((ui.painter().add(egui::Shape::Noop), pg.y));
+        pg.card_rows = 0;
+        pg.last_row = None;
         true
     }
 
@@ -742,15 +780,17 @@ impl App {
         self.close(ui, pg);
         self.head(ui, pg);
         let (p, t) = (ui.painter(), self.t);
+        let inset = if pg.narrow { 16. } else { 20. };
         let card = Rect::from_min_size(pos2(pg.x0, pg.y), vec2(pg.x1 - pg.x0, ROW_H + body_h + 8.));
         p.rect_filled(card, self.card_style(pg).0, self.card_style(pg).1);
-        let w = (card.width() - 40. - 120.).max(120.);
-        let tr = trunc(p, pos2(card.min.x + 20., card.min.y + 23.), w, title, font(13.), t.tx);
+        let w = (card.width() - 2. * inset - if pg.narrow { 64. } else { 120. }).max(120.);
+        let (tf, df) = if pg.narrow { (font_w(16., Weight::Medium), font(13.)) } else { (font(13.), font(12.)) };
+        let tr = trunc(p, pos2(card.min.x + inset, card.min.y + 23.), w, title, tf, t.tx);
         pg.mark = pos2(tr.max.x + 14., tr.center().y);
-        trunc(p, pos2(card.min.x + 20., card.min.y + 43.), w, desc, font(12.), t.tm);
+        trunc(p, pos2(card.min.x + inset, card.min.y + 43.), w, desc, df, t.tm);
         pg.rows += 1;
         pg.y = card.max.y + 22.;
-        Some((card, Rect::from_min_max(pos2(card.min.x + 20., card.min.y + ROW_H), pos2(card.max.x - 20., card.max.y - 8.))))
+        Some((card, Rect::from_min_max(pos2(card.min.x + inset, card.min.y + ROW_H), pos2(card.max.x - inset, card.max.y - 8.))))
     }
 
     /// One setting: title and description on the left; returns the row's vertical centre for the caller's control,
@@ -760,7 +800,7 @@ impl App {
             return None;
         }
         let (p, t) = (ui.painter(), self.t);
-        self.settle(ui, pg);
+        self.settle_row(ui, pg, false);
         if !self.begin_card(ui, pg) {
             p.hline((pg.x0 + if pg.narrow { 16. } else { 20. })..=(pg.x1 - if pg.narrow { 0. } else { 20. }), pg.y, egui::Stroke::new(1., if pg.narrow { t.s2 } else { t.s3.gamma_multiply(0.6) }));
         }
@@ -782,9 +822,12 @@ impl App {
     /// Phone row: 16 pt inset, title over a wrapped description, room on the right for a switch.
     fn phone_row(&self, ui: &egui::Ui, pg: &mut Page, title: &str, desc: &str) -> f32 {
         let (p, t) = (ui.painter(), self.t);
+        let hl_slot = p.add(egui::Shape::Noop);
+        let is_first = pg.card_rows == 0;
+        pg.card_rows += 1;
         let w = pg.x1 - pg.x0 - 32. - 64. - pg.pad;
         let g = (!desc.is_empty()).then(|| p.layout(desc.into(), font(13.), t.tm, w));
-        let h = g.as_ref().map_or(56., |g| (24. + 20. + 3. + g.size().y).max(56.));
+        let h = g.as_ref().map_or(56., |g| (24. + 20. + 8. + g.size().y).max(56.));
         let (x, top) = (pg.x0 + 16. + pg.pad, pg.y);
         match g {
             Some(g) => {
@@ -795,38 +838,63 @@ impl App {
                 trunc(p, pos2(x, top + h / 2.), w, title, font_w(16., Weight::Medium), t.tx);
             }
         }
+        let base = Rect::from_min_max(pos2(pg.x0, top), pos2(pg.x1, top + h));
         ui.data_mut(|d| {
             d.insert_temp(row_id(), [pg.x0 + 16., pg.x1 - 16., top + h, top]);
+            d.insert_temp(row_id().with("card_x"), (pg.x0, pg.x1));
+            d.remove_temp::<Color32>(row_id().with("hl_color"));
+            d.remove_temp::<Option<(egui::layers::ShapeIdx, Color32)>>(row_id().with("gate"));
             d.insert_temp(row_id().with("title"), title.to_string());
         });
+        pg.last_row = Some((hl_slot, base, is_first));
         pg.y += h;
         top + h / 2.
     }
 
-    /// Rows in priority order, each with its position, optional logo and switch; drag one anywhere to move it.
+    /// Rows in priority order, each with its position, optional logo and switch; drag anywhere on desktop or by the grip on mobile.
     /// The others slide out of its way and it settles into place on release. `after` draws what hangs under row `i`.
     fn ranked(&mut self, ui: &mut egui::Ui, pg: &mut Page, key: &str, items: &[Rank], mut after: impl FnMut(&mut Self, &mut egui::Ui, &mut Page, usize)) -> Ranked {
         let (t, n, can_drag) = (self.t, items.len(), pg.q.is_empty());
         let drag_id = ui.scope_id().with((key, "drag"));
-        let mut drag: Option<(String, f32)> = ui.data(|d| d.get_temp(drag_id));
-        let from = drag.as_ref().and_then(|(id, _)| items.iter().position(|r| r.id == id));
+        // (row id, grab offset from row top, last known pointer y for Android's PointerGone on lift)
+        let mut drag: Option<(String, f32, f32)> = ui.data(|d| d.get_temp(drag_id));
+        let from = drag.as_ref().and_then(|(id, _, _)| items.iter().position(|r| r.id == id));
         let pointer = ui.input(|i| i.pointer.latest_pos());
         // Top of the first row and, while dragging, the lifted row's position in row units.
         let mut top = ui.data(|d| d.get_temp::<f32>(drag_id.with("top"))).unwrap_or(pg.y);
-        let held_at = match (from, &drag, pointer) {
-            (Some(_), Some((_, grab)), Some(p)) => Some(((p.y - grab - top) / ROW_H).clamp(0., (n - 1) as f32)),
+        let held_at = match (from, &mut drag) {
+            (Some(_), Some((_, grab, last_y))) => {
+                if let Some(p) = pointer {
+                    *last_y = p.y;
+                }
+                Some(((*last_y - *grab - top) / ROW_H).clamp(0., (n - 1) as f32))
+            }
             _ => None,
         };
         let to = held_at.map(|v| v.round() as usize);
+        if pg.narrow {
+            let to_id = drag_id.with("to");
+            if let Some(to) = to {
+                let prev: Option<usize> = ui.data(|d| d.get_temp(to_id));
+                if prev.is_some() && prev != Some(to) {
+                    crate::phone::gesture::haptic(crate::phone::gesture::Haptic::Tick);
+                }
+                ui.data_mut(|d| d.insert_temp(to_id, to));
+            } else {
+                ui.data_mut(|d| d.remove_temp::<usize>(to_id));
+            }
+        }
         let mut out = Ranked::default();
         let mut held = None;
         for (i, r) in items.iter().enumerate() {
             if !Self::visible(pg, r.title, &r.desc) {
                 continue;
             }
+            self.settle_row(ui, pg, false);
             if !self.begin_card(ui, pg) {
                 ui.painter().hline((pg.x0 + 20.)..=(pg.x1 - 20.), pg.y, egui::Stroke::new(1., t.s3.gamma_multiply(0.6)));
             }
+            pg.card_rows += 1;
             if i == 0 {
                 top = pg.y;
                 ui.data_mut(|d| d.insert_temp(drag_id.with("top"), top));
@@ -867,32 +935,58 @@ impl App {
                 m.insert_temp(drag_id, d);
             }),
             None => ui.data_mut(|m| {
-                m.remove_temp::<(String, f32)>(drag_id);
+                m.remove_temp::<(String, f32, f32)>(drag_id);
             }),
         }
         out
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn ranked_row(&self, ui: &egui::Ui, pg: &Page, key: &str, i: usize, r: &Rank, rect: Rect, can_drag: bool, drag: &mut Option<(String, f32)>, out: &mut Ranked) {
+    fn ranked_row(&self, ui: &egui::Ui, pg: &Page, key: &str, i: usize, r: &Rank, rect: Rect, can_drag: bool, drag: &mut Option<(String, f32, f32)>, out: &mut Ranked) {
         let (t, cy) = (self.t, rect.center().y);
-        let hit = ui.interact(rect, ui.scope_id().with((key, "row", r.id)), if can_drag { Sense::click_and_drag() } else { Sense::click() });
-        if drag.as_ref().is_some_and(|d| d.0 == r.id) {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-        } else if hit.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
-        }
-        if hit.drag_started() {
-            let origin = ui.input(|i| i.pointer.press_origin()).map_or(cy, |p| p.y);
-            *drag = Some((r.id.to_string(), origin - rect.min.y));
-            ui.ctx().request_repaint();
-        }
-        if hit.pressed() {
-            out.clicked = Some(i);
-        }
+        let is_dragged = drag.as_ref().is_some_and(|d| d.0 == r.id);
+        let grip_hot = if pg.narrow {
+            if can_drag {
+                let handle = Rect::from_min_max(rect.min, pos2(rect.min.x + 48., rect.max.y));
+                crate::phone::scroll::keep_vertical(ui.ctx(), handle.intersect(ui.clip_rect()));
+                let h = ui.interact(handle, ui.scope_id().with((key, "grip", r.id)), Sense::drag());
+                if h.drag_started() {
+                    let origin = ui.input(|i| i.pointer.press_origin()).map_or(cy, |p| p.y);
+                    let pos_y = ui.input(|i| i.pointer.latest_pos()).map_or(origin, |p| p.y);
+                    *drag = Some((r.id.to_string(), origin - rect.min.y, pos_y));
+                    crate::phone::gesture::haptic(crate::phone::gesture::Haptic::Tick);
+                    ui.ctx().request_repaint();
+                }
+            }
+            let body_min_x = if can_drag { rect.min.x + 48. } else { rect.min.x };
+            let body_max_x = if r.fixed { rect.max.x } else { (pg.right() - 56.).max(body_min_x) };
+            let body = Rect::from_min_max(pos2(body_min_x, rect.min.y), pos2(body_max_x, rect.max.y));
+            let hit = ui.interact(body, ui.scope_id().with((key, "row", r.id)), Sense::click());
+            if drag.is_none() && (hit.clicked() || crate::phone::scroll::touch_hold_tap(ui, hit.rect).1) {
+                out.clicked = Some(i);
+            }
+            is_dragged
+        } else {
+            let hit = ui.interact(rect, ui.scope_id().with((key, "row", r.id)), if can_drag { Sense::click_and_drag() } else { Sense::click() });
+            if is_dragged {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            } else if can_drag && hit.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+            }
+            if hit.drag_started() {
+                let origin = ui.input(|i| i.pointer.press_origin()).map_or(cy, |p| p.y);
+                let pos_y = ui.input(|i| i.pointer.latest_pos()).map_or(origin, |p| p.y);
+                *drag = Some((r.id.to_string(), origin - rect.min.y, pos_y));
+                ui.ctx().request_repaint();
+            }
+            if hit.pressed() {
+                out.clicked = Some(i);
+            }
+            hit.hovered() || is_dragged
+        };
         let p = ui.painter();
         if can_drag {
-            icon(ui, icon!("grip"), pos2(rect.min.x + 22., cy), 16., if hit.hovered() { t.tm } else { t.tf });
+            icon(ui, icon!("grip"), pos2(rect.min.x + 22., cy), 16., if is_dragged { t.tx } else if grip_hot { t.tm } else { t.tf });
         }
         p.text(pos2(rect.min.x + 42., cy), Align2::CENTER_CENTER, i + 1, font_w(12., Weight::Semi), t.tm);
         let pad = if let Some((uri, tint)) = r.icon {
@@ -952,20 +1046,32 @@ impl App {
     fn gate(&self, ui: &egui::Ui, pg: &Page, cy: f32, key: &str, why: Option<&str>) {
         let id = ui.scope_id().with(("settings-gate", key));
         let k = ui.ctx().calm_bool_ease(id, why.is_some(), 0.2, ease_out);
-        let mut r = Rect::from_center_size(pos2((pg.x0 + pg.x1) / 2., cy), vec2(pg.x1 - pg.x0, ROW_H));
         if pg.narrow {
             let [_, _, b, top] = ui.data(|d| d.get_temp::<[f32; 4]>(row_id())).unwrap_or_default();
-            r = Rect::from_min_max(pos2(pg.x0, top), pos2(pg.x1, b + ui.data(|d| d.get_temp::<f32>(row_id().with("extra"))).unwrap_or(0.)));
+            let extra = ui.data(|d| d.get_temp::<f32>(row_id().with("extra"))).unwrap_or(0.);
+            let r = Rect::from_min_max(pos2(pg.x0, top), pos2(pg.x1, b + extra));
+            let gate_slot = ui.painter().add(egui::Shape::Noop);
+            ui.data_mut(|d| d.insert_temp(row_id().with("gate"), Some((gate_slot, self.t.s1.gamma_multiply(0.55 * k)))));
+            self.gate_interact(ui, r, id, why);
+        } else {
+            let r = Rect::from_center_size(pos2((pg.x0 + pg.x1) / 2., cy), vec2(pg.x1 - pg.x0, ROW_H));
+            self.gate_rect(ui, r, egui::CornerRadius::ZERO, id, k, why);
         }
-        self.gate_rect(ui, r, id, k, why);
     }
 
-    fn gate_rect(&self, ui: &egui::Ui, r: Rect, id: egui::Id, k: f32, why: Option<&str>) {
-        ui.painter().rect_filled(r, 0., self.t.s1.gamma_multiply(0.55 * k));
+    fn gate_rect(&self, ui: &egui::Ui, r: Rect, r_corner: egui::CornerRadius, id: egui::Id, k: f32, why: Option<&str>) {
+        ui.painter().rect_filled(r, r_corner, self.t.s1.gamma_multiply(0.55 * k));
+        self.gate_interact(ui, r, id, why);
+    }
+
+    fn gate_interact(&self, ui: &egui::Ui, r: Rect, id: egui::Id, why: Option<&str>) {
         if let Some(why) = why {
             let hit = ui.interact(r, id, Sense::click());
             if hit.hovered() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::NotAllowed);
+            }
+            if phone() && hit.clicked() {
+                crate::toast::info(why);
             }
             hit.tip(&self.t, why);
         }
@@ -1011,7 +1117,7 @@ impl App {
             };
             let id = ui.scope_id().with(("settings-gate", "accent"));
             let k = ui.ctx().calm_bool_ease(id, why.is_some(), 0.2, ease_out);
-            self.gate_rect(ui, card.shrink2(vec2(0., 1.)), id, k, why);
+            self.gate_rect(ui, card.shrink2(vec2(0., 1.)), self.card_style(pg).0, id, k, why);
         }
         if let Some(cy) = self.row(ui, pg, "Pure black", "True black in dark mode") {
             self.revert(ui, pg, |o, d| o.pure_black = d.pure_black);
@@ -1222,6 +1328,21 @@ impl App {
                 self.pl.engine.set_target(LOUD[sel]);
             }
         }
+        #[cfg(target_os = "android")]
+        if let Some(cy) = self.row(ui, pg, "Independent volume", "Player slider controls app volume instead of device volume") {
+            self.revert(ui, pg, |o, d| o.independent_volume = d.independent_volume);
+            if toggle(ui, &self.t, "independent-volume", right, cy, &mut self.opts.independent_volume) {
+                self.apply_volume();
+            }
+        }
+        if pg.narrow {
+            let sub = crate::phone::eq_ui::summary(&self.opts.eq, &self.opts.eq_presets);
+            if let Some(cy) = self.row(ui, pg, "Equalizer", &sub) {
+                if button(ui, &self.t, "eq-open", right, cy, "Open") {
+                    crate::phone::eq_ui::open(ui.ctx());
+                }
+            }
+        }
         if let Some((card, body)) = self.block(ui, pg, "Crossfade", "Blend one song into the next", 130.) {
             self.revert(ui, pg, |o, d| o.crossfade = d.crossfade);
             let label = if self.opts.crossfade == 0 { "Off".into() } else { format!("{} s", self.opts.crossfade) };
@@ -1231,8 +1352,9 @@ impl App {
             if slider(ui, &self.t, "crossfade", body.min.x, body.max.x, cy, &mut self.opts.crossfade) {
                 self.pl.engine.set_crossfade(self.opts.crossfade as f32);
             }
+            let pad = if pg.narrow { 13. } else { 8. };
             for s in (0..=12).step_by(3) {
-                let (x, lbl) = (body.min.x + 8. + (body.width() - 16.) * s as f32 / 12., if s == 0 { "Off".into() } else { format!("{s} s") });
+                let (x, lbl) = (body.min.x + pad + (body.width() - 2. * pad) * s as f32 / 12., if s == 0 { "Off".into() } else { format!("{s} s") });
                 ui.painter().text(pos2(x, cy + 26.), Align2::CENTER_CENTER, lbl, font(11.), self.t.tf);
             }
         }
@@ -2517,7 +2639,7 @@ impl App {
     }
 
     fn apply_engine(&mut self, ctx: &egui::Context, e: crate::audio::Engine) {
-        e.set_volume(self.volume);
+        e.set_volume(self.engine_volume() * self.fade());
         e.set_crossfade(self.opts.crossfade as f32);
         e.set_gapless(self.opts.gapless);
         e.set_normalize(self.opts.normalize);
@@ -2561,6 +2683,7 @@ impl App {
         crate::tray::set_autostart(o.autostart);
         let swap = o.output != self.opts.output;
         self.opts = o;
+        self.apply_volume();
         if swap {
             self.set_output(ctx);
         }
@@ -2632,6 +2755,16 @@ const VOL: [u8; 3] = [2, 5, 10];
 /// Pill switch; true when clicked this frame.
 pub(crate) fn toggle(ui: &egui::Ui, t: &crate::theme::Theme, key: &str, right: f32, cy: f32, on: &mut bool) -> bool {
     if phone() {
+        let [_, _, b, top] = ui.data(|d| d.get_temp::<[f32; 4]>(row_id())).unwrap_or_default();
+        let (x0, x1) = ui.data(|d| d.get_temp::<(f32, f32)>(row_id().with("card_x"))).unwrap_or_default();
+        if top < b && x0 < x1 && cy >= top && cy <= b {
+            let full_row = Rect::from_min_max(pos2(x0, top), pos2(x1, b));
+            let (changed, hold) = crate::phone::controls::switch_in_rect(ui, t, ("settings", key), full_row, right, cy, on);
+            if hold > 0.001 {
+                ui.data_mut(|d| d.insert_temp(row_id().with("hl_color"), t.tx.gamma_multiply(0.08 * hold)));
+            }
+            return changed;
+        }
         return crate::phone::controls::switch(ui, t, ("settings", key), right, cy, on);
     }
     let r = Rect::from_min_size(pos2(right - 40., cy - 12.), vec2(40., 24.));
@@ -2658,11 +2791,24 @@ fn danger_button(ui: &egui::Ui, t: &crate::theme::Theme, key: &str, right: f32, 
 
 fn pill_button(ui: &egui::Ui, t: &crate::theme::Theme, key: &str, right: f32, cy: f32, text: &str, on_release: bool) -> bool {
     if phone() {
-        let r = under(ui, 44.);
+        let r = under(ui, 48.);
         let hit = press(ui, ("settings", key), r);
-        ui.painter().rect_filled(r, rad(22.), if hit.is_pointer_button_down_on() { t.s3.lerp_to_gamma(t.tx, 0.1) } else { t.s3 });
-        ui.painter().text(r.center(), Align2::CENTER_CENTER, text, font_w(15., Weight::Semi), t.tx);
-        return hit.clicked();
+        let k = held(ui, &hit);
+        let m = mark(ui);
+        let (fill, fg) = if on_release {
+            let rose = Color32::from_rgb(0xff, 0x9f, 0xb4);
+            (t.s3.lerp_to_gamma(rose, 0.14 + 0.08 * k), rose)
+        } else {
+            (t.s3.lerp_to_gamma(t.tx, 0.10 * k), t.tx)
+        };
+        ui.painter().rect_filled(r, rad(24.), fill);
+        ui.painter().text(r.center(), Align2::CENTER_CENTER, text, font_w(15., Weight::Semi), fg);
+        squish(ui, m, r.center(), 1. - 0.015 * k);
+        let clicked = hit.clicked() || crate::phone::scroll::touch_hold_tap(ui, hit.rect).1;
+        if clicked {
+            crate::phone::gesture::haptic(crate::phone::gesture::Haptic::Tick);
+        }
+        return clicked;
     }
     let p = ui.painter();
     let w = text_w(p, text, font_w(13., Weight::Semi)) + 32.;
@@ -2748,6 +2894,12 @@ fn crossfade_graph(ui: &egui::Ui, t: &crate::theme::Theme, panel: Rect, secs: u8
 
 /// 0..=12 whole-second slider spanning `l..r`; true when the value changed.
 fn slider(ui: &egui::Ui, t: &crate::theme::Theme, key: &str, l: f32, r: f32, cy: f32, v: &mut u8) -> bool {
+    if phone() {
+        let mut vf = *v as f32;
+        let changed = crate::phone::controls::slider(ui, t, ("settings", key), Rect::from_min_max(pos2(l, cy - 22.), pos2(r, cy + 22.)), &mut vf, 0., 12., 1.);
+        *v = vf.round() as u8;
+        return changed;
+    }
     const MAX: f32 = 12.;
     let track = Rect::from_min_max(pos2(l, cy - 12.), pos2(r, cy + 12.));
     crate::phone::scroll::keep(ui.ctx(), track);
@@ -2787,7 +2939,37 @@ fn picker_pill(ui: &egui::Ui, t: &crate::theme::Theme, key: impl std::hash::Hash
 
 /// `-  value  +` control; returns -1, 1 or 0 for the button pressed this frame.
 fn stepper(ui: &egui::Ui, t: &crate::theme::Theme, key: &str, right: f32, cy: f32, label: &str, can_dec: bool, can_inc: bool) -> i32 {
-    let (right, cy) = if phone() { let r = under(ui, 40.); (r.max.x, r.center().y) } else { (right, cy) };
+    if phone() {
+        let track = under(ui, 48.);
+        let p = ui.painter();
+        p.rect_filled(track, rad(24.), t.s2);
+        p.text(track.center(), Align2::CENTER_CENTER, label, font_w(15., Weight::Semi), t.tx);
+        let mut out = 0;
+        for (i, (on, cx)) in [(can_dec, track.min.x + 24.), (can_inc, track.max.x - 24.)].into_iter().enumerate() {
+            let c = pos2(cx, track.center().y);
+            let r = Rect::from_center_size(c, vec2(48., 48.));
+            let hit = ui.interact(r, ui.scope_id().with(("settings", key, i)), Sense::click());
+            if on && hit.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            let k = if on { held(ui, &hit) } else { 0. };
+            if k > 0.001 {
+                ui.painter().circle_filled(c, 20., t.tx.gamma_multiply(0.10 * k));
+            }
+            let m = mark(ui);
+            let s = egui::Stroke::new(2., if on { t.tx } else { t.tf });
+            ui.painter().line_segment([c + vec2(-6., 0.), c + vec2(6., 0.)], s);
+            if i == 1 {
+                ui.painter().line_segment([c + vec2(0., -6.), c + vec2(0., 6.)], s);
+            }
+            squish(ui, m, c, 1. - 0.08 * k);
+            if on && (hit.clicked() || crate::phone::scroll::touch_hold_tap(ui, hit.rect).1) {
+                crate::phone::gesture::haptic(crate::phone::gesture::Haptic::Tick);
+                out = if i == 0 { -1 } else { 1 };
+            }
+        }
+        return out;
+    }
     let track = Rect::from_min_size(pos2(right - 136., cy - 16.), vec2(136., 32.));
     ui.painter().rect_filled(track, rad(16.), t.s1);
     ui.painter().text(track.center(), Align2::CENTER_CENTER, label, font_w(13., Weight::Medium), t.tx);
@@ -2827,14 +3009,16 @@ fn bytes(n: u64) -> String {
 
 /// Single-line text box, 220px wide; true when it just lost focus (Enter or click away), i.e. the edit is done.
 fn text_field(ui: &mut egui::Ui, t: &crate::theme::Theme, key: &str, right: f32, cy: f32, buf: &mut String, password: bool) -> bool {
-    let r = if phone() { under(ui, 44.) } else { Rect::from_min_size(pos2(right - 220., cy - 16.), vec2(220., 32.)) };
+    let is_phone = phone();
+    let r = if is_phone { under(ui, 48.) } else { Rect::from_min_size(pos2(right - 220., cy - 16.), vec2(220., 32.)) };
+    let (cr, bg, fs) = if is_phone { (rad(14.), t.s2, font(15.)) } else { (rad(8.), t.s1, font(13.)) };
     let id = ui.scope_id().with(("settings-field", key));
-    ui.painter().rect_filled(r, rad(8.), t.s1);
+    ui.painter().rect_filled(r, cr, bg);
     if ui.memory(|m| m.has_focus(id)) {
-        ui.painter().rect_stroke(r, rad(8.), egui::Stroke::new(2., t.ax), egui::StrokeKind::Inside);
+        ui.painter().rect_stroke(r, cr, egui::Stroke::new(2., t.ax), egui::StrokeKind::Inside);
     }
     let edit = r.shrink2(vec2(12., 0.));
-    ui.put(edit, egui::TextEdit::singleline(buf).id(id).frame(egui::Frame::NONE).font(font(13.)).password(password).align(Align2::LEFT_CENTER).desired_width(edit.width())).lost_focus()
+    ui.put(edit, egui::TextEdit::singleline(buf).id(id).frame(egui::Frame::NONE).font(fs).password(password).align(Align2::LEFT_CENTER).desired_width(edit.width())).lost_focus()
 }
 
 #[cfg(test)]

@@ -86,6 +86,9 @@ data class ItemDto(
     val editable: Boolean = false,
     /** Playlists only: the user made it, on sources that can't edit it from here (`editable` covers the rest). */
     val mine: Boolean = false,
+    val savable: Boolean = false,
+    /** Library-backed sources (Jellyfin, Navidrome): server-reported favorite state, since membership in library does not mean favorited. Null for catalog sources. */
+    val saved: Boolean? = null,
     /** Id of the source it came from (`yt` for YouTube Music). Set by the registry, not by providers. */
     val source: String? = null,
     /** Library items whose source is turned off or unreachable are still listed (from the last snapshot) but cannot be opened; `reason` says why. */

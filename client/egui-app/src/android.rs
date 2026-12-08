@@ -4,7 +4,7 @@
 use android_activity::AndroidApp;
 use crate::media::Cmd;
 use eframe::egui;
-use std::{cell::RefCell, rc::Rc, sync::{atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering}, Condvar, Mutex, Once, OnceLock}, time::{Duration, Instant}};
+use std::{cell::RefCell, rc::Rc, sync::{atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering}, Condvar, Mutex, Once, OnceLock}, time::{Duration, Instant}};
 
 /// The current activity's glue; None while no activity exists, so JNI calls cannot reach a destroyed one.
 static APP: Mutex<Option<AndroidApp>> = Mutex::new(None);
@@ -559,14 +559,9 @@ pub fn video_close(id: i32) {
     call_activity("videoClose", "(I)V", &[jni::objects::JValue::Int(id)]);
 }
 
-/// Haptic feedback on the window (`HapticFeedbackConstants`: 0 long press, 4 clock tick, 16 confirm).
+/// Haptic feedback on the window (`HapticFeedbackConstants`: 0 long press, 4 clock tick, 16 confirm, 26 notch, 27 subtle detent).
 pub fn haptic(kind: i32) {
-    let _ = with_activity(|env, act| {
-        let window = env.call_method(act, "getWindow", "()Landroid/view/Window;", &[])?.l()?;
-        let decor = env.call_method(&window, "getDecorView", "()Landroid/view/View;", &[])?.l()?;
-        env.call_method(&decor, "performHapticFeedback", "(I)Z", &[jni::objects::JValue::Int(kind)])?;
-        Ok(())
-    });
+    call_activity("performHaptic", "(I)V", &[jni::objects::JValue::Int(kind)]);
 }
 
 /// Set by `Playback.nativeOutputsChanged` whenever Android's audio output list or active route changes.
@@ -617,6 +612,87 @@ pub fn select_output(id: Option<i32>) {
 
 pub fn request_bt_permission() {
     call_activity("requestBluetoothPermission", "()V", &[]);
+}
+
+/// Sentinel for an uninitialized `SYS_VOL` (`f32::to_bits` of 0..=1 is never `u32::MAX`).
+const SYS_VOL_UNSET: u32 = u32::MAX;
+/// Last reported normalized Android `STREAM_MUSIC` volume (`f32::to_bits`).
+static SYS_VOL: AtomicU32 = AtomicU32::new(SYS_VOL_UNSET);
+/// Last reported `max - min` step count of Android's `STREAM_MUSIC`.
+static SYS_VOL_SPAN: AtomicU32 = AtomicU32::new(15);
+/// Last discrete step sent by [`set_system_volume`]; `-1` when synced externally so the next drag always applies.
+static LAST_SENT_STEP: AtomicI32 = AtomicI32::new(-1);
+/// In-flight `setSystemVolume` offload calls; suppresses stale intermediate broadcasts while dragging.
+static PENDING_VOL_WRITES: AtomicUsize = AtomicUsize::new(0);
+
+fn unpack_system_volume(packed: i32) -> Option<(f32, u32)> {
+    if packed < 0 {
+        return None;
+    }
+    let span = ((packed & 0xFFFF) as u32).max(1);
+    let cur = ((packed as u32) >> 16).min(span);
+    Some(((cur as f32 / span as f32).clamp(0.0, 1.0), span))
+}
+
+/// Kotlin's volume broadcast / content observer: update the cached Android media volume and repaint.
+#[no_mangle]
+pub extern "system" fn Java_fish_aveline_serafin_Playback_nativeVolumeChanged(
+    _env: jni::JNIEnv,
+    _class: jni::objects::JClass,
+    volume: jni::sys::jfloat,
+    span: jni::sys::jint,
+) {
+    SYS_VOL_SPAN.store((span.max(1)) as u32, Ordering::Relaxed);
+    if PENDING_VOL_WRITES.load(Ordering::Acquire) == 0 {
+        SYS_VOL.store(volume.clamp(0.0, 1.0).to_bits(), Ordering::Release);
+        LAST_SENT_STEP.store(-1, Ordering::Release);
+        if let Some(wake) = WAKE.lock().unwrap().as_ref() {
+            wake();
+        }
+    }
+}
+
+/// Current normalized Android `STREAM_MUSIC` volume (`0.0..=1.0`).
+pub fn system_volume() -> f32 {
+    let bits = SYS_VOL.load(Ordering::Acquire);
+    if bits != SYS_VOL_UNSET {
+        return f32::from_bits(bits);
+    }
+    let packed = with_host(|env, host| env.call_method(host, "systemVolumePacked", "()I", &[])?.i()).unwrap_or(-1);
+    if let Some((vol, span)) = unpack_system_volume(packed) {
+        SYS_VOL_SPAN.store(span, Ordering::Relaxed);
+        SYS_VOL.store(vol.to_bits(), Ordering::Release);
+        vol
+    } else {
+        1.0
+    }
+}
+
+/// Sets Android's `STREAM_MUSIC` volume (`0.0..=1.0`), deduplicated by integer step and dispatched off the UI thread.
+pub fn set_system_volume(v: f32) {
+    let v = v.clamp(0.0, 1.0);
+    let span = SYS_VOL_SPAN.load(Ordering::Relaxed).max(1);
+    let step = (v * span as f32).round() as i32;
+    if LAST_SENT_STEP.swap(step, Ordering::AcqRel) == step {
+        return;
+    }
+    SYS_VOL.store((step as f32 / span as f32).clamp(0.0, 1.0).to_bits(), Ordering::Release);
+    PENDING_VOL_WRITES.fetch_add(1, Ordering::AcqRel);
+    offload(move || {
+        let packed = with_host(|env, host| {
+            env.call_method(host, "setSystemVolume", "(F)I", &[jni::objects::JValue::Float(v)])?.i()
+        })
+        .unwrap_or(-1);
+        if PENDING_VOL_WRITES.fetch_sub(1, Ordering::AcqRel) == 1 {
+            if let Some((vol, span)) = unpack_system_volume(packed) {
+                SYS_VOL_SPAN.store(span, Ordering::Relaxed);
+                SYS_VOL.store(vol.to_bits(), Ordering::Release);
+                if let Some(wake) = WAKE.lock().unwrap().as_ref() {
+                    wake();
+                }
+            }
+        }
+    });
 }
 
 /// `SerafinActivity.materialColors`, None before Android 12. Cached: it is a JNI round trip, and only a new wallpaper changes it.

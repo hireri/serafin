@@ -15,7 +15,9 @@ pub const PULL_RES: f32 = 0.42;
 
 #[derive(Clone, Copy)]
 pub enum Haptic {
+    Detent,
     Tick,
+    Notch,
     Confirm,
     Heavy,
 }
@@ -24,7 +26,9 @@ pub enum Haptic {
 pub fn haptic(_kind: Haptic) {
     #[cfg(target_os = "android")]
     crate::android::haptic(match _kind {
+        Haptic::Detent => 27,
         Haptic::Tick => 4,
+        Haptic::Notch => 26,
         Haptic::Confirm => 16,
         Haptic::Heavy => 0,
     });

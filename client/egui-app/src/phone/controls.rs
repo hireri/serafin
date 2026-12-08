@@ -3,7 +3,7 @@
 //! so a thumb that is mid-glide when the state flips turns around instead of jumping.
 
 use super::motion;
-use crate::gfx::{font, font_w, icon, press, rad, text_w, Weight};
+use crate::gfx::{ease_out, font, font_w, held, icon, press, rad, text_w, trunc, Calm, Weight};
 use crate::theme::Theme;
 use eframe::egui::{self, pos2, vec2, Align2, Color32, Id, Pos2, Rect, Response, Sense, Ui};
 use std::fmt::Debug;
@@ -21,16 +21,29 @@ fn key(ui: &Ui, id: &(impl Hash + Debug), what: &str) -> Id {
 /// 52x32 switch whose right edge is `right`, centred on `cy`. The thumb grows from 16 to 24 as it slides across.
 pub fn switch(ui: &Ui, t: &Theme, id: impl Hash + Debug, right: f32, cy: f32, on: &mut bool) -> bool {
     let r = Rect::from_min_size(pos2(right - 52., cy - 16.), vec2(52., 32.));
-    let hit = press(ui, &id, r.expand2(vec2(0., 8.)));
-    let k = motion::tick(ui.ctx(), key(ui, &id, "sw"), *on as u8 as f32, motion::P).clamp(0., 1.);
+    switch_in_rect(ui, t, id, r.expand2(vec2(0., 8.)), right, cy, on).0
+}
+
+/// Like [`switch`], but uses `hit_rect` for touch interaction and returns `(changed, held_k)`.
+pub fn switch_in_rect(ui: &Ui, t: &Theme, id: impl Hash + Debug, hit_rect: Rect, right: f32, cy: f32, on: &mut bool) -> (bool, f32) {
+    let r = Rect::from_min_size(pos2(right - 52., cy - 16.), vec2(52., 32.));
+    let hit = press(ui, &id, hit_rect);
+    let hold = held(ui, &hit);
+    let raw_k = motion::tick(ui.ctx(), key(ui, &id, "sw"), *on as u8 as f32, motion::SNAPPY);
+    let k = raw_k.clamp(0., 1.);
     let p = ui.painter();
     p.rect_filled(r, rad(16.), t.s3.lerp_to_gamma(t.tx, k));
+    if 1. - k > 0.01 {
+        p.rect_stroke(r, rad(16.), egui::Stroke::new(1.5, t.tm.gamma_multiply(0.45 * (1. - k))), egui::StrokeKind::Inside);
+    }
     let d = 16. + 8. * k;
     p.circle_filled(pos2(r.min.x + 16. + 20. * k, cy), d / 2., t.tm.lerp_to_gamma(ink(t), k));
-    if hit.clicked() {
+    let clicked = hit.clicked() || super::scroll::touch_hold_tap(ui, hit.rect).1;
+    if clicked {
         *on = !*on;
+        super::gesture::haptic(super::gesture::Haptic::Notch);
     }
-    hit.clicked()
+    (clicked, hold)
 }
 
 /// Equal-width options in a track of `rect` (48 high in the mockup: 3 padding, 42 buttons); a light thumb slides to the selection. True when `sel` changed.
@@ -39,7 +52,7 @@ pub fn segmented(ui: &Ui, t: &Theme, id: impl Hash + Debug, rect: Rect, opts: &[
     let inner = rect.shrink(3.);
     let w = (inner.width() - 2. * (n - 1) as f32) / n as f32;
     let slot = |i: f32| Rect::from_min_size(pos2(inner.min.x + i * (w + 2.), inner.min.y), vec2(w, inner.height()));
-    let x = motion::tick(ui.ctx(), key(ui, &id, "seg"), *sel as f32, motion::M);
+    let x = motion::tick(ui.ctx(), key(ui, &id, "seg"), *sel as f32, motion::PAGE);
     let p = ui.painter();
     p.rect_filled(rect, rad(15.), t.s2);
     p.rect_filled(slot(x), rad(12.), t.tx);
@@ -47,11 +60,23 @@ pub fn segmented(ui: &Ui, t: &Theme, id: impl Hash + Debug, rect: Rect, opts: &[
     for (i, o) in opts.iter().enumerate() {
         let r = slot(i as f32);
         let hit = press(ui, (&id, i), r.expand2(vec2(1., 3.)));
+        let h = held(ui, &hit);
         let k = (1. - (x - i as f32).abs()).clamp(0., 1.);
-        p.text(r.center(), Align2::CENTER_CENTER, o, font_w(14., if k > 0.5 { Weight::Semi } else { Weight::Medium }), t.tm.lerp_to_gamma(ink(t), k));
-        if hit.clicked() && *sel != i {
+        if h * (1. - k) > 0.001 {
+            p.rect_filled(r, rad(12.), t.tx.gamma_multiply(0.06 * h * (1. - k)));
+        }
+        let f = font_w(14., if k > 0.5 { Weight::Semi } else { Weight::Medium });
+        let c = t.tm.lerp_to_gamma(ink(t), k);
+        let max_w = (r.width() - 12.).max(0.);
+        if text_w(p, o, f.clone()) <= max_w {
+            p.text(r.center(), Align2::CENTER_CENTER, o, f, c);
+        } else {
+            trunc(p, pos2(r.min.x + 6., r.center().y), max_w, o, f, c);
+        }
+        if (hit.clicked() || super::scroll::touch_hold_tap(ui, hit.rect).1) && *sel != i {
             *sel = i;
             changed = true;
+            super::gesture::haptic(super::gesture::Haptic::Tick);
         }
     }
     changed
@@ -59,20 +84,28 @@ pub fn segmented(ui: &Ui, t: &Theme, id: impl Hash + Debug, rect: Rect, opts: &[
 
 /// Range slider over `rect` (36 high in the mockup): a 6 px track, light fill and a 26 px thumb that stays inside the rect. True when the value changed.
 pub fn slider(ui: &Ui, t: &Theme, id: impl Hash + Debug, rect: Rect, v: &mut f32, min: f32, max: f32, step: f32) -> bool {
-    super::scroll::keep(ui.ctx(), rect);
-    let hit = ui.interact(rect, key(ui, &id, "rng"), Sense::click_and_drag());
+    let touch = rect.expand2(vec2(0., ((48. - rect.height()) / 2.).max(0.)));
+    super::scroll::keep(ui.ctx(), touch);
+    let hit = ui.interact(touch, key(ui, &id, "rng"), Sense::click_and_drag());
     let (l, r) = (rect.min.x + 13., rect.max.x - 13.);
     let was = *v;
     if let (true, Some(pos)) = (hit.dragged() || hit.is_pointer_button_down_on(), hit.interact_pointer_pos()) {
         let f = ((pos.x - l) / (r - l)).clamp(0., 1.);
         *v = (min + ((max - min) * f / step).round() * step).clamp(min, max);
     }
+    let press_k = ui.ctx().calm_bool_ease(key(ui, &id, "prs"), hit.dragged() || hit.is_pointer_button_down_on(), 0.12, ease_out);
     let x = l + (r - l) * ((*v - min) / (max - min)).clamp(0., 1.);
     let cy = rect.center().y;
     let p = ui.painter();
     p.rect_filled(Rect::from_min_max(pos2(rect.min.x, cy - 3.), pos2(rect.max.x, cy + 3.)), rad(3.), t.s3);
     p.rect_filled(Rect::from_min_max(pos2(rect.min.x, cy - 3.), pos2(x, cy + 3.)), rad(3.), t.tx);
-    p.circle_filled(pos2(x, cy), if hit.is_pointer_button_down_on() { 14. } else { 13. }, t.tx);
+    if press_k > 0.001 {
+        p.circle_filled(pos2(x, cy), 21., t.tx.gamma_multiply(0.14 * press_k));
+    }
+    p.circle_filled(pos2(x, cy), 13. + 2.5 * press_k, t.tx);
+    if *v != was {
+        super::gesture::haptic(super::gesture::Haptic::Tick);
+    }
     *v != was
 }
 

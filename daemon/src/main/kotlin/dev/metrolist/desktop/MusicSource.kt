@@ -135,6 +135,8 @@ interface MusicSource {
     /** Random songs from the whole collection, for sources with [Cap.RANDOM]: Endless's filler and the library shuffle's draw. */
     suspend fun random(): List<TrackDto> = emptyList()
     suspend fun like(id: String, on: Boolean): Unit = unsupported()
+    suspend fun save(kind: String, id: String, on: Boolean): Unit = unsupported()
+    suspend fun subscribe(id: String, on: Boolean): Unit = unsupported()
     // Playlist and image writes, for sources with [Cap.PLAYLIST_WRITE] / [Cap.IMAGE]. Ids are the source's raw ids; a refusal
     // (permissions, an old server) throws with a message fit to show the user.
     /** Returns the new playlist's raw id. */

@@ -9,6 +9,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.add
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.longOrNull
@@ -21,7 +22,14 @@ import kotlinx.serialization.json.putJsonArray
  */
 class SpotifySource(override val config: SourceConfig) : MusicSource {
     override val kind = Kind.CATALOG
-    override val caps = setOf(Cap.SEARCH, Cap.HOME, Cap.LIBRARY, Cap.RADIO)
+    override val caps = setOf(Cap.SEARCH, Cap.HOME, Cap.LIBRARY, Cap.LIKE, Cap.RADIO)
+
+    override suspend fun like(id: String, on: Boolean) = SpotifyAuth.collectionWrite("collection", "spotify:track:$id", on)
+
+    override suspend fun save(kind: String, id: String, on: Boolean) =
+        if (kind == "albums") SpotifyAuth.collectionWrite("collection", "spotify:album:$id", on) else unsupported()
+
+    override suspend fun subscribe(id: String, on: Boolean) = SpotifyAuth.collectionWrite("artist", "spotify:artist:$id", on)
 
     // An album gets its artist's radio, as in Spotify. Playlists give a station nothing here reads, so they are mixed.
     override suspend fun radio(kind: Seed, id: String): List<TrackDto>? {
@@ -113,7 +121,14 @@ class SpotifySource(override val config: SourceConfig) : MusicSource {
         return SpotifyParse.albumPage(id, first, rows)
     }
 
-    override suspend fun artist(id: String): PageDto {
+    override suspend fun artist(id: String): PageDto = coroutineScope {
+        val subscribedDeferred = if (SpotifyAuth.signedIn) {
+            async {
+                runCatching { SpotifyAuth.collectionContains("artist", "spotify:artist:$id") }
+                    .onFailure { if (it is CancellationException) throw it }
+                    .getOrDefault(false)
+            }
+        } else null
         val overview = SpotifyAuth.query("queryArtistOverview", ARTIST_HASH, buildJsonObject {
             put("uri", "spotify:artist:$id"); put("locale", ""); put("includePrerelease", false)
         })["artistUnion"]
@@ -126,7 +141,8 @@ class SpotifySource(override val config: SourceConfig) : MusicSource {
                 put("uri", "spotify:artist:$id"); put("offset", 0); put("limit", 50); put("order", "DATE_DESC")
             })["artistUnion"].at("discography", "all", "items")
         }.onFailure { if (it is CancellationException) throw it }.getOrNull()
-        return SpotifyParse.artistPage(id, overview, all)
+        val subscribed = subscribedDeferred?.await() ?: false
+        SpotifyParse.artistPage(id, overview, all, subscribed)
     }
 
     override suspend fun playlist(id: String): PageDto {
@@ -261,6 +277,7 @@ internal object SpotifyParse {
         return ItemDto(
             "album", id, e.at("name").text() ?: return null, line(names(e.at("artists")).joinToString(", "), year(e)),
             image(e.at("coverArt", "sources")), artistId = id(e.at("artists", "items").list().firstOrNull(), "artist"),
+            savable = true,
         )
     }
 
@@ -282,6 +299,7 @@ internal object SpotifyParse {
         val item = ItemDto(
             "album", id, e.at("name").text() ?: "Album", line(names(e.at("artists")).joinToString(", "), year(e)),
             image(e.at("coverArt", "sources")), artistId = id(artist, "artist"),
+            savable = true,
         )
         return PageDto(item, tracks = rows.mapNotNull { track(it.at("track"), item) })
     }
@@ -301,7 +319,7 @@ internal object SpotifyParse {
         ?.replace("&#x2F;", "/")?.replace("&quot;", "\"")?.replace("&lt;", "<")?.replace("&gt;", ">")?.replace("&amp;", "&")?.trim()?.ifEmpty { null }
 
     /** `all` is the full discography's rows, when the overview's lists were cut short. */
-    fun artistPage(id: String, e: JsonElement?, all: JsonElement? = null): PageDto {
+    fun artistPage(id: String, e: JsonElement?, all: JsonElement? = null, subscribed: Boolean = false): PageDto {
         val name = e.at("profile", "name").text() ?: "Artist"
         val item = ItemDto(
             "artist", id, name, thumbnail = image(e.at("visuals", "avatarImage", "sources")),
@@ -313,6 +331,7 @@ internal object SpotifyParse {
             return ItemDto(
                 "album", albumId, r.at("name").text() ?: return null, line(by, year(r)), image(r.at("coverArt", "sources")),
                 artistId = if (own) id else id(r.at("artists", "items").list().firstOrNull(), "artist"),
+                savable = true,
             )
         }
         /** Discography lists group a release's editions; the first stands for them. */
@@ -340,6 +359,8 @@ internal object SpotifyParse {
                 section("Appears on", e.at("relatedContent", "appearsOn", "items").list().mapNotNull { release(first(it), own = false) }),
                 section("Fans also like", e.at("relatedContent", "relatedArtists", "items").list().mapNotNull(::artist)),
             ),
+            channelId = id,
+            subscribed = subscribed || (e.at("saved") as? JsonPrimitive)?.booleanOrNull == true,
             monthlyListeners = e.at("stats", "monthlyListeners").number()?.let { "%,d monthly listeners".format(it) },
         )
     }

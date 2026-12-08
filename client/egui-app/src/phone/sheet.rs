@@ -55,6 +55,33 @@ const OPEN_SHARE: f32 = 0.66;
 /// Bottom sheet while `*open`; slides in and out with the shared spring. `build` lays out the content (title, rows, buttons) in a ui of the sheet's inner width.
 /// Pulling up grows a tall sheet to the top and then scrolls it (a short one gives a little). Closes (sets `*open = false`) on scrim tap, Esc, or a pull down.
 pub fn sheet(ctx: &Context, t: &Theme, id: impl std::hash::Hash + std::fmt::Debug, open: &mut bool, build: impl FnOnce(&mut Ui)) {
+    sheet_inner(ctx, t, id, open, false, false, false, build);
+}
+
+/// Bottom sheet that opens straight to its full content height (up to the status bar) instead of stopping at `OPEN_SHARE`.
+/// `freeze_drag` suppresses sheet pull/scroll while an inner drag control owns the touch; `paused` lets a child sheet sit on top.
+pub fn full_sheet(
+    ctx: &Context,
+    t: &Theme,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    open: &mut bool,
+    freeze_drag: bool,
+    paused: bool,
+    build: impl FnOnce(&mut Ui),
+) {
+    sheet_inner(ctx, t, id, open, true, freeze_drag, paused, build);
+}
+
+fn sheet_inner(
+    ctx: &Context,
+    t: &Theme,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    open: &mut bool,
+    full_open: bool,
+    freeze_drag: bool,
+    paused: bool,
+    build: impl FnOnce(&mut Ui),
+) {
     let id = Id::NULL.with(("sheet", id));
     let (sp, hid, pid) = (id.with("y"), id.with("h"), id.with("pos"));
     let scr = super::layout::screen(ctx);
@@ -72,7 +99,7 @@ pub fn sheet(ctx: &Context, t: &Theme, id: impl std::hash::Hash + std::fmt::Debu
         ctx.data_mut(|d| d.remove::<Spring>(sp));
         return;
     }
-    if *open && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape) || i.consume_key(Modifiers::NONE, Key::BrowserBack)) {
+    if *open && !paused && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape) || i.consume_key(Modifiers::NONE, Key::BrowserBack)) {
         *open = false;
     }
     if *open {
@@ -83,11 +110,11 @@ pub fn sheet(ctx: &Context, t: &Theme, id: impl std::hash::Hash + std::fmt::Debu
     // The content's whole height (measured last frame), the tallest the sheet gets, and the height it opens to.
     let all = ctx.data(|d| d.get_temp::<f32>(hid)).unwrap_or(0.);
     let full = all.min(scr.height() - kb - m.top - 8.);
-    let rest = if kb > 0. { full } else { full.min(scr.height() * OPEN_SHARE) };
+    let rest = if full_open || kb > 0. { full } else { full.min(scr.height() * OPEN_SHARE) };
     let mut pos = ctx.data(|d| d.get_temp::<Pos>(pid)).unwrap_or_default();
     // Only a touch that began on this sheet: not the end of the long press that opened it.
     let fresh = ctx.input(|i| i.pointer.press_start_time()).is_some_and(|at| at > pos.opened);
-    let pan = super::scroll::vertical_in(ctx, scr, true).filter(|_| *open && fresh);
+    let pan = super::scroll::vertical_in(ctx, scr, true).filter(|_| *open && !paused && !freeze_drag && fresh);
     let mut release = None;
     if let Some((dy, up)) = pan {
         match up {
@@ -115,7 +142,8 @@ pub fn sheet(ctx: &Context, t: &Theme, id: impl std::hash::Hash + std::fmt::Debu
     // Past the end it resists.
     let held = pos.finger.map(|u| if u > all { all + ((u - all) * 0.25).min(48.) } else { u });
     // The system's back gesture sinks it, and letting go raises it again.
-    let target = if *open { pos.up.map_or(rest, |u| u.clamp(rest, all.max(rest))) * (1. - 0.25 * super::scroll::peek(ctx)) } else { 0. };
+    let peek = if paused { 0. } else { super::scroll::peek(ctx) };
+    let target = if *open { pos.up.map_or(rest, |u| u.clamp(rest, all.max(rest))) * (1. - 0.25 * peek) } else { 0. };
     ctx.data_mut(|d| d.insert_temp(pid, pos));
     let u = motion::drag(ctx, sp, held, target, motion::P).max(0.);
     // A sheet with nothing to scroll lifts with the pull; a taller one stops at the top and its content moves instead.
@@ -124,10 +152,10 @@ pub fn sheet(ctx: &Context, t: &Theme, id: impl std::hash::Hash + std::fmt::Debu
     let progress = if rest > 0. { (u / rest).clamp(0., 1.) } else { 0. };
     // One layer for scrim and sheet: as two areas the one last pressed (the scrim, on every dismissal) was raised over the other,
     // and the next sheet opened dimmed under its own scrim, with every tap on it landing on the scrim.
-    egui::Area::new(id.with("layer")).order(egui::Order::Foreground).fixed_pos(scr.min).constrain(false).interactable(*open).show(ctx, |ui| {
+    egui::Area::new(id.with("layer")).order(egui::Order::Foreground).fixed_pos(scr.min).constrain(false).interactable(*open && !paused).show(ctx, |ui| {
         // Sliding out, the sheet takes no touches: the next tap goes to the page.
-        let sense = if *open { Sense::click_and_drag() } else { Sense::hover() };
-        if ui.allocate_rect(scr, sense).clicked() {
+        let sense = if *open && !paused { Sense::click_and_drag() } else { Sense::hover() };
+        if ui.allocate_rect(scr, sense).clicked() && *open && !paused {
             *open = false;
         }
         ui.painter().rect_filled(scr, 0., Color32::from_black_alpha((140. * progress) as u8));

@@ -175,6 +175,8 @@ fun Route.sourceRoutes() {
         call.respond(found.ifEmpty { if (endless) Sources.use(s).random().map { it.ns(s) } else emptyList() })
     }
     post("/music/like/{id}") { val (s, id) = Sources.parse(call.parameters["id"]!!); Sources.use(s).like(id, call.request.queryParameters["on"] == "true"); call.respond(HttpStatusCode.NoContent) }
+    post("/music/save/{kind}/{id}") { val (s, id) = Sources.parse(call.parameters["id"]!!); Sources.use(s).save(call.parameters["kind"]!!, id, call.request.queryParameters["on"] == "true"); call.respond(HttpStatusCode.NoContent) }
+    post("/music/subscribe/{id}") { val (s, id) = Sources.parse(call.parameters["id"]!!); Sources.use(s).subscribe(id, call.request.queryParameters["on"] == "true"); call.respond(HttpStatusCode.NoContent) }
     post("/music/played/{id}") { val (s, id) = Sources.parse(call.parameters["id"]!!); val q = call.request.queryParameters; Sources.use(s).reportPlay(id, q["state"] ?: if (q["finished"] == "true") "finish" else "stop", q["pos"]?.toDoubleOrNull() ?: 0.0, q["paused"] == "true", q["at"]?.toLongOrNull() ?: 0); call.respond(HttpStatusCode.NoContent) }
 }
 

@@ -700,17 +700,15 @@ impl App {
 
     /// The blocking fetch behind Home.
     pub fn home_loader(&self) -> impl FnOnce() -> Result<Vec<Section>, String> + Send + 'static {
-        let stamp = self.data.clone();
         let path = if self.opts.home_layout == 1 { "/mix/home?layout=separate" } else { "/mix/home?layout=mixed" };
         crate::data::saved(format!("home-{}", self.opts.home_layout), move || backend::get::<Vec<Section>>(path).map(|mut v| {
             crate::data::clean_sections(&mut v);
             crate::data::clean_home(&mut v);
-            stamp.home_at.store(crate::data::now_secs(), std::sync::atomic::Ordering::Relaxed);
             v
         }))
     }
 
-    /// Starts the home fetches and refresh timers; returns the account the greeting names.
+    /// Starts the home fetches; returns the account the greeting names.
     pub(crate) fn home_prep(&mut self, ui: &egui::Ui) -> Option<backend::User> {
         let d = self.data.clone();
         d.status.ensure(ui.ctx(), || backend::get("/auth/status"));
@@ -729,18 +727,7 @@ impl App {
                 _ => None,
             },
         };
-        // Home refetches when a source changes (see `library`), and behind the shown feed whenever it is older than ten minutes
-        // (`App::restore` backdates it on returning here); stamping now keeps this from firing every frame until the fetch lands.
-        if d.home_age() > 600 {
-            d.home_at.store(crate::data::now_secs(), std::sync::atomic::Ordering::Relaxed);
-            d.home.refresh(ui.ctx(), self.home_loader());
-        }
-        ui.ctx().request_repaint_after(std::time::Duration::from_secs(60));
         d.home.ensure_cached(ui.ctx(), &format!("home-{}", self.opts.home_layout), self.home_loader());
-        // A feed from disk starts its own refresh; stamping it keeps the timers above working if that refresh fails.
-        if matches!(*d.home.lock(), State::Ready(_)) {
-            let _ = d.home_at.compare_exchange(0, crate::data::now_secs(), std::sync::atomic::Ordering::Relaxed, std::sync::atomic::Ordering::Relaxed);
-        }
         user
     }
 
@@ -1434,12 +1421,19 @@ impl App {
             _ if p.item.author.is_some() => p.item.author.as_deref().map(|a| (a, p.item.artist_id.as_deref())),
             _ => first.filter(|_| album).map(|t| t.artists.first().map_or((crate::data::UNKNOWN_ARTIST, None), |n| (n.as_str(), t.artist_id.as_deref()))),
         };
-        // Only YouTube albums and playlists can be saved; the saved state is read off the sidebar's library list.
+        // Non-editable, non-owned albums and playlists that the source allows saving; library-backed sources report `saved`,
+        // SoundCloud virtual single albums reflect their track's like state, and catalog sources fall back to the sidebar list.
         let save = match kind {
-            // Saving writes to YouTube Music, which has no Spotify ids.
-            "albums" | "playlists" if !id.starts_with("spotify:") => {
-                let lib = if kind == "albums" { 2 } else { 1 };
-                Some((kind, id, self.lib_items.iter().any(|i| i.kind == lib && i.id == id)))
+            "albums" | "playlists" if p.item.savable && !p.item.editable && !p.item.mine && !(kind == "playlists" && self.data.library_item(id).is_some_and(|i| i.editable || i.mine)) => {
+                let on = if let Some(v) = p.item.saved {
+                    v
+                } else if kind == "albums" && id.contains(":t-") && p.tracks.len() == 1 {
+                    self.data.is_liked(&p.tracks[0])
+                } else {
+                    let lib = if kind == "albums" { 2 } else { 1 };
+                    self.lib_items.iter().any(|i| i.kind == lib && i.id == id)
+                };
+                Some((kind, id, on))
             }
             _ => None,
         };

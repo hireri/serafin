@@ -26,10 +26,15 @@ struct Pan {
     strip: Option<Id>,
     hit_block: bool,
     hit_modal: bool,
+    hit_handle: bool,
     /// Whether this drag is a back swipe; decided once, when the axis locks.
     back: Option<bool>,
     /// A back swipe is past the commit distance.
     armed: bool,
+    /// Origin of a tap that ended this frame before locking an axis.
+    tap_origin: Option<Pos2>,
+    /// Last known pointer position while held (Android emits `PointerGone` on lift, clearing `latest_pos`).
+    last_pos: Option<Pos2>,
     /// Recent finger positions with their times, for the release velocity (like Android's VelocityTracker: the last 100 ms).
     samples: [(f64, Pos2); 16],
     n: usize,
@@ -42,6 +47,8 @@ struct Lists {
     strips: Vec<(Id, Rect)>,
     /// Rows and sliders that keep a rightward drag for themselves.
     keeps: Vec<Rect>,
+    /// Drag handles that own vertical drags, so page scrolling and back swipes ignore touches starting on them.
+    handles: Vec<Rect>,
     /// The last scroll area drawn under the touch: areas are drawn bottom to top, so the topmost one owns the drag (read next frame).
     claim: Option<Id>,
 }
@@ -67,17 +74,23 @@ pub fn begin_frame(ctx: &Context) {
     f.prev = std::mem::take(&mut f.cur);
     let mut p: Pan = ctx.data(|d| d.get_temp(key().with("pan"))).unwrap_or_default();
     let (pressed, down, pos, origin, released, now) = ctx.input(|i| (i.pointer.any_pressed(), i.pointer.any_down(), i.pointer.latest_pos(), i.pointer.press_origin(), i.pointer.any_released(), i.time));
-    if p.up || (!down && !released) {
+    if p.up || (!down && !released) || (pos.is_none() && !released) {
         p.origin = None;
     }
-    (p.d, p.up, p.down) = (Vec2::ZERO, false, down);
+    (p.d, p.up, p.down, p.tap_origin) = (Vec2::ZERO, false, down, None);
     if pressed {
-        p = Pan { origin, last: origin.unwrap_or_default(), ..Pan::default() };
+        p = Pan { origin, last: origin.unwrap_or_default(), last_pos: pos.or(origin), ..Pan::default() };
         if let Some(o) = origin {
             p.hit_block = f.prev.blocks.iter().any(|(r, m)| !m && r.contains(o));
             p.hit_modal = f.prev.blocks.iter().any(|(r, m)| *m && r.contains(o));
+            p.hit_handle = f.prev.handles.iter().any(|r| r.contains(o));
         }
         p.down = true;
+    }
+    if let Some(pt) = pos {
+        if down || pressed {
+            p.last_pos = Some(pt);
+        }
     }
     // Like VelocityTracker, the lift itself is no sample unless the finger moved with it: a repeat of the last position reads as a stop.
     if let (true, Some(pos)) = (down || (released && p.n > 0 && pos != Some(p.samples[p.n - 1].1)), pos) {
@@ -92,11 +105,22 @@ pub fn begin_frame(ctx: &Context) {
     if let (Some(o), Some(pos)) = (p.origin, pos) {
         if down {
             let tot = pos - o;
-            if p.axis == 0 && tot.x.abs().max(tot.y.abs()) > SLOP {
-                p.axis = if tot.x.abs() > tot.y.abs() { 1 } else { 2 };
-                p.last = if p.axis == 1 { o + vec2(SLOP * tot.x.signum(), 0.) } else { o + vec2(0., SLOP * tot.y.signum()) };
-                if p.axis == 1 {
-                    p.strip = f.prev.strips.iter().rev().find(|(_, r)| r.contains(o)).map(|s| s.0);
+            if p.axis == 0 {
+                let strip = f.prev.strips.iter().rev().find(|(_, r)| r.contains(o)).map(|s| s.0);
+                let kept = f.prev.keeps.iter().any(|r| r.contains(o));
+                let edge_back = o.x <= 32. && tot.x > 0.;
+                let has_horiz = strip.is_some() || kept || p.hit_block || edge_back;
+                if has_horiz {
+                    if tot.x.abs().max(tot.y.abs()) > SLOP {
+                        p.axis = if tot.x.abs() > tot.y.abs() { 1 } else { 2 };
+                        p.last = if p.axis == 1 { o + vec2(SLOP * tot.x.signum(), 0.) } else { o + vec2(0., SLOP * tot.y.signum()) };
+                        if p.axis == 1 {
+                            p.strip = strip;
+                        }
+                    }
+                } else if tot.y.abs() > SLOP {
+                    p.axis = 2;
+                    p.last = o + vec2(0., SLOP * tot.y.signum());
                 }
             }
             if p.axis != 0 {
@@ -109,12 +133,16 @@ pub fn begin_frame(ctx: &Context) {
         if p.axis != 0 {
             (p.up, p.v) = (true, release_velocity(&p.samples[..p.n], now));
         } else {
+            p.tap_origin = p.origin;
             p.origin = None;
         }
+    } else if released && p.axis == 0 {
+        p.tap_origin = p.origin;
     }
     ctx.data_mut(|d| {
         d.insert_temp(key(), f);
         d.insert_temp(key().with("pan"), p);
+        d.insert_temp(key().with("page-scroll"), PageScroll::default());
     });
     if p.origin.is_some() || p.up {
         ctx.request_repaint();
@@ -254,6 +282,46 @@ pub fn block(ctx: &Context, r: Rect, modal: bool) {
     });
 }
 
+/// Drops non-modal scroll blocks registered this frame (used when Settings covers the dock/mini/top bar).
+pub fn clear_non_modal_blocks(ctx: &Context) {
+    ctx.data_mut(|d| {
+        let mut f: Frames = d.get_temp(key()).unwrap_or_default();
+        f.cur.blocks.retain(|(_, modal)| *modal);
+        d.insert_temp(key(), f);
+    });
+}
+
+/// True while an active touch pan has crossed touch slop and locked onto a scroll/drag axis.
+pub fn is_dragging(ctx: &Context) -> bool {
+    let p = pan(ctx);
+    p.axis != 0 && (p.down || p.up)
+}
+
+/// Touch hold & tap state for controls without a long-press action: stays held even past `max_click_duration`
+/// until the finger moves off `rect` or starts scrolling (`p.axis != 0`).
+pub fn touch_hold_tap(ui: &Ui, rect: Rect) -> (bool, bool) {
+    let ctx = ui.ctx();
+    if inert(ctx) || !ui.is_enabled() {
+        return (false, false);
+    }
+    let p = pan(ctx);
+    if p.axis != 0 || p.up {
+        return (false, false);
+    }
+    if ui.layer_id().order == eframe::egui::Order::Background && (p.hit_block || p.hit_modal) {
+        return (false, false);
+    }
+    let (released, pos) = ctx.input(|i| (i.pointer.primary_released(), i.pointer.latest_pos()));
+    let origin = if released { p.tap_origin.or(p.origin) } else { p.origin };
+    let Some(o) = origin else { return (false, false) };
+    if !rect.contains(o) || !ui.clip_rect().contains(o) || ctx.layer_id_at(o) != Some(ui.layer_id()) {
+        return (false, false);
+    }
+    let cur_pos = if released { pos.or(p.last_pos) } else { pos };
+    let in_hit = cur_pos.is_some_and(|pt| rect.expand(8.).contains(pt));
+    (p.down && !released && in_hit, released && in_hit)
+}
+
 /// A rightward drag starting inside `r` is its own, not a back swipe.
 pub fn keep(ctx: &Context, r: Rect) {
     if !super::is_phone() || inert(ctx) {
@@ -262,6 +330,18 @@ pub fn keep(ctx: &Context, r: Rect) {
     ctx.data_mut(|d| {
         let mut f: Frames = d.get_temp(key()).unwrap_or_default();
         f.cur.keeps.push(r);
+        d.insert_temp(key(), f);
+    });
+}
+
+/// Touches starting inside `r` belong to a vertical drag handle, so page scrolling, flings and back swipes ignore them.
+pub fn keep_vertical(ctx: &Context, r: Rect) {
+    if (!cfg!(test) && !super::is_phone()) || inert(ctx) || !r.is_positive() {
+        return;
+    }
+    ctx.data_mut(|d| {
+        let mut f: Frames = d.get_temp(key()).unwrap_or_default();
+        f.cur.handles.push(r);
         d.insert_temp(key(), f);
     });
 }
@@ -292,7 +372,7 @@ pub fn back_swipe(ctx: &Context, screen: Rect, can: impl FnOnce(Pos2) -> bool) -
         let tot = p.last - o + p.d;
         let band = o.x < screen.min.x + BACK_BAND;
         let kept = p.strip.is_some() || ctx.data(|d| d.get_temp::<Frames>(key())).is_some_and(|f| f.prev.keeps.iter().any(|r| r.contains(o)));
-        let yes = tot.x > 0. && tot.x > 1.5 * tot.y.abs() && !p.hit_block && !p.hit_modal && (band || !kept) && can(o);
+        let yes = tot.x > 0. && tot.x > 1.5 * tot.y.abs() && !p.hit_block && !p.hit_modal && !p.hit_handle && (band || !kept) && can(o);
         p.back = Some(yes);
         if yes {
             p.strip = None;
@@ -380,6 +460,15 @@ pub struct StripPan {
 
 /// Registers a horizontal strip for this frame and reports what its finger did.
 pub fn strip(ctx: &Context, id: Id, rect: Rect) -> StripPan {
+    strip_inner(ctx, id, rect, false)
+}
+
+/// Like [`strip`], for a strip inside a modal overlay.
+pub fn strip_modal(ctx: &Context, id: Id, rect: Rect) -> StripPan {
+    strip_inner(ctx, id, rect, true)
+}
+
+fn strip_inner(ctx: &Context, id: Id, rect: Rect, modal: bool) -> StripPan {
     if inert(ctx) {
         return StripPan::default();
     }
@@ -389,7 +478,7 @@ pub fn strip(ctx: &Context, id: Id, rect: Rect) -> StripPan {
         d.insert_temp(key(), f);
     });
     let p = pan(ctx);
-    let on = p.origin.is_some_and(|o| rect.contains(o)) && !p.hit_modal && !p.hit_block;
+    let on = p.origin.is_some_and(|o| rect.contains(o)) && (modal || (!p.hit_modal && !p.hit_block));
     let mine = p.strip == Some(id) && on;
     StripPan { touched: on && p.down, dragging: mine && p.down && !p.up, dx: if mine { p.d.x } else { 0. }, up: mine && p.up, vx: p.v.x }
 }
@@ -404,6 +493,19 @@ pub fn vertical_in(ctx: &Context, rect: Rect, modal: bool) -> Option<(f32, Optio
     Some((p.d.y, p.up.then_some(p.v.y)))
 }
 
+/// Vertical scroll telemetry of the active page for this frame.
+#[derive(Clone, Copy, Default)]
+pub struct PageScroll {
+    pub delta: f32,
+    pub offset: f32,
+    pub active: bool,
+}
+
+/// The active page's vertical scroll telemetry for this frame.
+pub fn page_scroll(ctx: &Context) -> PageScroll {
+    ctx.data(|d| d.get_temp(key().with("page-scroll"))).unwrap_or_default()
+}
+
 #[derive(Clone, Copy, Default)]
 struct Fling {
     /// Past `max` while the end of the list gives under a finger.
@@ -412,6 +514,8 @@ struct Fling {
     max: f32,
     fling: Spline,
     rect: Option<Rect>,
+    shown: f32,
+    init: bool,
 }
 
 /// Forgets where the area `id` was scrolled to.
@@ -425,6 +529,7 @@ pub struct Pending {
     st: Fling,
     /// The area's layer and the first shape it will paint.
     from: (LayerId, usize),
+    modal: bool,
 }
 
 /// Vertical page scrolling that follows the finger and flings: configure the area with `pre`, show it, then call `post` with its output.
@@ -445,7 +550,8 @@ pub fn pre(ui: &Ui, id: impl std::hash::Hash + std::fmt::Debug, area: ScrollArea
             d.insert_temp(key(), f);
         });
     }
-    let owner = ctx.data(|d| d.get_temp::<Frames>(key())).and_then(|f| f.prev.claim);
+    let freeze = freeze || (p.hit_handle && (p.origin.is_some() || p.up));
+    let owner = ctx.data(|d| d.get_temp::<Frames>(key())).and_then(|f| f.prev.claim).or(Some(sid));
     if p.axis == 2 && inside && owner == Some(sid) {
         if p.up {
             if !freeze {
@@ -477,12 +583,19 @@ pub fn pre(ui: &Ui, id: impl std::hash::Hash + std::fmt::Debug, area: ScrollArea
         }
     }
     let area = area.scroll_source(ScrollSource { drag: DragScroll::Never, ..Default::default() }).vertical_scroll_offset(st.off.max(0.));
-    (area, Pending { sid, st, from: (ui.layer_id(), super::morph::next(ui)) })
+    (area, Pending { sid, st, from: (ui.layer_id(), super::morph::next(ui)), modal })
 }
 
 pub fn post<R>(ctx: &Context, mut pend: Pending, out: &ScrollAreaOutput<R>) {
     let shown = out.state.clamped_offset().y;
     let max = (out.content_size.y - out.inner_rect.height()).max(0.);
+    if !pend.modal && !inert(ctx) && pend.st.init && (max - pend.st.max).abs() < 2. && max > 40. {
+        let delta = shown - pend.st.shown;
+        let existing = page_scroll(ctx);
+        if !existing.active || delta.abs() > existing.delta.abs() {
+            ctx.data_mut(|d| d.insert_temp(key().with("page-scroll"), PageScroll { delta, offset: shown, active: true }));
+        }
+    }
     // Content that just changed height is not being pulled past its end.
     let over = if max > 0. && (max - pend.st.max).abs() < 1. { (pend.st.off - max).max(0.) } else { 0. };
     if over > 0. {
@@ -503,9 +616,94 @@ pub fn post<R>(ctx: &Context, mut pend: Pending, out: &ScrollAreaOutput<R>) {
         }
         pend.st.off = shown;
     }
+    pend.st.shown = shown;
+    pend.st.init = true;
     pend.st.max = max;
     pend.st.rect = Some(out.inner_rect);
     ctx.data_mut(|d| d.insert_temp(pend.sid, pend.st));
+}
+
+#[derive(Clone, Copy, Default)]
+struct PullState {
+    raw: f32,
+    disp: f32,
+    armed: bool,
+    active: bool,
+}
+
+/// Pull-to-refresh state for a vertical scroll area.
+pub struct PullRefresh {
+    /// Visual pull distance in points (0 when hidden).
+    pub disp: f32,
+    /// True once pulled past the trigger threshold.
+    pub armed: bool,
+    /// True while a user-initiated refresh is in flight.
+    pub refreshing: bool,
+    /// True on the release frame when a refresh should start.
+    pub triggered: bool,
+    /// Pass as `freeze` to [`pre`] so the list does not scroll or fling while pulling down.
+    pub grabbing: bool,
+}
+
+pub fn pull_refresh(ui: &Ui, id: impl std::hash::Hash + std::fmt::Debug, refreshing: bool) -> PullRefresh {
+    const TRIGGER: f32 = 52.;
+    const HOLD: f32 = 48.;
+    const MAX_DISP: f32 = 112.;
+
+    let ctx = ui.ctx();
+    let sid = key().with(("fling", id));
+    let pid = sid.with("ptr");
+    let st: Fling = ctx.data(|d| d.get_temp(sid)).unwrap_or_default();
+    let mut pull: PullState = ctx.data(|d| d.get_temp(pid)).unwrap_or_default();
+    let p = pan(ctx);
+    let dt = ctx.input(|i| i.stable_dt).min(0.05);
+    let open = !p.hit_block && !p.hit_modal && !p.hit_handle;
+    let inside = p.origin.is_some_and(|o| st.rect.is_some_and(|r| r.contains(o))) && open && !inert(ctx);
+    let owner = ctx.data(|d| d.get_temp::<Frames>(key())).and_then(|f| f.prev.claim).or(Some(sid));
+
+    let mut triggered = false;
+    let mut was_pulling = false;
+    let on_this = p.axis == 2 && inside && owner == Some(sid);
+
+    if on_this && p.down && !p.up {
+        if pull.raw > 0. || (st.off <= 2.0 && p.d.y > 0.) {
+            pull.raw = (pull.raw + p.d.y).max(0.);
+            pull.disp = MAX_DISP * (1. - (-pull.raw / 115.).exp());
+            let now_armed = pull.disp >= TRIGGER;
+            if now_armed && !pull.armed {
+                super::gesture::haptic(super::gesture::Haptic::Tick);
+            }
+            pull.armed = now_armed;
+        }
+    } else {
+        if on_this && p.up && pull.armed && !refreshing {
+            super::gesture::haptic(super::gesture::Haptic::Confirm);
+            triggered = true;
+            pull.active = true;
+        }
+        if !refreshing && !triggered {
+            pull.active = false;
+        }
+        was_pulling = pull.raw > 0.;
+        pull.raw = 0.;
+        pull.armed = false;
+        let target = if (refreshing || triggered) && pull.active { HOLD } else { 0. };
+        if (pull.disp - target).abs() > 0.5 {
+            pull.disp += (target - pull.disp) * (1. - (-16. * dt).exp());
+            ctx.request_repaint();
+        } else {
+            pull.disp = target;
+        }
+    }
+
+    ctx.data_mut(|d| d.insert_temp(pid, pull));
+    PullRefresh {
+        disp: pull.disp,
+        armed: pull.armed,
+        refreshing: (refreshing || triggered) && pull.active,
+        triggered,
+        grabbing: pull.raw > 0. || was_pulling || triggered,
+    }
 }
 
 #[cfg(test)]
@@ -530,5 +728,202 @@ mod tests {
         let s: [(f64, Pos2); 6] = std::array::from_fn(|i| (i as f64 * 0.01, pos2(0., i as f32 * 8.)));
         assert!((release_velocity(&s, 0.05).y - 800.).abs() < 1.);
         assert_eq!(release_velocity(&s, 0.2), Vec2::ZERO);
+    }
+
+    #[test]
+    fn pull_to_refresh_arms_and_triggers_on_release() {
+        use eframe::egui::{self, Event, Modifiers, PointerButton};
+        let ctx = egui::Context::default();
+        let mut time = 0.;
+        let mut step = |events: Vec<Event>, refreshing: bool| {
+            time += 1. / 60.;
+            let input = egui::RawInput {
+                time: Some(time),
+                screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(400., 800.))),
+                events,
+                ..Default::default()
+            };
+            let mut pr_out = None;
+            ctx.run_ui(input, |ui| {
+                begin_frame(ui.ctx());
+                let pr = pull_refresh(ui, "test-ptr", refreshing);
+                let (area, pend) = pre(ui, "test-ptr", ScrollArea::vertical().auto_shrink(false), false, pr.grabbing);
+                let out = area.show(ui, |ui| {
+                    ui.allocate_space(vec2(400., 1600.));
+                });
+                post(ui.ctx(), pend, &out);
+                pr_out = Some(pr);
+            })
+            .textures_delta
+            .clear();
+            pr_out.unwrap()
+        };
+        let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+
+        // Frame 0: lay out ScrollArea so st.rect is populated.
+        let pr = step(vec![], false);
+        assert_eq!(pr.disp, 0.);
+
+        // Frame 1: pointer press at (200, 200).
+        step(vec![Event::PointerMoved(pos2(200., 200.)), button(pos2(200., 200.), true)], false);
+
+        // Frames 2..10: pointer drag down to (200, 295) in ~10dp steps.
+        let mut pr = step(vec![Event::PointerMoved(pos2(200., 210.))], false);
+        assert!(pr.disp > 0., "expected disp > 0 after clearing slop, got {}", pr.disp);
+        for y in [220., 230., 240., 250., 260., 270., 280., 295.] {
+            pr = step(vec![Event::PointerMoved(pos2(200., y))], false);
+            assert!(pr.disp > 0.);
+        }
+        assert!(pr.armed, "expected pull-to-refresh to arm, disp={}", pr.disp);
+
+        // Frame 11: pointer release triggers refresh.
+        let pr = step(vec![button(pos2(200., 295.), false)], false);
+        assert!(pr.triggered);
+        assert!(pr.refreshing);
+
+        // Frame 12+: refreshing = false settles disp back toward 0.
+        let mut settled = pr;
+        for _ in 0..60 {
+            settled = step(vec![], false);
+        }
+        assert!(settled.disp < 0.5, "expected disp to settle toward 0, got {}", settled.disp);
+    }
+
+    #[test]
+    fn sideways_drag_without_horizontal_consumer_still_scrolls_vertically() {
+        use eframe::egui::{self, Event, Modifiers, PointerButton};
+        let ctx = egui::Context::default();
+        let mut time = 0.;
+        let mut step = |events: Vec<Event>| {
+            time += 1. / 60.;
+            let input = egui::RawInput {
+                time: Some(time),
+                screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(400., 800.))),
+                events,
+                ..Default::default()
+            };
+            let mut res = (None, false);
+            ctx.run_ui(input, |ui| {
+                begin_frame(ui.ctx());
+                res = (axis(ui.ctx()), is_dragging(ui.ctx()));
+            })
+            .textures_delta
+            .clear();
+            res
+        };
+        let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+
+        step(vec![Event::PointerMoved(pos2(200., 300.)), button(pos2(200., 300.), true)]);
+        // Sideways movement past SLOP without a strip/keep/block/left-edge must NOT lock axis=Horizontal.
+        let (ax, drag) = step(vec![Event::PointerMoved(pos2(215., 304.))]);
+        assert_eq!(ax, None);
+        assert!(!drag);
+        // Continuing vertically past SLOP locks axis=Vertical and reports dragging.
+        let (ax, drag) = step(vec![Event::PointerMoved(pos2(215., 312.))]);
+        assert_eq!(ax, Some(Axis::Vertical));
+        assert!(drag);
+    }
+
+    #[test]
+    fn touch_hold_tap_survives_past_max_click_duration() {
+        use eframe::egui::{self, Event, Modifiers, PointerButton};
+        let ctx = egui::Context::default();
+        ctx.options_mut(|o| o.input_options.max_click_duration = 0.4);
+        let rect = Rect::from_min_size(pos2(40., 100.), vec2(200., 60.));
+        let mut time = 0.;
+        let mut step = |dt: f64, events: Vec<Event>| {
+            time += dt;
+            let input = egui::RawInput {
+                time: Some(time),
+                screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(400., 800.))),
+                events,
+                ..Default::default()
+            };
+            let mut out = (false, false);
+            ctx.run_ui(input, |ui| {
+                begin_frame(ui.ctx());
+                out = touch_hold_tap(ui, rect);
+            })
+            .textures_delta
+            .clear();
+            out
+        };
+        let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+
+        assert_eq!(step(0.016, vec![Event::PointerMoved(pos2(100., 130.)), button(pos2(100., 130.), true)]), (true, false));
+        // Hold for 0.8s (> max_click_duration 0.4s) with tiny jitter < SLOP.
+        assert_eq!(step(0.8, vec![Event::PointerMoved(pos2(103., 132.))]), (true, false));
+        // Release after 0.8s still registers tap!
+        assert_eq!(step(0.016, vec![button(pos2(103., 132.), false)]), (false, true));
+    }
+
+    #[test]
+    fn clear_non_modal_blocks_keeps_only_modal() {
+        let ctx = Context::default();
+        ctx.data_mut(|d| {
+            let mut f = Frames::default();
+            f.cur.blocks.push((Rect::from_min_size(pos2(0., 0.), vec2(100., 50.)), false));
+            f.cur.blocks.push((Rect::from_min_size(pos2(0., 100.), vec2(100., 50.)), true));
+            d.insert_temp(key(), f);
+        });
+        clear_non_modal_blocks(&ctx);
+        let blocks = ctx.data(|d| d.get_temp::<Frames>(key())).unwrap().cur.blocks;
+        assert_eq!(blocks.len(), 1);
+        assert!(blocks[0].1);
+    }
+
+    #[test]
+    fn keep_vertical_freezes_scroll_for_handle_drags_only() {
+        use eframe::egui::{self, Event, Modifiers, PointerButton};
+        let ctx = egui::Context::default();
+        let handle = Rect::from_min_size(pos2(16., 100.), vec2(48., 60.));
+        let mut time = 0.;
+        let mut step = |events: Vec<Event>| {
+            time += 1. / 60.;
+            let input = egui::RawInput {
+                time: Some(time),
+                screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(400., 800.))),
+                events,
+                ..Default::default()
+            };
+            let mut off = 0.;
+            ctx.run_ui(input, |ui| {
+                begin_frame(ui.ctx());
+                let area = ScrollArea::vertical().id_salt("handle-test").auto_shrink(false);
+                let (area, pend) = pre(ui, "handle-test", area, false, false);
+                let po = area.show(ui, |ui| {
+                    ui.allocate_space(vec2(400., 2000.));
+                    keep_vertical(ui.ctx(), handle);
+                });
+                post(ui.ctx(), pend, &po);
+                off = po.state.clamped_offset().y;
+            })
+            .textures_delta
+            .clear();
+            off
+        };
+        let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+
+        // Prime layout & handle registration.
+        assert_eq!(step(vec![]), 0.);
+
+        // Dragging inside the handle must not scroll the page.
+        step(vec![Event::PointerMoved(pos2(36., 130.)), button(pos2(36., 130.), true)]);
+        for y in [120., 100., 80., 60.] {
+            assert_eq!(step(vec![Event::PointerMoved(pos2(36., y))]), 0.);
+        }
+        assert_eq!(step(vec![button(pos2(36., 60.), false)]), 0.);
+        // No fling after releasing a handle drag.
+        for _ in 0..5 {
+            assert_eq!(step(vec![]), 0.);
+        }
+
+        // Dragging outside the handle still scrolls the page normally.
+        step(vec![Event::PointerMoved(pos2(200., 300.)), button(pos2(200., 300.), true)]);
+        let mut scrolled = 0.;
+        for y in [280., 250., 210.] {
+            scrolled = step(vec![Event::PointerMoved(pos2(200., y))]);
+        }
+        assert!(scrolled > 20., "expected page to scroll when dragging outside handle, got {scrolled}");
     }
 }

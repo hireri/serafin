@@ -732,8 +732,13 @@ pub fn press(ui: &Ui, key: impl std::hash::Hash + std::fmt::Debug, rect: Rect) -
 
 /// 0..1, easing in while a finger rests on `resp`; a drag (scroll, swipe) lets go.
 pub fn held(ui: &Ui, resp: &Response) -> f32 {
-    let on = resp.is_pointer_button_down_on() && !ui.input(|i| i.pointer.is_decidedly_dragging());
-    ui.ctx().calm_bool_ease(resp.id.with("held"), on, 0.1, ease_out)
+    let (on, secs) = if crate::phone::is_phone() {
+        let on = (resp.is_pointer_button_down_on() && !crate::phone::scroll::is_dragging(ui.ctx())) || crate::phone::scroll::touch_hold_tap(ui, resp.rect).0;
+        (on, if on { 0.06 } else { 0.12 })
+    } else {
+        (resp.is_pointer_button_down_on() && !ui.input(|i| i.pointer.is_decidedly_dragging()), 0.1)
+    };
+    ui.ctx().calm_bool_ease(resp.id.with("held"), on, secs, ease_out)
 }
 
 /// Where the next shape goes on `ui`'s layer; take it before painting a control that [`squish`] will scale.

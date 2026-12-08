@@ -6,6 +6,7 @@ import java.net.InetSocketAddress
 import java.security.MessageDigest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -26,6 +27,12 @@ class NavidromeSourceTest {
                 "getOpenSubsonicExtensions.view" -> if (extensions) """{"subsonic-response":{"status":"ok","openSubsonicExtensions":[{"name":"playbackReport","versions":[1]}]}}""" else """{"subsonic-response":{"status":"failed","error":{"code":70,"message":"x"}}}"""
                 "getAlbumList2.view" -> if ("type=newest" in q) """{"subsonic-response":{"status":"ok","albumList2":{"album":[{"id":"a1","name":"Al","artist":"A","year":2020}]}}}"""
                     else """{"subsonic-response":{"status":"ok","albumList2":{}}}"""
+                "getPlaylists.view" -> """{"subsonic-response":{"status":"ok","playlists":{"playlist":[{"id":"p1","name":"Mix","songCount":3}]}}}"""
+                "getPlaylist.view" -> """{"subsonic-response":{"status":"ok","playlist":{"id":"p1","name":"Mix","owner":"me","entry":[]}}}"""
+                "getAlbum.view" -> if ("id=a1" in q) """{"subsonic-response":{"status":"ok","album":{"id":"a1","name":"Al","artist":"A","starred":"2024-01-01T00:00:00Z"}}}"""
+                    else """{"subsonic-response":{"status":"ok","album":{"id":"a2","name":"Al2","artist":"A"}}}"""
+                "getArtist.view" -> if ("id=r1" in q) """{"subsonic-response":{"status":"ok","artist":{"id":"r1","name":"Art","starred":"2024-01-01T00:00:00Z"}}}"""
+                    else """{"subsonic-response":{"status":"ok","artist":{"id":"r2","name":"Art2"}}}"""
                 else -> """{"subsonic-response":{"status":"ok"}}"""
             }.toByteArray()
             ex.sendResponseHeaders(200, body.size.toLong()); ex.responseBody.use { it.write(body) }
@@ -89,5 +96,40 @@ class NavidromeSourceTest {
         val shelves = src.home()
         assertEquals(listOf("Recently added"), shelves.map { it.title }); assertEquals("recent", shelves.single().shelf)
         s.stop(0)
+    }
+
+    @Test
+    fun saveAndSubscribeStarAlbumsAndArtistsOnly() = runBlocking {
+        val (s, src) = server()
+        try {
+            val playlists = src.library("playlists")
+            assertEquals("starred", playlists[0].id); assertFalse(playlists[0].savable)
+            assertFalse(playlists[1].savable)
+            assertFalse(src.playlist("p1").item.savable)
+            assertFailsWith<UnsupportedOperationException> { src.save("playlists", "starred", true) }
+            assertFailsWith<UnsupportedOperationException> { src.save("playlists", "p1", true) }
+
+            val a1 = src.album("a1").item
+            assertTrue(a1.savable); assertEquals(true, a1.saved)
+            val a2 = src.album("a2").item
+            assertTrue(a2.savable); assertEquals(false, a2.saved)
+
+            src.save("albums", "a1", true)
+            src.save("albums", "a1", false)
+            assertTrue(seen.any { "star.view" in it && "albumId=a1" in it })
+            assertTrue(seen.any { "unstar.view" in it && "albumId=a1" in it })
+
+            val r1 = src.artist("r1")
+            assertEquals("r1", r1.channelId); assertTrue(r1.subscribed)
+            val r2 = src.artist("r2")
+            assertEquals("r2", r2.channelId); assertFalse(r2.subscribed)
+
+            src.subscribe("r1", true)
+            src.subscribe("r1", false)
+            assertTrue(seen.any { "star.view" in it && "artistId=r1" in it })
+            assertTrue(seen.any { "unstar.view" in it && "artistId=r1" in it })
+        } finally {
+            s.stop(0)
+        }
     }
 }

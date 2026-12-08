@@ -4,10 +4,12 @@ import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.runBlocking
 import java.net.InetSocketAddress
+import java.util.Collections
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class SoundCloudSourceTest {
@@ -16,6 +18,7 @@ class SoundCloudSourceTest {
     private var validId = "idoneaaaaaaaaaaaaaaa"
     private var webHits = 0
     private val queries = mutableListOf<String>()
+    private val requests = Collections.synchronizedList(mutableListOf<String>())
 
     private fun route(path: String, body: (HttpExchange) -> String) = server.createContext(path) { ex ->
         val b = body(ex).toByteArray()
@@ -28,6 +31,7 @@ class SoundCloudSourceTest {
         // API routes answer 401 unless the current client_id is presented.
         fun api(path: String, body: String) = server.createContext("/api$path") { ex ->
             queries += ex.requestURI.query
+            requests += "${ex.requestMethod} ${ex.requestURI.path}"
             val ok = ex.requestURI.query.contains("client_id=$validId")
             val b = (if (ok) body else "{}").toByteArray()
             ex.sendResponseHeaders(if (ok) 200 else 401, b.size.toLong()); ex.responseBody.use { it.write(b) }
@@ -56,6 +60,13 @@ class SoundCloudSourceTest {
             {"kind":"track","id":50,"title":"Loose","created_at":"2020-05-01T00:00:00Z","user":{"id":7,"username":"Up"}}],"next_href":"$base/api/more?limit=50"}""")
         api("/more", """{"collection":[{"kind":"track","id":51,"title":"Later","created_at":"2022-01-01T00:00:00Z","user":{"id":7,"username":"Up"}}]}""")
         api("/me", """{"id":1,"username":"me"}""")
+        api("/tracks/50", """{"kind":"track","id":50,"title":"Loose","user":{"id":7,"username":"Up"}}""")
+        api("/playlists/6", """{"kind":"playlist","id":6,"title":"Mix","is_album":false,"user":{"id":7,"username":"Up"},"tracks":[{"kind":"track","id":42,"title":"Song","user":{"id":7,"username":"Up"}}]}""")
+        api("/system-playlists/soundcloud:system-playlists:track-stations:42", """{"kind":"system-playlist","urn":"soundcloud:system-playlists:track-stations:42","title":"Station","tracks":[{"kind":"track","id":42,"title":"Song","user":{"id":7,"username":"Up"}}]}""")
+        api("/users/1/track_likes", """{"collection":[]}""")
+        api("/users/1/playlist_likes", """{"collection":[]}""")
+        api("/users/1/playlists_without_albums", """{"collection":[]}""")
+        api("/me/followings", "{}")
         server.start()
         return SoundCloudSource(SourceConfig("sc", "soundcloud", "SC", secret = secret)).also { it.api = "$base/api"; it.web = base }
     }
@@ -134,5 +145,37 @@ class SoundCloudSourceTest {
         val auth = SoundCloudSource(SourceConfig("sc", "soundcloud", "SC", secret = "tok")).also { it.api = "$base/api"; it.web = base }
         assertTrue(Cap.LIKE in auth.caps && Cap.LIBRARY in auth.caps)
         assertEquals("Signed in as me", auth.test().detail)
+    }
+
+    @Test
+    fun saveAndSubscribeHandleSinglesFavoritesSystemPlaylistsAndSets() = runBlocking {
+        val auth = source("tok")
+        val anon = SoundCloudSource(SourceConfig("sc", "soundcloud", "SC")).also { it.api = "$base/api"; it.web = base }
+
+        assertFalse(anon.album("t-50").item.savable)
+        assertTrue(auth.album("t-50").item.savable)
+        auth.save("albums", "t-50", true)
+        assertTrue(requests.any { it == "PUT /api/users/1/track_likes/50" })
+        assertFalse(requests.any { "playlist_likes/50" in it })
+
+        assertFalse(auth.library("playlists").first { it.id == "favorites" }.savable)
+        assertFalse(auth.playlist("favorites").item.savable)
+        assertFailsWith<UnsupportedOperationException> { auth.save("playlists", "favorites", true) }
+
+        val sysId = "soundcloud:system-playlists:track-stations:42"
+        assertFalse(auth.playlist(sysId).item.savable)
+        assertFailsWith<UnsupportedOperationException> { auth.save("playlists", sysId, true) }
+
+        assertTrue(auth.album("5").item.savable)
+        assertTrue(auth.playlist("6").item.savable)
+        auth.save("albums", "5", true)
+        auth.save("playlists", "6", true)
+        assertTrue(requests.any { it == "PUT /api/users/1/playlist_likes/5" })
+        assertTrue(requests.any { it == "PUT /api/users/1/playlist_likes/6" })
+
+        val artistPage = auth.artist("7")
+        assertEquals("7", artistPage.channelId); assertTrue(artistPage.subscribed)
+        auth.subscribe("7", true)
+        assertTrue(requests.any { it == "PUT /api/me/followings/7" })
     }
 }

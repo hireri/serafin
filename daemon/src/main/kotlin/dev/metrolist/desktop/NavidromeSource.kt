@@ -94,10 +94,12 @@ class NavidromeSource(override val config: SourceConfig) : MusicSource {
     private fun albumItem(o: JsonObject) = ItemDto(
         "album", o.str("id").orEmpty(), o.str("name") ?: o.str("title").orEmpty(),
         listOfNotNull(o.str("artist"), o.int("year")?.toString()).joinToString(" · ").ifEmpty { null }, cover(o), artistId = o.str("artistId"),
+        savable = true, saved = o.str("starred") != null,
     )
 
     private fun artistItem(o: JsonObject) = ItemDto(
         "artist", o.str("id").orEmpty(), o.str("name").orEmpty(), o.int("albumCount")?.let { "$it albums" }, cover(o),
+        saved = o.str("starred") != null,
     )
 
     private fun playlistItem(o: JsonObject) = ItemDto(
@@ -166,7 +168,12 @@ class NavidromeSource(override val config: SourceConfig) : MusicSource {
     override suspend fun artist(id: String): PageDto {
         val a = call("getArtist", "id" to id).obj("artist")
         val albums = a.list("album").sortedWith(compareByDescending<JsonObject> { it.int("year") ?: 0 }.thenBy { it.str("name").orEmpty().lowercase() })
-        return PageDto(artistItem(a), sections = listOf(SectionDto("Albums", albums.map(::albumItem))).filter { it.items.isNotEmpty() })
+        return PageDto(
+            artistItem(a),
+            sections = listOf(SectionDto("Albums", albums.map(::albumItem))).filter { it.items.isNotEmpty() },
+            channelId = id,
+            subscribed = a.str("starred") != null,
+        )
     }
 
     override suspend fun playlist(id: String): PageDto {
@@ -195,6 +202,15 @@ class NavidromeSource(override val config: SourceConfig) : MusicSource {
 
     override suspend fun like(id: String, on: Boolean) {
         call(if (on) "star" else "unstar", "id" to id)
+    }
+
+    override suspend fun save(kind: String, id: String, on: Boolean) {
+        if (kind != "albums") unsupported()
+        call(if (on) "star" else "unstar", "albumId" to id)
+    }
+
+    override suspend fun subscribe(id: String, on: Boolean) {
+        call(if (on) "star" else "unstar", "artistId" to id)
     }
 
     override suspend fun lyrics(id: String, cover: String?): String? = try {

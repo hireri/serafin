@@ -16,15 +16,19 @@ pub enum State<T> {
 }
 
 /// The value, a generation that `reset`/`replace` bump (so a fetch started before one cannot overwrite what came after),
-/// and when the last load or refresh failed (unix seconds, 0 = it didn't).
-pub struct Remote<T>(Arc<Mutex<State<T>>>, Arc<std::sync::atomic::AtomicU64>, Arc<AtomicU64>);
+/// when the last load or refresh failed (unix seconds, 0 = it didn't), and whether a refresh is in flight.
+pub struct Remote<T>(Arc<Mutex<State<T>>>, Arc<std::sync::atomic::AtomicU64>, Arc<AtomicU64>, Arc<AtomicBool>);
 
 /// Seconds before `ensure` retries a failed load, so pages recover once the network is back.
 const RETRY_SECS: u64 = 10;
 
 impl<T: Send + Sync + 'static> Remote<T> {
     pub fn new() -> Self {
-        Remote(Arc::new(Mutex::new(State::Idle)), Arc::default(), Arc::default())
+        Remote(Arc::new(Mutex::new(State::Idle)), Arc::default(), Arc::default(), Arc::new(AtomicBool::new(false)))
+    }
+
+    pub fn is_refreshing(&self) -> bool {
+        self.3.load(Ordering::Relaxed)
     }
 
     pub fn lock(&self) -> MutexGuard<'_, State<T>> {
@@ -68,6 +72,7 @@ impl<T: Send + Sync + 'static> Remote<T> {
     pub fn reset(&self) {
         let mut g = self.lock();
         self.1.fetch_add(1, Ordering::SeqCst);
+        self.3.store(false, Ordering::Relaxed);
         *g = State::Idle;
     }
 
@@ -80,7 +85,8 @@ impl<T: Send + Sync + 'static> Remote<T> {
             drop(s);
             return self.reset();
         }
-        let (slot, gens, failed, ctx) = (self.0.clone(), self.1.clone(), self.2.clone(), ctx.clone());
+        self.3.store(true, Ordering::Relaxed);
+        let (slot, gens, failed, refreshing, ctx) = (self.0.clone(), self.1.clone(), self.2.clone(), self.3.clone(), ctx.clone());
         let gen = gens.fetch_add(1, Ordering::SeqCst) + 1;
         drop(s);
         std::thread::spawn(move || {
@@ -100,6 +106,7 @@ impl<T: Send + Sync + 'static> Remote<T> {
                     }
                 }
             }
+            refreshing.store(false, Ordering::Relaxed);
             drop(g);
             ctx.request_repaint();
         });
@@ -109,6 +116,7 @@ impl<T: Send + Sync + 'static> Remote<T> {
     pub fn replace(&self, v: Arc<T>) {
         let mut g = self.lock();
         self.1.fetch_add(1, Ordering::SeqCst);
+        self.3.store(false, Ordering::Relaxed);
         *g = State::Ready(v);
     }
 }
@@ -208,6 +216,10 @@ pub struct Item {
     /// From a source that is off or unreachable (library snapshot): shown greyed out, `reason` is the tooltip.
     pub unavailable: bool,
     pub reason: Option<String>,
+    /// Albums and playlists: whether the source supports saving/favoriting this item.
+    pub savable: bool,
+    /// Library-backed sources (Jellyfin, Navidrome): explicit server-reported favorite state. `None` for catalog sources.
+    pub saved: Option<bool>,
 }
 
 /// Content filters from the settings page (upstream `HideExplicitKey` / `HideVideoSongsKey`); applied as responses arrive.
@@ -954,8 +966,6 @@ pub struct Data {
     pub library: Remote<Vec<(usize, Item)>>,
     /// Bumped whenever `library` is edited in place, so the sidebar rebuilds its copy.
     pub lib_rev: AtomicUsize,
-    /// Unix seconds when Home last finished loading (0 = never).
-    pub home_at: AtomicU64,
     /// Song search results by query.
     pub searches: Mutex<Cache<Arc<Remote<Vec<Track>>>>>,
     /// Album and artist search results by `type/query`.
@@ -986,12 +996,6 @@ pub fn now_secs() -> u64 {
 }
 
 impl Data {
-    /// Seconds since Home was last loaded; 0 while it is loading or not loaded.
-    pub fn home_age(&self) -> u64 {
-        let at = self.home_at.load(Ordering::Relaxed);
-        if at == 0 || !matches!(*self.home.lock(), State::Ready(_)) { 0 } else { now_secs().saturating_sub(at) }
-    }
-
     pub fn new() -> Self {
         Data {
             status: Remote::new(),
@@ -1001,7 +1005,6 @@ impl Data {
             spotify: Remote::new(),
             library: Remote::new(),
             lib_rev: AtomicUsize::new(0),
-            home_at: AtomicU64::new(0),
             searches: Mutex::new(Cache::new(16)),
             item_searches: Mutex::new(Cache::new(16)),
             discos: Mutex::new(Cache::new(if cfg!(target_os = "android") { 12 } else { 24 })),
@@ -1446,20 +1449,81 @@ impl Data {
         Item { r#type: r#type.into(), id: id.into(), ..Default::default() }
     }
 
-    /// Adds or removes an album (`kind` albums) or playlist from the YouTube Music library. The sidebar and toast update at once; a refusal puts it back.
-    pub fn save(self: &Arc<Self>, ctx: &Context, kind: &'static str, id: &str, on: bool) {
-        if !on && kind == "playlists" && self.library_item(id).is_some_and(|i| i.editable) {
-            return self.delete_playlist(ctx, id);
+    /// Updates `saved` on a cached detail page (`kind/id`) and its matching `self.library` entry without removing it.
+    fn set_item_saved(&self, kind: &str, id: &str, on: bool) {
+        let key = format!("{kind}/{id}");
+        let page = self.details.lock().unwrap().get(&key).cloned();
+        if let Some(p) = page {
+            if let State::Ready(d) = &mut *p.lock() {
+                Arc::make_mut(d).item.saved = Some(on);
+            }
         }
-        let (n, ty) = if kind == "albums" { (2, "album") } else { (1, "playlist") };
-        let item = self.known_item(kind, id, ty);
-        self.set_saved(n, item.clone(), on);
-        crate::toast::info(if on { "Saved to your library" } else { "Removed from your library" });
+        let n = match kind {
+            "playlists" => 1,
+            "albums" => 2,
+            "artists" => 3,
+            _ => return,
+        };
+        if let State::Ready(v) = &mut *self.library.lock() {
+            if v.iter().any(|(k, i)| *k == n && i.id == id) {
+                for (k, i) in Arc::make_mut(v).iter_mut() {
+                    if *k == n && i.id == id {
+                        i.saved = Some(on);
+                    }
+                }
+                self.lib_rev.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// Adds or removes an album (`kind` albums) or playlist from the library or favorites. The UI and toast update at once; a refusal puts it back.
+    pub fn save(self: &Arc<Self>, ctx: &Context, kind: &'static str, id: &str, on: bool) {
+        if kind == "playlists" && (self.library_item(id).is_some_and(|i| i.editable || i.mine) || {
+            let item = self.known_item(kind, id, "playlist");
+            item.editable || item.mine
+        }) {
+            return;
+        }
+        let (toast, revert): (&'static str, Box<dyn FnOnce(&Data) + Send>) = if kind == "albums" && id.contains(":t-") {
+            let track = self.details.lock().unwrap().get(&format!("albums/{id}")).cloned().and_then(|p| match &*p.lock() {
+                State::Ready(d) => d.tracks.first().cloned(),
+                _ => None,
+            });
+            if let Some(tr) = &track {
+                self.mirror_like(tr.clone(), on);
+            }
+            (
+                if on { "Added to liked songs" } else { "Removed from liked songs" },
+                Box::new(move |me: &Data| {
+                    if let Some(tr) = track {
+                        me.mirror_like(tr, !on);
+                    }
+                }),
+            )
+        } else {
+            let (n, ty) = if kind == "albums" { (2, "album") } else { (1, "playlist") };
+            let item = self.known_item(kind, id, ty);
+            if item.saved.is_some() || self.library_item(id).is_some_and(|i| i.saved.is_some()) {
+                let id = id.to_string();
+                self.set_item_saved(kind, &id, on);
+                (
+                    if on { "Added to favorites" } else { "Removed from favorites" },
+                    Box::new(move |me: &Data| me.set_item_saved(kind, &id, !on)),
+                )
+            } else {
+                self.set_saved(n, item.clone(), on);
+                (
+                    if on { "Saved to your library" } else { "Removed from your library" },
+                    Box::new(move |me: &Data| me.set_saved(n, item, !on)),
+                )
+            }
+        };
+        crate::toast::info(toast);
         let (me, ctx) = (self.clone(), ctx.clone());
-        let path = format!("/youtube/save/{kind}/{id}?on={on}");
+        let path = format!("/music/save/{kind}/{}?on={on}", backend::enc(id));
         std::thread::spawn(move || {
             if let Err(e) = backend::post(&path) {
-                me.set_saved(n, item, !on);
+                revert(&me);
                 crate::toast::error(format!("Couldn't update your library: {e}"));
             }
             ctx.request_repaint();
@@ -1527,8 +1591,11 @@ impl Data {
     /// Subscribes to (or leaves) an artist's channel. The button, sidebar and toast update at once; a refusal puts it back.
     pub fn subscribe(self: &Arc<Self>, ctx: &Context, artist_id: &str, channel_id: &str, on: bool) {
         let (me, ctx) = (self.clone(), ctx.clone());
-        let (path, key) = (format!("/youtube/subscribe/{channel_id}?on={on}"), format!("artists/{artist_id}"));
-        let item = self.known_item("artists", artist_id, "artist");
+        let path = format!("/music/subscribe/{}?on={on}", backend::enc(channel_id));
+        let key = format!("artists/{artist_id}");
+        let artist_id = artist_id.to_string();
+        let item = self.known_item("artists", &artist_id, "artist");
+        let lib_backed = item.saved.is_some();
         let set = move |me: &Data, v: bool| {
             let page = me.details.lock().unwrap().get(&key).cloned();
             if let Some(d) = page {
@@ -1536,7 +1603,11 @@ impl Data {
                     Arc::make_mut(d).subscribed = v;
                 }
             }
-            me.set_saved(3, item.clone(), v);
+            if lib_backed {
+                me.set_item_saved("artists", &artist_id, v);
+            } else {
+                me.set_saved(3, item.clone(), v);
+            }
         };
         set(&me, on);
         crate::toast::info(if on { "Subscribed" } else { "Unsubscribed" });
@@ -1637,6 +1708,25 @@ mod refresh_tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         panic!("new value never arrived");
+    }
+
+    #[test]
+    fn is_refreshing_tracks_in_flight_refresh() {
+        let (r, ctx) = (Remote::new(), Context::default());
+        assert!(!r.is_refreshing());
+        r.replace(Arc::new(1));
+        assert!(!r.is_refreshing());
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        r.refresh(&ctx, move || rx.recv().map(|_| 2).map_err(|e| e.to_string()));
+        assert!(r.is_refreshing());
+        tx.send(()).unwrap();
+        for _ in 0..200 {
+            if !r.is_refreshing() && r.ready().as_deref() == Some(&2) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("refresh never finished");
     }
 
     #[test]

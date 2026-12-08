@@ -8,6 +8,7 @@ import java.util.Collections
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -32,7 +33,9 @@ class JellyfinSourceTest {
                 rejectNext && x.requestHeaders.getFirst("X-Emby-Token") == "tok1" -> { rejectNext = false; x.reply(401, "") }
                 path == "/Items" && x.requestURI.query.contains("AlbumArtistIds=ar1") -> x.reply(200, """{"Items":[$ALBUM]}""")
                 path == "/Items/a1" -> x.reply(200, ALBUM)
+                path == "/Items/p1" -> x.reply(200, """{"Id":"p1","Name":"MyMix","Type":"Playlist","UserData":{"IsFavorite":true}}""")
                 path == "/Items/ar1" -> x.reply(200, """{"Id":"ar1","Name":"Main","Type":"MusicArtist"}""")
+                path == "/Items/ar2" -> x.reply(200, """{"Id":"ar2","Name":"Fav","Type":"MusicArtist","UserData":{"IsFavorite":true}}""")
                 path == "/Items" && x.requestURI.query.contains("SortBy=DateCreated") -> x.reply(200, """{"Items":[$added]}""")
                 path == "/Items" && x.requestURI.query.contains("Audio") -> x.reply(200, ITEMS)
                 path == "/Items" && x.requestURI.query.contains("Ids=") -> x.reply(200, """{"Items":[$SONG2,$SONG]}""")
@@ -154,6 +157,34 @@ class JellyfinSourceTest {
         val r = source().tracksByIds(listOf("jellyfin-t:s1", "jellyfin-t:nope", "jellyfin-t:s2"))
         assertEquals(listOf("s1", "s2"), r.map { it.id })
         assertEquals(1, seen.count { it.startsWith("GET /Items?") && it.contains("Ids=s1%2Cnope%2Cs2") })
+    }
+
+    @Test fun saveAndSubscribeFollowJellyfinFavorites() = runBlocking {
+        val s = source()
+        val fav = s.library("playlists").first()
+        assertFalse(fav.savable)
+        assertFalse(s.playlist("favorites").item.savable)
+        assertFailsWith<UnsupportedOperationException> { s.save("playlists", "favorites", true) }
+
+        val alb = s.album("a1").item
+        assertTrue(alb.savable); assertEquals(false, alb.saved)
+        val pl = s.playlist("p1").item
+        assertTrue(pl.savable); assertEquals(true, pl.saved)
+
+        s.save("albums", "a1", true)
+        s.save("albums", "a1", false)
+        assertTrue(seen.any { it.startsWith("POST /UserFavoriteItems/a1?") })
+        assertTrue(seen.any { it.startsWith("DELETE /UserFavoriteItems/a1?") })
+
+        val ar1 = s.artist("ar1")
+        assertEquals("ar1", ar1.channelId); assertFalse(ar1.subscribed)
+        val ar2 = s.artist("ar2")
+        assertEquals("ar2", ar2.channelId); assertTrue(ar2.subscribed)
+
+        s.subscribe("ar1", true)
+        s.subscribe("ar1", false)
+        assertTrue(seen.any { it.startsWith("POST /UserFavoriteItems/ar1?") })
+        assertTrue(seen.any { it.startsWith("DELETE /UserFavoriteItems/ar1?") })
     }
 
     private companion object {

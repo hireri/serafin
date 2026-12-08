@@ -9,6 +9,8 @@ pub const M: (f32, f32) = (260., 32.);
 pub const H: (f32, f32) = (380., 15.);
 /// Pages sliding over each other: critically damped, and quicker than the player.
 pub const PAGE: (f32, f32) = (700., 53.);
+/// Small toggles and switches: snappy, critically-near-damped (~140 ms).
+pub const SNAPPY: (f32, f32) = (1500., 74.);
 
 #[derive(Clone, Copy, Debug)]
 pub struct Spring {

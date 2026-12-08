@@ -70,6 +70,7 @@ data class PlaylistItem(
     val shuffleEndpoint: WatchEndpoint?,
     val radioEndpoint: WatchEndpoint?,
     val isEditable: Boolean = false,
+    val isSavable: Boolean = true,
     val isPodcast: Boolean = false,
     val description: String? = null,
     val authorAvatarUrl: String? = null,

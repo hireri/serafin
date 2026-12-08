@@ -364,7 +364,7 @@ pub(crate) struct Prefs {
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { lib_open: true, player_open: true, lib_w: LIB_OPEN, player_w: PLAYER_W, lib_sort: LibSort::Recents, lib_view: LibView::List, view: PlayerView::Art, volume: 0.7, opts: Opts::default(), recents: Vec::new(), pin_flipped: Vec::new(), lib_played: Vec::new(), shuffle: false, repeat: 0, guest: String::new(), me: Default::default(), party: None, queue: Vec::new(), queue_cur: 0, played: Vec::new(), queue_pos: 0., lyr_pick: Default::default() }
+        Prefs { lib_open: true, player_open: true, lib_w: LIB_OPEN, player_w: PLAYER_W, lib_sort: LibSort::Recents, lib_view: LibView::List, view: PlayerView::Art, volume: if cfg!(target_os = "android") { 1.0 } else { 0.7 }, opts: Opts::default(), recents: Vec::new(), pin_flipped: Vec::new(), lib_played: Vec::new(), shuffle: false, repeat: 0, guest: String::new(), me: Default::default(), party: None, queue: Vec::new(), queue_cur: 0, played: Vec::new(), queue_pos: 0., lyr_pick: Default::default() }
     }
 }
 
@@ -422,7 +422,7 @@ impl App {
         let volume = prefs.volume.clamp(0., 1.);
         let mut pl = Player::new(audio::Engine::on(crate::tray::wake, &prefs.opts.output));
         let media = Media::new(crate::tray::wake, os_window(cc));
-        pl.engine.set_volume(volume);
+        pl.engine.set_volume(if cfg!(target_os = "android") && !prefs.opts.independent_volume { 1.0 } else { volume });
         pl.endless = prefs.opts.endless;
         pl.no_dupes = prefs.opts.no_dupes;
         crate::data::ADD_TOP.store(prefs.opts.add_top, std::sync::atomic::Ordering::Relaxed);
@@ -594,8 +594,18 @@ impl App {
         }
     }
 
+    /// Software gain applied by the audio engine before the sleep fade.
+    /// On Android, system media volume controls loudness unless Independent volume is enabled.
+    pub(crate) fn engine_volume(&self) -> f32 {
+        #[cfg(target_os = "android")]
+        if !self.opts.independent_volume {
+            return 1.0;
+        }
+        self.volume
+    }
+
     pub(crate) fn apply_volume(&self) {
-        self.pl.engine.set_volume(self.volume * self.fade());
+        self.pl.engine.set_volume(self.engine_volume() * self.fade());
     }
 
     /// Name of the first signed-in account, if any.
@@ -1149,10 +1159,6 @@ impl App {
             self.reload_custom();
             self.data.settings.reset();
         }
-        // Back on Home after a while: backdate its stamp so `home_page` refreshes it behind the feed (recently played moves).
-        if l.route == Route::Home && self.route != Route::Home && self.data.home_age() > 30 {
-            self.data.home_at.store(1, std::sync::atomic::Ordering::Relaxed);
-        }
         (self.route, self.sel, self.song, self.origin, self.phone.dock.tab) = (l.route, l.sel, l.song, l.origin, l.tab);
         self.phone.dock.searching = l.search;
         was
@@ -1494,7 +1500,7 @@ impl App {
         }
         let fade = self.fade();
         if fade < 1. || self.faded {
-            self.pl.engine.set_volume(self.volume * fade);
+            self.pl.engine.set_volume(self.engine_volume() * fade);
             self.faded = fade < 1.;
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }

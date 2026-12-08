@@ -42,6 +42,8 @@ pub struct PlayerAnim {
     hold_k: bool,
     /// Extra space under the dock when the system's gesture bar is taller than the mockup's; set by the shell each frame.
     pub lift: f32,
+    /// 0 floating above the dock .. 1 docked between the collapsed circles; set by the shell each frame.
+    pub dock_k: f32,
     /// Last at rest fully open (not as the pill): the cover flies back on its closing curve.
     pub leaving: bool,
 }
@@ -65,7 +67,7 @@ struct Drag {
 
 impl Default for PlayerAnim {
     fn default() -> Self {
-        PlayerAnim { p: Spring::new(0., P.0, P.1), m: Spring::new(0., M.0, M.1), h: Spring::new(0., H.0, H.1), k: Spring::new(0., 360., 38.), lean: Spring::new(0., 170., 24.), can: [false; 2], width: 400., drag: None, hold_p: false, hold_h: false, hold_k: false, lift: 0., leaving: false }
+        PlayerAnim { p: Spring::new(0., P.0, P.1), m: Spring::new(0., M.0, M.1), h: Spring::new(0., H.0, H.1), k: Spring::new(0., 360., 38.), lean: Spring::new(0., 170., 24.), can: [false; 2], width: 400., drag: None, hold_p: false, hold_h: false, hold_k: false, lift: 0., dock_k: 0., leaving: false }
     }
 }
 
@@ -159,16 +161,22 @@ impl PlayerAnim {
         self.p.x.abs() < 1e-3 && self.p.to == 0.
     }
 
+    /// The resting mini pill inside `full`, interpolated from floating (`dock_k = 0`) to docked (`dock_k = 1`).
+    pub fn mini_rect(&self, full: Rect) -> Rect {
+        mini_rect_at(full, self.lift, self.dock_k)
+    }
+
     /// The morphing player rect for `e`: the mini pill (`mini_rect`) at 0, `full` at 1.
     pub fn rect(&self, full: Rect) -> Rect {
-        let (a, b) = (mini_rect(full, self.lift), full);
+        let (a, b) = (self.mini_rect(full), full);
         let e = self.e();
         Rect::from_min_max(pos2(lerp(a.min.x..=b.min.x, e), lerp(a.min.y..=b.min.y, e)), pos2(lerp(a.max.x..=b.max.x, e), lerp(a.max.y..=b.max.y, e)))
     }
 
-    /// Corners of [`rect`](Self::rect): 32 as a pill; open, the top is 44 (the phone's own screen corners) and the bottom is square.
+    /// Corners of [`rect`](Self::rect): 32 as a pill (28 when docked); open, the top is 44 (the phone's own screen corners) and the bottom is square.
     pub fn radius(&self) -> CornerRadius {
-        let (top, bottom) = (lerp(32.0..=44., self.e()) as u8, lerp(32.0..=0., self.e()) as u8);
+        let r0 = lerp(32.0..=(super::shell::DOCK_H_MINI / 2.), self.dock_k);
+        let (top, bottom) = (lerp(r0..=44., self.e()) as u8, lerp(r0..=0., self.e()) as u8);
         CornerRadius { nw: top, ne: top, sw: bottom, se: bottom }
     }
 
@@ -206,6 +214,24 @@ impl PlayerAnim {
 pub fn mini_rect(full: Rect, lift: f32) -> Rect {
     let b = full.max.y - BOTTOM - lift;
     Rect::from_min_max(pos2(full.min.x + SIDE, b - H_MINI), pos2(full.max.x - SIDE, b))
+}
+
+/// The resting mini pill inside `full`, interpolating between floating (`dock_k = 0`) and docked between the two circles (`dock_k = 1`).
+pub fn mini_rect_at(full: Rect, lift: f32, dock_k: f32) -> Rect {
+    let normal = mini_rect(full, lift);
+    if dock_k <= 0. {
+        return normal;
+    }
+    let inset = super::shell::DOCK_SIDE + super::shell::DOCK_H_MINI + super::shell::DOCK_MINI_GAP;
+    let db = full.max.y - lift - super::shell::DOCK_GAP;
+    let docked = Rect::from_min_max(
+        pos2(full.min.x + inset, db - super::shell::DOCK_H_MINI),
+        pos2(full.max.x - inset, db),
+    );
+    Rect::from_min_max(
+        pos2(lerp(normal.min.x..=docked.min.x, dock_k), lerp(normal.min.y..=docked.min.y, dock_k)),
+        pos2(lerp(normal.max.x..=docked.max.x, dock_k), lerp(normal.max.y..=docked.max.y, dock_k)),
+    )
 }
 
 /// Runs `draw` (the title and artist in `column`) slid by `dx`: while off their place they dissolve towards both ends of the
@@ -294,7 +320,15 @@ impl App {
         };
         let target = target.unwrap_or_else(|| ctx.data(|d| d.get_temp::<(f32, f32, f64)>(id)).map_or(1., |s| s.1));
         let a = crate::player::ease_to(ctx, id, target, if crate::gfx::reduced_motion() { 0. } else { crate::player::ART_FADE });
-        Rect::from_min_size(base.min + vec2(9., 9.), vec2(46. * a, 46.))
+        let a = if base.height() < H_MINI - 0.5 {
+            let dk = ((H_MINI - base.height()) / (H_MINI - super::shell::DOCK_H_MINI)).clamp(0., 1.);
+            lerp(a..=a.min(1.35), dk)
+        } else {
+            a
+        };
+        let s = base.height() / H_MINI;
+        let (pad, sz) = (9. * s, 46. * s);
+        Rect::from_min_size(base.min + vec2(pad, pad), vec2(sz * a, sz))
     }
 
     /// Draws the mini pill (shell, pause button, progress; the cover and text too while the player is closed) and runs its gestures.
@@ -303,7 +337,6 @@ impl App {
         let t = self.t;
         let ctx = ui.ctx().clone();
         let has = self.pl.song().is_some();
-        self.phone.anim.tick(&ctx);
         // 0..1 as the pill arrives with the first song: it rises and fades in.
         let shown = tween(&ctx, Id::NULL.with("mini-in"), has as u8 as f32, if crate::gfx::reduced_motion() { 0. } else { 0.4 }, ease);
         if !has {
@@ -313,8 +346,8 @@ impl App {
             }
             return false;
         }
-        super::scroll::block(&ctx, mini_rect(full, self.phone.anim.lift).expand(4.), false);
-        let lift = self.phone.anim.lift;
+        let dk = self.phone.anim.dock_k;
+        let base = self.phone.anim.mini_rect(full);
         let a = &mut self.phone.anim;
         let e = a.e();
 
@@ -322,13 +355,12 @@ impl App {
         a.can = [-1., 1.].map(|dir| self.pl.neighbour(dir).is_some());
 
         let sk = ease(search);
-        let base = mini_rect(full, lift);
         let mut rect = a.rect(full);
         // Rubber: the whole pill stretches toward the finger, then springs back with jelly.
         let hx = a.h.x;
         if e < 0.02 && hx.abs() > 1e-3 {
             let w = rect.width();
-            let tr = 26. * hx.abs();
+            let tr = lerp(26.0..=10., dk) * hx.abs();
             let sx = 1. + 0.65 * tr / w;
             let (l, r) = if hx < 0. { (rect.min.x - tr, rect.min.x - tr + w * sx) } else { (rect.max.x + tr - w * sx, rect.max.x + tr) };
             let sy = 1. - 0.05 * hx.abs();
@@ -341,6 +373,7 @@ impl App {
             a.cancel_drag();
             return true;
         }
+        super::scroll::block(&ctx, base.expand(4.), false);
         let pressed = a.drag.is_some_and(|d| d.mode == 0) && e < 0.02;
         let press = tween(&ctx, Id::NULL.with("mini-press"), pressed as u8 as f32, 0.15, |x| x);
         if e < 0.02 {
@@ -353,17 +386,19 @@ impl App {
         let p = ui.painter().clone();
         let rd = self.phone.anim.radius();
         let from = crate::gfx::mark(ui);
-        shadow(&p, rect, rd, 6, 24, 160);
+        shadow(&p, rect, rd, 6, 24, lerp(160.0..=110., dk) as u8);
         p.rect_filled(rect, rd, t.s2);
 
-        let pause = egui::Rect::from_center_size(pos2(base.max.x - 36., base.center().y + drop), vec2(48., 48.));
+        let pause_inset = lerp(36.0..=28., dk);
+        let pause = egui::Rect::from_center_size(pos2(base.max.x - pause_inset, base.center().y + drop), vec2(46., 46.));
         // Registered under the buttons: swallows presses on the pill's background so the page below never sees them.
         ui.interact(rect, ui.scope_id().with("mini-block"), egui::Sense::click());
         if e < 0.25 {
             let h = rect.height();
             let s = h / H_MINI;
-            let ta = self.mini_thumb(&ctx, base).width() / 46.;
-            let thumb = Rect::from_min_size(rect.min + vec2(9., 9. * s), vec2(46. * ta, 46.) * s);
+            let thumb_base = self.mini_thumb(&ctx, base);
+            let ta = if thumb_base.height() > 0. { thumb_base.width() / thumb_base.height() } else { 1. };
+            let thumb = Rect::from_min_size(rect.min + vec2(9. * s, 9. * s), vec2(46. * ta, 46.) * s);
             let extra = 46. * (ta - 1.) * s;
             let (title, artist) = self.pl.song().map_or((String::new(), String::new()), |s| (s.title.clone(), s.artist_line().to_string()));
             let url = self.pl.song().and_then(|s| s.thumbnail.clone());
@@ -372,11 +407,13 @@ impl App {
             ui2.set_opacity(fo);
             if e < 0.001 {
                 // From here on the player draws its cover, flying out of the pill.
-                self.thumb(ui2, url.as_deref(), thumb, 17.);
+                self.thumb(ui2, url.as_deref(), thumb, 17. * s);
                 self.phone_video(ui2, thumb, rad(17. * s), false, egui::Color32::WHITE.gamma_multiply(fo));
             }
             let pp = ui2.painter().clone();
-            let (tx, tw) = (rect.min.x + 66. + extra, base.width() - 66. - extra - 64.);
+            let left_pad = lerp(66.0..=56., dk);
+            let right_pad = lerp(64.0..=52., dk);
+            let (tx, tw) = (rect.min.x + left_pad + extra, (base.width() - left_pad - extra - right_pad).max(0.));
             let column = Rect::from_min_max(pos2(tx, rect.min.y), pos2(tx + tw, rect.max.y));
             let turn = self.phone.anim.k.x;
             let pitch = tw + 21.;
@@ -397,12 +434,12 @@ impl App {
                 for (step, info) in &slots {
                     if let Some((t_str, a_str)) = info {
                         let x = tx + dx + *step as f32 * pitch;
-                        trunc(ui.painter(), pos2(x, rect.min.y + 21. * s), tw, t_str, font_w(14., Weight::Bold), t.tx);
-                        trunc(ui.painter(), pos2(x, rect.min.y + 39. * s), tw, a_str, font(12.), t.tm);
+                        trunc(ui.painter(), pos2(x, rect.min.y + 20.5 * s), tw, t_str, font_w(lerp(14.0..=13., dk), Weight::Bold), t.tx);
+                        trunc(ui.painter(), pos2(x, rect.min.y + 38. * s), tw, a_str, font(lerp(12.0..=11., dk)), t.tm);
                     }
                 }
             });
-            let bar = Rect::from_min_max(pos2(tx, rect.max.y - 13. * s), pos2(rect.max.x - 66., rect.max.y - 10. * s));
+            let bar = Rect::from_min_max(pos2(tx, rect.max.y - 13. * s), pos2(rect.max.x - right_pad, rect.max.y - 10. * s));
             pp.rect_filled(bar, rad(2.), t.s3);
             pp.rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * self.pl.frac(), bar.height())), rad(2.), t.tx);
             ui2.set_opacity(op);
@@ -418,10 +455,10 @@ impl App {
             }
             let hit = ui.interact(pause, ui.scope_id().with("mini-pause"), egui::Sense::click());
             if hit.is_pointer_button_down_on() {
-                p.circle_filled(c, 22., t.tx.gamma_multiply(0.1));
+                p.circle_filled(c, lerp(22.0..=19., dk), t.tx.gamma_multiply(0.1));
             }
             if !buf {
-                icon(ui, if self.pl.playing { icon!("pause") } else { icon!("play") }, c, 24., t.tx);
+                icon(ui, if self.pl.playing { icon!("pause") } else { icon!("play") }, c, lerp(24.0..=21., dk), t.tx);
             }
             if hit.clicked() {
                 self.pl.toggle(&ctx);

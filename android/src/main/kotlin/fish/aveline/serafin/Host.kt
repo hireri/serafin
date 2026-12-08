@@ -15,6 +15,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.database.ContentObserver
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.AudioAttributes
@@ -33,6 +34,8 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.provider.Settings
+import android.view.HapticFeedbackConstants
 import android.window.BackEvent
 import android.window.OnBackAnimationCallback
 import android.window.OnBackInvokedCallback
@@ -87,6 +90,26 @@ class SerafinApp : android.app.Application() {
     fun setMetadata(title: String, artist: String, album: String, cover: String, durationMs: Long) = Playback.setMetadata(title, artist, album, cover, durationMs)
     fun setPlayback(state: Int, posMs: Long) = Playback.setPlayback(state, posMs)
 
+    /** Rust: reads Android media volume packed as `(cur - min) << 16 | span`, or `-1` if unavailable. */
+    fun systemVolumePacked(): Int {
+        val am = getSystemService(AudioManager::class.java) ?: return -1
+        return Playback.packSystemVolume(am)
+    }
+
+    /** Rust: sets Android media volume (0..1) without popping the system HUD, returning the actual packed volume. */
+    fun setSystemVolume(v: Float): Int {
+        val am = getSystemService(AudioManager::class.java) ?: return -1
+        val min = if (Build.VERSION.SDK_INT >= 28) am.getStreamMinVolume(AudioManager.STREAM_MUSIC) else 0
+        val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        if (max > min) {
+            val target = (min + Math.round(v.coerceIn(0f, 1f) * (max - min))).coerceIn(min, max)
+            if (am.getStreamVolume(AudioManager.STREAM_MUSIC) != target) {
+                runCatching { am.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0) }
+            }
+        }
+        return Playback.packAndRecordSystemVolume(am)
+    }
+
     /** Rust: a desktop-style notification (party joins and the like). */
     fun notify(title: String, body: String) = post("party", "Listening party", NotificationManager.IMPORTANCE_DEFAULT, title, body)
 
@@ -118,19 +141,55 @@ class SerafinActivity : NativeActivity() {
         windowManager.defaultDisplay.supportedModes.filter { it.physicalWidth == cur.physicalWidth && it.physicalHeight == cur.physicalHeight }.maxByOrNull { it.refreshRate }?.let { best ->
             window.attributes = window.attributes.also { it.preferredDisplayModeId = best.modeId; it.preferredRefreshRate = best.refreshRate }
         }
+        volumeControlStream = AudioManager.STREAM_MUSIC
         registerOutputObserver()
+        registerVolumeObserver()
     }
 
     private val outputHandler = Handler(Looper.getMainLooper())
     private var outputCallback: AudioDeviceCallback? = null
     private var outputReceiver: BroadcastReceiver? = null
+    private var volumeReceiver: BroadcastReceiver? = null
+    private var volumeObserver: ContentObserver? = null
     private var askedBt = false
+
+    private fun pushSystemVolume() {
+        getSystemService(AudioManager::class.java)?.let { Playback.publishSystemVolume(it) }
+    }
 
     private fun notifyOutputsSoon() {
         Playback.nativeOutputsChanged()
+        pushSystemVolume()
         for (delay in longArrayOf(350L, 1_200L, 2_500L)) {
-            outputHandler.postDelayed({ Playback.nativeOutputsChanged() }, delay)
+            outputHandler.postDelayed({
+                Playback.nativeOutputsChanged()
+                pushSystemVolume()
+            }, delay)
         }
+    }
+
+    private fun registerVolumeObserver() {
+        val rx = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                val stream = intent.getIntExtra("android.media.EXTRA_VOLUME_STREAM_TYPE", -1)
+                if (stream == -1 || stream == AudioManager.STREAM_MUSIC) pushSystemVolume()
+            }
+        }
+        val filter = IntentFilter("android.media.VOLUME_CHANGED_ACTION")
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(rx, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("UnspecifiedRegisterReceiverFlag")
+            registerReceiver(rx, filter)
+        }
+        volumeReceiver = rx
+
+        val obs = object : ContentObserver(outputHandler) {
+            override fun onChange(selfChange: Boolean) = pushSystemVolume()
+        }
+        contentResolver.registerContentObserver(Settings.System.CONTENT_URI, true, obs)
+        volumeObserver = obs
+        pushSystemVolume()
     }
 
     private fun registerOutputObserver() {
@@ -164,6 +223,7 @@ class SerafinActivity : NativeActivity() {
     override fun onResume() {
         super.onResume()
         Playback.nativeOutputsChanged()
+        pushSystemVolume()
     }
 
     /** MilkDrop reads its presets and textures as files, where `viz_pm.rs` looks for them. Copied once. */
@@ -194,6 +254,10 @@ class SerafinActivity : NativeActivity() {
         outputCallback = null
         outputReceiver?.let { runCatching { unregisterReceiver(it) } }
         outputReceiver = null
+        volumeReceiver?.let { runCatching { unregisterReceiver(it) } }
+        volumeReceiver = null
+        volumeObserver?.let { runCatching { contentResolver.unregisterContentObserver(it) } }
+        volumeObserver = null
         outputHandler.removeCallbacksAndMessages(null)
         Playback.nativeDestroy()
         super.onDestroy()
@@ -245,6 +309,7 @@ class SerafinActivity : NativeActivity() {
     fun selectAudioOutput(id: Int) {
         AudioRouting.select(if (id < 0) null else id)
         Playback.nativeOutputsChanged()
+        pushSystemVolume()
     }
 
     /** Rust: asks once per session for BLUETOOTH_CONNECT on Android 12+ so paired devices expose their form/name. */
@@ -263,6 +328,19 @@ class SerafinActivity : NativeActivity() {
 
     fun copyText(text: String) = runOnUiThread {
         getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(android.content.ClipData.newPlainText(null, text))
+    }
+
+    /** Rust: triggers view haptic feedback (`0` heavy/long-press, `4` tick, `16` confirm, `26` notch/center detent, `27` subtle step detent). */
+    fun performHaptic(kind: Int) {
+        val code = when (kind) {
+            27 -> if (Build.VERSION.SDK_INT >= 34) HapticFeedbackConstants.SEGMENT_FREQUENT_TICK
+                  else if (Build.VERSION.SDK_INT >= 27) HapticFeedbackConstants.TEXT_HANDLE_MOVE
+                  else HapticFeedbackConstants.CLOCK_TICK
+            26 -> if (Build.VERSION.SDK_INT >= 34) HapticFeedbackConstants.SEGMENT_TICK
+                  else HapticFeedbackConstants.CONTEXT_CLICK
+            else -> kind
+        }
+        runCatching { window.decorView.performHapticFeedback(code) }
     }
 
     /** Rust, at sign-out: drops the session the service's sign-in pages left in the app's cookie jar (the desktop deletes its profile). */
@@ -400,6 +478,39 @@ object Playback {
 
     /** Implemented in Rust (android.rs): audio output devices or selection changed; invalidate cache and wake UI. */
     @JvmStatic external fun nativeOutputsChanged()
+
+    /** Implemented in Rust (android.rs): Android's STREAM_MUSIC volume or range changed. */
+    @JvmStatic external fun nativeVolumeChanged(volume: Float, span: Int)
+
+    private var lastVol = -1f
+    private var lastSpan = -1
+
+    fun packSystemVolume(am: AudioManager): Int {
+        val min = if (Build.VERSION.SDK_INT >= 28) am.getStreamMinVolume(AudioManager.STREAM_MUSIC) else 0
+        val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        val span = (max - min).coerceAtLeast(1)
+        val cur = (am.getStreamVolume(AudioManager.STREAM_MUSIC) - min).coerceIn(0, span)
+        return (cur shl 16) or (span and 0xFFFF)
+    }
+
+    fun packAndRecordSystemVolume(am: AudioManager): Int {
+        val packed = packSystemVolume(am)
+        val span = (packed and 0xFFFF).coerceAtLeast(1)
+        val vol = ((packed ushr 16).toFloat() / span.toFloat()).coerceIn(0f, 1f)
+        synchronized(this) { lastVol = vol; lastSpan = span }
+        return packed
+    }
+
+    fun publishSystemVolume(am: AudioManager) {
+        val packed = packSystemVolume(am)
+        val span = (packed and 0xFFFF).coerceAtLeast(1)
+        val vol = ((packed ushr 16).toFloat() / span.toFloat()).coerceIn(0f, 1f)
+        val changed = synchronized(this) {
+            if (vol == lastVol && span == lastSpan) false
+            else { lastVol = vol; lastSpan = span; true }
+        }
+        if (changed) nativeVolumeChanged(vol, span)
+    }
 
     /** True once the daemon thread has been started in this process. */
     @Volatile var daemonUp = false

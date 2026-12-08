@@ -7,13 +7,25 @@ use super::nav::Nav;
 use super::scroll;
 use super::sheet;
 use crate::app::{App, Route};
-use crate::gfx::{font, font_w, icon, press, rad, trunc, Weight};
+use crate::gfx::{font, font_w, held, icon, mark, press, rad, squish, trunc, Weight};
 use crate::settings::Cat;
 use eframe::egui::{self, pos2, vec2, Align2, Color32, Id, Rect, ScrollArea, Sense, Ui};
 use std::cell::RefCell;
 
 const BAR_H: f32 = 52.;
 const PAD: f32 = 16.;
+
+fn row_rad(i: usize, len: usize, r: u8) -> egui::CornerRadius {
+    if len <= 1 {
+        egui::CornerRadius::same(r)
+    } else if i == 0 {
+        egui::CornerRadius { nw: r, ne: r, sw: 0, se: 0 }
+    } else if i + 1 == len {
+        egui::CornerRadius { nw: 0, ne: 0, sw: r, se: r }
+    } else {
+        egui::CornerRadius::ZERO
+    }
+}
 
 #[derive(Default)]
 struct St {
@@ -156,14 +168,20 @@ impl App {
                     }
                     y += 24.;
                     let r = Rect::from_min_size(pos2(x.0, y), vec2(x.1 - x.0, 60.));
-                    ui.painter().rect_filled(r, rad(20.), t.s1);
                     let hit = press(ui, "settings-reset", r);
-                    if hit.is_pointer_button_down_on() {
-                        ui.painter().rect_filled(r, rad(20.), Color32::from_white_alpha(16));
+                    let k = held(ui, &hit);
+                    let mk = mark(ui);
+                    ui.painter().rect_filled(r, rad(20.), t.s1);
+                    if k > 0.001 {
+                        ui.painter().rect_filled(r, rad(20.), t.tx.gamma_multiply(0.08 * k));
                     }
                     ui.painter().text(pos2(r.min.x + 16., r.min.y + 21.), Align2::LEFT_CENTER, "Reset preferences", font_w(16., Weight::Medium), Color32::from_rgb(0xff, 0x9f, 0xb4));
                     ui.painter().text(pos2(r.min.x + 16., r.min.y + 41.), Align2::LEFT_CENTER, "Keeps your sign-ins", font(13.), t.tm);
-                    reset = hit.clicked();
+                    squish(ui, mk, r.center(), 1. - 0.015 * k);
+                    reset = hit.clicked() || scroll::touch_hold_tap(ui, hit.rect).1;
+                    if reset {
+                        super::gesture::haptic(super::gesture::Haptic::Tick);
+                    }
                     y = r.max.y + 28.;
                     ui.painter().text(pos2((x.0 + x.1) / 2., y), Align2::CENTER_CENTER, format!("Serafin {} · built in Rust", crate::update::VERSION), font(13.), t.tf);
                     y += 20.;
@@ -197,8 +215,14 @@ impl App {
         }
         let b = Rect::from_center_size(pos2(bar.min.x + 28., bar.center().y), vec2(48., 48.));
         let hit = press(ui, ("settings-back", cat), b);
+        let k = held(ui, &hit);
+        if k > 0.001 {
+            ui.painter().circle_filled(b.center(), 20., t.tx.gamma_multiply(0.10 * k));
+        }
+        let mk = mark(ui);
         icon(ui, icon!("back"), b.center(), 24., t.tx);
-        hit.clicked()
+        squish(ui, mk, b.center(), 1. - 0.08 * k);
+        hit.clicked() || scroll::touch_hold_tap(ui, hit.rect).1
     }
 
     /// Rounded group of navigation rows; returns the y below it.
@@ -209,9 +233,10 @@ impl App {
         for (i, (ic, title, to)) in rows.iter().enumerate() {
             let r = Rect::from_min_size(pos2(x.0, y + i as f32 * 60.), vec2(card.width(), 60.));
             let hit = press(ui, ("settings-nav", i, *title), r);
+            let k = held(ui, &hit);
             let p = ui.painter();
-            if hit.is_pointer_button_down_on() {
-                p.rect_filled(r, rad(if rows.len() == 1 { 20. } else { 0. }), Color32::from_white_alpha(16));
+            if k > 0.001 {
+                p.rect_filled(r, row_rad(i, rows.len(), 20), t.tx.gamma_multiply(0.08 * k));
             }
             if i > 0 {
                 p.hline((r.min.x + 64.)..=r.max.x, r.min.y, egui::Stroke::new(1., t.s2));
@@ -232,7 +257,8 @@ impl App {
             let s = egui::Stroke::new(2., t.tf);
             ui.painter().line_segment([c + vec2(-3., -6.), c + vec2(3., 0.)], s);
             ui.painter().line_segment([c + vec2(3., 0.), c + vec2(-3., 6.)], s);
-            if hit.clicked() {
+            if hit.clicked() || scroll::touch_hold_tap(ui, hit.rect).1 {
+                super::gesture::haptic(super::gesture::Haptic::Tick);
                 *go = Some(*to);
             }
         }
@@ -253,10 +279,14 @@ impl App {
         let hint = egui::RichText::new("Search settings").font(font(16.)).color(t.tf);
         ui.put(edit, egui::TextEdit::singleline(q).id(sid).frame(egui::Frame::NONE).font(font(16.)).hint_text(hint).align(Align2::LEFT_CENTER).desired_width(edit.width()));
         if !q.is_empty() {
-            let b = Rect::from_center_size(pos2(r.max.x - 26., r.center().y), vec2(40., 40.));
+            let b = Rect::from_center_size(pos2(r.max.x - 26., r.center().y), vec2(48., 48.));
             let hit = press(ui, "settings-search-clear", b);
+            let k = held(ui, &hit);
+            if k > 0.001 {
+                ui.painter().circle_filled(b.center(), 16., t.tx.gamma_multiply(0.08 * k));
+            }
             icon(ui, icon!("x"), b.center(), 18., t.tm);
-            if hit.clicked() {
+            if hit.clicked() || scroll::touch_hold_tap(ui, hit.rect).1 {
                 q.clear();
             }
         }

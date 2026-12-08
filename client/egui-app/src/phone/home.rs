@@ -404,6 +404,10 @@ impl App {
     pub(crate) fn phone_home(&mut self, ui: &mut Ui, rect: Rect) {
         let user = self.home_prep(ui);
         let d = self.data.clone();
+        let pr = super::scroll::pull_refresh(ui, ("phone-home", self.home_chip), d.home.is_refreshing());
+        if pr.triggered {
+            d.home.refresh(ui.ctx(), self.home_loader());
+        }
         let g = d.home.lock();
         let secs: Option<&[Section]> = match &*g {
             State::Ready(s) => Some(s),
@@ -417,7 +421,7 @@ impl App {
         // The first shelf of squares to loop as the mosaic (never the first shelf on the page) and the first of songs for the rows.
         let mosaic = rest.iter().skip(1).position(|s| s.items.iter().filter(|i| i.r#type != "song" && i.r#type != "artist" && !crate::live::is_wide_item(i)).count() >= 8).map(|i| i + 1);
         let jump = rest.iter().position(|s| s.items.iter().filter(|i| i.r#type == "song").count() >= 3 && kind.is_empty());
-        let (area, pend) = super::scroll::pre(ui, ("phone-home", self.home_chip), dev_scroll(ScrollArea::vertical().id_salt(("phone-home", self.home_chip)).auto_shrink(false).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)), false, false);
+        let (area, pend) = super::scroll::pre(ui, ("phone-home", self.home_chip), dev_scroll(ScrollArea::vertical().id_salt(("phone-home", self.home_chip)).auto_shrink(false).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)), false, pr.grabbing);
         let po = area.show(&mut App::region(ui, rect), |ui| {
             ui.spacing_mut().item_spacing = vec2(0., 0.);
             self.phone_home_head(ui, rect, user.as_ref());
@@ -468,6 +472,33 @@ impl App {
         });
         super::scroll::post(ui.ctx(), pend, &po);
         let _ = po;
+        drop(g);
+        if pr.disp > 1. {
+            let p = ui.painter().with_clip_rect(Rect::from_min_max(pos2(rect.min.x, rect.min.y + TOP - 4.), rect.max));
+            let center = pos2(rect.center().x, rect.min.y + TOP - 8. + pr.disp);
+            let alpha = (pr.disp / 18.).clamp(0., 1.);
+            let r = 14. + 6. * alpha;
+            let bg = if pr.armed || pr.refreshing { self.t.axc } else { self.t.s3 };
+            p.circle_filled(center + vec2(0., 3.), r, Color32::from_black_alpha((60. * alpha) as u8));
+            p.circle_filled(center, r, bg.gamma_multiply(alpha));
+            p.circle_stroke(center, r, egui::Stroke::new(1., self.t.tx.gamma_multiply(0.10 * alpha)));
+            if pr.refreshing {
+                crate::page::spinner(&p, center, r * 0.55, ui.input(|i| i.time) as f32, self.t.ax.gamma_multiply(alpha));
+            } else {
+                let col = if pr.armed { self.t.ax } else { self.t.tm }.gamma_multiply(alpha);
+                let k = (pr.disp / 52.).clamp(0., 1.);
+                let start = -std::f32::consts::FRAC_PI_2 + k * 1.6;
+                let sweep = k * std::f32::consts::TAU * 0.78;
+                const N: usize = 24;
+                let pts: Vec<egui::Pos2> = (0..=N)
+                    .map(|i| {
+                        let a = start + sweep * (i as f32 / N as f32);
+                        center + vec2(a.cos(), a.sin()) * (r * 0.48)
+                    })
+                    .collect();
+                p.add(egui::Shape::line(pts, egui::Stroke::new(2.0, col)));
+            }
+        }
     }
 }
 

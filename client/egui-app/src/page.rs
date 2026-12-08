@@ -319,6 +319,7 @@ impl App {
             (Some((kind, id)), Route::Album | Route::Artist) if *kind != "song" => {
                 // The page's own data says which source it is and whether the user can edit it, which the menu's entries depend on.
                 let loaded = self.data.detail(ui.ctx(), kind, id).ready().map(|d| d.item.clone());
+                let lib = (*kind == "playlists").then(|| self.data.library_item(id)).flatten();
                 Some(Item {
                     r#type: match *kind { "albums" => "album", "playlists" => "playlist", "artists" => "artist", _ => "spotify" }.into(),
                     id: id.clone(),
@@ -328,7 +329,10 @@ impl App {
                     banner: loaded.as_ref().and_then(|i| i.banner.clone()),
                     author: loaded.as_ref().and_then(|i| i.author.clone()),
                     author_avatar: loaded.as_ref().and_then(|i| i.author_avatar.clone()),
-                    editable: loaded.is_some_and(|i| i.editable) || self.data.library_item(id).is_some_and(|i| i.editable),
+                    editable: loaded.as_ref().is_some_and(|i| i.editable) || lib.as_ref().is_some_and(|i| i.editable),
+                    mine: loaded.as_ref().is_some_and(|i| i.mine) || lib.as_ref().is_some_and(|i| i.mine),
+                    savable: loaded.as_ref().is_some_and(|i| i.savable) || lib.as_ref().is_some_and(|i| i.savable),
+                    saved: loaded.as_ref().and_then(|i| i.saved).or_else(|| lib.as_ref().and_then(|i| i.saved)),
                     ..Default::default()
                 })
             }
@@ -397,9 +401,17 @@ impl App {
         let mut labels = Vec::new();
         if let Some((kind, id, saved)) = save {
             // Your own playlists have nothing to save; deleting them is in the "more" menu.
-            let owned = saved && kind == "playlists" && self.data.library_item(id).is_some_and(|i| i.editable);
+            let owned = page_item.as_ref().is_some_and(|i| i.editable || i.mine)
+                || (kind == "playlists" && self.data.library_item(id).is_some_and(|i| i.editable || i.mine));
             if !owned {
-                labels.push(if saved { "Saved" } else { "Save" });
+                let label = if page_item.as_ref().is_some_and(|i| i.saved.is_some()) {
+                    if saved { "Favorited" } else { "Favorite" }
+                } else if saved {
+                    "Saved"
+                } else {
+                    "Save"
+                };
+                labels.push(label);
             }
         }
         if matches!(self.sel.as_ref().map(|s| s.0), Some("spotify")) {
@@ -888,7 +900,7 @@ impl App {
     /// Starts loading what is liked, once, so the stars know.
     pub fn load_likes(&mut self, ctx: &egui::Context) {
         self.data.detail(ctx, "playlists", "LM");
-        let ids: Vec<String> = self.sources.list(ctx).and_then(|l| l.ok()).unwrap_or_default().into_iter().filter(|s| s.enabled && s.secret_set && matches!(s.r#type.as_str(), "soundcloud" | "jellyfin" | "navidrome")).map(|s| s.id).collect();
+        let ids: Vec<String> = self.sources.list(ctx).and_then(|l| l.ok()).unwrap_or_default().into_iter().filter(|s| s.enabled && s.r#type != "youtube" && s.caps.iter().any(|c| c == "like")).map(|s| s.id).collect();
         if !ids.is_empty() {
             self.data.load_source_likes(ctx, ids);
         }

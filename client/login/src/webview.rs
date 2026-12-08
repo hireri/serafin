@@ -31,20 +31,20 @@ fn dialog(window: &tao::window::Window) {
     let _ = window;
 }
 
-/// Sends a SoundCloud like or unlike from a real page in the saved SoundCloud session: its bot protection (DataDome) answers plain HTTP clients with a captcha.
+/// Sends a SoundCloud mutation from a real page in the saved SoundCloud session: its bot protection (DataDome) answers plain HTTP clients with a captcha.
 /// The window stays hidden unless DataDome asks for one; the captcha then shows in an iframe over the page (where DataDome's own script handles the
 /// result) while the request is retried every few seconds. Exits 0 once SoundCloud accepts.
-fn soundcloud_like(args: &[String]) -> ! {
-    let (method, user, track) = (if args[0] == "on" { "PUT" } else { "DELETE" }, &args[1], &args[2]);
+fn soundcloud_req(method: &str, path: &str) -> ! {
     let url = format!(
-        "https://api-v2.soundcloud.com/users/{user}/track_likes/{track}?client_id={}",
+        "https://api-v2.soundcloud.com{path}?client_id={}",
         std::env::var("SC_CLIENT_ID").unwrap_or_default()
     );
+    let method_js = serde_json::to_string(method).unwrap();
     let auth = serde_json::to_string(&format!("OAuth {}", std::env::var("SC_TOKEN").unwrap_or_default())).unwrap();
     let url_js = serde_json::to_string(&url).unwrap();
     // DataDome's script, loaded with the page, hooks fetch and adds its own headers; the first attempt waits a moment for it.
     let send = move |delay: u32| format!(
-        "(async()=>{{try{{await new Promise(r=>setTimeout(r,{delay}));const r=await fetch({url_js},{{method:{method:?},headers:{{Authorization:{auth}}},credentials:'include'}});window.ipc.postMessage(JSON.stringify({{s:r.status,b:(await r.text()).slice(0,2000)}}))}}catch(e){{window.ipc.postMessage(JSON.stringify({{s:0,b:String(e)}}))}}}})()"
+        "(async()=>{{try{{await new Promise(r=>setTimeout(r,{delay}));const r=await fetch({url_js},{{method:{method_js},headers:{{Authorization:{auth}}},credentials:'include'}});window.ipc.postMessage(JSON.stringify({{s:r.status,b:(await r.text()).slice(0,2000)}}))}}catch(e){{window.ipc.postMessage(JSON.stringify({{s:0,b:String(e)}}))}}}})()"
     );
 
     let event_loop = EventLoopBuilder::<Ev>::with_user_event().build();
@@ -175,9 +175,17 @@ pub fn run(service: String) {
     if service == "soundcloud-like" {
         let args: Vec<String> = std::env::args().skip(2).collect();
         if args.len() == 3 {
-            soundcloud_like(&args);
+            soundcloud_req(if args[0] == "on" { "PUT" } else { "DELETE" }, &format!("/users/{}/track_likes/{}", args[1], args[2]));
         }
         eprintln!("usage: serafin-login soundcloud-like <on|off> <user id> <track id>");
+        std::process::exit(2);
+    }
+    if service == "soundcloud-req" {
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        if args.len() == 2 && (args[0] == "PUT" || args[0] == "DELETE") {
+            soundcloud_req(&args[0], &args[1]);
+        }
+        eprintln!("usage: serafin-login soundcloud-req <PUT|DELETE> <path>");
         std::process::exit(2);
     }
     let (start, host) = match service.as_str() {

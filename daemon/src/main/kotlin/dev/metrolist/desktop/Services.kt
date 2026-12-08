@@ -344,8 +344,8 @@ object Services {
 
     private fun YTItem.toItem(): ItemDto? = when (this) {
         is SongItem -> ItemDto("song", id, title, artists.joinToString { it.name }, fullFrame(thumbnail), duration, artistId = artists.firstOrNull()?.id, album = album?.name, albumId = album?.id, explicit = explicit, video = isVideoSong)
-        is AlbumItem -> ItemDto("album", browseId, title, listOfNotNull(artists?.joinToString { it.name }, year?.toString()).joinToString(" · "), thumbnail)
-        is PlaylistItem -> ItemDto("playlist", id, title, author?.name, thumbnail, editable = isEditable)
+        is AlbumItem -> ItemDto("album", browseId, title, listOfNotNull(artists?.joinToString { it.name }, year?.toString()).joinToString(" · "), thumbnail, savable = true)
+        is PlaylistItem -> ItemDto("playlist", id, title, author?.name, thumbnail, editable = isEditable, savable = isSavable && !isEditable)
         is ArtistItem -> ItemDto("artist", id, title, null, thumbnail)
         else -> null
     }

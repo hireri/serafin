@@ -7,6 +7,7 @@
 
 pub mod controls;
 pub mod detail;
+pub mod eq_ui;
 pub mod gesture;
 pub mod history;
 pub mod home;
@@ -159,6 +160,7 @@ impl App {
         self.phone_search_tick(&ctx);
         self.phone_content(ui, page, swipe);
         self.phone_settings_layer(ui, page, swipe);
+        self.phone_dock_scroll(&ctx);
         let e0 = self.phone.anim.e();
         if e0 > 0.01 {
             scroll::block(&ctx, full, false);
@@ -170,18 +172,21 @@ impl App {
         crate::gfx::fade_up(ui.painter(), Rect::from_min_size(pos2(full.min.x, bar.max.y), vec2(full.width(), 10.)), t.s0);
         self.phone_top_bar(ui, bar);
 
-        // Mini player, dock, expanded player.
-        let sk = self.phone.dock.search_k;
+        // Dock, mini player, expanded player.
         player::dev_open(self);
-        self.phone_mini(ui, full, sk);
+        self.phone.anim.tick(&ctx);
         let e = self.phone.anim.e();
         if e <= 0.05 {
             player::set_backdrop(&ctx, None);
         }
-        let k = self.phone_dock(ui, full, lift, e, ime);
-        self.phone.dock.search_k = k;
+        let (k, dk) = self.phone_dock(ui, full, lift, e, ime);
+        self.phone.anim.dock_k = dk;
         self.phone_src_bar(ui, full, lift, ime, k);
+        self.phone_mini(ui, full, k);
         self.phone_player(ui, full);
+        if self.route == crate::app::Route::Settings {
+            scroll::clear_non_modal_blocks(&ctx);
+        }
 
         // Everything drawn so far shifts aside as settings slides over it. A layer transform, so taps land where things show.
         let sx = Self::settings_slide(&ctx);
@@ -190,11 +195,12 @@ impl App {
 
         // What the desktop frame draws after the layout: sheets, popups, toasts.
         self.island_tick(&ctx);
-        crate::toast::set_phone_lift(lift + (1. - e) * if self.pl.song().is_some() { 94. + 64. - 16. } else { 70. });
+        let ck = self.phone.dock.collapse_k;
+        let base_lift = if self.pl.song().is_some() { egui::lerp((94. + 64. - 16.)..=70., ck) } else { egui::lerp(70.0..=62., ck) };
+        crate::toast::set_phone_lift(lift + (1. - e) * base_lift);
         crate::toast::show(&ctx, &t, 0.);
         self.image_viewer(&ctx);
         self.context_menu(&ctx);
-        self.eq_popup(&ctx);
         self.phone_party_sheets(&ctx);
         self.delete_modal(&ctx);
         self.playlist_picker(&ctx);
@@ -202,6 +208,7 @@ impl App {
         self.dropped_cover(&ctx);
         super::phone::sleep_ui::show(&ctx, &t, self);
         super::phone::output_ui::show(&ctx, &t, self);
+        super::phone::eq_ui::show(&ctx, &t, self);
         // egui's clipboard does nothing on Android, so copies go through the activity.
         #[cfg(target_os = "android")]
         ctx.output_mut(|o| {
@@ -278,6 +285,7 @@ impl App {
 
         // Settings has its own layer; search and tab switches fade.
         if let Some(last) = last.as_ref().filter(|l| !l.same(&here)) {
+            d.scroll_acc = 0.;
             // Only going somewhere slides: opening or closing search, or leaving it for a tab, leaves the history as long as it was
             // or lands on a root.
             let slides = depth != was_depth && last.route() != settings && here.route() != settings && !((last.is_root() || last.search()) && here.is_root());

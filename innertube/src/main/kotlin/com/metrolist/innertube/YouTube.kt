@@ -991,6 +991,12 @@ object YouTube {
                     ?: base?.musicEditablePlaylistDetailHeaderRenderer?.header?.musicResponsiveHeaderRenderer
 
             val editable = base?.musicEditablePlaylistDetailHeaderRenderer != null
+            fun com.metrolist.innertube.models.Menu.MenuRenderer?.hasLibraryItem() =
+                this?.items?.any { m -> PageHelper.isLibraryIcon(m.toggleMenuServiceItemRenderer?.defaultIcon?.iconType) } == true
+            val hasLibraryToggle =
+                header?.buttons?.any { PageHelper.isLibraryIcon(it.toggleButtonRenderer?.defaultIcon?.iconType) || it.menuRenderer.hasLibraryItem() } == true ||
+                    response.header?.musicHeaderRenderer?.buttons?.any { it.menuRenderer.hasLibraryItem() } == true ||
+                    response.header?.musicDetailHeaderRenderer?.menu?.menuRenderer.hasLibraryItem()
 
             val description: String? =
                 header?.description?.musicDescriptionShelfRenderer?.description?.runs?.joinToString("") { it.text }
@@ -1095,6 +1101,7 @@ object YouTube {
                                         it.menuNavigationItemRenderer?.icon?.iconType == "MIX"
                                     }?.menuNavigationItemRenderer?.navigationEndpoint?.watchPlaylistEndpoint,
                         isEditable = editable,
+                        isSavable = !editable && hasLibraryToggle,
                         description = description,
                         authorAvatarUrl = authorAvatarUrl,
                     ),

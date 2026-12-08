@@ -28,7 +28,7 @@ impl App {
         }
     }
 
-    fn eq_set(&mut self, eq: Eq) {
+    pub(crate) fn eq_set(&mut self, eq: Eq) {
         if eq != self.opts.eq {
             self.opts.eq = eq;
             self.pl.engine.set_eq(eq);
@@ -169,8 +169,8 @@ impl App {
                 n if n < 0 => format!("L {}", -n),
                 n => format!("R {n}"),
             };
-            knob(ui, &t, "eq-preamp", pos2(l + 65., top + 42.), "Preamp", &mut eq.preamp, -RANGE, RANGE, &|v| format!("{v:+.1} dB"));
-            knob(ui, &t, "eq-balance", pos2(l + 195., top + 42.), "Balance", &mut eq.balance, -1., 1., &balance);
+            knob(ui, &t, "eq-preamp", pos2(l + 65., top + 42.), "Preamp", &mut eq.preamp, -RANGE, RANGE, 12, &|v| format!("{v:+.1} dB"));
+            knob(ui, &t, "eq-balance", pos2(l + 195., top + 42.), "Balance", &mut eq.balance, -1., 1., 10, &balance);
             p.rect_filled(Rect::from_min_size(pos2(l + 260., top + 4.), vec2(1., 108.)), 0., t.s3);
             let sx = l + 292.;
             let rows = |ui: &mut Ui, i: usize, name: &str, v: &mut f32, hi: f32, show: &dyn Fn(f32) -> String| {
@@ -314,7 +314,7 @@ fn fader_bank(ui: &Ui, t: &Theme, area: Rect, eq: &mut Eq) {
 }
 
 /// Gradient from `col` at one side of `r` to transparent at the other: left edge opaque when `left`, right edge otherwise.
-fn fade(p: &egui::Painter, r: Rect, col: egui::Color32, left: bool) {
+pub(crate) fn fade(p: &egui::Painter, r: Rect, col: egui::Color32, left: bool) {
     let (a, b) = (col, egui::Color32::TRANSPARENT);
     let (l, rt) = if left { (a, b) } else { (b, a) };
     let mut m = egui::Mesh::default();
@@ -327,7 +327,7 @@ fn fade(p: &egui::Painter, r: Rect, col: egui::Color32, left: bool) {
 }
 
 /// The curve a preset's bands make, squeezed into `r`. Same filters as the audio path, minus the effects.
-fn mini_curve(p: &egui::Painter, r: Rect, bands: &[f32; BANDS], ink: egui::Color32) {
+pub(crate) fn mini_curve(p: &egui::Painter, r: Rect, bands: &[f32; BANDS], ink: egui::Color32) {
     let eq = Eq { bands: *bands, ..Eq::default() };
     p.line_segment([r.left_center(), r.right_center()], Stroke::new(1., ink.gamma_multiply(0.25)));
     let fs: Vec<f32> = (0..=32).map(|n| n as f32 / 32.).collect();
@@ -364,7 +364,7 @@ fn hslider(ui: &Ui, t: &Theme, key: (&str, usize, usize), l: f32, r: f32, cy: f3
 
 /// Rotary control with a 270 degree sweep, zero at the top. Drag around it (the angle of the pointer sets the value),
 /// scroll over it, or double-click to centre it. Draws the name and reading beneath; true when the value changed.
-fn knob(ui: &Ui, t: &Theme, key: &str, c: egui::Pos2, name: &str, v: &mut f32, lo: f32, hi: f32, show: &dyn Fn(f32) -> String) -> bool {
+fn knob(ui: &Ui, t: &Theme, key: &str, c: egui::Pos2, name: &str, v: &mut f32, lo: f32, hi: f32, ticks: usize, show: &dyn Fn(f32) -> String) -> bool {
     const R: f32 = 34.;
     let sweep = 135f32.to_radians();
     let hit = ui.interact(Rect::from_center_size(c, vec2(2. * R + 8., 2. * R + 8.)), ui.scope_id().with(key), Sense::click_and_drag());
@@ -398,10 +398,10 @@ fn knob(ui: &Ui, t: &Theme, key: &str, c: egui::Pos2, name: &str, v: &mut f32, l
     let angle = |v: f32| -sweep + (v - lo) / (hi - lo) * 2. * sweep;
     let (a, b) = (angle(zero).min(angle(*v)), angle(zero).max(angle(*v)));
 
-    // Scale: a tick every 22.5 degrees outside the ring, the centre one longer; those the value has swept past light up.
-    for i in 0..=12 {
-        let ta = -sweep + 2. * sweep * i as f32 / 12.;
-        let (mid, lit) = (i == 6, ta >= a - 0.01 && ta <= b + 0.01 && b - a > 0.01);
+    // Scale: `ticks` intervals across the 270-degree sweep, the centre one longer; those the value has swept past light up.
+    for i in 0..=ticks {
+        let ta = -sweep + 2. * sweep * i as f32 / ticks as f32;
+        let (mid, lit) = (i * 2 == ticks, ta >= a - 0.01 && ta <= b + 0.01 && b - a > 0.01);
         let col = if lit { t.ax } else if mid { t.tm } else { t.tf.gamma_multiply(0.7) };
         p.line_segment([at(ta, R + 2.), at(ta, R + if mid { 7. } else { 5. })], Stroke::new(if mid { 2. } else { 1.5 }, col));
     }
@@ -420,11 +420,26 @@ fn knob(ui: &Ui, t: &Theme, key: &str, c: egui::Pos2, name: &str, v: &mut f32, l
     p.circle_filled(c, rb - 2., t.s1.lerp_to_gamma(egui::Color32::WHITE, 0.05));
     let (ang, off) = (angle(*v), (*v - zero).abs() > 1e-3);
     let ink = if off { t.ax } else { t.tx };
-    // Pointer as a pill: a thick line with a round cap on each end.
-    p.line_segment([at(ang, 7.), at(ang, rb - 8.)], Stroke::new(3.5, ink));
-    p.circle_filled(at(ang, 7.), 1.75, ink);
-    p.circle_filled(at(ang, rb - 8.), 1.75, ink);
+    // Pointer as a pill: one convex polygon so semi-transparent fills never double-blend at the ends.
+    pill_segment(p, at(ang, 7.), at(ang, rb - 8.), 1.75, ink);
     p.text(pos2(c.x, c.y + R + 16.), Align2::CENTER_CENTER, show(*v), font_w(12., Weight::Semi), t.tx);
     p.text(pos2(c.x, c.y + R + 33.), Align2::CENTER_CENTER, name, font(11.5), t.tm);
     *v != was
+}
+
+/// Rounded-cap segment drawn as one convex polygon, so semi-transparent fills never double-blend at the ends.
+pub(crate) fn pill_segment(p: &egui::Painter, a: egui::Pos2, b: egui::Pos2, radius: f32, col: egui::Color32) {
+    let dir = (b - a).normalized();
+    let perp = vec2(-dir.y, dir.x);
+    const N: usize = 6;
+    let mut pts = Vec::with_capacity((N + 1) * 2);
+    for i in 0..=N {
+        let th = std::f32::consts::PI * (i as f32 / N as f32);
+        pts.push(b + (perp * th.cos() + dir * th.sin()) * radius);
+    }
+    for i in 0..=N {
+        let th = std::f32::consts::PI * (i as f32 / N as f32);
+        pts.push(a + (-perp * th.cos() - dir * th.sin()) * radius);
+    }
+    p.add(egui::Shape::convex_polygon(pts, col, Stroke::NONE));
 }

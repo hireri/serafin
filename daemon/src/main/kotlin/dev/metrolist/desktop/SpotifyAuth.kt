@@ -25,6 +25,7 @@ import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
@@ -40,6 +41,7 @@ import java.util.concurrent.TimeUnit
 object SpotifyAuth {
     private const val PROFILE_HASH = "08ffb4730af3746e04a8301396f20875dbbce10c75243803091a9274eacc8ac0"
     private const val GQL = "https://api-partner.spotify.com/pathfinder/v2/query"
+    private const val COLLECTION_PROTO = "application/vnd.collection-v2.spotify.proto"
     private const val UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
     /** The helper's exit code for a login Spotify no longer accepts. */
     private const val REJECTED = 2
@@ -244,6 +246,42 @@ object SpotifyAuth {
         }
     }.ifEmpty { null }
 
+    private suspend fun <T> postCollection(
+        url: String,
+        op: String,
+        payload: (user: String) -> ByteArray,
+        read: (okhttp3.ResponseBody) -> T,
+    ): T {
+        val tokens = tokens() ?: error("Sign in to Spotify under Settings")
+        val user = username ?: error("Spotify username unavailable")
+        val body = payload(user)
+        return withContext(Dispatchers.IO) {
+            val request = Request.Builder().url(url)
+                .header("Authorization", "Bearer ${tokens.bearer}").header("app-platform", "WebPlayer").header("User-Agent", UA)
+                .header("Content-Type", COLLECTION_PROTO).header("Accept", COLLECTION_PROTO)
+                .apply { tokens.clientToken?.let { header("Client-Token", it) } }
+                .post(body.toRequestBody(COLLECTION_PROTO.toMediaType())).build()
+            http.newCall(request).execute().use { response ->
+                if (response.code == 429) rateLimited(response.header("Retry-After")?.toLongOrNull())
+                check(response.isSuccessful) { "Spotify $op failed (${response.code})" }
+                read(response.body)
+            }
+        }
+    }
+
+    /** Adds or removes a track, album (`set = "collection"`) or artist (`set = "artist"`) in Spotify's collection. */
+    suspend fun collectionWrite(set: String, uri: String, on: Boolean) {
+        postCollection("https://spclient.wg.spotify.com/collection/v2/write", "collection write", { user ->
+            encodeCollectionWrite(user, set, uri, on)
+        }) {}
+    }
+
+    /** Reports whether [uri] is in Spotify's collection [set] (`"collection"` or `"artist"`). */
+    suspend fun collectionContains(set: String, uri: String): Boolean =
+        postCollection("https://spclient.wg.spotify.com/collection/v2/contains", "collection contains", { user ->
+            encodeCollectionContains(user, set, uri)
+        }) { decodeCollectionContains(it.bytes()) }
+
     /** The catalogue barely changes; a person's own library and playlists do. */
     private fun keepFor(operation: String) = when (operation) {
         "getAlbum" -> 6 * 60 * 60_000L
@@ -288,4 +326,103 @@ internal fun spotifyLrc(root: JsonObject): String {
         val start = l["startTimeMs"]?.jsonPrimitive?.contentOrNull?.toLongOrNull()
         (if (synced && start != null) "[${lrcTimestamp(start)}]" else "") + words
     }.takeIf { it.isNotBlank() }.orEmpty()
+}
+
+/** Encodes a `collection2v2.WriteRequest` protobuf payload for Spotify's `collection/v2/write` endpoint. */
+internal fun encodeCollectionWrite(
+    username: String,
+    set: String,
+    uri: String,
+    on: Boolean,
+    nowSec: Long = System.currentTimeMillis() / 1000L,
+): ByteArray {
+    val item = ByteArrayOutputStream().apply {
+        writeBytesField(0x0A, uri.toByteArray(Charsets.UTF_8))
+        if (on) {
+            write(0x10)
+            writeVarint(nowSec)
+        } else {
+            write(0x18)
+            writeVarint(1L)
+        }
+    }.toByteArray()
+    return ByteArrayOutputStream().apply {
+        writeBytesField(0x0A, username.toByteArray(Charsets.UTF_8))
+        writeBytesField(0x12, set.toByteArray(Charsets.UTF_8))
+        writeBytesField(0x1A, item)
+    }.toByteArray()
+}
+
+/** Encodes a `collection2v2.ContainsRequest` protobuf payload for Spotify's `collection/v2/contains` endpoint. */
+internal fun encodeCollectionContains(username: String, set: String, uri: String): ByteArray =
+    ByteArrayOutputStream().apply {
+        writeBytesField(0x0A, username.toByteArray(Charsets.UTF_8))
+        writeBytesField(0x12, set.toByteArray(Charsets.UTF_8))
+        writeBytesField(0x1A, uri.toByteArray(Charsets.UTF_8))
+    }.toByteArray()
+
+/** Decodes field 1 (`found`, repeated bool) from `collection2v2.ContainsResponse`. */
+internal fun decodeCollectionContains(bytes: ByteArray): Boolean {
+    var pos = 0
+    fun readVarint(): Long? {
+        var result = 0L
+        var shift = 0
+        while (pos < bytes.size) {
+            val b = bytes[pos++].toInt() and 0xFF
+            result = result or ((b and 0x7F).toLong() shl shift)
+            if ((b and 0x80) == 0) return result
+            shift += 7
+            if (shift >= 64) return null
+        }
+        return null
+    }
+    while (pos < bytes.size) {
+        val tag = readVarint()?.toInt() ?: return false
+        val field = tag ushr 3
+        val wire = tag and 0x07
+        if (field == 1 && wire == 0) {
+            val v = readVarint() ?: return false
+            if (v != 0L) return true
+        } else if (field == 1 && wire == 2) {
+            val len = readVarint()?.toInt() ?: return false
+            if (len < 0 || len > bytes.size - pos) return false
+            if (len >= 1 && bytes[pos] != 0.toByte()) return true
+            pos += len
+        } else when (wire) {
+            0 -> readVarint() ?: return false
+            1 -> {
+                if (bytes.size - pos < 8) return false
+                pos += 8
+            }
+            2 -> {
+                val len = readVarint()?.toInt() ?: return false
+                if (len < 0 || len > bytes.size - pos) return false
+                pos += len
+            }
+            5 -> {
+                if (bytes.size - pos < 4) return false
+                pos += 4
+            }
+            else -> return false
+        }
+    }
+    return false
+}
+
+private fun ByteArrayOutputStream.writeBytesField(tag: Int, bytes: ByteArray) {
+    write(tag)
+    writeVarint(bytes.size.toLong())
+    write(bytes)
+}
+
+private fun ByteArrayOutputStream.writeVarint(value: Long) {
+    var v = value
+    while (true) {
+        if ((v and 0x7FL.inv()) == 0L) {
+            write(v.toInt())
+            return
+        }
+        write((v.toInt() and 0x7F) or 0x80)
+        v = v ushr 7
+    }
 }

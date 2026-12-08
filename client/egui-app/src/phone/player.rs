@@ -7,7 +7,7 @@
 //! The lyrics and the queue are the desktop's own (`lyrics_view`, `queue_view`) laid out in a phone-width rect.
 
 use super::layout::metrics;
-use super::mini::{mini_rect, player_drag};
+use super::mini::player_drag;
 use super::sheet;
 use crate::app::{App, PlayerView};
 use crate::gfx::*;
@@ -156,7 +156,7 @@ impl App {
         let mt = metrics(&ctx, full);
         let e = self.phone.anim.e();
         let (rect, rd) = (self.phone.anim.rect(full), self.phone.anim.radius());
-        let base = mini_rect(full, self.phone.anim.lift);
+        let base = self.phone.anim.mini_rect(full);
         // The controls fade in over the last quarter, so a pull down fades them out with the finger.
         let (fo, full_a) = (sm((e - 0.1) / 0.5), sm((e - 0.75) / 0.2));
 
@@ -297,7 +297,12 @@ pub(crate) fn track_sheet(app: &mut App, ctx: &Context, target: &Target, items: 
     };
     let mut items = items.to_vec();
     if ctx.data(|d| d.get_temp::<bool>(from_player_id())).unwrap_or(false) {
-        items.extend([Item::Divider, Item::Action(EXTRA, "Listen together", Some(icon!("party"))), Item::Action(EXTRA + 1, "Sleep timer", Some(icon!("moon")))]);
+        items.extend([
+            Item::Divider,
+            Item::Action(EXTRA, "Listen together", Some(icon!("party"))),
+            Item::Action(EXTRA + 1, "Sleep timer", Some(icon!("moon"))),
+            Item::Action(EXTRA + 2, "Equalizer", Some(icon!("eq"))),
+        ]);
     }
     let mut open = true;
     let picked = menu_sheet(ctx, &app.t, &mut open, &head, &items);
@@ -313,6 +318,10 @@ pub(crate) fn track_sheet(app: &mut App, ctx: &Context, target: &Target, items: 
         }
         Some(x) if x == EXTRA + 1 => {
             super::sleep_ui::open(ctx);
+            None
+        }
+        Some(x) if x == EXTRA + 2 => {
+            super::eq_ui::open(ctx);
             None
         }
         p => p,

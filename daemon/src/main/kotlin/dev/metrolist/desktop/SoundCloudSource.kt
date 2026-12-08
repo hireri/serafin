@@ -130,7 +130,7 @@ class SoundCloudSource(override val config: SourceConfig) : MusicSource {
         return when (kind) {
             "songs" -> page("track_likes")()
             "artists" -> page("followings")()
-            "playlists" -> listOf(FAVORITES_ITEM) + page("playlists_without_albums")().map { it.copy(mine = true) } + page("playlist_likes")().filter { it.type == "playlist" }
+            "playlists" -> listOf(FAVORITES_ITEM) + page("playlists_without_albums")().map { it.copy(mine = true, savable = false) } + page("playlist_likes")().filter { it.type == "playlist" }
             "albums" -> page("albums")() + page("playlist_likes")().filter { it.type == "album" }
             else -> emptyList()
         }.distinctBy { it.id }
@@ -148,12 +148,15 @@ class SoundCloudSource(override val config: SourceConfig) : MusicSource {
         // The client only draws an artist's shelves when `tracks` is empty, and renders a "Top songs" shelf as a track list, like YouTube and Jellyfin.
         val top = runCatching { items(get("/users/$id/toptracks", "limit" to "10")) }.getOrNull()?.takeIf { it.isNotEmpty() }
             ?: items(get("/users/$id/tracks", "limit" to "10"))
+        val subscribed = if (token != null) runCatching { call(HttpMethod.Get, "/me/followings/$id", emptyMap()).status.isSuccess() }.getOrDefault(false) else false
         return PageDto(
             item = item(u) ?: error("bad user"), description = u.str("description"),
             sections = listOf(
                 SectionDto("Top songs", top), SectionDto("Albums", items(get("/users/$id/albums", "limit" to "20"))),
                 SectionDto("Playlists", items(get("/users/$id/playlists_without_albums", "limit" to "20"))),
             ).filter { it.items.isNotEmpty() },
+            channelId = if (token != null) id else null,
+            subscribed = subscribed,
         )
     }
 
@@ -171,7 +174,7 @@ class SoundCloudSource(override val config: SourceConfig) : MusicSource {
         val inSets = sets.flatMapTo(HashSet()) { p -> p.tracks.map { it.id } }
         val singles = pages("/users/$id/tracks").filter { idOf(it) !in inSets }.mapNotNull { t ->
             val i = item(t) ?: return@mapNotNull null
-            PageDto(i.copy(type = "album", id = SINGLE + i.id, subtitle = dated(t)), tracks = listOfNotNull(track(i)))
+            PageDto(i.copy(type = "album", id = SINGLE + i.id, subtitle = dated(t), savable = token != null), tracks = listOfNotNull(track(i)))
         }
         (sets + singles).sortedByDescending { it.item.subtitle?.substringAfterLast(" · ")?.takeIf { y -> y.length == 4 }?.toIntOrNull() ?: 0 }
     }
@@ -190,7 +193,7 @@ class SoundCloudSource(override val config: SourceConfig) : MusicSource {
     /** A track released on its own, opened as a one-song album. */
     private suspend fun single(id: String): PageDto {
         val i = item(get("/tracks/$id").obj() ?: error("SoundCloud returned no track")) ?: error("bad track")
-        return PageDto(i.copy(type = "album", id = SINGLE + id), tracks = listOfNotNull(track(i)))
+        return PageDto(i.copy(type = "album", id = SINGLE + id, savable = token != null), tracks = listOfNotNull(track(i)))
     }
 
     // Songs and artists have stations; albums and playlists have none.
@@ -211,33 +214,50 @@ class SoundCloudSource(override val config: SourceConfig) : MusicSource {
 
     override suspend fun like(id: String, on: Boolean) {
         if (token == null) unsupported()
-        // DataDome, SoundCloud's bot protection, always answers plain HTTP clients with a captcha on likes, so go straight to a real browser session when there is one.
-        WebTask.run?.let { return likeInPage(it, id, on) }
-        System.getenv("SERAFIN_LOGIN_HELPER")?.takeIf { File(it).isFile }?.let { return likeInBrowser(it, id, on) }
-        val r = call(if (on) HttpMethod.Put else HttpMethod.Delete, "/users/${me()}/track_likes/$id", emptyMap())
-        check(r.status.isSuccess()) { "SoundCloud like failed: HTTP ${r.status.value} ${r.bodyAsText().take(120)}" }
+        mutate("/users/${me()}/track_likes/$id", on, "like")
     }
 
-    /** Same as [likeInBrowser] but in the host's own WebView, which shares the SoundCloud sign-in session. A DataDome captcha is reported, not shown. */
-    private suspend fun likeInPage(web: suspend (String, String, Long, Long) -> String?, id: String, on: Boolean) = likeLock.withLock {
-        val url = "https://api-v2.soundcloud.com/users/${me()}/track_likes/$id?client_id=${clientId()}"
-        val q = { s: String -> kotlinx.serialization.json.JsonPrimitive(s).toString() }
+    override suspend fun save(kind: String, id: String, on: Boolean) {
+        if (token == null) unsupported()
+        if (kind == "albums" && id.startsWith(SINGLE)) return like(id.removePrefix(SINGLE), on)
+        if (id == FAVORITES || ':' in id) unsupported()
+        mutate("/users/${me()}/playlist_likes/$id", on, "save")
+    }
+
+    override suspend fun subscribe(id: String, on: Boolean) {
+        if (token == null) unsupported()
+        mutate("/me/followings/$id", on, "follow")
+    }
+
+    private suspend fun mutate(path: String, on: Boolean, label: String) {
+        if (token == null) unsupported()
+        // DataDome, SoundCloud's bot protection, always answers plain HTTP clients with a captcha on mutations, so go straight to a real browser session when there is one.
+        WebTask.run?.let { return mutateInPage(it, path, on, label) }
+        System.getenv("SERAFIN_LOGIN_HELPER")?.takeIf { File(it).isFile }?.let { return mutateInBrowser(it, path, on, label) }
+        val r = call(if (on) HttpMethod.Put else HttpMethod.Delete, path, emptyMap())
+        check(r.status.isSuccess()) { "SoundCloud $label failed: HTTP ${r.status.value} ${r.bodyAsText().take(120)}" }
+    }
+
+    /** Same as [mutateInBrowser] but in the host's own WebView, which shares the SoundCloud sign-in session. A DataDome captcha is reported, not shown. */
+    private suspend fun mutateInPage(web: suspend (String, String, Long, Long) -> String?, path: String, on: Boolean, label: String) = likeLock.withLock {
+        val url = "https://api-v2.soundcloud.com$path?client_id=${clientId()}"
+        val q = { s: String -> JsonPrimitive(s).toString() }
         val js = "(async()=>{try{await new Promise(r=>setTimeout(r,1500));const r=await fetch(${q(url)},{method:'${if (on) "PUT" else "DELETE"}',headers:{Authorization:${q("OAuth $token")}},credentials:'include'});W.done(JSON.stringify({s:r.status,b:(await r.text()).slice(0,300)}))}catch(e){W.done(JSON.stringify({s:0,b:String(e)}))}})()"
-        val r = Json.parseToJsonElement(web("https://soundcloud.com/", js, 0, 30_000) ?: error("SoundCloud like timed out")).jsonObject
+        val r = Json.parseToJsonElement(web("https://soundcloud.com/", js, 0, 30_000) ?: error("SoundCloud $label timed out")).jsonObject
         val status = r["s"]?.jsonPrimitive?.int ?: 0
-        check(status in 200..299) { "SoundCloud like failed: HTTP $status ${r["b"]?.jsonPrimitive?.content}" }
+        check(status in 200..299) { "SoundCloud $label failed: HTTP $status ${r["b"]?.jsonPrimitive?.content}" }
     }
 
-    /** Sends the like from the login helper's webview (its own SoundCloud session), which shows the captcha window if DataDome insists. */
-    private suspend fun likeInBrowser(helper: String, id: String, on: Boolean) = likeLock.withLock {
-        val (user, client) = me() to clientId()
+    /** Sends the mutation from the login helper's webview (its own SoundCloud session), which shows the captcha window if DataDome insists. */
+    private suspend fun mutateInBrowser(helper: String, path: String, on: Boolean, label: String) = likeLock.withLock {
+        val client = clientId()
         val (code, out) = withContext(Dispatchers.IO) {
-            val p = ProcessBuilder(helper, "soundcloud-like", if (on) "on" else "off", user, id).redirectErrorStream(true)
+            val p = ProcessBuilder(helper, "soundcloud-req", if (on) "PUT" else "DELETE", path).redirectErrorStream(true)
                 .apply { environment().also { it["SC_TOKEN"] = token; it["SC_CLIENT_ID"] = client } }.start()
             val text = p.inputStream.bufferedReader().readText()
             p.waitFor() to text.trim()
         }
-        check(code == 0) { "SoundCloud like failed: ${out.take(200)}" }
+        check(code == 0) { "SoundCloud $label failed: ${out.take(200)}" }
     }
 
     /** A set with its tracks; past the first few SoundCloud returns id-only stubs, filled in via /tracks?ids=. */
@@ -250,7 +270,14 @@ class SoundCloudSource(override val config: SourceConfig) : MusicSource {
         }
         val tracks = raw.mapNotNull { item(full[idOf(it)] ?: it) }.mapNotNull(::track)
         val user = p.obj("user")
-        val item = (item(p) ?: error("bad playlist")).copy(author = user?.str("username"), authorAvatar = user?.str("avatar_url")?.replace("-large", "-t300x300"))
+        val baseItem = item(p) ?: error("bad playlist")
+        val owned = ':' !in id && token != null && baseItem.type == "playlist" && user?.let(::idOf) == me()
+        val item = baseItem.copy(
+            author = user?.str("username"),
+            authorAvatar = user?.str("avatar_url")?.replace("-large", "-t300x300"),
+            mine = owned,
+            savable = if (':' in id || owned) false else baseItem.savable,
+        )
         return PageDto(item = item, description = p.str("description"), tracks = tracks)
     }
 
@@ -272,7 +299,15 @@ class SoundCloudSource(override val config: SourceConfig) : MusicSource {
             "track" -> ItemDto("song", id, e.str("title") ?: return null, user?.str("username"), thumb(e), e.long("duration")?.div(1000)?.toInt(), artistId = user?.let(::idOf))
             "user" -> ItemDto("artist", id, e.str("username") ?: return null, thumbnail = thumb(e))
             "playlist", "system-playlist" ->
-                ItemDto(if (e.bool("is_album")) "album" else "playlist", id, e.str("title") ?: return null, user?.str("username"), thumb(e) ?: e["tracks"].list().firstNotNullOfOrNull(::thumb), artistId = user?.let(::idOf))
+                ItemDto(
+                    if (e.bool("is_album")) "album" else "playlist",
+                    id,
+                    e.str("title") ?: return null,
+                    user?.str("username"),
+                    thumb(e) ?: e["tracks"].list().firstNotNullOfOrNull(::thumb),
+                    artistId = user?.let(::idOf),
+                    savable = token != null && e.str("kind") == "playlist",
+                )
             else -> null
         }
     }

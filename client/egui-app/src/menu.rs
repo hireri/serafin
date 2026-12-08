@@ -467,16 +467,24 @@ impl App {
                 }
                 if matches!(it.r#type.as_str(), "album" | "playlist") {
                     let lib = if it.r#type == "album" { 2 } else { 1 };
-                    let on = self.lib_items.iter().any(|i| i.kind == lib && i.id == it.id);
+                    let in_lib = self.lib_items.iter().any(|i| i.kind == lib && i.id == it.id);
+                    let on = it.saved.unwrap_or(in_lib);
                     saved = Some(on);
-                    if on && lib == 1 {
+                    if in_lib && lib == 1 {
                         items.push(Item::Action(PIN, if self.is_pinned(&it.id) { "Unpin" } else { "Pin to top" }, Some(icon!("pin"))));
                     }
-                    if on && it.editable {
+                    if it.editable {
                         items.push(Item::Action(RENAME, "Rename…", Some(icon!("mnote"))));
                         items.extend([Item::Divider, Item::Action(DELETE, "Delete playlist", Some(icon!("mtrash")))]);
-                    } else if it.source.as_deref().unwrap_or("yt") == "yt" {
-                        items.push(Item::Action(SAVE, if on { "Remove from library" } else { "Save to library" }, Some(if on { icon!("munsave") } else { icon!("msave") })));
+                    } else if it.savable && !it.mine {
+                        let label = if it.saved.is_some() {
+                            if on { "Remove from favorites" } else { "Add to favorites" }
+                        } else if on {
+                            "Remove from library"
+                        } else {
+                            "Save to library"
+                        };
+                        items.push(Item::Action(SAVE, label, Some(if on { icon!("munsave") } else { icon!("msave") })));
                     }
                 }
             }
@@ -625,10 +633,8 @@ impl App {
                         });
                     }
                     SAVE => {
-                        let kind = if it.r#type == "album" { "albums" } else { "playlists" };
-                        if kind == "playlists" && saved == Some(true) && self.data.library_item(&it.id).is_some_and(|i| i.editable) {
-                            self.confirm_delete(ctx, &it.id);
-                        } else {
+                        if !it.editable && !it.mine {
+                            let kind = if it.r#type == "album" { "albums" } else { "playlists" };
                             self.data.save(ctx, kind, &it.id, !saved.unwrap_or(false));
                         }
                     }

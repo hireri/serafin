@@ -365,7 +365,8 @@ pub fn show(ctx: &Context, t: &Theme, app: &mut App) {
     let sheet_open = open;
     let user = app.user_name();
     let quality = app.pl.quality_label().map(|q| q.1);
-    let (mut volume, mut picked, mut cast) = (None, None, false);
+    let eq_sub = super::eq_ui::summary(&app.opts.eq, &app.opts.eq_presets);
+    let (mut volume, mut picked, mut cast, mut eq_open) = (None, None, false, false);
 
     sheet::sheet(ctx, t, "output", &mut open, |ui| {
         let devs = outputs();
@@ -383,17 +384,26 @@ pub fn show(ctx: &Context, t: &Theme, app: &mut App) {
 
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 64.), Sense::hover());
         ui.painter().rect_filled(r, 16., t.tx.gamma_multiply(0.05));
-        let vol_ic = if app.volume > 0.01 { icon!("vhi") } else { icon!("vlo") };
+        #[cfg(target_os = "android")]
+        let shown_vol = crate::player::sys_volume_display(ctx, "out-vol");
+        #[cfg(not(target_os = "android"))]
+        let shown_vol = app.volume;
+        let vol_ic = if shown_vol > 0.01 { icon!("vhi") } else { icon!("vlo") };
         icon(ui, vol_ic, pos2(r.min.x + 24., r.center().y), 18., t.tm);
         let track = Rect::from_min_max(pos2(r.min.x + 48., r.center().y - 3.5), pos2(r.max.x - 18., r.center().y + 3.5));
-        volume = crate::player::bar(ui, "out-vol", track, t.tx.gamma_multiply(0.22), t.tx, app.volume, false, &[]);
+        volume = crate::player::bar(ui, "out-vol", track, t.tx.gamma_multiply(0.22), t.tx, shown_vol, false, &[]);
         ui.add_space(6.);
+
+        eq_open = card(ui, t, "out-eq", icon!("eq"), "Equalizer", &eq_sub, Some(icon!("fwd")), true);
 
         if let Some(q) = &quality {
             card(ui, t, "out-quality", icon!("aqs"), "Audio quality", q, None, false);
         }
     });
 
+    #[cfg(target_os = "android")]
+    crate::player::sys_volume_commit(ctx, "out-vol", volume);
+    #[cfg(not(target_os = "android"))]
     if let Some(v) = volume {
         app.volume = v;
         app.apply_volume();
@@ -412,6 +422,11 @@ pub fn show(ctx: &Context, t: &Theme, app: &mut App) {
         haptic(Haptic::Tick);
         #[cfg(target_os = "android")]
         crate::android::open_cast();
+        open = false;
+    }
+    if eq_open {
+        haptic(Haptic::Tick);
+        super::eq_ui::open(ctx);
         open = false;
     }
     ctx.data_mut(|d| d.insert_temp(id, open));

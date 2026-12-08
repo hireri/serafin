@@ -172,6 +172,7 @@ class JellyfinSource(override val config: SourceConfig) : MusicSource {
     private fun item(o: JsonObject): ItemDto? {
         val id = o.str("Id") ?: return null
         val type = when (o.str("Type")) { "Audio" -> "song"; "MusicAlbum" -> "album"; "MusicArtist" -> "artist"; "Playlist" -> "playlist"; else -> return null }
+        val fav = o.obj("UserData")?.get("IsFavorite").prim()?.booleanOrNull == true
         return ItemDto(
             type = type, id = id, title = o.str("Name").orEmpty(),
             subtitle = when (type) {
@@ -188,6 +189,8 @@ class JellyfinSource(override val config: SourceConfig) : MusicSource {
             album = if (type == "song") o.str("Album") else null,
             albumId = if (type == "song") o.str("AlbumId") else null,
             editable = type == "playlist" && (o["CanDelete"] as? JsonPrimitive)?.booleanOrNull == true,
+            savable = type == "album" || type == "playlist",
+            saved = if (type in setOf("album", "playlist", "artist")) fav else null,
         )
     }
 
@@ -309,6 +312,8 @@ class JellyfinSource(override val config: SourceConfig) : MusicSource {
                 SectionDto("Top songs", items(top)), SectionDto("Albums", items(albums)),
                 SectionDto("Appears on", items(appears)), SectionDto("Similar artists", items(similar)),
             ).filter { it.items.isNotEmpty() },
+            channelId = id,
+            subscribed = a.obj("UserData")?.get("IsFavorite").prim()?.booleanOrNull == true,
         )
     }
 
@@ -337,6 +342,15 @@ class JellyfinSource(override val config: SourceConfig) : MusicSource {
     }
 
     override suspend fun like(id: String, on: Boolean) {
+        call(if (on) HttpMethod.Post else HttpMethod.Delete, "/UserFavoriteItems/${enc(id)}", mapOf("userId" to uid()))
+    }
+
+    override suspend fun save(kind: String, id: String, on: Boolean) {
+        if (id == FAVORITES) unsupported()
+        call(if (on) HttpMethod.Post else HttpMethod.Delete, "/UserFavoriteItems/${enc(id)}", mapOf("userId" to uid()))
+    }
+
+    override suspend fun subscribe(id: String, on: Boolean) {
         call(if (on) HttpMethod.Post else HttpMethod.Delete, "/UserFavoriteItems/${enc(id)}", mapOf("userId" to uid()))
     }
 
