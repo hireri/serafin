@@ -170,7 +170,11 @@ impl App {
         let zone = if sc < 2. { full } else { Rect::NOTHING };
         let [seek, volume, room] = ctx.data(|d| d.get_temp::<[Rect; 3]>(bars_id())).unwrap_or([Rect::NOTHING; 3]);
         let list = if matches!(self.view, PlayerView::Lyrics | PlayerView::Queue) { body } else { Rect::NOTHING };
-        player_drag(&ctx, &mut self.phone.anim, zone, skip, &[list, seek, volume, room], e > 0.9, base.min.y - full.min.y);
+        if let Some(dir) = player_drag(&ctx, &mut self.phone.anim, zone, skip, &[list, seek, volume, room], e > 0.9, base.min.y - full.min.y) {
+            if let Some(i) = self.pl.neighbour(dir) {
+                self.pl.swipe_to(&ctx, i);
+            }
+        }
         if e < 0.001 {
             return;
         }

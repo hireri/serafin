@@ -27,19 +27,19 @@ pub struct PlayerAnim {
     pub m: Spring,
     /// Horizontal jelly of the mini pill (-1 left .. 1 right).
     pub h: Spring,
-    /// How far a track swipe has turned to the neighbouring song, -1 (next) .. 1 (previous): the title rows in the pill
-    /// and the player slide by this share of their own width.
-    pub k: f32,
+    /// Continuous track-swipe offset in song-widths (`0` at rest): the title rows in the pill and player slide by
+    /// `k.x * pitch`, so stacked swipes shift `k.x` by `-dir` on commit and glide to `0` without snapping.
+    pub k: Spring,
     /// Points the player's framed cover leans after a sideways drag: it trails the finger and tops out at [`LEAN`].
     pub lean: Spring,
     /// Whether there is a next and a previous song, and the screen width a drag is measured against.
     can: [bool; 2],
     width: f32,
     drag: Option<Drag>,
-    swipe: Option<Swipe>,
-    /// The finger is on the pill and drives `p` / `h` (their springs do not step).
+    /// The finger is on the pill and drives `p` / `h` / `k` (their springs do not step).
     hold_p: bool,
     hold_h: bool,
+    hold_k: bool,
     /// Extra space under the dock when the system's gesture bar is taller than the mockup's; set by the shell each frame.
     pub lift: f32,
     /// Last at rest fully open (not as the pill): the cover flies back on its closing curve.
@@ -52,6 +52,8 @@ struct Drag {
     /// 0 undecided, 1 horizontal, 2 vertical.
     mode: u8,
     dx: f32,
+    /// `k.x` at the moment horizontal tracking started, so catching a moving swipe never snaps.
+    k0: f32,
     armed: bool,
     /// Where `p` was when the press began (0 mini, 1 open).
     base: f32,
@@ -61,17 +63,9 @@ struct Drag {
     close: bool,
 }
 
-/// A released track swipe finishing its turn from `from` to `dir`, where the track changes.
-#[derive(Clone, Copy)]
-struct Swipe {
-    t0: f64,
-    from: f32,
-    dir: f32,
-}
-
 impl Default for PlayerAnim {
     fn default() -> Self {
-        PlayerAnim { p: Spring::new(0., P.0, P.1), m: Spring::new(0., M.0, M.1), h: Spring::new(0., H.0, H.1), k: 0., lean: Spring::new(0., 170., 24.), can: [false; 2], width: 400., drag: None, swipe: None, hold_p: false, hold_h: false, lift: 0., leaving: false }
+        PlayerAnim { p: Spring::new(0., P.0, P.1), m: Spring::new(0., M.0, M.1), h: Spring::new(0., H.0, H.1), k: Spring::new(0., 360., 38.), lean: Spring::new(0., 170., 24.), can: [false; 2], width: 400., drag: None, hold_p: false, hold_h: false, hold_k: false, lift: 0., leaving: false }
     }
 }
 
@@ -92,7 +86,10 @@ impl PlayerAnim {
         self.drag = None;
         self.hold_p = false;
         self.hold_h = false;
+        self.hold_k = false;
         self.p.to = self.p.to.round();
+        self.h.to = 0.;
+        self.k.to = 0.;
     }
 
     /// Sideways drag: the neighbouring song comes in with the finger, with a tick on crossing the point where release
@@ -100,7 +97,10 @@ impl PlayerAnim {
     fn track_drag(&mut self, d: &mut Drag, p: Pos2) {
         d.dx = p.x - d.o.x;
         let there = self.can[(d.dx > 0.) as usize];
-        self.k = (if there { d.dx } else { super::gesture::rubber(d.dx, HTH) } / self.width).clamp(-1., 1.);
+        let delta = if there { d.dx } else { super::gesture::rubber(d.dx, HTH) } / self.width;
+        self.k.x = d.k0 + delta;
+        self.k.to = self.k.x;
+        self.k.v = 0.;
         let arm = there && d.dx.abs() >= HTH;
         if arm != d.armed {
             d.armed = arm;
@@ -110,15 +110,24 @@ impl PlayerAnim {
         }
     }
 
-    /// Release of a sideways drag: past the point, or flicked, it changes track; otherwise `tick` eases everything back.
-    fn track_release(&mut self, d: Drag, vx: f32, now: f64) -> bool {
+    /// Release of a sideways drag: past the point, or flicked, returns the skip direction (`-1` next, `1` prev) and
+    /// shifts `k.x` by `-dir` so the new current song stays at the exact same pixel and glides smoothly to `0`.
+    fn track_release(&mut self, d: Drag, vx: f32) -> Option<f32> {
         let dir = d.dx.signum();
         let go = self.can[(d.dx > 0.) as usize] && d.dx != 0. && (d.armed || (vx.abs() > FLICK && vx.signum() == dir && d.dx.abs() > 20.));
+        self.k.to = 0.;
+        let mut v = (vx / self.width).clamp(-6., 6.);
         if go {
             haptic(Haptic::Confirm);
-            self.swipe = Some(Swipe { t0: now, from: self.k, dir });
+            self.k.x -= dir;
         }
-        go
+        // Keep flick momentum without letting a high release speed overshoot past 0.
+        if v * self.k.x < 0. {
+            let max_v = 14. * self.k.x.abs();
+            v = v.clamp(-max_v, max_v);
+        }
+        self.k.kick(v);
+        go.then_some(dir)
     }
 
     /// Open fraction 0..1.
@@ -174,9 +183,9 @@ impl PlayerAnim {
             self.leaving = false;
         }
         self.lean.to = self.drag.filter(|d| d.mode == 1).map_or(0., |d| LEAN * (d.dx / (LEAN * 3.)).tanh());
-        let held = [self.hold_p, self.hold_h, false, false];
+        let held = [self.hold_p, self.hold_h, self.hold_k, false, false];
         let mut busy = false;
-        for (s, h) in [&mut self.p, &mut self.h, &mut self.m, &mut self.lean].into_iter().zip(held) {
+        for (s, h) in [&mut self.p, &mut self.h, &mut self.k, &mut self.m, &mut self.lean].into_iter().zip(held) {
             if h {
                 continue;
             }
@@ -187,14 +196,7 @@ impl PlayerAnim {
             }
             busy |= !s.settled();
         }
-        if self.drag.is_none() && self.swipe.is_none() && self.k != 0. {
-            self.k *= if calm { 0. } else { (-18. * dt).exp() };
-            if self.k.abs() < 0.002 {
-                self.k = 0.;
-            }
-            busy = true;
-        }
-        if busy || self.swipe.is_some() || self.drag.is_some() {
+        if busy || self.drag.is_some() {
             ctx.request_repaint();
         }
     }
@@ -300,7 +302,6 @@ impl App {
     pub(crate) fn phone_mini(&mut self, ui: &mut Ui, full: Rect, search: f32) -> bool {
         let t = self.t;
         let ctx = ui.ctx().clone();
-        let now = ctx.input(|i| i.time);
         let has = self.pl.song().is_some();
         self.phone.anim.tick(&ctx);
         // 0..1 as the pill arrives with the first song: it rises and fades in.
@@ -316,23 +317,9 @@ impl App {
         let lift = self.phone.anim.lift;
         let a = &mut self.phone.anim;
         let e = a.e();
-        let calm = crate::gfx::reduced_motion();
 
         a.width = full.width();
         a.can = [-1., 1.].map(|dir| self.pl.neighbour(dir).is_some());
-        // A committed swipe finishes its turn, then the track changes under the song already in place.
-        if let Some(s) = a.swipe {
-            let t = if calm { 1. } else { ((now - s.t0) / 0.28).min(1.) as f32 };
-            a.k = lerp(s.from..=s.dir, ease(t));
-            if t >= 1. {
-                (a.k, a.swipe) = (0., None);
-                if let Some(i) = self.pl.neighbour(s.dir) {
-                    self.pl.swipe_to(&ctx, i);
-                }
-            }
-            ctx.request_repaint();
-        }
-        let a = &mut self.phone.anim;
 
         let sk = ease(search);
         let base = mini_rect(full, lift);
@@ -391,17 +378,28 @@ impl App {
             let pp = ui2.painter().clone();
             let (tx, tw) = (rect.min.x + 66. + extra, base.width() - 66. - extra - 64.);
             let column = Rect::from_min_max(pos2(tx, rect.min.y), pos2(tx + tw, rect.max.y));
-            let turn = self.phone.anim.k;
+            let turn = self.phone.anim.k.x;
             let pitch = tw + 21.;
-            let beside = (turn != 0.).then(|| self.pl.neighbour(turn.signum()).and_then(|i| self.pl.track_at(i))).flatten();
+            let step_a = (-turn).floor() as isize;
+            let slots: [(isize, Option<(String, String)>); 2] = if turn == 0. {
+                [(0, Some((title, artist))), (0, None)]
+            } else {
+                [step_a, step_a + 1].map(|step| {
+                    let info = if step == 0 {
+                        Some((title.clone(), artist.clone()))
+                    } else {
+                        self.pl.neighbour_step(step).and_then(|i| self.pl.track_at(i)).map(|tr| (tr.title, tr.artists.join(", ")))
+                    };
+                    (step, info)
+                })
+            };
             slid(ui2, column, 11., turn * pitch, |ui, dx| {
-                let row = |x: f32, title: &str, artist: &str| {
-                    trunc(ui.painter(), pos2(x, rect.min.y + 21. * s), tw, title, font_w(14., Weight::Bold), t.tx);
-                    trunc(ui.painter(), pos2(x, rect.min.y + 39. * s), tw, artist, font(12.), t.tm);
-                };
-                row(tx + dx, &title, &artist);
-                if let Some(n) = &beside {
-                    row(tx + dx - turn.signum() * pitch, &n.title, &n.artists.join(", "));
+                for (step, info) in &slots {
+                    if let Some((t_str, a_str)) = info {
+                        let x = tx + dx + *step as f32 * pitch;
+                        trunc(ui.painter(), pos2(x, rect.min.y + 21. * s), tw, t_str, font_w(14., Weight::Bold), t.tx);
+                        trunc(ui.painter(), pos2(x, rect.min.y + 39. * s), tw, a_str, font(12.), t.tm);
+                    }
                 }
             });
             let bar = Rect::from_min_max(pos2(tx, rect.max.y - 13. * s), pos2(rect.max.x - 66., rect.max.y - 10. * s));
@@ -442,14 +440,14 @@ impl App {
     /// While the player is open the same drag closes it, but only from the zone the player passes to [`player_drag`].
     /// `fall`: how far the card's top travels from the pill to the top of the screen; a pull up moves it one to one.
     fn phone_mini_gesture(&mut self, ctx: &Context, rect: Rect, pause: Rect, e: f32, fall: f32) {
-        let (down, pos, pressed, released, now) = ctx.input(|i| (i.pointer.any_down(), i.pointer.latest_pos(), i.pointer.any_pressed(), i.pointer.any_released(), i.time));
+        let (down, pos, pressed, released) = ctx.input(|i| (i.pointer.any_down(), i.pointer.latest_pos(), i.pointer.any_pressed(), i.pointer.any_released()));
         let a = &mut self.phone.anim;
         if e >= 0.02 && a.p.to > 0.5 && a.drag.is_none() {
             return;
         }
-        if pressed && a.drag.is_none() && e < 0.02 && a.swipe.is_none() {
+        if pressed && a.drag.is_none() && e < 0.02 {
             if let Some(o) = ctx.input(|i| i.pointer.press_origin()).filter(|o| rect.contains(*o) && !super::scroll::covered(ctx, *o)) {
-                a.drag = Some(Drag { o, mode: 0, dx: 0., armed: false, base: 0., btn: pause.contains(o), close: false });
+                a.drag = Some(Drag { o, mode: 0, dx: 0., k0: a.k.x, armed: false, base: 0., btn: pause.contains(o), close: false });
             }
         }
         let Some(mut d) = a.drag else { return };
@@ -470,7 +468,9 @@ impl App {
                 match super::scroll::axis(ctx) {
                     Some(Axis::Horizontal) => {
                         d.mode = 1;
+                        d.k0 = a.k.x;
                         a.hold_h = true;
+                        a.hold_k = true;
                     }
                     Some(Axis::Vertical) => {
                         d.mode = 2;
@@ -508,17 +508,25 @@ impl App {
         a.drag = None;
         a.hold_p = false;
         a.hold_h = false;
+        a.hold_k = false;
         if !released {
             a.h.to = 0.;
             a.p.to = 0.;
+            a.k.to = 0.;
             return;
         }
         match d.mode {
             1 => {
                 a.h.to = 0.;
                 let vx = super::scroll::velocity(ctx).x;
-                let kick = if a.track_release(d, vx, now) { d.dx.signum() * 3.4 } else { (vx * 0.004).clamp(-4., 4.) };
+                let swiped = a.track_release(d, vx);
+                let kick = if swiped.is_some() { d.dx.signum() * 3.4 } else { (vx * 0.004).clamp(-4., 4.) };
                 a.h.kick(kick);
+                if let Some(dir) = swiped {
+                    if let Some(i) = self.pl.neighbour(dir) {
+                        self.pl.swipe_to(ctx, i);
+                    }
+                }
             }
             2 => {
                 // Past the threshold, or a quick flick up, opens; the spring keeps the finger's velocity either way.
@@ -545,22 +553,22 @@ impl App {
 /// their own drags). `enabled` false ignores new presses; a drag in progress always runs to its release, so this must be called every
 /// frame the player is drawn. `fall`: how far the card's top travels down to the mini pill, so the card follows the finger one to
 /// one. Closing commits at [`PULL_CLOSE`] or a flick.
-pub fn player_drag(ctx: &Context, anim: &mut PlayerAnim, zone: Rect, skip: Rect, sliders: &[Rect], enabled: bool, fall: f32) {
-    let (down, pos, pressed, released, now) = ctx.input(|i| (i.pointer.any_down(), i.pointer.latest_pos(), i.pointer.any_pressed(), i.pointer.any_released(), i.time));
+pub fn player_drag(ctx: &Context, anim: &mut PlayerAnim, zone: Rect, skip: Rect, sliders: &[Rect], enabled: bool, fall: f32) -> Option<f32> {
+    let (down, pos, pressed, released) = ctx.input(|i| (i.pointer.any_down(), i.pointer.latest_pos(), i.pointer.any_pressed(), i.pointer.any_released()));
     if anim.p.to < 0.5 && anim.drag.is_none() {
-        return;
+        return None;
     }
     if pressed && anim.drag.is_none() && enabled {
         if let Some(o) = ctx.input(|i| i.pointer.press_origin()).filter(|o| !super::scroll::covered(ctx, *o)) {
             let scr = super::layout::screen(ctx);
             let close = zone.contains(o) && !skip.contains(o);
-            let btn = anim.swipe.is_some() || o.x <= scr.min.x + EDGE || o.x >= scr.max.x - EDGE || sliders.iter().any(|r| r.contains(o));
+            let btn = o.x <= scr.min.x + EDGE || o.x >= scr.max.x - EDGE || sliders.iter().any(|r| r.contains(o));
             if close || !btn {
-                anim.drag = Some(Drag { o, mode: 0, dx: 0., armed: false, base: 1., btn, close });
+                anim.drag = Some(Drag { o, mode: 0, dx: 0., k0: anim.k.x, armed: false, base: 1., btn, close });
             }
         }
     }
-    let Some(mut d) = anim.drag.filter(|d| d.base == 1.) else { return };
+    let Some(mut d) = anim.drag.filter(|d| d.base == 1.) else { return None };
     if down {
         let p = pos.unwrap_or(d.o);
         let dy = p.y - d.o.y;
@@ -570,7 +578,13 @@ pub fn player_drag(ctx: &Context, anim: &mut PlayerAnim, zone: Rect, skip: Rect,
                     d.mode = if dy > 0. && d.close { 2 } else { 3 };
                     anim.hold_p = d.mode == 2;
                 }
-                Some(Axis::Horizontal) => d.mode = if d.btn { 3 } else { 1 },
+                Some(Axis::Horizontal) => {
+                    d.mode = if d.btn { 3 } else { 1 };
+                    if d.mode == 1 {
+                        d.k0 = anim.k.x;
+                        anim.hold_k = true;
+                    }
+                }
                 None => {}
             }
         }
@@ -589,10 +603,11 @@ pub fn player_drag(ctx: &Context, anim: &mut PlayerAnim, zone: Rect, skip: Rect,
         }
         anim.drag = Some(d);
         ctx.request_repaint();
-        return;
+        return None;
     }
     anim.drag = None;
     anim.hold_p = false;
+    anim.hold_k = false;
     if released && d.mode == 2 {
         let down = super::scroll::velocity(ctx).y;
         if down > FLICK || (down > -FLICK && (1. - anim.p.x) * fall >= PULL_CLOSE) {
@@ -602,10 +617,56 @@ pub fn player_drag(ctx: &Context, anim: &mut PlayerAnim, zone: Rect, skip: Rect,
             anim.p.to = 1.;
             anim.p.kick(-down / fall);
         }
+        None
     } else {
-        if released && d.mode == 1 {
-            anim.track_release(d, super::scroll::velocity(ctx).x, now);
-        }
+        let swiped = if released && d.mode == 1 {
+            anim.track_release(d, super::scroll::velocity(ctx).x)
+        } else {
+            anim.k.to = 0.;
+            None
+        };
         anim.p.to = 1.;
+        swiped
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stacked_swipes_keep_text_position_continuous() {
+        let mut a = PlayerAnim::default();
+        a.can = [true, true];
+        a.width = 400.;
+
+        // First swipe left: drag 100px left -> k.x = -0.25 (current at -0.25, next at +0.75).
+        let mut d1 = Drag { o: pos2(200., 0.), mode: 1, dx: 0., k0: a.k.x, armed: false, base: 0., btn: false, close: false };
+        a.track_drag(&mut d1, pos2(100., 0.));
+        assert!((a.k.x - -0.25).abs() < 1e-4);
+        assert_eq!(a.track_release(d1, -600.), Some(-1.));
+        // New current song starts at +0.75 (exact same pixel as "next" was before release).
+        assert!((a.k.x - 0.75).abs() < 1e-4);
+
+        // Glide partway toward 0, then catch and stack a second swipe left.
+        for _ in 0..4 {
+            a.k.step(0.016);
+        }
+        let caught = a.k.x;
+        assert!(caught > 0.2 && caught < 0.75, "caught={caught}");
+        let mut d2 = Drag { o: pos2(200., 0.), mode: 1, dx: 0., k0: caught, armed: false, base: 0., btn: false, close: false };
+        a.track_drag(&mut d2, pos2(120., 0.));
+        let before = a.k.x;
+        assert!((before - (caught - 0.2)).abs() < 1e-4);
+        assert_eq!(a.track_release(d2, -600.), Some(-1.));
+        // Shifting by -dir (+1) keeps the outgoing track at `before` without snapping.
+        assert!((a.k.x - (before + 1.)).abs() < 1e-4);
+
+        // Spring settles cleanly to 0 without overshooting negative.
+        for _ in 0..120 {
+            a.k.step(0.016);
+            assert!(a.k.x >= -1e-4, "overshot: {}", a.k.x);
+        }
+        assert_eq!(a.k.x, 0.);
     }
 }

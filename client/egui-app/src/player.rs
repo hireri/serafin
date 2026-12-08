@@ -889,12 +889,28 @@ impl Player {
 
     /// Queue index a skip in `dir` lands on (negative: next, positive: the song before); `None` past either end.
     pub fn neighbour(&self, dir: f32) -> Option<usize> {
-        let playable = |i: &usize| self.off_of(&self.queue[*i]).is_none();
-        if dir < 0. {
-            (self.cur + 1..self.queue.len()).find(playable).or_else(|| (self.repeat == 1).then(|| (0..self.queue.len()).find(playable)).flatten())
-        } else {
-            (0..self.cur).rev().find(playable)
+        self.neighbour_step(if dir < 0. { 1 } else { -1 })
+    }
+
+    /// Queue index `steps` playable songs from `self.cur` (positive: forward, negative: backward, 0: `self.cur`).
+    pub fn neighbour_step(&self, steps: isize) -> Option<usize> {
+        if self.queue.is_empty() {
+            return None;
         }
+        let mut idx = self.cur;
+        let playable = |i: &usize| self.off_of(&self.queue[*i]).is_none();
+        if steps > 0 {
+            for _ in 0..steps {
+                idx = (idx + 1..self.queue.len())
+                    .find(playable)
+                    .or_else(|| (self.repeat == 1).then(|| (0..self.queue.len()).find(playable)).flatten())?;
+            }
+        } else if steps < 0 {
+            for _ in 0..-steps {
+                idx = (0..idx).rev().find(playable)?;
+            }
+        }
+        Some(idx)
     }
 
     /// A track swipe landed on queue item `i`. It already showed the song arriving, so the queue does not fly it in again.
@@ -2376,16 +2392,29 @@ impl App {
         let (mut title_r, mut artist_r) = (Rect::NOTHING, Rect::NOTHING);
         if !flying {
             let pad = lerp(24.0..=10., va);
-            let turn = if phone { self.phone.anim.k } else { 0. };
+            let turn = if phone { self.phone.anim.k.x } else { 0. };
             let pitch = text_w + pad + 10.;
-            let beside = (turn != 0.).then(|| pl.neighbour(turn.signum())).flatten().map(|i| (pl.queue[i].title.clone(), pl.queue[i].artist_line().to_string()));
+            let step_a = (-turn).floor() as isize;
+            let others: Vec<(isize, String, String)> = if turn == 0. {
+                Vec::new()
+            } else {
+                [step_a, step_a + 1]
+                    .into_iter()
+                    .filter(|&s| s != 0)
+                    .filter_map(|s| pl.neighbour_step(s).map(|i| (s, pl.queue[i].title.clone(), pl.queue[i].artist_line().to_string())))
+                    .collect()
+            };
+            let show_cur = turn == 0. || step_a == 0 || step_a + 1 == 0;
             let column = Rect::from_min_max(pos2(tx, cy - 20.), pos2(tx + text_w, cy + 20.));
             (title_r, artist_r) = crate::phone::mini::slid(ui, column, pad, turn * pitch, |ui, dx| {
                 use crate::phone::mini::marquee;
-                if let Some((title, artist)) = &beside {
-                    let tx = tx + dx - turn.signum() * pitch;
+                for (s, title, artist) in &others {
+                    let tx = tx + dx + *s as f32 * pitch;
                     marquee(ui, pos2(tx, cy + title_dy), text_w, pad, title, title_f.clone(), it.tx, None, None);
                     marquee(ui, pos2(tx, cy + artist_dy), text_w, pad, artist, artist_f.clone(), it.tm, None, None);
+                }
+                if !show_cur {
+                    return (Rect::NOTHING, Rect::NOTHING);
                 }
                 let (p, tx) = (ui.painter().clone(), tx + dx);
                 // A phone scrolls what does not fit; the desktop card cuts it short.
