@@ -90,6 +90,7 @@ pub fn poll(app: &mut App, ctx: &Context) {
             }
             (Some("code"), _) => app.party.room.as_ref().map_or("none".into(), |r| r.code.clone()),
             (Some("dump"), _) => app.pl.dump(),
+            (Some("remote"), _) => format!("{:?}", app.pl.remote),
             _ => "unknown".into(),
         };
         println!("@@ {out}");

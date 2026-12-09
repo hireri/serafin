@@ -30,6 +30,12 @@ prost = "0.14"
 flate2 = "1"
 # Checks the update installer against the digest GitHub publishes for the asset.
 sha2 = "0.10"
+# Pairing-code history sync: end-to-end encrypted frames, and the pairing QR.
+chacha20poly1305 = "0.10"
+# Listening parties: each member's X25519 key for the pairwise encryption.
+x25519-dalek = { version = "2", features = ["static_secrets"] }
+getrandom = "0.3"
+qrcode = { version = "0.14", default-features = false }
 libloading = "0.8"
 # Already in the tree via egui; reads decoded video straight into texture pixels.
 bytemuck = "1"

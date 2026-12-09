@@ -89,6 +89,26 @@ pub fn show(ctx: &Context, t: &Theme, id: &'static str, width: f32, add: impl Fn
     false
 }
 
+/// QR code of `data` on a white rounded square with a 4-module quiet zone, top-left at `o` and at most `size` wide.
+/// Modules are whole pixels so they stay crisp. Returns the side.
+pub fn paint_qr(p: &Painter, ppp: f32, data: &str, o: egui::Pos2, size: f32) -> f32 {
+    let Ok(code) = qrcode::QrCode::new(data) else { return 0. };
+    let n = code.width();
+    let total = (n + 8) as f32;
+    let m = (size * ppp / total).floor().max(1.) / ppp;
+    let side = m * total;
+    let snap = |v: f32| (v * ppp).round() / ppp;
+    let o = pos2(snap(o.x), snap(o.y));
+    p.rect_filled(Rect::from_min_size(o, vec2(side, side)), rad(12.), Color32::WHITE);
+    for (i, c) in code.to_colors().into_iter().enumerate() {
+        if c == qrcode::Color::Dark {
+            let at = o + vec2((i % n + 4) as f32 * m, (i / n + 4) as f32 * m);
+            p.rect_filled(Rect::from_min_size(at, vec2(m, m)), 0., Color32::BLACK);
+        }
+    }
+    side
+}
+
 pub fn enter(ctx: &Context) -> bool {
     ctx.input(|i| i.key_pressed(Key::Enter))
 }
@@ -156,5 +176,85 @@ impl Card<'_> {
         }
         self.y += 32.;
         out
+    }
+
+    /// One right-aligned primary button, for dialogs with nothing to cancel; true when pressed.
+    pub fn done(&mut self, label: &str) -> bool {
+        let f = font_w(13., Weight::Semi);
+        let w = text_w(&self.p, label, f.clone()) + 28.;
+        let r = Rect::from_min_size(pos2(self.l + self.w - w, self.y), vec2(w, 32.));
+        let hit = press(self.ui, "m-done", r);
+        self.p.rect_filled(r, rad(10.), self.t.tx.gamma_multiply(if hit.hovered() { 0.88 } else { 1. }));
+        self.p.text(r.center(), Align2::CENTER_CENTER, label, f, self.t.s0);
+        self.y += 32.;
+        hit.clicked()
+    }
+
+    /// A QR code on the left with numbered steps beside it, vertically centred.
+    pub fn qr_steps(&mut self, data: &str, size: f32, steps: &[&str]) {
+        let ppp = self.ui.ctx().pixels_per_point();
+        let side = paint_qr(&self.p, ppp, data, pos2(self.l, self.y), size);
+        let (x, w) = (self.l + side + 18., self.w - side - 18.);
+        let gs: Vec<_> = steps.iter().map(|s| self.p.layout((*s).into(), font(13.), self.t.tx, w - 30.)).collect();
+        let total: f32 = gs.iter().map(|g| g.size().y.max(22.)).sum::<f32>() + 14. * (gs.len() as f32 - 1.);
+        let mut y = self.y + (side - total) / 2.;
+        for (n, g) in gs.into_iter().enumerate() {
+            let h = g.size().y.max(22.);
+            let c = pos2(x + 11., y + 11.);
+            self.p.circle_filled(c, 11., self.t.s3);
+            self.p.text(c, Align2::CENTER_CENTER, (n + 1).to_string(), font_w(12., Weight::Bold), self.t.tx);
+            self.p.galley(pos2(x + 30., y + 11. - g.rows.first().map_or(8., |r| r.height() / 2.)), g, self.t.tx);
+            y += h + 14.;
+        }
+        self.y += side + 14.;
+    }
+
+    /// The code in a field-like chip with a Copy button inside it; true when Copy is pressed.
+    pub fn code(&mut self, key: &str, code: &str) -> bool {
+        let bw = text_w(&self.p, "Copy", font_w(13., Weight::Semi)) + 28.;
+        let g = self.p.layout(code.into(), egui::FontId::monospace(12.), self.t.tm, self.w - bw - 32.);
+        let h = (g.size().y + 20.).max(44.);
+        let r = Rect::from_min_size(pos2(self.l, self.y), vec2(self.w, h));
+        let bg = if crate::phone::player::has_backdrop(self.ui.ctx()) { self.t.tx.gamma_multiply(0.08) } else { self.t.s1 };
+        self.p.rect_filled(r, rad(10.), bg);
+        self.p.galley(pos2(r.min.x + 12., r.center().y - g.size().y / 2.), g, self.t.tm);
+        let b = Rect::from_center_size(pos2(r.max.x - 6. - bw / 2., r.center().y), vec2(bw, 32.));
+        self.y += h + 12.;
+        btn(self.ui, self.t, key, b, "Copy", false)
+    }
+
+    /// Live status on the left (a dot, pulsing while `busy`, and its text) and a primary button on the right; true when pressed.
+    pub fn status_done(&mut self, dot: Color32, text: &str, busy: bool, label: &str) -> bool {
+        let a = if busy {
+            self.ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+            0.45 + 0.55 * (self.ui.input(|i| i.time) as f32 * 3.).sin().abs()
+        } else {
+            1.
+        };
+        let cy = self.y + 16.;
+        let bw = text_w(&self.p, label, font_w(13., Weight::Semi)) + 28.;
+        self.p.circle_filled(pos2(self.l + 5., cy), 4., dot.gamma_multiply(a));
+        trunc(&self.p, pos2(self.l + 16., cy), self.w - 16. - bw - 12., text, font(12.), self.t.tm);
+        self.done(label)
+    }
+
+    /// A large tick with a title and line under it, centred: the moment something worked.
+    pub fn success(&mut self, title: &str, sub: &str) {
+        let c = pos2(self.l + self.w / 2., self.y + 28.);
+        self.p.circle_filled(c, 28., self.t.ax.gamma_multiply(0.18));
+        icon(self.ui, icon!("check"), c, 26., self.t.ax);
+        self.p.text(pos2(c.x, self.y + 76.), Align2::CENTER_CENTER, title, font_w(16., Weight::Bold), self.t.tx);
+        let g = self.p.layout(sub.into(), font(13.), self.t.tm, self.w);
+        let gw = g.size().x;
+        self.p.galley(pos2(c.x - gw / 2., self.y + 92.), g.clone(), self.t.tm);
+        self.y += 92. + g.size().y + 18.;
+    }
+
+    /// Scrollable area of fixed height `h`.
+    pub fn scroll(&mut self, h: f32, add: impl FnOnce(&mut Ui)) {
+        let r = Rect::from_min_size(pos2(self.l, self.y), vec2(self.w, h));
+        let mut ui = self.ui.new_child(egui::UiBuilder::new().max_rect(r));
+        egui::ScrollArea::vertical().max_height(h).auto_shrink([false, false]).show(&mut ui, add);
+        self.y += h + 12.;
     }
 }

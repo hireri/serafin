@@ -401,6 +401,9 @@ impl App {
 
         let pause_inset = lerp(36.0..=28., dk);
         let pause = egui::Rect::from_center_size(pos2(base.max.x - pause_inset, base.center().y + drop), vec2(46., 46.));
+        // Beside the pause button once another device is there to play on (or is playing).
+        let show_devs = self.devices_shown() && (self.pl.remote.is_some() || !self.dev_cards().is_empty());
+        let devs_r = egui::Rect::from_center_size(pause.center() - vec2(44., 0.), vec2(44., 46.));
         // Registered under the buttons: swallows presses on the pill's background so the page below never sees them.
         ui.interact(rect, ui.scope_id().with("mini-block"), egui::Sense::click());
         if e < 0.25 {
@@ -411,6 +414,10 @@ impl App {
             let thumb = Rect::from_min_size(rect.min + vec2(9. * s, 9. * s), vec2(46. * ta, 46.) * s);
             let extra = 46. * (ta - 1.) * s;
             let (title, artist) = self.pl.song().map_or((String::new(), String::new()), |s| (s.title.clone(), s.artist_line().to_string()));
+            let artist = match self.mirror_of() {
+                Some((name, _)) => format!("On {name} · {artist}"),
+                None => artist,
+            };
             let url = self.pl.song().and_then(|s| s.thumbnail.clone());
             let fo = op * (1. - e / 0.25);
             let ui2 = &mut *ui;
@@ -422,7 +429,7 @@ impl App {
             }
             let pp = ui2.painter().clone();
             let left_pad = lerp(66.0..=56., dk);
-            let right_pad = lerp(64.0..=52., dk);
+            let right_pad = lerp(64.0..=52., dk) + if show_devs { 44. } else { 0. };
             let (tx, tw) = (rect.min.x + left_pad + extra, (base.width() - left_pad - extra - right_pad).max(0.));
             let column = Rect::from_min_max(pos2(tx, rect.min.y), pos2(tx + tw, rect.max.y));
             let turn = self.phone.anim.k.x;
@@ -450,6 +457,10 @@ impl App {
                 }
             });
             let bar = Rect::from_min_max(pos2(tx, rect.max.y - 13. * s), pos2(rect.max.x - right_pad, rect.max.y - 10. * s));
+            if self.pl.remote.is_some() {
+                let inset = rd.nw.max(rd.sw) as f32;
+                pp.rect_filled(Rect::from_min_max(pos2(rect.min.x + inset, rect.max.y - 2.), pos2(rect.max.x - inset, rect.max.y)), 0., t.ax);
+            }
             pp.rect_filled(bar, rad(2.), t.s3);
             pp.rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * self.pl.frac(), bar.height())), rad(2.), t.tx);
             ui2.set_opacity(op);
@@ -473,13 +484,24 @@ impl App {
             if hit.clicked() {
                 self.pl.toggle(&ctx);
             }
+            if show_devs {
+                let on = self.pl.remote.is_some();
+                let hit = ui.interact(devs_r, ui.scope_id().with("mini-devices"), egui::Sense::click());
+                if hit.is_pointer_button_down_on() {
+                    p.circle_filled(devs_r.center(), lerp(22.0..=19., dk), t.tx.gamma_multiply(0.1));
+                }
+                icon(ui, icon!("speaker"), devs_r.center(), lerp(22.0..=20., dk), if on { t.ax } else { t.tx });
+                if hit.clicked() {
+                    super::output_ui::open(&ctx);
+                }
+            }
             ui.set_opacity(op);
         }
         if e < 0.02 {
             crate::gfx::squish(ui, from, rect.center(), 1. - 0.018 * press);
         }
         let fall = base.min.y - full.min.y;
-        self.phone_mini_gesture(&ctx, rect, pause, e, fall);
+        self.phone_mini_gesture(&ctx, rect, if show_devs { pause.union(devs_r) } else { pause }, e, fall);
         true
     }
 

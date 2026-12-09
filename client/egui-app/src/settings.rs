@@ -391,6 +391,28 @@ const DESKTOP_ONLY: &[&str] = &[
     "Window opacity", "Custom title bar", "Keep playing in the tray", "Start minimized", "Launch on login", "Output device", "Seek step", "Progressive seek", "Volume step",
 ];
 
+/// Terms & privacy page; a `**line**` is a heading.
+pub(crate) const TERMS: &str = "**Terms**
+Serafin is a personal project shared among friends. It's provided as is, without any warranty. It isn't affiliated with or endorsed by YouTube, Google, Spotify, or any other service it connects to, and you're responsible for using those services within their own terms.
+
+**What stays on your device**
+Your sign-ins, library, settings, downloads and listening history are stored on your device. Serafin talks to YouTube, Spotify, Jellyfin and the other services you sign in to directly; their own privacy policies apply to what they receive.
+
+**Your profile**
+The name and picture you set in Settings are stored on this device. They're sent only to people in your parties and to your own linked devices, inside the encrypted connection.
+
+**Listen Together**
+Parties are end-to-end encrypted: the invite link carries the key, and only people you let in can read what the party plays, who's in it, or anyone's name and picture. The party server (party.aveline.fish) only passes encrypted messages between members and never stores them. It sees your IP address and an anonymous ID for the party.
+
+**Linked devices**
+History sync and playback across your devices are encrypted on your device with a key only your linked devices have. The server passes it to your other devices while they're online and never stores it. It sees your IP address and an anonymous ID for your devices, nothing more. Unlinking removes the key from this device.
+
+**Network**
+Connections to the party server pass through Cloudflare.
+
+**Questions**
+To ask what the server holds about you, or to have it removed, contact the operator at aveline.fish.";
+
 fn phone() -> bool {
     crate::phone::is_phone()
 }
@@ -1719,6 +1741,62 @@ impl App {
                 crate::toast::info("Search history cleared");
             }
         }
+        self.sec(ui, pg, "Linked devices");
+        let st = crate::sync::status();
+        let ago = st.last_sync.and_then(|t| t.elapsed().ok()).map(|d| match d.as_secs() / 60 {
+            0 => "Synced just now".to_string(),
+            m @ 1..=59 => format!("Synced {m} min ago"),
+            m => format!("Synced {} h ago", m / 60),
+        });
+        let desc = if !st.linked {
+            "Link your phone and computer once; plays from every source sync both ways".to_string()
+        } else if st.error.as_deref().is_some_and(|e| !e.is_empty()) {
+            "Can't reach the server, retrying".to_string()
+        } else if st.peers == 0 {
+            ago.map_or("Waiting for your other device".into(), |a| format!("{a} · other device offline"))
+        } else {
+            format!("{} · {} other device{} online", ago.unwrap_or("Syncing".into()), st.peers, if st.peers == 1 { "" } else { "s" })
+        };
+        if let Some(cy) = self.row(ui, pg, "Sync history with your other devices", &desc) {
+            if button(ui, &self.t, "sync-link", right, cy, if st.linked { "Show code" } else { "Link" }) {
+                self.link = Some(crate::link::Link::Show(crate::sync::new_code()));
+            }
+        }
+        if st.linked {
+            let (mut history, mut playback) = (crate::sync::history_on(), crate::sync::playback_on());
+            if let Some(cy) = self.row(ui, pg, "Sync listening history", "Send and receive plays between your devices") {
+                if toggle(ui, &self.t, "sync-history", right, cy, &mut history) {
+                    crate::sync::set_history(history);
+                }
+            }
+            if let Some(cy) = self.row(ui, pg, "Playback across devices", "Play on your other devices and control them from here; off while in a party") {
+                if toggle(ui, &self.t, "sync-playback", right, cy, &mut playback) {
+                    crate::sync::set_playback(playback);
+                }
+            }
+            if let Some(cy) = self.row(ui, pg, "This device's name", &format!("How your other devices list it · {}", crate::sync::device_name())) {
+                let id = ui.scope_id().with("sync-device-name");
+                let mut buf = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(crate::sync::custom_name);
+                if text_field(ui, &self.t, "sync-device-name", right, cy, &mut buf, false) {
+                    crate::sync::set_device_name(&buf);
+                }
+                ui.data_mut(|d| d.insert_temp(id, buf));
+            }
+            if let Some(cy) = self.row(ui, pg, "Unlink this device", "Stops syncing; your history stays here") {
+                if danger_button(ui, &self.t, "sync-unlink", right, cy, "Unlink") {
+                    self.link = Some(crate::link::Link::Unlink);
+                }
+            }
+        }
+        // The phone's Link sheet has its own paste field.
+        if crate::phone::is_phone() {
+            return;
+        }
+        if let Some(cy) = self.row(ui, pg, "Enter a code", "Paste a code or link from your other device") {
+            if button(ui, &self.t, "sync-enter", right, cy, "Enter") {
+                self.link = Some(crate::link::Link::Enter(String::new()));
+            }
+        }
     }
 
     /// Audio cache and the files the app keeps on disk.
@@ -2339,6 +2417,7 @@ impl App {
     }
 
     fn accounts(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
+        self.profile_settings(ui, pg);
         // The sign-in cards are laid out by `accounts_panel` with 16px of inset, so give it a rect 16px wider each side.
         let wide = Rect::from_min_max(pos2(pg.x0 - 16., pg.y), pos2(pg.x1 + 16., pg.y + 300.));
         pg.y += self.accounts_panel(ui, wide, pg.y - 16.);
@@ -2349,6 +2428,59 @@ impl App {
         }
         if !pg.narrow {
             self.party_notifications(ui, pg);
+        }
+    }
+
+    /// The name and picture friends see in parties.
+    fn profile_settings(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
+        self.sec(ui, pg, "Profile");
+        let right = pg.right();
+        if let Some(cy) = self.row(ui, pg, "Name", "Shown to friends in parties and on your other devices") {
+            let id = ui.scope_id().with("profile-name");
+            let mut buf = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(crate::profile::name);
+            if text_field(ui, &self.t, "profile-name", right, cy, &mut buf, false) {
+                crate::profile::save_name(&buf);
+            }
+            ui.data_mut(|d| d.insert_temp(id, buf));
+        }
+        let name = Some(crate::profile::name()).filter(|n| !n.is_empty()).or_else(|| self.user_name());
+        let pic = crate::profile::picture_uri();
+        if let Some(cy) = self.row(ui, pg, "Picture", "Stored on this device and sent only to people in your parties") {
+            self.avatar(ui, pic.as_deref(), pos2(right - 16., cy), 16., name.as_deref());
+        }
+        if let Some(cy) = self.row(ui, pg, "Choose a picture", "") {
+            if button(ui, &self.t, "profile-choose", right, cy, "Choose…") {
+                let ctx = ui.ctx().clone();
+                std::thread::spawn(move || {
+                    let file = rfd::FileDialog::new().set_title("Choose a picture").add_filter("Image", &["jpg", "jpeg", "png", "webp"]).pick_file();
+                    if let Some(Err(e)) = file.map(crate::profile::set_avatar_from_file) {
+                        crate::toast::error(e);
+                    }
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if let Some(url) = self.youtube_user().and_then(|u| u.0) {
+            if let Some(cy) = self.row(ui, pg, "Use your YouTube picture", "Copied once, it does not follow the account") {
+                if button(ui, &self.t, "profile-youtube", right, cy, "Use") {
+                    let ctx = ui.ctx().clone();
+                    std::thread::spawn(move || {
+                        let mut b = vec![];
+                        let got = ureq::get(&url).call().map_err(|e| e.to_string()).and_then(|r| std::io::Read::read_to_end(&mut std::io::Read::take(r.into_reader(), 8 << 20), &mut b).map_err(|e| e.to_string()));
+                        if let Err(e) = got.and_then(|_| crate::profile::set_avatar_from_bytes(&b)) {
+                            crate::toast::error(e);
+                        }
+                        ctx.request_repaint();
+                    });
+                }
+            }
+        }
+        if pic.is_some() {
+            if let Some(cy) = self.row(ui, pg, "Remove picture", "") {
+                if danger_button(ui, &self.t, "profile-remove", right, cy, "Remove") {
+                    crate::profile::clear_avatar();
+                }
+            }
         }
     }
 
@@ -2610,6 +2742,12 @@ impl App {
                 ui.painter().galley(body.min, g, self.t.tm);
             }
         }
+        }
+        self.sec(ui, pg, "Legal");
+        if let Some(cy) = self.row(ui, pg, "Terms & privacy", "What Serafin stores, and what the party and sync servers see") {
+            if button(ui, &self.t, "terms", right, cy, "Read") {
+                self.link = Some(crate::link::Link::Terms);
+            }
         }
         self.sec(ui, pg, "Reset");
         if let Some(cy) = self.row(ui, pg, "Reset preferences", "Keeps your sign-ins and proxy") {

@@ -26,6 +26,8 @@ import io.ktor.server.routing.routing
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import java.security.SecureRandom
 import java.util.Base64
 
@@ -167,6 +169,7 @@ fun startDaemon(): Pair<Int, String> {
                 if (Settings.reportHistory()) PlayLog.default.add(t.copy(source = t.source.takeIf { it != "youtube" } ?: "yt"))
                 call.respond(HttpStatusCode.NoContent)
             }
+            post("/history/import") { call.respond(buildJsonObject { put("added", PlayLog.default.import(call.receive<List<PlayDto>>())) }) }
             get("/history/plays") { call.respond(PlayLog.default.all()) }
             get("/youtube/library/{kind}") { call.respond(Services.library(call.parameters["kind"]!!)) }
             get("/youtube/albums/{id}") { call.respond(Services.album(call.parameters["id"]!!)) }

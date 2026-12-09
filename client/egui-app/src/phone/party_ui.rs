@@ -63,11 +63,9 @@ pub fn open_room_sheet(app: &mut App) {
     app.phone.party.sheet = true;
 }
 
-/// A pasted or typed party code: 8 letters and digits (a dash in the middle is fine), at least one of each.
+/// A pasted party invite: the link or the bare 64-hex secret.
 pub fn is_code(s: &str) -> bool {
-    let s = s.trim();
-    let ok = s.len() >= 8 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') && s.chars().filter(|c| *c != '-').count() == 8;
-    ok && s.chars().any(|c| c.is_ascii_digit()) && s.chars().any(|c| c.is_ascii_alphabetic())
+    crate::sync::parse_code(s).is_some()
 }
 
 /// "Seen twice, then gone": whether the "Listen together" nudge still shows.
@@ -90,9 +88,9 @@ impl App {
         }
     }
 
-    /// Join row at the top of the search results while the typed text looks like a party code.
+    /// Join row at the top of the search results while the typed text is a party invite.
     pub(crate) fn phone_code_row(&mut self, ui: &mut Ui, rect: Rect) {
-        let code = self.phone.dock.q.trim().to_uppercase();
+        let code = self.phone.dock.q.trim().to_string();
         let t = self.t;
         let row = Rect::from_min_size(rect.min + vec2(16., 6.), vec2(rect.width() - 32., 60.));
         let hit = ui.interact(row, ui.scope_id().with("code-row"), Sense::click());
@@ -104,13 +102,13 @@ impl App {
         p.rect_filled(ic, 10., t.axc);
         icon(ui, icon!("party"), ic.center(), 24., t.tx);
         let tx = ic.max.x + 12.;
-        trunc(p, pos2(tx, row.center().y - 9.), row.max.x - tx - 90., &format!("Join party {code}"), font_w(15., Weight::Semi), t.tx);
+        trunc(p, pos2(tx, row.center().y - 9.), row.max.x - tx - 90., "Join this party", font_w(15., Weight::Semi), t.tx);
         trunc(p, pos2(tx, row.center().y + 10.), row.max.x - tx - 90., if self.party.room.is_some() { "Leaves your current party" } else { "Listen together" }, font(13.), t.tm);
         let jb = Rect::from_center_size(pos2(row.max.x - 30., row.center().y), vec2(60., 36.));
         p.rect_filled(jb, 18., CREAM);
         p.text(jb.center(), Align2::CENTER_CENTER, "Join", font_w(14., Weight::Semi), INK);
         if hit.clicked() {
-            let (name, av, ctx) = (self.party_name(), self.my_avatar(), ui.ctx().clone());
+            let (name, av, ctx) = (self.party_name(), self.party_avatar(), ui.ctx().clone());
             if self.party.room.is_some() {
                 self.party.leave();
             }
@@ -548,7 +546,7 @@ impl App {
         let w = ui.available_width();
         let busy = self.party.busy();
         let blocked = busy.is_some() || self.sp.busy;
-        let (name, av) = (self.party_name(), self.my_avatar());
+        let (name, av) = (self.party_name(), self.party_avatar());
         let glass = super::player::has_backdrop(&ctx);
         let card_bg = if glass { t.tx.gamma_multiply(0.07) } else { t.s1 };
         let btn_bg = if glass { t.tx.gamma_multiply(0.12) } else { t.s3 };
@@ -563,12 +561,13 @@ impl App {
             let p = ui.painter();
             p.rect_filled(c, 16., card_bg);
             let left = (MAX as usize).saturating_sub(room.members.len());
-            p.text(c.min + vec2(16., 20.), Align2::LEFT_CENTER, if left == 0 { "PARTY CODE · FULL".to_string() } else { format!("PARTY CODE · {left} LEFT") }, font_w(11., Weight::Semi), t.tm);
-            p.text(c.min + vec2(16., 46.), Align2::LEFT_CENTER, &room.code, egui::FontId::monospace(19.), t.tx);
-            let copy = Rect::from_center_size(pos2(c.max.x - 12. - 35., c.center().y), vec2(70., 38.));
-            if button_small(ui, "Copy", btn_bg, t.tx, copy) {
-                ctx.copy_text(room.code.clone());
-                crate::toast::info("Code copied");
+            let link = crate::party::invite_url(&room.code);
+            p.text(c.min + vec2(16., 20.), Align2::LEFT_CENTER, if left == 0 { "INVITE LINK · FULL".to_string() } else { format!("INVITE LINK · {left} LEFT") }, font_w(11., Weight::Semi), t.tm);
+            trunc(p, c.min + vec2(16., 46.), c.width() - 32. - 100., link.split_once("://").map_or(link.as_str(), |s| s.1), egui::FontId::monospace(13.), t.tx);
+            let copy = Rect::from_center_size(pos2(c.max.x - 12. - 45., c.center().y), vec2(90., 38.));
+            if button_small(ui, "Copy link", btn_bg, t.tx, copy) {
+                ctx.copy_text(link);
+                crate::toast::info("Invite link copied");
             }
             ui.add_space(8.);
             if host && !room.requests.is_empty() {
@@ -722,7 +721,7 @@ impl App {
         let field = Rect::from_min_max(r.min, pos2(r.max.x - jw - 8., r.max.y));
         ui.painter().rect_filled(field, 24., card_bg);
         let te = ui.put(field.shrink2(vec2(18., 0.)), egui::TextEdit::singleline(&mut self.phone.party.code).frame(egui::Frame::NONE).font(font(16.)).text_color(t.tx)
-            .align(egui::Align2::LEFT_CENTER).hint_text(egui::RichText::new("Enter a party code or link").color(t.tm)).desired_width(field.width() - 36.));
+            .align(egui::Align2::LEFT_CENTER).hint_text(egui::RichText::new("Paste an invite link").color(t.tm)).desired_width(field.width() - 36.));
         super::ime::bind(ui.ctx(), &te, &mut self.phone.party.code);
         let enter = te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         let go = Rect::from_min_max(pos2(r.max.x - jw, r.min.y), r.max);

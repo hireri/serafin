@@ -55,6 +55,9 @@ func Run() {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/ws", server.handleWebSocket)
+	mux.HandleFunc("/relay", server.handleRelay)
+	mux.HandleFunc("/pair", server.handlePair)
+	mux.HandleFunc("/join", server.handleJoin)
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)

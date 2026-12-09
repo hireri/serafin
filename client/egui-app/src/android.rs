@@ -564,6 +564,22 @@ pub fn haptic(kind: i32) {
     call_activity("performHaptic", "(I)V", &[jni::objects::JValue::Int(kind)]);
 }
 
+/// Kotlin's `SerafinActivity` when opened by a `serafin://pair/<code>` link (the UI asks before pairing) or a `serafin://join/<invite>` one (asks the host to join).
+#[no_mangle]
+pub extern "system" fn Java_fish_aveline_serafin_Playback_nativePairLink(mut env: jni::JNIEnv, _class: jni::objects::JClass, uri: jni::objects::JString) {
+    if let Ok(uri) = env.get_string(&uri) {
+        let uri = String::from(uri);
+        if uri.starts_with("serafin://join") {
+            crate::party::set_pending_invite(&uri);
+        } else {
+            crate::sync::set_pending_link(&uri);
+        }
+    }
+    if let Some(wake) = WAKE.lock().unwrap().as_ref() {
+        wake();
+    }
+}
+
 /// Set by `Playback.nativeOutputsChanged` whenever Android's audio output list or active route changes.
 static OUTPUTS_GEN: AtomicU64 = AtomicU64::new(1);
 

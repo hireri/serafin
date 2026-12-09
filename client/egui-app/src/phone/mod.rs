@@ -209,6 +209,7 @@ impl App {
         self.delete_modal(&ctx);
         self.playlist_picker(&ctx);
         self.name_modal(&ctx);
+        self.link_modal(&ctx);
         self.dropped_cover(&ctx);
         super::phone::sleep_ui::show(&ctx, &t, self);
         super::phone::output_ui::show(&ctx, &t, self);

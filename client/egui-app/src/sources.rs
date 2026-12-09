@@ -474,6 +474,11 @@ impl Sources {
         plan
     }
 
+    /// Ids of the enabled sources: what this device can play, for the other devices to check.
+    pub fn enabled_ids(&self) -> Vec<String> {
+        self.lock().list.as_ref().and_then(|l| l.as_ref().ok()).map(|l| l.iter().filter(|s| s.enabled).map(|s| s.id.clone()).collect()).unwrap_or_default()
+    }
+
     /// Ids of the enabled sources that can do `cap`.
     pub fn with_cap(&self, cap: &str) -> Vec<String> {
         self.lock().list.as_ref().and_then(|l| l.as_ref().ok()).map(|l| l.iter().filter(|s| s.enabled && s.caps.iter().any(|c| c == cap)).map(|s| s.id.clone()).collect()).unwrap_or_default()

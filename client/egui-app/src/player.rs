@@ -244,6 +244,15 @@ pub struct Player {
     /// Songs dropped by the last clear, with the id of the song they followed, for undo.
     cleared: Option<(String, Vec<Song>)>,
     pub playing: bool,
+    /// Mirror mode: the id of the linked device that plays (see `remote.rs`). The queue and playhead are its, the engine stays idle,
+    /// and the transport controls send it commands instead of acting here.
+    pub remote: Option<String>,
+    /// Mirror mode: the speaker's playhead in seconds at its epoch ms, and where its queue's current song sits in its whole queue.
+    mpos: (f32, i64),
+    /// The id of the last command sent to the speaker.
+    sent: std::cell::Cell<u64>,
+    /// Mirror mode: what a command changed here before the speaker confirmed it; frames that disagree are stale until then.
+    hold: Option<Hold>,
     /// Playhead in seconds. Read from the engine while a stream is loaded; while resolving, where playback will start.
     pub pos: f32,
     /// True when the engine holds the current song's stream.
@@ -333,6 +342,37 @@ pub(crate) fn clock(s: f32) -> String {
 }
 
 /// Fisher-Yates driven by a time-seeded xorshift64; no RNG crate needed for a queue order.
+/// Songs of a queue that other devices see; a longer queue is cut here.
+pub const QUEUE_MAX: usize = 600;
+
+/// Where the shared slice of a `cur`-deep queue starts: the current song sits in the middle of the slice, so a queue
+/// longer than the slice still travels with the song that is playing.
+fn window_start(cur: usize) -> usize {
+    cur.saturating_sub(QUEUE_MAX / 2)
+}
+
+/// FNV-1a over the shared ids, each followed by a zero so `["ab", "c"]` and `["a", "bc"]` differ. Not `DefaultHasher`:
+/// this value is compared between devices and Rust releases, and only this one is the same everywhere. Never zero.
+fn queue_hash<'a>(ids: impl Iterator<Item = &'a str>) -> u64 {
+    ids.fold(0xcbf2_9ce4_8422_2325, |h, id| {
+        id.as_bytes().iter().chain(&[0u8]).fold(h, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3))
+    })
+    .max(1)
+}
+
+/// How long the speaker has to confirm a command before its frames count again.
+const HOLD: Duration = Duration::from_secs(4);
+
+/// A mirror's expectation after a command: the song, whether it plays, and where the playhead should be (seconds at epoch ms).
+struct Hold {
+    until: Instant,
+    /// The command whose result this expects; the speaker confirms it by acknowledging this id.
+    cmd: u64,
+    id: Option<String>,
+    playing: bool,
+    pos: Option<(f32, i64)>,
+}
+
 struct Queued {
     id: String,
     vid: String,
@@ -417,7 +457,7 @@ fn own_copy(t: &Track) -> Option<audio::StreamInfo> {
 
 impl Player {
     pub fn new(engine: audio::Engine) -> Self {
-        Player { engine, touches: 0, quality: None, queue: vec![], cur: 0, hist: false, played: Default::default(), played_t: f64::NEG_INFINITY, #[cfg(feature = "testctl")] halted: false, tab_t: f64::NEG_INFINITY, cleared: None, playing: false, pos: 0., loaded: false, scrub: false, seeks: 0, ends: 0, pending: None, req: 0, retried: false, error: None, shuffle: false, repeat: 0, endless: false, radio_off: false, no_dupes: false, skip_on_error: false, off: vec![], alts: Default::default(), alt_job: None, alt_wait: None, fails: 0, qdrag: None, qgen: 0, starts: 0, qgrab: 26., qjump: None, qsettle: None, more: None, seeded: String::new(), radio_job: None, liked: false, like: None, like_event: None, scroll: 0., qscroll: 0., lyr_warm: 0, lyr_anim: LyrAnim::default(), card_scroll: 0., lyr: Lyr::Idle, lyr_alts: vec![], lyr_rx: None, lyr_touched: false, lyr_best: false, lyr_pick: Default::default(), romaji: false, lyr_size: 1., shown: (PlayerView::Art, f64::NEG_INFINITY), ahead: None, queued: None }
+        Player { engine, touches: 0, quality: None, queue: vec![], cur: 0, hist: false, played: Default::default(), played_t: f64::NEG_INFINITY, #[cfg(feature = "testctl")] halted: false, tab_t: f64::NEG_INFINITY, cleared: None, playing: false, remote: None, mpos: (0., 0), sent: Default::default(), hold: None, pos: 0., loaded: false, scrub: false, seeks: 0, ends: 0, pending: None, req: 0, retried: false, error: None, shuffle: false, repeat: 0, endless: false, radio_off: false, no_dupes: false, skip_on_error: false, off: vec![], alts: Default::default(), alt_job: None, alt_wait: None, fails: 0, qdrag: None, qgen: 0, starts: 0, qgrab: 26., qjump: None, qsettle: None, more: None, seeded: String::new(), radio_job: None, liked: false, like: None, like_event: None, scroll: 0., qscroll: 0., lyr_warm: 0, lyr_anim: LyrAnim::default(), card_scroll: 0., lyr: Lyr::Idle, lyr_alts: vec![], lyr_rx: None, lyr_touched: false, lyr_best: false, lyr_pick: Default::default(), romaji: false, lyr_size: 1., shown: (PlayerView::Art, f64::NEG_INFINITY), ahead: None, queued: None }
     }
 
     /// Drops every stored egui timestamp. A new window's `Context` restarts its clock near zero, so times taken from the
@@ -438,6 +478,132 @@ impl Player {
 
     pub fn song(&self) -> Option<&Song> {
         self.queue.get(self.cur)
+    }
+
+    /// Sends the speaker a command when mirroring; true if it did.
+    fn ask(&self, op: &str, arg: f64) -> bool {
+        let Some(to) = &self.remote else { return false };
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        // Starts at the clock so ids stay ahead of any the speaker saw from an earlier run.
+        let id = (crate::sync::epoch_ms() as u64 * 1000).max(SEQ.load(std::sync::atomic::Ordering::Relaxed) + 1);
+        SEQ.store(id, std::sync::atomic::Ordering::Relaxed);
+        self.sent.set(id);
+        crate::sync::send_msg(crate::sync::Msg::Cmd { to: to.clone(), op: op.into(), arg, id });
+        true
+    }
+
+    /// Where this queue's shared slice starts; see `window_start`.
+    fn slice_start(&self) -> usize {
+        window_start(self.cur)
+    }
+
+    /// Hash of the songs the shared slice holds: what the devices compare to know they hold the same queue.
+    pub fn queue_key(&self) -> u64 {
+        queue_hash(self.queue.iter().skip(self.slice_start()).take(QUEUE_MAX).map(|s| s.id.as_str()))
+    }
+
+    /// The songs a device shares of its queue: all of it, or the slice around the current one when it is longer.
+    pub fn shared_queue(&self) -> Vec<Track> {
+        self.queue.iter().skip(self.slice_start()).take(QUEUE_MAX).map(Song::track).collect()
+    }
+
+    /// The current song's index inside `shared_queue`, which is what goes on the wire.
+    pub fn shared_index(&self) -> usize {
+        self.cur - self.slice_start()
+    }
+
+    /// Follows `dev`'s playback: its queue, playhead and modes replace what is here, and local audio stops. A frame without a
+    /// queue (`n.qkey` says it is unchanged) keeps the queue held here; false if that is not the queue the speaker means.
+    pub fn mirror(&mut self, ctx: &egui::Context, dev: &str, n: &crate::sync::Now) -> bool {
+        if n.queue.is_empty() && n.qkey != self.queue_key() {
+            return false;
+        }
+        if let Some(h) = self.hold.take().filter(|h| h.until > Instant::now()) {
+            let now = crate::sync::epoch_ms();
+            let at = crate::remote::extrapolate(n.pos_ms as f32 / 1000., n.at_ms, now, n.playing);
+            let agrees = n.track.as_ref().map(|t| &t.id) == h.id.as_ref()
+                && n.playing == h.playing
+                && h.pos.is_none_or(|(p, t)| (at - crate::remote::extrapolate(p, t, now, n.playing)).abs() < 3.);
+            // The speaker has not caught up with the command yet: keep what the user already sees. One that never acknowledges
+            // (an older version) is trusted again once its frames agree or the hold runs out.
+            if n.ack < h.cmd && !agrees {
+                self.hold = Some(h);
+                return true;
+            }
+        }
+        if self.remote.is_none() {
+            self.retire(ctx, None);
+            self.engine.stop();
+            self.engine.pause();
+            (self.pending, self.queued, self.ahead, self.loaded, self.quality) = (None, None, None, false, None);
+            self.req += 1;
+        }
+        self.remote = Some(dev.into());
+        let was = self.song().map(|s| s.id.clone());
+        if !n.queue.is_empty() {
+            self.queue = n.queue.iter().map(song_of).collect();
+        }
+        let cur = n.cur_index.min(self.queue.len().saturating_sub(1));
+        if self.queue.get(cur).map(|s| &s.id) != was.as_ref() {
+            self.enter(ctx, cur);
+        }
+        self.cur = cur;
+        self.playing = n.playing;
+        (self.shuffle, self.repeat) = (n.shuffle, n.repeat.min(2));
+        self.mpos = (n.pos_ms as f32 / 1000., n.at_ms);
+        self.pos = self.mirror_pos();
+        true
+    }
+
+    /// Records what a command just changed here, for `mirror` to hold until the speaker reports the same.
+    fn optimistic(&mut self, pos: Option<f32>) {
+        self.hold = Some(Hold { until: Instant::now() + HOLD, cmd: self.sent.get(), id: self.song().map(|s| s.id.clone()), playing: self.playing, pos: pos.map(|p| (p, crate::sync::epoch_ms())) });
+    }
+
+    /// Mirror mode: shows queue item `i` playing from the start while the speaker is still being asked to go there.
+    fn mirror_step(&mut self, ctx: &egui::Context, i: usize) {
+        if i >= self.queue.len() {
+            return;
+        }
+        self.enter(ctx, i);
+        self.playing = true;
+        self.pos = 0.;
+        self.mpos = (0., crate::sync::epoch_ms());
+        self.optimistic(Some(0.));
+    }
+
+    fn mirror_pos(&self) -> f32 {
+        let at = crate::remote::extrapolate(self.mpos.0, self.mpos.1, crate::sync::epoch_ms(), self.playing);
+        let d = self.dur();
+        if d > 0. { at.min(d) } else { at }
+    }
+
+    /// Stops mirroring and keeps the queue, paused, at the last known playhead.
+    pub fn leave_remote(&mut self) {
+        self.hold = None;
+        if self.remote.take().is_some() {
+            self.playing = false;
+        }
+    }
+
+    /// Mirror mode's way out for a new queue started here.
+    fn unmirror(&mut self) {
+        self.remote = None;
+        self.playing = false;
+        // The hold describes a command sent to the speaker; nothing is answering it any more.
+        self.hold = None;
+    }
+
+    /// Becomes the speaker again from the mirrored song and playhead, without asking the other device.
+    pub fn resume_here(&mut self, ctx: &egui::Context) {
+        let (at, was) = (self.mirror_pos(), self.playing);
+        self.leave_remote();
+        if self.song().is_some() {
+            self.play_at(ctx, self.cur, at);
+            if !was {
+                self.toggle(ctx);
+            }
+        }
     }
 
     /// Plays the `n`th song after the current one (1 is the next).
@@ -604,6 +770,9 @@ impl Player {
 
     /// Puts the first `window` upcoming songs in the order of `ids`, dropping those left out; songs beyond it stay.
     pub fn reorder_upcoming(&mut self, ids: &[String], window: usize) {
+        if self.remote.is_some() {
+            return;
+        }
         let from = (self.cur + 1).min(self.queue.len());
         let to = (from + window).min(self.queue.len());
         let mut old: Vec<Song> = self.queue.drain(from..to).collect();
@@ -622,6 +791,7 @@ impl Player {
         if start >= tracks.len() {
             return;
         }
+        self.unmirror();
         self.starts += 1;
         self.retire(ctx, tracks.get(start).map(|t| t.id.clone()));
         self.queue = tracks.iter().map(song_of).collect();
@@ -653,6 +823,9 @@ impl Player {
 
     /// Adds `tracks` right after the current song (`next`) or at the end of the queued songs; with an empty queue they start playing.
     pub fn enqueue(&mut self, ctx: &egui::Context, tracks: &[Track], next: bool) {
+        if self.remote.is_some() {
+            return crate::toast::info("The queue of another device can't be edited yet");
+        }
         self.touches = self.touches.wrapping_add(1);
         if self.queue.is_empty() {
             return self.play_tracks(ctx, tracks, 0, false);
@@ -673,6 +846,9 @@ impl Player {
 
     /// Drops queue item `i`; the current song is not removable.
     pub fn remove_at(&mut self, i: usize) {
+        if self.remote.is_some() {
+            return;
+        }
         self.touches = self.touches.wrapping_add(1);
         if i != self.cur && i < self.queue.len() {
             self.qjump = None;
@@ -685,6 +861,9 @@ impl Player {
 
     /// Moves upcoming song `from` to index `to`. A song placed by hand counts as queued, so it stays ahead of endless mode's.
     pub fn move_to(&mut self, from: usize, to: usize) {
+        if self.remote.is_some() {
+            return;
+        }
         self.touches = self.touches.wrapping_add(1);
         let n = self.queue.len();
         if from != to && from > self.cur && to > self.cur && from < n && to < n {
@@ -698,6 +877,9 @@ impl Player {
 
     /// Replaces every song after the current one (a party's shared queue).
     pub fn set_upcoming(&mut self, tracks: &[Track]) {
+        if self.remote.is_some() {
+            return;
+        }
         if !self.queue.is_empty() {
             self.queue.truncate(self.cur + 1);
             self.queue.extend(tracks.iter().map(song_of));
@@ -707,6 +889,9 @@ impl Player {
 
     /// Drops every song after the current one.
     pub fn clear_upcoming(&mut self) {
+        if self.remote.is_some() {
+            return;
+        }
         self.touches = self.touches.wrapping_add(1);
         // Also stops a library shuffle still adding songs.
         self.starts += 1;
@@ -732,6 +917,9 @@ impl Player {
 
     /// Moves queue item `i` to play right after the current song.
     pub fn move_next(&mut self, i: usize) {
+        if self.remote.is_some() {
+            return;
+        }
         self.touches = self.touches.wrapping_add(1);
         if i > self.cur + 1 && i < self.queue.len() {
             let s = self.queue.remove(i);
@@ -741,6 +929,9 @@ impl Player {
 
     pub fn play_index(&mut self, ctx: &egui::Context, i: usize) {
         self.touches = self.touches.wrapping_add(1);
+        if self.ask("jump", i as f64) {
+            return self.mirror_step(ctx, i);
+        }
         if i < self.queue.len() {
             self.play_at(ctx, i, 0.);
         }
@@ -769,6 +960,7 @@ impl Player {
         if songs.is_empty() {
             return;
         }
+        self.unmirror();
         let start = if shuffle {
             shuffle_in_place(&mut songs);
             0
@@ -794,7 +986,8 @@ impl Player {
     /// Logs the song being left as played if its stream loaded (one that never started was not heard). `next` is the song
     /// taking over when the queue is about to be replaced: the same song again is a reload, not a second play.
     fn retire(&mut self, ctx: &egui::Context, next: Option<String>) {
-        if !self.loaded {
+        // A mirror hears nothing itself; the speaker keeps the history.
+        if !self.loaded || self.remote.is_some() {
             return;
         }
         if let Some(s) = self.queue.get(self.cur).filter(|s| next.as_ref() != Some(&s.id)) {
@@ -916,6 +1109,11 @@ impl Player {
     /// A track swipe landed on queue item `i`. It already showed the song arriving, so the queue does not fly it in again.
     pub fn swipe_to(&mut self, ctx: &egui::Context, i: usize) {
         self.touches = self.touches.wrapping_add(1);
+        if self.ask("jump", i as f64) {
+            self.mirror_step(ctx, i);
+            self.qjump = None;
+            return;
+        }
         self.play_at(ctx, i, 0.);
         self.qjump = None;
     }
@@ -929,6 +1127,12 @@ impl Player {
 
     pub fn next(&mut self, ctx: &egui::Context) {
         self.touches = self.touches.wrapping_add(1);
+        if self.ask("next", 0.) {
+            if let Some(i) = self.neighbour(-1.) {
+                self.mirror_step(ctx, i);
+            }
+            return;
+        }
         match self.neighbour(-1.) {
             Some(i) => {
                 let skipped = i.saturating_sub(self.cur + 1);
@@ -943,6 +1147,16 @@ impl Player {
 
     pub fn prev(&mut self, ctx: &egui::Context) {
         self.touches = self.touches.wrapping_add(1);
+        if self.ask("prev", 0.) {
+            match self.neighbour(1.).filter(|_| self.pos <= 3.) {
+                Some(i) => self.mirror_step(ctx, i),
+                None => {
+                    (self.pos, self.mpos) = (0., (0., crate::sync::epoch_ms()));
+                    self.optimistic(Some(0.));
+                }
+            }
+            return;
+        }
         match self.neighbour(1.).filter(|_| self.pos <= 3.) {
             Some(i) => self.play_at(ctx, i, 0.),
             None => self.seek(0.),
@@ -1044,6 +1258,11 @@ impl Player {
         self.touches = self.touches.wrapping_add(1);
         self.pos = secs;
         self.seeks = self.seeks.wrapping_add(1);
+        if self.ask("seek", secs as f64) {
+            self.mpos = (secs, crate::sync::epoch_ms());
+            self.optimistic(Some(secs));
+            return;
+        }
         if self.loaded {
             self.engine.seek(secs);
         }
@@ -1051,6 +1270,9 @@ impl Player {
 
     /// Turning shuffle on reorders the songs after the current one; the current song keeps its place.
     pub fn toggle_shuffle(&mut self) {
+        if self.remote.is_some() {
+            return;
+        }
         self.shuffle = !self.shuffle;
         if self.shuffle && self.cur + 1 < self.queue.len() {
             shuffle_in_place(&mut self.queue[self.cur + 1..]);
@@ -1058,10 +1280,16 @@ impl Player {
     }
 
     pub fn toggle_repeat(&mut self) {
+        if self.remote.is_some() {
+            return;
+        }
         self.repeat = (self.repeat + 1) % 3;
     }
 
     pub fn toggle_endless(&mut self) {
+        if self.remote.is_some() {
+            return;
+        }
         self.endless = !self.endless;
     }
 
@@ -1206,6 +1434,12 @@ impl Player {
 
     pub fn toggle(&mut self, ctx: &egui::Context) {
         self.touches = self.touches.wrapping_add(1);
+        if self.ask(if self.playing { "pause" } else { "play" }, 0.) {
+            self.mpos = (self.pos, crate::sync::epoch_ms());
+            self.playing = !self.playing;
+            self.optimistic(None);
+            return;
+        }
         if self.playing {
             self.playing = false;
             self.engine.pause();
@@ -1221,6 +1455,13 @@ impl Player {
 
     /// Applies a finished stream lookup, handles engine events and refreshes the playhead; called every frame (also while the sidebar is collapsed).
     pub fn tick(&mut self, ctx: &egui::Context) {
+        if self.remote.is_some() {
+            if self.playing && !self.scrub {
+                self.pos = self.mirror_pos();
+                ctx.request_repaint_after(Duration::from_millis(250));
+            }
+            return;
+        }
         for ev in self.engine.poll_events() {
             // Events from a stream that was replaced or stopped are stale.
             if !self.loaded {
@@ -2223,6 +2464,7 @@ impl App {
             self.scrub_bar(ui, scrub, &Theme { tx: scrub_fill, ..it }, s(4., 7.), s(6., 8.));
         }
         let fade = self.fade();
+        let (show_devs, mirror) = (ph.is_none() && self.devices_shown(), self.mirror_of());
         let pl = &mut self.pl;
         let dur = pl.dur();
         let (title, artist, album) = pl.song().map_or_else(|| ("Nothing playing".to_string(), "Pick a song to start listening".to_string(), String::new()), |s| (s.title.clone(), s.artist_line().to_string(), s.album.clone()));
@@ -2318,7 +2560,7 @@ impl App {
         icon(ui, icon!("vhi"), pos2(x1 - 8., vol_y), 16., dodge_at(pos2(x1 - 8., vol_y), 0.67, false));
         let vol_rect = Rect::from_min_max(pos2(x0 + 26., vol_y - s(2., 3.5)), pos2(x1 - 26., vol_y + s(2., 3.5)));
         #[cfg(target_os = "android")]
-        let sys_vol = !self.opts.independent_volume;
+        let sys_vol = !self.opts.independent_volume && pl.remote.is_none();
         #[cfg(not(target_os = "android"))]
         let sys_vol = false;
         #[cfg(target_os = "android")]
@@ -2387,7 +2629,7 @@ impl App {
                 scrub.min.y - 34.
             };
             crate::phone::sleep_ui::sleep_chip(ui, &self.sleep, pos2(x0, sleep_y), it.tx);
-            crate::phone::output_ui::caption(ui, &it, pos2((x0 + x1) / 2., modes_y + 46. * g), w, user.as_deref());
+            crate::phone::output_ui::caption(ui, &it, pos2((x0 + x1) / 2., modes_y + 46. * g), w, user.as_deref(), mirror.clone());
         }
 
         // Header: album name (compact views) + hide button.
@@ -2404,7 +2646,7 @@ impl App {
             p.circle_filled(hide_at, 16., disc);
         }
         if va > 0.01 && !phone {
-            trunc(&p, pos2(x0 + 4., top + 16.), w - if self.opts.viz_style > 0 { 120. } else { 82. }, if album.is_empty() { &title } else { &album }, font_w(13., Weight::Semi), it.tx.gamma_multiply(va));
+            trunc(&p, pos2(x0 + 4., top + 16.), w - if self.opts.viz_style > 0 { 120. } else { 82. } - if show_devs { 38. } else { 0. }, if album.is_empty() { &title } else { &album }, font_w(13., Weight::Semi), it.tx.gamma_multiply(va));
         }
         let hide_hit = ha > 0.05 && glyph_button(ui, "hide", hide_at, 32., icon!("colr"), 16., (if va < 0.5 { it.tx } else { it.tm }).gamma_multiply(ha)).pressed();
         let hide = hide_hit;
@@ -2433,6 +2675,11 @@ impl App {
             p.circle_filled(at, 16., disc_fill(light).gamma_multiply((1. - va) * ha));
         }
         let expand = ph.is_none() && ha > 0.05 && glyph_button(ui, "expand", at, 32., icon!("expand"), 16., (if va < 0.5 { it.tx } else { it.tm }).gamma_multiply(ha)).tip(&self.t, "Fullscreen (F)").pressed();
+        if show_devs && ha > 0.05 {
+            let at = at - vec2(38., 0.);
+            p.circle_filled(at, 16., disc_fill(light).gamma_multiply((1. - va) * ha));
+            crate::remote::devices_button(ui, &self.t, &mut self.devs, mirror.is_some(), at, (if va < 0.5 { it.tx } else { it.tm }).gamma_multiply(ha));
+        }
         // Identity row; in the art view it sits on the cover's lower edge. Title and artist are links.
         let cy = lerp(art_bottom - 27.0..=ident_top + thumb / 2., va);
         let tx = lerp(x0..=small.max.x + 10., va);
@@ -3469,5 +3716,54 @@ mod flight_tests {
         assert_eq!(f(0.5, false, 0.).0, f(0.5, false, 0.).1);
         assert!(f(0.5, true, 0.).1 > 0.9);
         assert_eq!(f(0.3, true, 1.), (0.3, 0.3));
+    }
+}
+
+
+#[cfg(test)]
+mod queue_tests {
+    use super::*;
+
+    fn key(ids: &[String], cur: usize) -> u64 {
+        queue_hash(ids.iter().skip(window_start(cur)).take(QUEUE_MAX).map(String::as_str))
+    }
+
+    #[test]
+    fn the_shared_slice_always_holds_the_playing_song() {
+        for len in [0usize, 1, 2, 599, 600, 601, 5000] {
+            for cur in (0..len.max(1)).step_by(if len > 700 { 37 } else { 1 }) {
+                let start = window_start(cur);
+                assert!(start <= cur, "len {len} cur {cur}");
+                // The index sent is inside the slice, so a receiving device's `play_from` is not handed one it refuses.
+                assert!(cur - start < QUEUE_MAX, "len {len} cur {cur}: index {} past the slice", cur - start);
+            }
+        }
+    }
+
+    #[test]
+    fn a_song_past_the_cap_still_travels_with_its_index() {
+        let ids: Vec<String> = (0..QUEUE_MAX + 40).map(|i| format!("id{i}")).collect();
+        let cur = QUEUE_MAX + 30;
+        let start = window_start(cur);
+        let slice = &ids[start..(start + QUEUE_MAX).min(ids.len())];
+        assert_eq!(slice[cur - start], ids[cur]);
+    }
+
+    #[test]
+    fn the_key_is_one_fixed_value_everywhere() {
+        // Not merely "the same twice": `DefaultHasher` would pass that and still differ between Rust releases.
+        assert_eq!(queue_hash(["a", "b", "c"].iter().copied()), 0xcec6_4e15_5111_225d);
+        // Ids are separated, so a shifted split is a different queue.
+        assert_ne!(queue_hash(["ab", "c"].iter().copied()), queue_hash(["a", "bc"].iter().copied()));
+        // Nothing to compare: still a value (the FNV basis), never the zero `max(1)` guards against.
+        assert_ne!(queue_hash(std::iter::empty::<&str>()), 0);
+    }
+
+    #[test]
+    fn songs_outside_the_slice_do_not_move_the_key() {
+        let mut ids: Vec<String> = (0..QUEUE_MAX).map(|i| format!("id{i}")).collect();
+        let before = key(&ids, 0);
+        ids.extend((0..50).map(|i| format!("extra{i}")));
+        assert_eq!(before, key(&ids, 0));
     }
 }

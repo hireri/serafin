@@ -275,7 +275,7 @@ impl Discord {
         self.profile.lock().unwrap().clone()
     }
 
-    /// The party code of a Join or invite someone accepted in Discord.
+    /// The invite of a Join someone accepted in Discord.
     pub fn take_join(&self) -> Option<String> {
         self.joins.as_ref()?.try_recv().ok()
     }

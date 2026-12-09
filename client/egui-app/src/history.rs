@@ -13,6 +13,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 static LOGGED: AtomicBool = AtomicBool::new(false);
 
+/// A play was logged here or arrived from a paired device.
+pub fn mark_logged() {
+    LOGGED.store(true, Ordering::Relaxed);
+}
+
 /// Whether a play was logged since the last call, so the stats page reloads.
 pub fn take_logged() -> bool {
     LOGGED.swap(false, Ordering::Relaxed)
@@ -42,6 +47,13 @@ pub struct History {
     since_progress: f32,
     seek_wait: Option<f32>,
     last: Option<Instant>,
+    /// Listening carried over from the device this song moved from, applied when the song starts here.
+    seed: Option<(String, f32, bool)>,
+}
+
+/// The id a play of `s` is tracked and logged under.
+fn key(s: &Song) -> &str {
+    if s.vid().is_empty() { s.id() } else { s.vid() }
 }
 
 impl History {
@@ -50,7 +62,7 @@ impl History {
         let now = Instant::now();
         let dt = self.last.replace(now).map_or(0., |l| (now - l).as_secs_f32());
         // A Spotify song played directly has no YouTube id; its own id still counts for the log.
-        let Some((song, vid)) = song.map(|s| (s, if s.vid().is_empty() { s.id() } else { s.vid() })).filter(|(_, v)| !v.is_empty()) else {
+        let Some((song, vid)) = song.map(|s| (s, key(s))).filter(|(_, v)| !v.is_empty()) else {
             self.leave();
             return;
         };
@@ -58,6 +70,9 @@ impl History {
         if self.vid != vid || repeated {
             self.leave();
             (self.vid, self.track, self.provider, self.played, self.sent, self.pos) = (vid.into(), song.track(), !matches!(song.source(), "yt" | crate::local::SOURCE), 0., false, pos);
+            if let Some((_, played, sent)) = self.seed.take().filter(|(v, ..)| v == vid) {
+                (self.played, self.sent) = (played, sent);
+            }
         }
         if playing {
             self.played += crate::scrobble::heard(dt, self.pos, pos);
@@ -100,11 +115,24 @@ impl History {
         }
     }
 
+    /// Seconds heard of `song`'s current play and whether it already counted, for handing the song to another device.
+    pub fn heard(&self, song: &Song) -> Option<(f32, bool)> {
+        (self.vid == key(song)).then_some((self.played, self.sent))
+    }
+
+    /// Carries on a play that began on another device: `song` has been heard `heard` seconds there.
+    pub fn resume(&mut self, song: &Song, heard: (f32, bool)) {
+        self.seed = Some((key(song).into(), heard.0, heard.1));
+    }
+
     fn log(&self) {
         let t = self.track.clone();
         std::thread::spawn(move || {
             match backend::send_json_ok("POST", "/history/plays", &t) {
-                Ok(()) => LOGGED.store(true, Ordering::Relaxed),
+                Ok(()) => {
+                    mark_logged();
+                    crate::sync::poke();
+                }
                 Err(e) => eprintln!("history log: {e}"),
             }
         });

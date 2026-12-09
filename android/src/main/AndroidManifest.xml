@@ -20,6 +20,13 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="serafin" android:host="pair" />
+                <data android:scheme="serafin" android:host="join" />
+            </intent-filter>
         </activity>
         <activity android:name=".LoginActivity" android:exported="false" android:configChanges="orientation|keyboardHidden|screenSize|screenLayout|uiMode|density" />
         <service android:name=".DaemonService" android:exported="false" android:foregroundServiceType="mediaPlayback" android:stopWithTask="false" />
