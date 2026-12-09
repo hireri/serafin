@@ -77,6 +77,11 @@ A host that stays disconnected for 30 seconds is replaced by the connected
 listener with the lowest round trip; the original host takes the room back if
 they reconnect within the 15-minute grace period.
 
+## History sync relay
+
+- `GET /relay?room=<64 lowercase hex>` (WebSocket) forwards each binary message verbatim to the other connections in the same room (max 8 per room, 16 MiB per message). Nothing is stored or logged; blobs are end-to-end encrypted by the clients.
+- `GET /pair` serves a static page for QR pairing (`/pair#<64 hex>`). The fragment never reaches the server.
+
 ## Project Structure
 
 - `cmd/metroserver` contains the executable entrypoint.

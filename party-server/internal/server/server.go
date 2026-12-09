@@ -71,6 +71,7 @@ type Server struct {
 	sessions        map[string]*Session // sessionToken -> Session
 	clients         map[*Client]bool
 	upgrader        websocket.Upgrader
+	relay           relayHub
 	mu              sync.RWMutex
 	rngMu           sync.Mutex
 	logger          *zap.Logger

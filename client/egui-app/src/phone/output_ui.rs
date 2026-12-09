@@ -122,17 +122,27 @@ fn current(user: Option<&str>) -> (String, &'static str) {
     }
 }
 
+/// Name, icon, and whether it is another device (drawn in the accent colour).
+type Entry = (String, &'static str, bool);
+
 #[derive(Clone)]
 struct CaptionSwap {
-    cur: (String, &'static str),
-    prev: Option<(String, &'static str)>,
+    cur: Entry,
+    prev: Option<Entry>,
     at: f64,
 }
 
 /// Icon and name, centred on `at`; crossfades cleanly when the active output changes. A tap opens the sheet.
-pub fn caption(ui: &mut Ui, t: &Theme, at: Pos2, max_w: f32, user: Option<&str>) {
+/// `mirror`: the device being played on (name, is a computer), which replaces the local output.
+pub fn caption(ui: &mut Ui, t: &Theme, at: Pos2, max_w: f32, user: Option<&str>, mirror: Option<(String, bool)>) {
     let ctx = ui.ctx().clone();
-    let now = current(user);
+    let now = match mirror {
+        Some((name, pc)) => (name, if pc { icon!("desktop") } else { icon!("phone") }, true),
+        None => {
+            let (n, i) = current(user);
+            (n, i, false)
+        }
+    };
     let time = ctx.input(|i| i.time);
     let swap_id = Id::NULL.with("output-cap-swap");
     let mut swap = ctx.data(|d| d.get_temp::<CaptionSwap>(swap_id)).unwrap_or_else(|| CaptionSwap { cur: now.clone(), prev: None, at: time - 1.0 });
@@ -159,7 +169,7 @@ pub fn caption(ui: &mut Ui, t: &Theme, at: Pos2, max_w: f32, user: Option<&str>)
     let hit = press(ui, "output-caption", Rect::from_center_size(at, vec2(w + 52., 32.)));
 
     let clip = Rect::from_center_size(at, vec2(max_w, 24.));
-    let mut draw_entry = |name: &str, ic: &'static str, dy: f32, alpha: f32| {
+    let mut draw_entry = |name: &str, ic: &'static str, other: bool, dy: f32, alpha: f32| {
         if alpha <= 0.01 {
             return;
         }
@@ -167,25 +177,31 @@ pub fn caption(ui: &mut Ui, t: &Theme, at: Pos2, max_w: f32, user: Option<&str>)
         let x = at.x - (ew + 20.) / 2.;
         let y = at.y + dy;
         let col = t.tm.gamma_multiply(alpha);
+        let ic_col = if other { t.ax.gamma_multiply(alpha) } else { col };
         let prev_clip = ui.clip_rect();
         ui.set_clip_rect(prev_clip.intersect(clip));
-        icon(ui, ic, pos2(x + 7., y), 14., col);
+        icon(ui, ic, pos2(x + 7., y), 14., ic_col);
         trunc(&ui.painter().with_clip_rect(prev_clip.intersect(clip)), pos2(x + 20., y), ew + 1., name, f.clone(), col);
         ui.set_clip_rect(prev_clip);
     };
 
-    if let Some((old_name, old_ic)) = &swap.prev {
-        draw_entry(old_name, old_ic, -4. * p, 1. - p);
-        draw_entry(&swap.cur.0, swap.cur.1, 4. * (1. - p), p);
+    if let Some((old_name, old_ic, old_other)) = &swap.prev {
+        draw_entry(old_name, old_ic, *old_other, -4. * p, 1. - p);
+        draw_entry(&swap.cur.0, swap.cur.1, swap.cur.2, 4. * (1. - p), p);
     } else {
-        draw_entry(&swap.cur.0, swap.cur.1, 0., 1.);
+        draw_entry(&swap.cur.0, swap.cur.1, swap.cur.2, 0., 1.);
     }
 
     if hit.clicked() {
         #[cfg(target_os = "android")]
         crate::android::request_bt_permission();
-        ctx.data_mut(|d| d.insert_temp(Id::NULL.with(OPEN), true));
+        open(&ctx);
     }
+}
+
+/// Opens the audio output sheet.
+pub fn open(ctx: &Context) {
+    ctx.data_mut(|d| d.insert_temp(Id::NULL.with(OPEN), true));
 }
 
 #[derive(Clone)]
@@ -367,9 +383,15 @@ pub fn show(ctx: &Context, t: &Theme, app: &mut App) {
     let quality = app.pl.quality_label().map(|q| q.1);
     let eq_sub = super::eq_ui::summary(&app.opts.eq, &app.opts.eq_presets);
     let (mut volume, mut picked, mut cast, mut eq_open) = (None, None, false, false);
+    let (cards, mirrored) = (app.dev_cards(), app.pl.remote.is_some());
+    let mut moved: Option<String> = None;
 
     sheet::sheet(ctx, t, "output", &mut open, |ui| {
-        let devs = outputs();
+        let mut devs = outputs();
+        // Another device is the speaker: no local output is "playing here", and tapping one brings the music back.
+        if mirrored {
+            devs.iter_mut().for_each(|d| d.active = false);
+        }
         let tracked = sync_device_list(ctx, sheet_open, &devs);
         ui.spacing_mut().item_spacing.y = 0.;
         sheet::title(ui, t, "Audio output");
@@ -380,12 +402,29 @@ pub fn show(ctx: &Context, t: &Theme, app: &mut App) {
             }
         }
 
+        if !cards.is_empty() {
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.), Sense::hover());
+            trunc(ui.painter(), pos2(r.min.x + 4., r.center().y + 4.), r.width(), "Your devices", font_w(12., Weight::Semi), t.tm);
+            for c in &cards {
+                let speaker = app.pl.remote.as_deref() == Some(&c.dev);
+                let sub = if c.playing && !c.off { format!("Playing · {}", c.sub) } else { c.sub.clone() };
+                let hit = ui.scope(|ui| {
+                    ui.set_opacity(if c.off { 0.45 } else { 1. });
+                    card(ui, t, &format!("out-dev-{}", c.dev), c.icon(), &c.name, &sub, speaker.then_some(icon!("check")), !c.off && !speaker)
+                });
+                if hit.inner {
+                    moved = Some(c.dev.clone());
+                }
+            }
+            ui.add_space(6.);
+        }
+
         cast = card(ui, t, "out-cast", icon!("cast"), "Cast", "TVs and speakers", Some(icon!("fwd")), true);
 
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 64.), Sense::hover());
         ui.painter().rect_filled(r, 16., t.tx.gamma_multiply(0.05));
         #[cfg(target_os = "android")]
-        let shown_vol = crate::player::sys_volume_display(ctx, "out-vol");
+        let shown_vol = if mirrored { app.volume } else { crate::player::sys_volume_display(ctx, "out-vol") };
         #[cfg(not(target_os = "android"))]
         let shown_vol = app.volume;
         let vol_ic = if shown_vol > 0.01 { icon!("vhi") } else { icon!("vlo") };
@@ -402,14 +441,24 @@ pub fn show(ctx: &Context, t: &Theme, app: &mut App) {
     });
 
     #[cfg(target_os = "android")]
-    crate::player::sys_volume_commit(ctx, "out-vol", volume);
-    #[cfg(not(target_os = "android"))]
+    if !mirrored {
+        crate::player::sys_volume_commit(ctx, "out-vol", volume);
+    }
+    #[cfg(target_os = "android")]
+    let volume = volume.filter(|_| mirrored);
     if let Some(v) = volume {
         app.volume = v;
         app.apply_volume();
     }
+    if let Some(dev) = moved {
+        haptic(Haptic::Tick);
+        app.play_on(ctx, Some(dev));
+    }
     if let Some(dev_id) = picked {
         haptic(Haptic::Tick);
+        if mirrored {
+            app.play_on(ctx, None);
+        }
         #[cfg(target_os = "android")]
         {
             crate::android::select_output(Some(dev_id));

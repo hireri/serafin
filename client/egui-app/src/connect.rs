@@ -111,7 +111,7 @@ impl App {
 
     /// Off during a shared session (something else is steering) and a private one (titles go to Spotify).
     fn connect_on(&self) -> bool {
-        self.opts.spotify_connect && self.private.is_none() && self.party.room.is_none() && self.sp.group.is_none()
+        self.opts.spotify_connect && self.pl.remote.is_none() && self.private.is_none() && self.party.room.is_none() && self.sp.group.is_none()
     }
 
     fn connect_publish(&mut self, ctx: &Context) {

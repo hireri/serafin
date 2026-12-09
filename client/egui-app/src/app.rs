@@ -278,7 +278,7 @@ pub struct App {
     pub(crate) discord: crate::discord::Discord,
     pub scrobbler: crate::scrobble::Scrobbler,
     pub sources: crate::sources::Sources,
-    history: crate::history::History,
+    pub(crate) history: crate::history::History,
     pub(crate) stats_ui: crate::stats::StatsUi,
     pub party: crate::party::Party,
     pub sp: crate::syncplay::SyncPlay,
@@ -286,6 +286,8 @@ pub struct App {
     pub(crate) party_open: Option<f64>,
     pub(crate) party_btn: Rect,
     pub(crate) party_code: String,
+    /// Playback across linked devices.
+    pub devs: crate::remote::Devices,
     /// "Guest 1234": who a signed-out listener is in a party; kept between runs.
     pub(crate) guest: String,
     pub(crate) me: (String, String),
@@ -309,6 +311,8 @@ pub struct App {
     pub pl_new_only: bool,
     /// The name prompt for a new or renamed playlist.
     pub name_ask: Option<NameAsk>,
+    /// The history-sync or terms dialog that is open.
+    pub link: Option<crate::link::Link>,
     /// The playlist (if the user can edit it) whose songs the page is listing, for "Remove from this playlist".
     pub pl_ctx: Option<String>,
     /// Songs picked in the table with Ctrl/Shift click (by track id), the row the next Shift click extends from, and the page they belong to.
@@ -351,7 +355,7 @@ pub(crate) struct Prefs {
     guest: String,
     /// The last signed-in name and picture, so a party can be joined before the account has loaded.
     me: (String, String),
-    /// The party to get back into: its code and our session token.
+    /// The party to get back into: its invite and our key in it.
     party: Option<(String, String)>,
     /// The queue, current index and playhead, kept only while `opts.restore_queue` is on.
     queue: Vec<crate::data::Track>,
@@ -413,6 +417,7 @@ pub fn anim(ctx: &Context, id: &str, on: bool) -> f32 {
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         install(&cc.egui_ctx);
+        crate::sync::start();
         // eframe finds no data directory on Android, so the phone UI keeps its prefs in a file of its own (`android::saved_prefs`).
         #[cfg(target_os = "android")]
         let mut prefs: Prefs = crate::android::saved_prefs().unwrap_or_default();
@@ -550,6 +555,7 @@ impl App {
             party_btn: Rect::NOTHING,
             im: Default::default(),
             party_code: String::new(),
+            devs: Default::default(),
             me: prefs.me.clone(),
             guest: Some(prefs.guest).filter(|g| !g.is_empty()).unwrap_or_else(|| format!("Guest {:04}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos()) % 10_000)),
             private: None,
@@ -564,6 +570,7 @@ impl App {
             pl_pick: None,
             pl_new_only: false,
             name_ask: None,
+            link: None,
             pl_ctx: None,
             picked: Default::default(),
             pick_anchor: 0,
@@ -1465,6 +1472,7 @@ impl App {
         self.party_tick(ctx);
         self.syncplay_tick(ctx);
         self.connect_tick(ctx);
+        self.remote_tick(ctx);
         let mut cmds = crate::tray::take_cmds();
         if let Some(t) = &mut self.private {
             if self.pl.playing {
@@ -1475,7 +1483,9 @@ impl App {
         }
         let private = self.private.is_some();
         let (dur, now) = (self.pl.dur(), self.pl.song());
-        let shared = now.filter(|_| !private);
+        // A song another device plays is not this device's to count, scrobble or announce.
+        let mirrored = self.pl.remote.is_some();
+        let shared = now.filter(|_| !private && !mirrored);
         let scrobbled = shared.filter(|s| !self.sources.server_scrobbles(s.source()));
         self.scrobbler.update(ctx, scrobbled.map(|s| (s.title.as_str(), s.artist.as_str(), s.album.as_str())), self.pl.playing, self.pl.pos, dur);
         if crate::history::take_logged() {
@@ -1514,7 +1524,7 @@ impl App {
         if self.opts.discord {
             self.discord.start(ctx);
         }
-        if self.opts.discord && !private {
+        if self.opts.discord && !private && !mirrored {
             let party = self.party.room.as_ref().filter(|_| self.opts.discord_party).map(|r| {
                 let n = r.members.iter().filter(|m| m.connected).count() as i32;
                 (r.code.as_str(), n, self.opts.discord_join && r.is_host() && n < crate::party::MAX)
@@ -1525,6 +1535,7 @@ impl App {
             self.discord.clear(ctx);
         }
         if let Some(m) = self.media.as_mut() {
+            // A mirrored song shows too: the OS controls follow the speaker and their commands are sent to it.
             match self.pl.song() {
                 Some(s) => {
                     let cover = s.thumbnail.as_deref().map(|u| sized_url(u, 544));
@@ -1728,7 +1739,7 @@ impl App {
     pub(crate) fn prefs(&self) -> Prefs {
         let (queue, queue_cur) = if self.opts.restore_queue { self.pl.snapshot() } else { Default::default() };
         let played = if self.opts.restore_queue { self.pl.played_tracks() } else { Vec::new() };
-        Prefs { lib_open: self.lib_open || self.narrow.auto[0], player_open: self.player_open || self.narrow.auto[1], lib_w: self.lib_pref, player_w: self.player_pref, lib_sort: self.lib_sort, lib_view: self.lib_view, view: self.view, volume: self.volume, opts: self.opts.clone(), recents: self.recents.clone(), pin_flipped: self.pin_flipped.clone(), lib_played: self.lib_played.clone(), shuffle: self.opts.remember_modes && self.pl.shuffle, repeat: if self.opts.remember_modes { self.pl.repeat } else { 0 }, guest: self.guest.clone(), me: self.me.clone(), party: self.party.saved(), queue, queue_cur, played, queue_pos: self.pl.pos, lyr_pick: self.pl.lyr_pick.clone() }
+        Prefs { lib_open: self.lib_open || self.narrow.auto[0], player_open: self.player_open || self.narrow.auto[1], lib_w: self.lib_pref, player_w: self.player_pref, lib_sort: self.lib_sort, lib_view: self.lib_view, view: self.view, volume: self.devs.saved_volume.unwrap_or(self.volume), opts: self.opts.clone(), recents: self.recents.clone(), pin_flipped: self.pin_flipped.clone(), lib_played: self.lib_played.clone(), shuffle: self.opts.remember_modes && self.pl.shuffle, repeat: if self.opts.remember_modes { self.pl.repeat } else { 0 }, guest: self.guest.clone(), me: self.me.clone(), party: self.party.saved(), queue, queue_cur, played, queue_pos: self.pl.pos, lyr_pick: self.pl.lyr_pick.clone() }
     }
 }
 
@@ -1745,6 +1756,7 @@ impl eframe::App for App {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.sp.close();
         crate::history::flush(&mut self.history);
+        crate::sync::goodbye();
         crate::backend::stop();
     }
 
@@ -1774,6 +1786,7 @@ impl eframe::App for App {
             crate::tray::quit();
         }
         crate::gfx::trim_covers(&ctx);
+        crate::profile::keep(&ctx);
         crate::viz_pm::trim_idle(&ctx, 5.0);
         if self.opts.auto_update && !cfg!(target_os = "android") {
             crate::update::check(&ctx, false);
@@ -1807,6 +1820,9 @@ impl eframe::App for App {
             self.set_immersive(&ctx, false);
         }
         let im_t = crate::gfx::tween(&ctx, egui::Id::unique("immersive"), self.im.on as u8 as f32, if reduced_motion() { 0. } else { 0.3 }, ease_out);
+        let bar_t = crate::gfx::tween(&ctx, egui::Id::NULL.with("remote-bar"), (self.devices_shown() && self.pl.remote.is_some()) as u8 as f32, if reduced_motion() { 0. } else { 0.2 }, ease_out);
+        let mirror = self.mirror_of();
+        let full = if bar_t > 0. { crate::remote::remote_bar(ui, &t, &mut self.devs, mirror, full, bar_t) } else { full };
         [self.lib_open, self.player_open] = self.narrow.fit(full.width(), [self.lib_open, self.player_open]);
         let lib_t = anim(&ctx, "lib", self.lib_open);
         let pl_t = anim(&ctx, "player", self.player_open);
@@ -1881,10 +1897,12 @@ impl eframe::App for App {
         self.me_dropdown(&ctx);
         self.eq_popup(&ctx);
         self.party_popover(&ctx);
+        self.devices_popover(&ctx);
         self.palette(&ctx);
         self.delete_modal(&ctx);
         self.playlist_picker(&ctx);
         self.name_modal(&ctx);
+        self.link_modal(&ctx);
         self.dropped_cover(&ctx);
         // Last, so nothing drawn above can cover the edges.
         if self.opts.custom_titlebar && !ctx.input(|i| i.viewport().maximized.unwrap_or(false) || i.viewport().fullscreen.unwrap_or(false)) {

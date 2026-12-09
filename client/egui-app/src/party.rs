@@ -1,7 +1,7 @@
-//! Listening parties: Metrolist's Listen Together rooms, on its server and protocol, so a room can mix Serafin and
-//! Metrolist listeners. A worker thread owns the WebSocket (protobuf envelopes, gzip when flagged) and the server clock;
-//! the UI thread sends messages and applies what arrives once per frame. The host's player goes out as playback actions,
-//! a guest's player follows them. Positions and times on the wire are milliseconds.
+//! Listening parties: end-to-end encrypted rooms that the host's app runs (room_engine.rs) over a dumb relay
+//! (party_net.rs). A worker thread owns the connection and the room clock; the UI thread sends messages (protobuf
+//! envelopes) and applies what arrives once per frame. Everyone's player goes out as playback actions, a guest's player
+//! follows them. Positions and times on the wire are milliseconds.
 
 use crate::app::App;
 use crate::data::Track;
@@ -10,31 +10,40 @@ use crate::gfx::*;
 use eframe::egui::{self, pos2, vec2, Align2, Context, Id, Key, Modifiers, Rect};
 use prost::Message;
 use std::collections::HashMap;
-use std::io::Read;
-use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
-use tungstenite::stream::MaybeTlsStream;
 
-/// The party server: Serafin's own fork of metroserver (desktop/party-server), where every listener controls playback.
+/// The party server (desktop/party-server): a relay that only forwards sealed frames.
 /// SERAFIN_PARTY_SERVER overrides it for a local or test server.
 const SERVER: &str = "wss://party.aveline.fish/ws";
 
-fn server() -> String {
+pub(crate) fn server() -> String {
     std::env::var("SERAFIN_PARTY_SERVER").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| SERVER.into())
 }
+/// The link that opens an invite: the server's page sends it on to the app.
+pub(crate) fn invite_url(invite: &str) -> String {
+    let s = server().replacen("wss://", "https://", 1).replacen("ws://", "http://", 1);
+    format!("{}/join#{invite}", s.strip_suffix("/ws").unwrap_or(&s))
+}
+
+/// An invite link opened on this device (Android deep link), until the UI joins it.
+static PENDING: Mutex<Option<String>> = Mutex::new(None);
+
+#[cfg(target_os = "android")]
+pub(crate) fn set_pending_invite(uri: &str) {
+    *PENDING.lock().unwrap() = crate::sync::parse_code(uri);
+}
+
 /// In (or joining) a party with the stand-in option on; read by the stream workers.
 static FALLBACK: AtomicBool = AtomicBool::new(false);
 
 pub fn fallback() -> bool {
     FALLBACK.load(Ordering::Relaxed)
 }
-/// How many can be in a party; the server enforces the same limit.
+/// How many can be in a party; the host's room enforces the same limit.
 pub const MAX: i32 = 8;
-/// Pings carry our playhead, so the server can tell the room when we drift out of step.
-const PING_EVERY: Duration = Duration::from_secs(5);
 /// A playing listener only seeks when this far off; smaller drift is left alone.
 const HARD_SYNC_MS: i64 = 2000;
 /// A guest this close to the room is left alone, so songs run into each other undisturbed.
@@ -53,11 +62,11 @@ const HOST_DRIFT_MS: i64 = 500;
 const OFF_GRACE: Duration = Duration::from_secs(3);
 /// Upcoming songs shared with the room.
 const QUEUE_MAX: usize = 50;
-/// Longest a new song stays held if the room's go-ahead never arrives; the server gives up waiting sooner.
+/// Longest a new song stays held if the room's go-ahead never arrives; the room gives up waiting sooner.
 const START_TIMEOUT: Duration = Duration::from_secs(8);
 
-/// Wire types (listentogether.proto in Metrolist); only the fields we read or write.
-mod pb {
+/// Wire types (the Listen Together protobuf shapes the room engine speaks); only the fields we read or write.
+pub(crate) mod pb {
     use prost::Message;
 
     #[derive(Clone, PartialEq, Message)]
@@ -144,14 +153,6 @@ mod pb {
         #[prost(string, tag = "2")]
         pub username: String,
         #[prost(string, tag = "3")]
-        pub avatar_url: String,
-    }
-
-    #[derive(Clone, PartialEq, Message)]
-    pub struct Name {
-        #[prost(string, tag = "1")]
-        pub username: String,
-        #[prost(string, tag = "2")]
         pub avatar_url: String,
     }
 
@@ -345,27 +346,27 @@ mod pb {
 }
 
 /// Milliseconds on a monotonic clock; pings carry it and pongs echo it back.
-fn mono_ms() -> i64 {
+pub(crate) fn mono_ms() -> i64 {
     static START: OnceLock<Instant> = OnceLock::new();
     START.get_or_init(Instant::now).elapsed().as_millis() as i64 + 1
 }
 
 /// Our playhead as the UI last saw it, sent with each ping.
 #[derive(Clone, Default)]
-struct Report {
-    track: String,
-    pos_ms: i64,
+pub(crate) struct Report {
+    pub(crate) track: String,
+    pub(crate) pos_ms: i64,
 }
 
-/// Offset from our monotonic clock to the server's, smoothed over pongs (upstream `ServerClock`).
+/// Offset from our monotonic clock to the room's (the host's), smoothed over pongs.
 #[derive(Default)]
-struct Clock {
+pub(crate) struct Clock {
     offset: Option<f64>,
     best_rtt: i64,
 }
 
 impl Clock {
-    fn pong(&mut self, p: &pb::Pong) {
+    pub(crate) fn pong(&mut self, p: &pb::Pong) {
         let got = mono_ms();
         if p.client_time <= 0 || p.client_time > got || got - p.client_time > 60_000 || p.server_receive_time <= 0 || p.server_send_time < p.server_receive_time {
             return;
@@ -380,7 +381,7 @@ impl Clock {
         self.offset = Some(self.offset.map_or(sample, |o| o + w * (sample - o)));
     }
 
-    fn now(&self) -> Option<i64> {
+    pub(crate) fn now(&self) -> Option<i64> {
         self.offset.map(|o| (mono_ms() as f64 + o) as i64)
     }
 
@@ -408,103 +409,12 @@ impl<M: Message> MessageBytes for M {
     }
 }
 
-enum In {
+pub(crate) enum In {
     Msg(String, Vec<u8>),
-    /// The socket dropped; the worker is retrying (with the session token once there is one).
+    /// The connection dropped; the worker is retrying.
     Lost,
     /// The worker gave up.
     Failed(String),
-}
-
-/// The socket thread: connects, resumes a session after a drop, pings, and forwards every message.
-fn worker(ctx: Context, out: Receiver<Vec<u8>>, inbox: Sender<In>, clock: Arc<Mutex<Clock>>, token: Arc<Mutex<String>>, report: Arc<Mutex<Report>>) {
-    let mut attempt = 0u32;
-    loop {
-        let (mut ws, _) = match tungstenite::connect(server()) {
-            Ok(c) => c,
-            Err(e) => {
-                attempt += 1;
-                if attempt > 8 {
-                    let _ = inbox.send(In::Failed(format!("can't reach the party server: {e}")));
-                    ctx.request_repaint();
-                    return;
-                }
-                let _ = inbox.send(In::Lost);
-                ctx.request_repaint();
-                std::thread::sleep(Duration::from_secs(1 << attempt.min(5)));
-                continue;
-            }
-        };
-        attempt = 0;
-        let sock: Option<&TcpStream> = match ws.get_ref() {
-            MaybeTlsStream::Plain(s) => Some(s),
-            MaybeTlsStream::Rustls(s) => Some(s.get_ref()),
-            _ => None,
-        };
-        if let Some(s) = sock {
-            let _ = s.set_read_timeout(Some(Duration::from_millis(50)));
-        }
-        let caps = pb::Capabilities { supports_protobuf: true, supports_compression: true, client_version: env!("CARGO_PKG_VERSION").into(), features: vec!["start_gate".into(), "modes".into()] };
-        let _ = ws.send(tungstenite::Message::Binary(encode("client_capabilities", Some(&caps)).into()));
-        let resume = token.lock().unwrap().clone();
-        if !resume.is_empty() {
-            let _ = ws.send(tungstenite::Message::Binary(encode("reconnect", Some(&pb::Id { id: resume, reason: String::new() })).into()));
-        }
-        // Three quick pings settle the clock before the first sync lands.
-        let (mut seq, mut next_ping) = (0u64, Instant::now());
-        let err = 'conn: loop {
-            loop {
-                match out.try_recv() {
-                    Ok(frame) => {
-                        if let Err(e) = ws.send(tungstenite::Message::Binary(frame.into())) {
-                            break 'conn e.to_string();
-                        }
-                    }
-                    Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => {
-                        let _ = ws.close(None);
-                        let _ = ws.flush();
-                        return;
-                    }
-                }
-            }
-            if Instant::now() >= next_ping {
-                seq += 1;
-                let r = report.lock().unwrap().clone();
-                let at = clock.lock().unwrap().now().unwrap_or(0);
-                let ping = pb::Ping { client_time: mono_ms(), sequence: seq, has_position: !r.track.is_empty() && at > 0, track_id: r.track, position: r.pos_ms, position_captured_at_server_time: at };
-                let _ = ws.send(tungstenite::Message::Binary(encode("ping", Some(&ping)).into()));
-                next_ping = Instant::now() + if seq < 3 { Duration::from_millis(250) } else { PING_EVERY };
-            }
-            match ws.read() {
-                Ok(tungstenite::Message::Binary(b)) => {
-                    let Ok(env) = pb::Envelope::decode(&b[..]) else { continue };
-                    let payload = if env.compressed { gunzip(&env.payload).unwrap_or(env.payload) } else { env.payload };
-                    if env.r#type == "pong" {
-                        if let Ok(p) = pb::Pong::decode(&payload[..]) {
-                            clock.lock().unwrap().pong(&p);
-                        }
-                        continue;
-                    }
-                    let _ = inbox.send(In::Msg(env.r#type, payload));
-                    ctx.request_repaint();
-                }
-                Ok(_) => {}
-                Err(tungstenite::Error::Io(e)) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
-                Err(e) => break e.to_string(),
-            }
-        };
-        eprintln!("party: connection lost: {err}");
-        let _ = inbox.send(In::Lost);
-        ctx.request_repaint();
-        std::thread::sleep(Duration::from_secs(1));
-    }
-}
-
-fn gunzip(b: &[u8]) -> Option<Vec<u8>> {
-    let mut out = vec![];
-    flate2::read::GzDecoder::new(b).read_to_end(&mut out).ok()?;
-    Some(out)
 }
 
 pub struct Member {
@@ -545,7 +455,7 @@ impl Room {
 
 /// Whether a join request is from someone the room still lists as offline.
 fn returning(members: &[Member], name: &str) -> bool {
-    // ponytail: matched by name, as the server does; a party code holder could borrow an offline member's name.
+    // ponytail: matched by name, as the room does; an invite holder could borrow an offline member's name.
     members.iter().any(|m| !m.connected && m.name == name)
 }
 
@@ -606,7 +516,9 @@ pub struct Party {
     out: Option<Sender<Vec<u8>>>,
     inbox: Option<Receiver<In>>,
     clock: Arc<Mutex<Clock>>,
-    token: Arc<Mutex<String>>,
+    /// The invite (64 hex) and our key in this party; empty when there is none.
+    invite: String,
+    secret: [u8; 32],
     report: Arc<Mutex<Report>>,
     pub room: Option<Room>,
     pub closed: Option<Closed>,
@@ -622,7 +534,7 @@ pub struct Party {
     /// Setting up, until the room or the host's answer arrives: true when joining, false when starting.
     busy: Option<bool>,
     pub reconnecting: bool,
-    /// The code of the party we were in when the app last closed, until we are back in it. Failing to get back says nothing.
+    /// The invite of the party we were in when the app last closed, until we are back in it. Failing to get back says nothing.
     rejoining: Option<String>,
     /// Host: asking whether to end the party for everyone.
     pub confirm_end: bool,
@@ -658,7 +570,7 @@ const MATCH_AHEAD: usize = 10;
 /// A match further off than this is another edit, which would put guests out of step.
 const MATCH_DRIFT_S: u32 = 5;
 
-/// Whether the room needs a stand-in for a song: it (Metrolist listeners included) only speaks YouTube ids.
+/// Whether the room needs a stand-in for a song: it only speaks YouTube ids.
 fn needs_stand_in(source: &str) -> bool {
     !matches!(source, "youtube" | "yt")
 }
@@ -682,35 +594,33 @@ impl Party {
         }
     }
 
-    /// What to keep between runs: the party's code and our session token (empty while still waiting to be let in).
+    /// What to keep between runs: the party's invite and our key in it, so a restart is the same member.
     pub fn saved(&self) -> Option<(String, String)> {
-        let code = self.room.as_ref().map(|r| r.code.clone()).or_else(|| self.rejoining.clone())?;
-        Some((code, self.token.lock().unwrap().clone()))
+        let invite = self.room.as_ref().map(|_| self.invite.clone()).or_else(|| self.rejoining.clone()).filter(|i| !i.is_empty())?;
+        Some((invite, crate::sync::hex(&self.secret)))
     }
 
-    /// Back into the party saved by the last run: resumes the session, or asks to join again once it has expired.
-    pub fn rejoin(&mut self, ctx: &Context, (code, token): (String, String), name: &str, avatar: &str) {
-        if token.is_empty() {
-            self.join(ctx, &code, name, avatar);
-        } else {
-            // The worker sends the reconnect itself as soon as it has a token.
-            self.start(ctx, None, &token, true);
-        }
-        self.rejoining = Some(code);
+    /// Back into the party saved by the last run: the same member, or a new request if the host has forgotten us.
+    pub fn rejoin(&mut self, ctx: &Context, (invite, secret): (String, String), name: &str, avatar: &str) {
+        let secret = crate::sync::unhex(&secret).and_then(|s| s.try_into().ok());
+        self.enter(ctx, invite.clone(), secret, false, name, avatar);
+        self.rejoining = Some(invite);
     }
 
-    fn start(&mut self, ctx: &Context, first: Option<Vec<u8>>, resume: &str, joining: bool) {
+    fn enter(&mut self, ctx: &Context, invite: String, secret: Option<[u8; 32]>, host: bool, name: &str, avatar: &str) {
         self.leave();
         let (out_tx, out_rx) = channel();
         let (in_tx, in_rx) = channel();
-        if let Some(first) = first {
-            let _ = out_tx.send(first);
+        if !host {
+            let join = pb::Join { room_code: String::new(), username: name.into(), avatar_url: avatar.into() };
+            let _ = out_tx.send(encode("join_room", Some(&join)));
         }
-        (self.clock, self.token, self.report) = Default::default();
-        *self.token.lock().unwrap() = resume.into();
-        let (ctx, clock, token, report) = (ctx.clone(), self.clock.clone(), self.token.clone(), self.report.clone());
-        std::thread::spawn(move || worker(ctx, out_rx, in_tx, clock, token, report));
-        (self.out, self.inbox, self.busy) = (Some(out_tx), Some(in_rx), Some(joining));
+        (self.clock, self.report) = Default::default();
+        (self.invite, self.secret) = (invite.clone(), secret.unwrap_or_else(crate::sync::random::<32>));
+        let cfg = crate::party_net::Cfg { server: server(), invite, secret: self.secret, name: name.into(), avatar: avatar.into(), png: crate::profile::load().avatar, host };
+        let (ctx, clock, report) = (ctx.clone(), self.clock.clone(), self.report.clone());
+        std::thread::spawn(move || crate::party_net::run(ctx, cfg, out_rx, in_tx, clock, report));
+        (self.out, self.inbox, self.busy) = (Some(out_tx), Some(in_rx), Some(!host));
         self.t0 = Some(Instant::now());
     }
 
@@ -721,14 +631,14 @@ impl Party {
     }
 
     pub fn create(&mut self, ctx: &Context, name: &str, avatar: &str) {
-        self.start(ctx, Some(encode("create_room", Some(&pb::Name { username: name.into(), avatar_url: avatar.into() }))), "", false);
+        self.enter(ctx, crate::sync::hex(&crate::sync::random::<32>()), None, true, name, avatar);
     }
 
-    /// Takes a bare code or a pasted share link.
+    /// Takes a bare invite, a pasted invite link or a `serafin://join/` uri.
     pub fn join(&mut self, ctx: &Context, code: &str, name: &str, avatar: &str) {
-        let code = code.trim().rsplit("code=").next().unwrap_or("").trim().to_uppercase();
-        if !code.is_empty() {
-            self.start(ctx, Some(encode("join_room", Some(&pb::Join { room_code: code, username: name.into(), avatar_url: avatar.into() }))), "", true);
+        match crate::sync::parse_code(code) {
+            Some(invite) => self.enter(ctx, invite, None, false, name, avatar),
+            None => crate::toast::error("That is not a party invite"),
         }
     }
 
@@ -817,10 +727,13 @@ impl App {
         FALLBACK.store(self.opts.party_fallback && self.party.inbox.is_some(), Ordering::Relaxed);
         // Endless is shared, but only the host fetches the radio: its songs reach the others through the queue.
         self.pl.radio_off = self.party.room.as_ref().is_some_and(|r| !r.is_host());
-        if let Some(code) = self.discord.take_join().filter(|_| self.party.idle()) {
-            let (name, avatar) = (self.party_name(), self.my_avatar());
+        let link = PENDING.lock().unwrap().take();
+        if let Some(code) = self.discord.take_join().or(link).filter(|_| self.party.idle()) {
+            let (name, avatar) = (self.party_name(), self.party_avatar());
             self.party.join(ctx, &code, &name, &avatar);
             self.party_open = Some(ctx.input(|i| i.time));
+            #[cfg(target_os = "android")]
+            crate::phone::party_ui::open_room_sheet(self);
         }
         let Some(inbox) = &self.party.inbox else { return };
         let mut msgs = vec![];
@@ -872,14 +785,14 @@ impl App {
         *self.party.report.lock().unwrap() = Report { track, pos_ms };
     }
 
-    /// Who we are in a party: the signed-in account's name (the last known one while it loads), else the stored "Guest 1234".
+    /// Who we are in a party: the profile name, else the signed-in account's name (the last known one while it loads), else the stored "Guest 1234".
     pub(crate) fn party_name(&self) -> String {
-        self.user_name().or_else(|| Some(self.me.0.clone()).filter(|n| !n.is_empty())).unwrap_or_else(|| self.guest.clone())
+        Some(crate::profile::name()).filter(|n| !n.is_empty()).or_else(|| self.user_name()).or_else(|| Some(self.me.0.clone()).filter(|n| !n.is_empty())).unwrap_or_else(|| self.guest.clone())
     }
 
     /// Back into the party the app was in when it last closed.
     pub(crate) fn party_rejoin(&mut self, ctx: &Context, saved: (String, String)) {
-        let (name, avatar) = (self.party_name(), self.my_avatar());
+        let (name, avatar) = (self.party_name(), self.party_avatar());
         self.party.rejoin(ctx, saved, &name, &avatar);
     }
 
@@ -935,8 +848,13 @@ impl App {
         }
     }
 
+    /// The picture other members get: only our own profile picture, shipped as bytes, so nobody's app fetches it from Google.
+    pub(crate) fn party_avatar(&self) -> String {
+        crate::profile::picture_uri().unwrap_or_default()
+    }
+
     pub(crate) fn my_avatar(&self) -> String {
-        self.youtube_user().and_then(|u| u.0).unwrap_or_else(|| self.me.1.clone())
+        crate::profile::picture_uri().or_else(|| self.youtube_user().and_then(|u| u.0)).unwrap_or_else(|| self.me.1.clone())
     }
 
     /// The player as the room would see it.
@@ -1009,9 +927,8 @@ impl App {
         match kind {
             "room_created" => {
                 let s = pb::Session::decode(b).unwrap_or_default();
-                *self.party.token.lock().unwrap() = s.session_token;
                 let name = self.party_name();
-                let mut room = Room::from_state(s.room_code, s.user_id.clone(), None);
+                let mut room = Room::from_state(self.party.invite.clone(), s.user_id.clone(), None);
                 room.host_id = s.user_id.clone();
                 room.members.push(Member { id: s.user_id, name, avatar: self.my_avatar(), host: true, connected: true });
                 // An empty baseline, so whatever is playing is announced to the room.
@@ -1021,8 +938,7 @@ impl App {
             }
             "join_approved" => {
                 let s = pb::Session::decode(b).unwrap_or_default();
-                *self.party.token.lock().unwrap() = s.session_token;
-                self.party.room = Some(Room::from_state(s.room_code, s.user_id, s.state.as_ref()));
+                self.party.room = Some(Room::from_state(self.party.invite.clone(), s.user_id, s.state.as_ref()));
                 (self.party.busy, self.party.pending, self.party.rejoining) = (None, None, None);
                 self.party.lap("approved");
                 self.party_alert(ctx, self.opts.notify_requests, "You're in the party", "The host let you in");
@@ -1032,7 +948,7 @@ impl App {
                 let s = pb::Reconnected::decode(b).unwrap_or_default();
                 let me = s.user_id.clone();
                 let keep = self.party.room.take();
-                let mut room = Room::from_state(s.room_code, me, s.state.as_ref());
+                let mut room = Room::from_state(self.party.invite.clone(), me, s.state.as_ref());
                 if let Some(old) = keep {
                     room.requests = old.requests;
                 }
@@ -1069,7 +985,13 @@ impl App {
                 let on = if kind == "kicked" { self.opts.notify_ended } else { self.opts.notify_requests };
                 self.party_alert(ctx, on, "Listening party", what);
                 let host = self.party.pending.take().map(|p| p.0).unwrap_or_default();
-                self.party.close(if kind == "kicked" { Closed::Removed } else { Closed::Refused(host) });
+                // The host leaving closes the room for everyone, which the room says as a kick.
+                let ended = pb::Id::decode(b).unwrap_or_default().id.contains("ended the party");
+                self.party.close(match (kind == "kicked", ended) {
+                    (true, true) => Closed::Ended,
+                    (true, false) => Closed::Removed,
+                    _ => Closed::Refused(host),
+                });
             }
             "user_joined" | "user_reconnected" => {
                 let u = user();
@@ -1159,7 +1081,6 @@ impl App {
                     }
                 }
                 if expired || (e.code == "not_in_room" && self.party.room.is_some()) {
-                    *self.party.token.lock().unwrap() = String::new();
                     self.party.close(Closed::Ended);
                     self.party_alert(ctx, self.opts.notify_ended, "Listening party", "The party has ended");
                 } else if e.code == "stale_track" || e.code == "stale_action" {
@@ -1644,7 +1565,7 @@ impl App {
         w
     }
 
-    /// The party popover under its button: start or join when not in one; code, listeners, requests and settings when in one.
+    /// The party popover under its button: start or join when not in one; invite, listeners, requests and settings when in one.
     pub fn party_popover(&mut self, ctx: &egui::Context) {
         let Some(t0) = self.party_open else { return };
         if self.palette.is_some() || self.me_menu.is_some() || ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
@@ -1671,6 +1592,8 @@ impl App {
         }
         let name = self.party_name();
         let my_pic = self.my_avatar();
+        // What peers get: only a picture held here, never a YouTube URL their apps would then fetch from Google.
+        let party_pic = self.party_avatar();
         let mut act: Option<Box<dyn FnOnce(&mut App)>> = None;
         egui::Area::new(Id::unique("party-pop")).order(egui::Order::Foreground).fixed_pos(rect.min).show(ctx, |ui| {
             ui.set_opacity(if h > 0. { k } else { 0. });
@@ -1698,16 +1621,21 @@ impl App {
                     let others = room.members.iter().filter(|m| m.connected && m.id != room.me).count();
                     let left = (MAX as usize).saturating_sub(room.members.len());
                     // The code to share, first: it is what you open this for.
+                    let link = invite_url(&room.code);
                     let code_r = Rect::from_min_size(pos2(l, y), vec2(w, 56.));
                     p.rect_filled(code_r, rad(12.), t.s1);
-                    label(&p, &t, pos2(l + 14., y + 17.), w - 120., &if left == 0 { "Party code · full".to_string() } else { format!("Party code · {left} left") });
-                    trunc(&p, pos2(l + 14., y + 37.), w - 120., &room.code, egui::FontId::monospace(16.), t.tx);
-                    let cw = text_w(&p, "Copy code", font_w(13., Weight::Semi)) + 24.;
-                    if btn(ui, &t, "copy", Rect::from_min_size(pos2(code_r.max.x - 10. - cw, y + 12.), vec2(cw, 32.)), "Copy code", false) {
-                        ctx.copy_text(room.code.clone());
-                        crate::toast::info("Code copied");
-                    }
+                    label(&p, &t, pos2(l + 14., y + 17.), w - 28., &if left == 0 { "Invite link · full".to_string() } else { format!("Invite link · {left} left") });
+                    trunc(&p, pos2(l + 14., y + 37.), w - 28., link.split_once("://").map_or(link.as_str(), |s| s.1), egui::FontId::monospace(13.), t.tx);
                     y += 56. + 10.;
+                    let qr = crate::modal::paint_qr(&p, ctx.pixels_per_point(), &link, pos2(l, y), 96.);
+                    let g = p.layout("Scan the code, or send the link, to invite someone.".into(), font(12.), t.tm, w - qr - 12.);
+                    p.galley(pos2(l + qr + 12., y + 2.), g, t.tm);
+                    let cw = text_w(&p, "Copy invite link", font_w(13., Weight::Semi)) + 24.;
+                    if btn(ui, &t, "copy", Rect::from_min_size(pos2(l + qr + 12., y + qr - 32.), vec2(cw, 32.)), "Copy invite link", false) {
+                        ctx.copy_text(link);
+                        crate::toast::info("Invite link copied");
+                    }
+                    y += qr + 10.;
 
                     if self.off_air() && self.pl.song().is_some_and(|s| self.party.matches.contains_key(&s.track().id)) {
                         trunc(&p, pos2(l, y + 8.), w, "Guests can't hear this song", font(12.5), t.tm);
@@ -1900,20 +1828,20 @@ impl App {
                     if !retry {
                         y += 6.;
                         if btn(ui, &t, "again-start", Rect::from_min_size(pos2(l, y), vec2(w, 36.)), "Start your own", false) {
-                            let (n, c, av) = (name.clone(), ctx.clone(), my_pic.clone());
+                            let (n, c, av) = (name.clone(), ctx.clone(), party_pic.clone());
                             act = Some(Box::new(move |a: &mut App| a.party.create(&c, &n, &av)));
                         }
                         y += 36.;
                     }
                 }
-                // Not in a party: start one or join with a code. While one is being set up, the buttons say so.
+                // Not in a party: start one or join with an invite link. While one is being set up, the buttons say so.
                 None => {
                     let busy = self.party.busy;
                     // One session at a time: nothing new starts while a server group is being joined.
                     let blocked = busy.is_some() || self.sp.busy;
                     let start = Rect::from_min_size(pos2(l, y), vec2(w, 36.));
                     if btn(ui, &t, "start", start, if busy == Some(false) { "Starting…" } else { "Start a party" }, !blocked) && !blocked {
-                        let (n, c, av) = (name.clone(), ctx.clone(), my_pic.clone());
+                        let (n, c, av) = (name.clone(), ctx.clone(), party_pic.clone());
                         act = Some(Box::new(move |a: &mut App| a.party.create(&c, &n, &av)));
                     }
                     y += 36. + 12.;
@@ -1927,10 +1855,10 @@ impl App {
                     }
                     let edit = field.shrink2(vec2(12., 0.));
                     let te = ui.put(edit, egui::TextEdit::singleline(&mut self.party_code).id(fid).frame(egui::Frame::NONE).font(font(13.)).align(Align2::LEFT_CENTER)
-                        .hint_text(egui::RichText::new("Enter a party code").color(t.tm)).desired_width(edit.width()));
+                        .hint_text(egui::RichText::new("Paste an invite link").color(t.tm)).desired_width(edit.width()));
                     let enter = te.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                     if (btn(ui, &t, "join", Rect::from_min_size(pos2(field.max.x + 6., y), vec2(jw, 36.)), join_label, false) || enter) && !self.party_code.trim().is_empty() && !blocked {
-                        let (n, code, c, av) = (name.clone(), self.party_code.clone(), ctx.clone(), my_pic.clone());
+                        let (n, code, c, av) = (name.clone(), self.party_code.clone(), ctx.clone(), party_pic.clone());
                         act = Some(Box::new(move |a: &mut App| a.party.join(&c, &code, &n, &av)));
                     }
                     y += 36.;
@@ -1986,36 +1914,6 @@ impl App {
 mod tests {
     use super::*;
 
-    struct Conn {
-        out: Sender<Vec<u8>>,
-        inbox: Receiver<In>,
-        clock: Arc<Mutex<Clock>>,
-    }
-
-    fn connect(first: Vec<u8>) -> Conn {
-        let (out, out_rx) = channel();
-        let (in_tx, inbox) = channel();
-        out.send(first).unwrap();
-        let clock = Arc::new(Mutex::new(Clock::default()));
-        let c = clock.clone();
-        std::thread::spawn(move || worker(Context::default(), out_rx, in_tx, c, Default::default(), Default::default()));
-        Conn { out, inbox, clock }
-    }
-
-    /// The next message of type `kind`, skipping others; panics after 15s.
-    fn wait(c: &Conn, kind: &str) -> Vec<u8> {
-        let end = Instant::now() + Duration::from_secs(15);
-        while let Some(left) = end.checked_duration_since(Instant::now()) {
-            match c.inbox.recv_timeout(left) {
-                Ok(In::Msg(k, b)) if k == kind => return b,
-                Ok(In::Msg(..)) | Ok(In::Lost) => {}
-                Ok(In::Failed(e)) => panic!("{e}"),
-                Err(_) => break,
-            }
-        }
-        panic!("no {kind} within 15s");
-    }
-
     #[test]
     fn other_sources_need_a_stand_in_of_the_same_length() {
         assert!(!needs_stand_in("youtube") && !needs_stand_in("yt"));
@@ -2042,9 +1940,9 @@ mod tests {
     fn a_party_being_rejoined_stays_saved() {
         let mut p = Party::default();
         assert!(p.saved().is_none());
-        p.rejoining = Some("ABC123".into());
-        *p.token.lock().unwrap() = "t".into();
-        assert_eq!(p.saved(), Some(("ABC123".into(), "t".into())));
+        p.rejoining = Some("ab".repeat(32));
+        p.secret = [7; 32];
+        assert_eq!(p.saved(), Some(("ab".repeat(32), "07".repeat(32))));
         p.leave();
         assert!(p.saved().is_none());
     }
@@ -2069,386 +1967,5 @@ mod tests {
         let at = c.now().unwrap() - 500;
         assert!((1500..1600).contains(&c.position_at(1000, at, true)));
         assert_eq!(c.position_at(1000, at, false), 1000);
-    }
-
-    /// Two listeners in one room on a local server (`cd desktop/party-server && PORT=8099 go run ./cmd/metroserver`):
-    /// `SERAFIN_PARTY_SERVER=ws://127.0.0.1:8099/ws cargo test -p serafin shared_control -- --ignored --nocapture`
-    #[test]
-    #[ignore = "needs the party server running locally"]
-    fn shared_control() {
-        let avatar = "https://yt3.ggpht.com/host=s88";
-        let host = connect(encode("create_room", Some(&pb::Name { username: "host".into(), avatar_url: avatar.into() })));
-        let created = pb::Session::decode(&wait(&host, "room_created")[..]).unwrap();
-        let guest = connect(encode("join_room", Some(&pb::Join { room_code: created.room_code.clone(), username: "guest".into(), avatar_url: "https://evil.example/a".into() })));
-        let pending = pb::JoinPending::decode(&wait(&guest, "join_pending")[..]).unwrap();
-        assert_eq!((pending.host_name.as_str(), pending.position, pending.host_away), ("host", 1, false), "the joiner is told who they wait on");
-        let req = pb::User::decode(&wait(&host, "join_request")[..]).unwrap();
-        host.out.send(encode("approve_join", Some(&pb::Id { id: req.user_id.clone(), reason: String::new() }))).unwrap();
-        let state = pb::Session::decode(&wait(&guest, "join_approved")[..]).unwrap().state.unwrap();
-        assert_eq!(state.users.iter().find(|u| u.is_host).unwrap().avatar_url, avatar, "the host's picture reaches the guest");
-        assert_eq!(state.users.iter().find(|u| !u.is_host).unwrap().avatar_url, "", "pictures off Google's hosts are dropped");
-
-        let song = |id: &str| pb::TrackInfo { id: id.into(), title: id.into(), artist: "a".into(), duration: 200_000, ..Default::default() };
-        let act = |c: &Conn, action: &str, track: &str, info: Option<pb::TrackInfo>, queue: Vec<pb::TrackInfo>| {
-            let captured = c.clock.lock().unwrap().now().unwrap_or(0);
-            c.out.send(encode("playback_action", Some(&pb::PlaybackAction { action: action.into(), track_id: track.into(), track_info: info, queue, replace_queue: true, volume: 1., captured_at_server_time: captured, ..Default::default() }))).unwrap();
-        };
-        let next = |c: &Conn, action: &str| loop {
-            let a = pb::PlaybackAction::decode(&wait(c, "sync_playback")[..]).unwrap();
-            if a.action == action {
-                break a;
-            }
-        };
-        // The guest starts a song, and the host (who did nothing) pauses it.
-        act(&guest, "change_track", "", Some(song("one")), vec![song("two")]);
-        let change = next(&host, "change_track");
-        assert_eq!((change.track_info.unwrap().id, change.queue.len(), change.origin_user_id), ("one".into(), 1, state.users.iter().find(|u| !u.is_host).unwrap().user_id.clone()));
-        act(&host, "pause", "one", None, vec![]);
-        assert_eq!(next(&guest, "pause").track_id, "one");
-        // The guest edits the queue.
-        act(&guest, "queue_add", "", Some(song("three")), vec![]);
-        assert_eq!(next(&host, "queue_add").queue.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["two", "three"]);
-        // Toggles reach the others, and the sender too, so everyone ends on the same ones.
-        host.out.send(encode("playback_action", Some(&pb::PlaybackAction { action: "set_modes".into(), modes: 13, ..Default::default() }))).unwrap();
-        assert_eq!((next(&guest, "set_modes").modes, next(&host, "set_modes").modes), (13, 13));
-        guest.out.send(encode("request_sync", None)).unwrap();
-        assert_eq!(pb::SyncState::decode(&wait(&guest, "sync_state")[..]).unwrap().modes, 13);
-        guest.out.send(encode("leave_room", None)).unwrap();
-        assert_eq!(pb::User::decode(&wait(&host, "user_left")[..]).unwrap().username, "guest");
-        host.out.send(encode("leave_room", None)).unwrap();
-    }
-
-    /// A scripted listener for trying the app against a live room: creates a party, lets everyone in, starts a song when
-    /// the first person joins, then seeks, pauses, resumes, queues a song and skips, and logs what others do.
-    /// `cargo test -p serafin host_party -- --ignored --nocapture` (SERAFIN_PARTY_SERVER overrides the server)
-    #[test]
-    #[ignore = "hosts a live room for 15 minutes"]
-    fn host_party() {
-        let h = connect(encode("create_room", Some(&pb::Name { username: "Claude (test bot)".into(), avatar_url: String::new() })));
-        let room = pb::Session::decode(&wait(&h, "room_created")[..]).unwrap();
-        println!("PARTY CODE: {}", room.room_code);
-        let song = |id: &str, title: &str, artist: &str, secs: i64| pb::TrackInfo { id: id.into(), title: title.into(), artist: artist.into(), duration: secs * 1000, thumbnail: format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg"), ..Default::default() };
-        let (a, b, c) = (song("dQw4w9WgXcQ", "Never Gonna Give You Up", "Rick Astley", 213), song("fJ9rUzIMcZQ", "Bohemian Rhapsody", "Queen", 354), song("kJQP7kiw5Fk", "Despacito", "Luis Fonsi", 229));
-        let t0 = Instant::now();
-        let log = |m: String| println!("[{:5.1}s] {m}", t0.elapsed().as_secs_f32());
-        let send = |action: &str, track: &str, pos: i64, info: Option<pb::TrackInfo>, queue: Vec<pb::TrackInfo>| {
-            let captured = h.clock.lock().unwrap().now().unwrap_or(0);
-            h.out.send(encode("playback_action", Some(&pb::PlaybackAction { action: action.into(), track_id: track.into(), position: pos, track_info: info, queue, replace_queue: action == "change_track", volume: 1., captured_at_server_time: captured, ..Default::default() }))).unwrap();
-        };
-        let mut cur = a.id.clone();
-        let (mut started, mut step, mut beat) = (false, 0, Instant::now());
-        while t0.elapsed() < Duration::from_secs(900) {
-            if let Ok(In::Msg(k, body)) = h.inbox.recv_timeout(Duration::from_millis(200)) {
-                match k.as_str() {
-                    "join_request" => {
-                        let u = pb::User::decode(&body[..]).unwrap();
-                        log(format!("join request from {} — approving", u.username));
-                        h.out.send(encode("approve_join", Some(&pb::Id { id: u.user_id, reason: String::new() }))).unwrap();
-                    }
-                    "sync_playback" => {
-                        let p = pb::PlaybackAction::decode(&body[..]).unwrap();
-                        let who = if p.origin_user_id == room.user_id { "bot" } else if p.origin_user_id.is_empty() { "server" } else { "someone" };
-                        log(format!("{who}: {} track={} pos={}ms queue={:?}", p.action, p.track_id, p.position, p.queue.iter().map(|t| t.title.as_str()).collect::<Vec<_>>()));
-                        if p.action == "change_track" {
-                            cur = p.track_id.clone();
-                        }
-                    }
-                    "member_sync" => {
-                        let m = pb::MemberSync::decode(&body[..]).unwrap();
-                        log(format!("member_sync: in_sync={} drift={}ms", m.in_sync, m.drift_ms));
-                    }
-                    "user_joined" | "user_left" | "user_disconnected" | "user_reconnected" => {
-                        let u = pb::User::decode(&body[..]).unwrap();
-                        log(format!("{k}: {} avatar={:?}", u.username, u.avatar_url));
-                    }
-                    _ => log(k.clone()),
-                }
-                if k == "user_joined" && !started {
-                    started = true;
-                    send("change_track", &a.id, 0, Some(a.clone()), vec![b.clone()]);
-                    log(format!("starting {}", a.title));
-                    (beat, step) = (Instant::now(), 0);
-                }
-            }
-            if !started {
-                continue;
-            }
-            // Positions are only approximate: the bot has no audio and just says where the song should be.
-            let at = beat.elapsed().as_secs();
-            let script = [(30, "seek"), (50, "pause"), (60, "play"), (80, "queue"), (100, "skip")];
-            if let Some(&(_, what)) = script.get(step).filter(|(s, _)| at >= *s) {
-                step += 1;
-                match what {
-                    "seek" => send("seek", &cur, 120_000, None, vec![]),
-                    "pause" => send("pause", &cur, 140_000, None, vec![]),
-                    "play" => send("play", &cur, 140_000, None, vec![]),
-                    "queue" => send("queue_add", "", 0, Some(c.clone()), vec![]),
-                    _ => send("skip_next", &cur, 0, None, vec![]),
-                }
-                log(format!("bot sent {what}"));
-            }
-        }
-        h.out.send(encode("leave_room", None)).unwrap();
-    }
-
-    /// A new song starts for everyone once all have loaded it, or after the server stops waiting. Run like `shared_control`.
-    #[test]
-    #[ignore = "needs the party server running locally"]
-    fn start_waits_for_everyone() {
-        let host = connect(encode("create_room", Some(&pb::Name { username: "host".into(), avatar_url: String::new() })));
-        let code = pb::Session::decode(&wait(&host, "room_created")[..]).unwrap().room_code;
-        let guest = connect(encode("join_room", Some(&pb::Join { room_code: code, username: "guest".into(), avatar_url: String::new() })));
-        let req = pb::User::decode(&wait(&host, "join_request")[..]).unwrap();
-        host.out.send(encode("approve_join", Some(&pb::Id { id: req.user_id, reason: String::new() }))).unwrap();
-        wait(&guest, "join_approved");
-        let change = |id: &str| {
-            let info = pb::TrackInfo { id: id.into(), title: id.into(), ..Default::default() };
-            host.out.send(encode("playback_action", Some(&pb::PlaybackAction { action: "change_track".into(), track_info: Some(info), ..Default::default() }))).unwrap();
-        };
-        let ready = |c: &Conn, id: &str| c.out.send(encode("buffer_ready", Some(&pb::Id { id: id.into(), reason: String::new() }))).unwrap();
-        let play = |c: &Conn| loop {
-            let a = pb::PlaybackAction::decode(&wait(c, "sync_playback")[..]).unwrap();
-            if a.action == "play" {
-                break a.position;
-            }
-        };
-
-        change("one");
-        wait(&guest, "buffer_wait");
-        ready(&host, "one");
-        std::thread::sleep(Duration::from_secs(1));
-        let t = Instant::now();
-        ready(&guest, "one");
-        assert_eq!((play(&host), play(&guest)), (0, 0));
-        assert!(t.elapsed() < Duration::from_secs(1), "starts as soon as the last one loads");
-
-        // A listener who never finishes loading only holds the room so long.
-        std::thread::sleep(Duration::from_secs(1));
-        let t = Instant::now();
-        change("two");
-        ready(&host, "two");
-        assert_eq!(play(&host), 0);
-        assert!((4..7).contains(&t.elapsed().as_secs()), "{:?}", t.elapsed());
-    }
-
-    /// Joins the party in PARTY_CODE as a listener with no audio and acts on commands written (one per line) to the file
-    /// in PARTY_CMDS: `pause`, `play`, `seek <secs>`, `next`, `queue <youtube id>`, `leave`. Logs what the room does.
-    /// `PARTY_CODE=ABC123 PARTY_CMDS=/tmp/cmds cargo test -p serafin join_party -- --ignored --nocapture`
-    #[test]
-    #[ignore = "joins a live room; needs PARTY_CODE and PARTY_CMDS"]
-    fn join_party() {
-        let code = std::env::var("PARTY_CODE").expect("PARTY_CODE").trim().to_uppercase();
-        let cmds = std::env::var("PARTY_CMDS").expect("PARTY_CMDS");
-        let g = connect(encode("join_room", Some(&pb::Join { room_code: code, username: "Claude (test bot)".into(), avatar_url: String::new() })));
-        let t0 = Instant::now();
-        let log = |m: String| println!("[{:5.1}s] {m}", t0.elapsed().as_secs_f32());
-        // What the room is doing, as far as the bot has heard.
-        let (mut cur, mut playing, mut pos, mut at) = (String::new(), false, 0i64, 0i64);
-        let now_pos = |g: &Conn, pos: i64, at: i64, playing: bool| g.clock.lock().unwrap().position_at(pos, at, playing);
-        let act = |g: &Conn, action: &str, track: &str, pos: i64, info: Option<pb::TrackInfo>| {
-            let captured = g.clock.lock().unwrap().now().unwrap_or(0);
-            g.out.send(encode("playback_action", Some(&pb::PlaybackAction { action: action.into(), track_id: track.into(), position: pos, track_info: info, volume: 1., captured_at_server_time: captured, ..Default::default() }))).unwrap();
-        };
-        while t0.elapsed() < Duration::from_secs(1200) {
-            if let Ok(In::Msg(k, b)) = g.inbox.recv_timeout(Duration::from_millis(200)) {
-                match k.as_str() {
-                    "join_pending" => {
-                        let p = pb::JoinPending::decode(&b[..]).unwrap();
-                        log(format!("waiting for {} (number {} in line)", p.host_name, p.position));
-                    }
-                    "join_approved" => {
-                        let s = pb::Session::decode(&b[..]).unwrap().state.unwrap_or_default();
-                        log(format!("approved: users={:?} track={:?} playing={} pos={}ms queue={}", s.users.iter().map(|u| (&u.username, u.avatar_url.len())).collect::<Vec<_>>(), s.current_track.as_ref().map(|t| &t.title), s.is_playing, s.position, s.queue.len()));
-                        if let Some(t) = &s.current_track {
-                            (cur, playing, pos, at) = (t.id.clone(), s.is_playing, s.position, s.last_update);
-                            g.out.send(encode("buffer_ready", Some(&pb::Id { id: cur.clone(), reason: String::new() }))).unwrap();
-                        }
-                    }
-                    "sync_playback" => {
-                        let a = pb::PlaybackAction::decode(&b[..]).unwrap();
-                        log(format!("{}: {} track={} pos={}ms queue={:?}", if a.origin_user_id.is_empty() { "server" } else { "someone" }, a.action, a.track_id, a.position, a.queue.iter().map(|t| t.title.as_str()).collect::<Vec<_>>()));
-                        let when = if a.server_time > 0 { a.server_time } else { 0 };
-                        match a.action.as_str() {
-                            "change_track" => {
-                                if let Some(t) = &a.track_info {
-                                    (cur, playing, pos, at) = (t.id.clone(), true, 0, when);
-                                    g.out.send(encode("buffer_ready", Some(&pb::Id { id: cur.clone(), reason: String::new() }))).unwrap();
-                                }
-                            }
-                            "play" => (playing, pos, at) = (true, a.position, when),
-                            "pause" => (playing, pos, at) = (false, a.position, when),
-                            "seek" => (pos, at) = (a.position, when),
-                            _ => {}
-                        }
-                    }
-                    "sync_state" => {
-                        let s = pb::SyncState::decode(&b[..]).unwrap();
-                        if let Some(t) = &s.current_track {
-                            (cur, playing, pos, at) = (t.id.clone(), s.is_playing, s.position, s.last_update);
-                        }
-                        log(format!("sync_state: track={:?} playing={} pos={}ms queue={}", s.current_track.map(|t| t.title), s.is_playing, s.position, s.queue.len()));
-                    }
-                    "member_sync" => {
-                        let m = pb::MemberSync::decode(&b[..]).unwrap();
-                        log(format!("member_sync: in_sync={} drift={}ms", m.in_sync, m.drift_ms));
-                    }
-                    "user_joined" | "user_left" | "user_disconnected" | "user_reconnected" | "join_rejected" | "kicked" => {
-                        let u = pb::User::decode(&b[..]).unwrap_or_default();
-                        log(format!("{k}: {} avatar={}", u.username, !u.avatar_url.is_empty()));
-                    }
-                    "error" => log(format!("error: {:?}", pb::Error::decode(&b[..]).unwrap_or_default())),
-                    _ => log(k.clone()),
-                }
-            }
-            let Ok(text) = std::fs::read_to_string(&cmds) else { continue };
-            if text.trim().is_empty() {
-                continue;
-            }
-            let _ = std::fs::write(&cmds, "");
-            for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
-                let (cmd, arg) = line.split_once(' ').unwrap_or((line, ""));
-                let here = now_pos(&g, pos, at, playing);
-                log(format!("bot: {line}"));
-                match cmd {
-                    "pause" => act(&g, "pause", &cur, here, None),
-                    "play" => act(&g, "play", &cur, here, None),
-                    "seek" => act(&g, "seek", &cur, arg.parse::<i64>().unwrap_or(0) * 1000, None),
-                    "next" => act(&g, "skip_next", &cur, 0, None),
-                    "queue" => act(&g, "queue_add", "", 0, Some(pb::TrackInfo { id: arg.into(), title: arg.into(), artist: "bot".into(), duration: 200_000, thumbnail: format!("https://i.ytimg.com/vi/{arg}/hqdefault.jpg"), ..Default::default() })),
-                    "leave" => {
-                        g.out.send(encode("leave_room", None)).unwrap();
-                        std::thread::sleep(Duration::from_millis(500));
-                        return;
-                    }
-                    _ => log("unknown command".into()),
-                }
-            }
-        }
-    }
-
-    /// Hosts a room with no audio and acts on commands written (one per line) to the file in PARTY_CMDS: `approve`, `decline`,
-    /// `kick`, `song`, `pause`, `play`, `seek <secs>`, `fill` (seven more listeners join, to fill the party), `end`.
-    /// Join requests wait for `approve` or `decline`, so the joiner can see the waiting state.
-    /// `PARTY_CMDS=/tmp/cmds cargo test -p serafin host_room -- --ignored --nocapture`
-    #[test]
-    #[ignore = "hosts a live room; needs PARTY_CMDS"]
-    fn host_room() {
-        let cmds = std::env::var("PARTY_CMDS").expect("PARTY_CMDS");
-        let h = connect(encode("create_room", Some(&pb::Name { username: "Claude (test bot)".into(), avatar_url: String::new() })));
-        let room = pb::Session::decode(&wait(&h, "room_created")[..]).unwrap();
-        println!("PARTY CODE: {}", room.room_code);
-        let t0 = Instant::now();
-        let log = |m: String| println!("[{:5.1}s] {m}", t0.elapsed().as_secs_f32());
-        let (mut asking, mut members): (Vec<(String, String)>, Vec<(String, String)>) = (vec![], vec![]);
-        let mut fillers: Vec<Conn> = vec![];
-        let (mut cur, mut playing, mut pos, mut at) = (String::new(), false, 0i64, 0i64);
-        let rick = pb::TrackInfo { id: "dQw4w9WgXcQ".into(), title: "Never Gonna Give You Up".into(), artist: "Rick Astley".into(), duration: 213_000, thumbnail: "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg".into(), ..Default::default() };
-        let act = |action: &str, track: &str, pos: i64, info: Option<pb::TrackInfo>| {
-            let captured = h.clock.lock().unwrap().now().unwrap_or(0);
-            h.out.send(encode("playback_action", Some(&pb::PlaybackAction { action: action.into(), track_id: track.into(), position: pos, track_info: info, replace_queue: action == "change_track", volume: 1., captured_at_server_time: captured, ..Default::default() }))).unwrap();
-        };
-        while t0.elapsed() < Duration::from_secs(1500) {
-            if let Ok(In::Msg(k, b)) = h.inbox.recv_timeout(Duration::from_millis(200)) {
-                match k.as_str() {
-                    "join_request" => {
-                        let u = pb::User::decode(&b[..]).unwrap();
-                        if u.username.starts_with("Filler") {
-                            h.out.send(encode("approve_join", Some(&pb::Id { id: u.user_id, reason: String::new() }))).unwrap();
-                        } else {
-                            log(format!("join request from {} (waiting for approve or decline)", u.username));
-                            asking.push((u.user_id, u.username));
-                        }
-                    }
-                    "join_cancelled" => {
-                        let u = pb::User::decode(&b[..]).unwrap();
-                        asking.retain(|q| q.0 != u.user_id);
-                        log(format!("{} gave up waiting", u.username));
-                    }
-                    "user_joined" | "user_left" | "user_disconnected" | "user_reconnected" => {
-                        let u = pb::User::decode(&b[..]).unwrap();
-                        if !u.username.starts_with("Filler") {
-                            log(format!("{k}: {} avatar={}", u.username, !u.avatar_url.is_empty()));
-                        }
-                        if k == "user_joined" && !u.username.starts_with("Filler") {
-                            members.push((u.user_id.clone(), u.username));
-                        }
-                        if k == "user_left" {
-                            members.retain(|m| m.0 != u.user_id);
-                        }
-                    }
-                    "sync_playback" => {
-                        let a = pb::PlaybackAction::decode(&b[..]).unwrap();
-                        log(format!("{}: {} track={} pos={}ms queue={:?}", if a.origin_user_id == room.user_id { "bot" } else { "someone" }, a.action, a.track_id, a.position, a.queue.iter().map(|t| t.title.as_str()).collect::<Vec<_>>()));
-                        match a.action.as_str() {
-                            "change_track" => (cur, playing, pos, at) = (a.track_id.clone(), true, 0, a.server_time),
-                            "play" => (playing, pos, at) = (true, a.position, a.server_time),
-                            "pause" => (playing, pos, at) = (false, a.position, a.server_time),
-                            "seek" => (pos, at) = (a.position, a.server_time),
-                            _ => {}
-                        }
-                    }
-                    "member_sync" => {
-                        let m = pb::MemberSync::decode(&b[..]).unwrap();
-                        log(format!("member_sync: in_sync={} drift={}ms", m.in_sync, m.drift_ms));
-                    }
-                    "error" => log(format!("error: {:?}", pb::Error::decode(&b[..]).unwrap_or_default())),
-                    _ => {}
-                }
-            }
-            for f in &fillers {
-                while f.inbox.try_recv().is_ok() {}
-            }
-            let Ok(text) = std::fs::read_to_string(&cmds) else { continue };
-            if text.trim().is_empty() {
-                continue;
-            }
-            let _ = std::fs::write(&cmds, "");
-            for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
-                let (cmd, arg) = line.split_once(' ').unwrap_or((line, ""));
-                let here = h.clock.lock().unwrap().position_at(pos, at, playing);
-                log(format!("bot: {line}"));
-                match cmd {
-                    "approve" if !asking.is_empty() => {
-                        let (id, _) = asking.remove(0);
-                        h.out.send(encode("approve_join", Some(&pb::Id { id, reason: String::new() }))).unwrap();
-                    }
-                    "decline" if !asking.is_empty() => {
-                        let (id, _) = asking.remove(0);
-                        h.out.send(encode("reject_join", Some(&pb::Id { id, reason: String::new() }))).unwrap();
-                    }
-                    "kick" if !members.is_empty() => {
-                        let (id, _) = members.remove(0);
-                        h.out.send(encode("kick_user", Some(&pb::Id { id, reason: String::new() }))).unwrap();
-                    }
-                    "song" => act("change_track", "", 0, Some(rick.clone())),
-                    "pause" => act("pause", &cur, here, None),
-                    "play" => act("play", &cur, here, None),
-                    "seek" => act("seek", &cur, arg.parse::<i64>().unwrap_or(0) * 1000, None),
-                    "fill" => {
-                        for i in 1..=7 {
-                            fillers.push(connect(encode("join_room", Some(&pb::Join { room_code: room.room_code.clone(), username: format!("Filler {i}"), avatar_url: String::new() }))));
-                        }
-                    }
-                    "end" => {
-                        h.out.send(encode("leave_room", None)).unwrap();
-                        std::thread::sleep(Duration::from_millis(500));
-                        return;
-                    }
-                    _ => log("nothing to do".into()),
-                }
-            }
-        }
-    }
-
-    /// Asks to join the room in PARTY_CODE and gives up, as Cancel does: the host should be told. `PARTY_CODE=ABC123 cargo test -p serafin cancel_join -- --ignored --nocapture`
-    #[test]
-    #[ignore = "joins a live room; needs PARTY_CODE"]
-    fn cancel_join() {
-        let code = std::env::var("PARTY_CODE").expect("PARTY_CODE").trim().to_uppercase();
-        let g = connect(encode("join_room", Some(&pb::Join { room_code: code, username: "Cancelling bot".into(), avatar_url: String::new() })));
-        wait(&g, "join_pending");
-        // Dropping the sender ends the worker, which closes the socket.
-        drop(g.out);
-        std::thread::sleep(Duration::from_secs(2));
     }
 }

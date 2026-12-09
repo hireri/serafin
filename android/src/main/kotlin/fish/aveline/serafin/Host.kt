@@ -144,6 +144,17 @@ class SerafinActivity : NativeActivity() {
         volumeControlStream = AudioManager.STREAM_MUSIC
         registerOutputObserver()
         registerVolumeObserver()
+        handlePairLink(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handlePairLink(intent)
+    }
+
+    private fun handlePairLink(intent: Intent?) {
+        intent?.data?.takeIf { it.scheme == "serafin" }?.let { Playback.nativePairLink(it.toString()) }
     }
 
     private val outputHandler = Handler(Looper.getMainLooper())
@@ -475,6 +486,9 @@ object Playback {
 
     /** Implemented in Rust (android.rs): Android is asking the process to shed caches. */
     @JvmStatic external fun nativeTrimMemory(level: Int)
+
+    /** Implemented in Rust (android.rs): a `serafin://pair/<code>` or `serafin://join/<invite>` link opened the app; pairing is confirmed in the UI, a join waits for the host's approval. */
+    @JvmStatic external fun nativePairLink(uri: String)
 
     /** Implemented in Rust (android.rs): audio output devices or selection changed; invalidate cache and wake UI. */
     @JvmStatic external fun nativeOutputsChanged()
