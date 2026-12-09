@@ -2,6 +2,7 @@
 
 #[macro_use]
 mod gfx;
+mod glass;
 mod about;
 mod app;
 #[cfg(feature = "testctl")]

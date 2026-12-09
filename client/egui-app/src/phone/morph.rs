@@ -107,6 +107,7 @@ fn picture(ui: &Ui, url: &str, rect: Rect, corners: CornerRadius, size: Vec2, al
     let Some(tex) = cover_texture(ui.ctx(), url, size) else { return };
     let uv = crop_uv(tex.size.x / tex.size.y, rect.width() / rect.height());
     egui::Image::new(tex).fit_to_exact_size(rect.size()).uv(uv).corner_radius(corners).tint(Color32::WHITE.gamma_multiply(alpha)).paint_at(ui, rect);
+    crate::gfx::glint(ui, rect, corners, Color32::WHITE.gamma_multiply(alpha));
 }
 
 impl App {

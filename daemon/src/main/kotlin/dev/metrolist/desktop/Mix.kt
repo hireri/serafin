@@ -56,12 +56,31 @@ object Mix {
         return shelves + got.flatMap { secs -> secs.filter { it.shelf == null } }
     }
 
-    /** The sources take turns, library sources (what you own) first, so none buries the rest. */
+    /** Library sources (what you own) first, then every hit ranked by how well it matches, so a source with many weak hits cannot bury another's best. */
     suspend fun search(q: String, type: String, page: Int = 0): List<ItemDto> {
         val srcs = searchable().filter { Cap.SEARCH in it.caps }.sortedBy { it.kind != Kind.LIBRARY }
         srcs.singleOrNull()?.let { s -> return s.searchPage(q, type, page).map { it.ns(s.config.id) } }
-        return dedupe(interleave(fan(srcs) { it.searchPage(q, type, page) }.map { (s, r) -> r.getOrDefault(emptyList()).map { it.ns(s.config.id) } }))
+        return rank(q, fan(srcs) { it.searchPage(q, type, page) }.map { (s, r) -> (s.kind == Kind.LIBRARY) to r.getOrDefault(emptyList()).map { it.ns(s.config.id) } })
     }
+
+    /** `lists` are per-source hits in the source's own order, library sources first so they win ties and duplicates. */
+    internal fun rank(q: String, lists: List<Pair<Boolean, List<ItemDto>>>): List<ItemDto> {
+        val nq = Services.normalized(q).split(' ').filter(String::isNotEmpty).toSet()
+        val scored = lists.flatMap { (library, items) -> items.mapIndexed { rank, i -> i to relevance(nq, i, rank, library) } }
+        return scored.sortedByDescending { it.second }.map { it.first }.distinctBy(::searchKey)
+    }
+
+    /** Words of the query found in the title or artist, how much of the title the query explains, a nudge for the source's own ordering and for owned music. */
+    internal fun relevance(query: Set<String>, i: ItemDto, rank: Int, library: Boolean): Double {
+        val title = Services.normalized(i.title).split(' ').filter(String::isNotEmpty)
+        val by = Services.normalized(i.subtitle.orEmpty()).split(' ')
+        val coverage = if (query.isEmpty()) 0.0 else query.count { it in title || it in by }.toDouble() / query.size
+        val precision = if (title.isEmpty()) 0.0 else title.count { it in query }.toDouble() / title.size
+        return .45 * coverage + .35 * precision + .15 / (1 + rank * .3) + (if (library) .05 else 0.0) - (if (i.video) .1 else 0.0)
+    }
+
+    /** Artists are the same across providers by name alone: their subtitles (genre, nothing) differ. */
+    internal fun searchKey(i: ItemDto) = if (i.type == "artist") "artist|${Services.normalized(i.title)}" else key(i)
 
     /**
      * Search-as-you-type: YouTube's completions while it is enabled, plus quick matches from your own servers (cheap, and what a

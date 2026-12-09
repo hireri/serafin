@@ -3018,7 +3018,9 @@ fn text_field(ui: &mut egui::Ui, t: &crate::theme::Theme, key: &str, right: f32,
         ui.painter().rect_stroke(r, cr, egui::Stroke::new(2., t.ax), egui::StrokeKind::Inside);
     }
     let edit = r.shrink2(vec2(12., 0.));
-    ui.put(edit, egui::TextEdit::singleline(buf).id(id).frame(egui::Frame::NONE).font(fs).password(password).align(Align2::LEFT_CENTER).desired_width(edit.width())).lost_focus()
+    let te = ui.put(edit, egui::TextEdit::singleline(&mut *buf).id(id).frame(egui::Frame::NONE).font(fs).password(password).align(Align2::LEFT_CENTER).desired_width(edit.width()));
+    crate::phone::ime::bind(ui.ctx(), &te, buf);
+    te.lost_focus()
 }
 
 #[cfg(test)]

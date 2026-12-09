@@ -326,6 +326,31 @@ class SerafinActivity : NativeActivity() {
         android.R.color.system_accent1_600, android.R.color.system_accent1_0, android.R.color.system_accent1_100,
     ).map { getColor(it) }.toIntArray()
 
+    private var imeView: ImeView? = null
+
+    /** Rust: a text field took focus. Its text and selection go to a hidden EditText that owns the keyboard, so the IME gets a real
+     *  InputConnection (space-bar cursor drag, swipe-to-select on delete, paste, composing, suggestions). */
+    fun imeOpen(text: String, start: Int, end: Int) = runOnUiThread {
+        val v = imeView ?: ImeView(this).also { addContentView(it, android.widget.FrameLayout.LayoutParams(1, 1)); imeView = it }
+        v.set(text, start, end)
+        v.isFocusable = true
+        v.isFocusableInTouchMode = true
+        v.requestFocus()
+        getSystemService(android.view.inputmethod.InputMethodManager::class.java).showSoftInput(v, 0)
+    }
+
+    /** Rust: the field's text or selection changed on its side. */
+    fun imeSet(text: String, start: Int, end: Int) = runOnUiThread { imeView?.set(text, start, end) }
+
+    fun imeClose() = runOnUiThread {
+        imeView?.let {
+            // Not focusable while idle, or Android hands the focus straight back to the only view that can take it.
+            it.isFocusable = false
+            it.clearFocus()
+            getSystemService(android.view.inputmethod.InputMethodManager::class.java).hideSoftInputFromWindow(it.windowToken, 0)
+        }
+    }
+
     fun copyText(text: String) = runOnUiThread {
         getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(android.content.ClipData.newPlainText(null, text))
     }
@@ -697,5 +722,60 @@ class DaemonService : Service() {
             }
         }
         return START_NOT_STICKY // a restart with no activity would bring up a daemon nothing talks to
+    }
+}
+
+/** Implemented in Rust (ime.rs). */
+object Ime {
+    init { System.loadLibrary("serafin_app") }
+    @JvmStatic external fun nativeState(text: String, start: Int, end: Int)
+    /** An editor action from the keyboard's action key, or -1 when back dismissed the keyboard. */
+    @JvmStatic external fun nativeAction(code: Int)
+}
+
+/** The keyboard's side of a text field drawn by the Rust UI: invisible, one pixel, and the only thing the IME talks to. */
+class ImeView(context: Context) : android.widget.EditText(context) {
+    private var quiet = false
+    private var ready = false
+
+    init {
+        background = null
+        setPadding(0, 0, 0, 0)
+        setTextColor(android.graphics.Color.TRANSPARENT)
+        isCursorVisible = false
+        setSingleLine()
+        inputType = android.text.InputType.TYPE_CLASS_TEXT
+        imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH or android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI or android.view.inputmethod.EditorInfo.IME_FLAG_NO_FULLSCREEN
+        isFocusableInTouchMode = true
+        addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, st: Int, c: Int, a: Int) {}
+            override fun onTextChanged(s: CharSequence?, st: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(s: android.text.Editable?) = report()
+        })
+        ready = true
+    }
+
+    private fun report() {
+        if (ready && !quiet) Ime.nativeState(text.toString(), selectionStart.coerceAtLeast(0), selectionEnd.coerceAtLeast(0))
+    }
+
+    override fun onSelectionChanged(selStart: Int, selEnd: Int) {
+        super.onSelectionChanged(selStart, selEnd)
+        report()
+    }
+
+    /** Replaces the contents without echoing them back to Rust. */
+    fun set(t: String, start: Int, end: Int) {
+        quiet = true
+        if (text.toString() != t) setText(t)
+        setSelection(start.coerceIn(0, length()), end.coerceIn(0, length()))
+        quiet = false
+    }
+
+    override fun onEditorAction(actionCode: Int) = Ime.nativeAction(actionCode)
+
+    override fun onKeyPreIme(keyCode: Int, event: android.view.KeyEvent): Boolean {
+        if (keyCode == android.view.KeyEvent.KEYCODE_BACK && event.action == android.view.KeyEvent.ACTION_UP) Ime.nativeAction(-1)
+        return super.onKeyPreIme(keyCode, event)
     }
 }

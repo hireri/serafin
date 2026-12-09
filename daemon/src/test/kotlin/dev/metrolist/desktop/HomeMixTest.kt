@@ -42,4 +42,14 @@ class HomeMixTest {
         val out = Mix.dedupe(listOf(song("a", "Café del Mar", "Energy 52"), song("b", "cafe del mar!", "ENERGY 52"), song("c", "Café del Mar (Live)", "Energy 52")))
         assertEquals(listOf("a", "c"), out.map { it.id })
     }
+
+    @Test
+    fun rankPutsTheExactMatchFirstAndMergesArtistsAcrossSources() {
+        fun item(id: String, type: String, title: String, by: String?, video: Boolean = false) = ItemDto(id = id, type = type, title = title, subtitle = by, video = video)
+        val library = true to listOf(item("j1", "song", "Creep (Acoustic Cover)", "Someone Else"), item("j2", "artist", "Radiohead", "Rock"))
+        val yt = false to listOf(item("y1", "song", "Creep - Lyrics", "Fan Channel", video = true), item("y2", "song", "Creep", "Radiohead"), item("y3", "artist", "Radiohead", null))
+        val out = Mix.rank("radiohead creep", listOf(library, yt))
+        assertEquals("y2", out.first().id)
+        assertEquals(listOf("j2"), out.filter { it.type == "artist" }.map { it.id })
+    }
 }

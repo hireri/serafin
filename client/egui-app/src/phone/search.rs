@@ -55,6 +55,7 @@ impl App {
                         let (_, r) = ui.allocate_space(vec2(w, 60.));
                         let row = Rect::from_min_max(pos2(rect.min.x + PAD, r.min.y), pos2(rect.max.x - PAD, r.max.y));
                         if ui.is_rect_visible(row) && self.song_row(ui, row, it, None, ("search", n), n % 2 == 1) {
+                            self.phone_commit_search();
                             self.play_item(&ctx, it, &refs);
                         }
                     }
@@ -88,10 +89,10 @@ impl App {
         if recents.is_empty() {
             let (_, r) = ui.allocate_space(vec2(rect.width(), 56.));
             trunc(ui.painter(), pos2(rect.min.x + PAD, r.center().y), rect.width() - 2. * PAD, "Songs, albums, artists, party codes", font(14.), t.tm);
-            return;
+        } else {
+            let (_, r) = ui.allocate_space(vec2(rect.width(), 32.));
+            trunc(ui.painter(), pos2(rect.min.x + PAD, r.center().y), rect.width() - 2. * PAD, "RECENT", font_w(11., Weight::Semi), t.tm);
         }
-        let (_, r) = ui.allocate_space(vec2(rect.width(), 32.));
-        trunc(ui.painter(), pos2(rect.min.x + PAD, r.center().y), rect.width() - 2. * PAD, "RECENT", font_w(11., Weight::Semi), t.tm);
         for (n, s) in recents.iter().enumerate() {
             let (_, r) = ui.allocate_space(vec2(rect.width(), 52.));
             let row = Rect::from_min_max(pos2(rect.min.x + 8., r.min.y), pos2(rect.max.x - 8., r.max.y));
@@ -105,6 +106,16 @@ impl App {
                 self.phone.dock.q = s.clone();
                 self.phone.dock.q_at = f64::NEG_INFINITY;
             }
+        }
+        if self.phone.dock.top.is_none() {
+            self.data.ensure_history(ui.ctx());
+            if let crate::data::State::Ready(l) = &*self.data.history.lock() {
+                self.phone.dock.top = Some(crate::palette::top_played(l));
+            }
+        }
+        if let Some(top) = self.phone.dock.top.clone().filter(|v| !v.is_empty()) {
+            let items: Vec<&Item> = top.iter().collect();
+            self.card_shelf(ui, rect, "Most played", None, &items);
         }
     }
 }

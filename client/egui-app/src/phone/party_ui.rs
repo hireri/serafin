@@ -723,6 +723,7 @@ impl App {
         ui.painter().rect_filled(field, 24., card_bg);
         let te = ui.put(field.shrink2(vec2(18., 0.)), egui::TextEdit::singleline(&mut self.phone.party.code).frame(egui::Frame::NONE).font(font(16.)).text_color(t.tx)
             .align(egui::Align2::LEFT_CENTER).hint_text(egui::RichText::new("Enter a party code or link").color(t.tm)).desired_width(field.width() - 36.));
+        super::ime::bind(ui.ctx(), &te, &mut self.phone.party.code);
         let enter = te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         let go = Rect::from_min_max(pos2(r.max.x - jw, r.min.y), r.max);
         if (button(ui, if busy == Some(true) { "Joining…" } else { "Join" }, CREAM, INK, go) || enter) && !self.phone.party.code.trim().is_empty() && !blocked {

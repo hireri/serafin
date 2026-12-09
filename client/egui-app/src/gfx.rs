@@ -949,6 +949,24 @@ pub fn paint_cover(ui: &Ui, url: &str, rect: Rect, corners: CornerRadius, tint: 
     let Some(texture) = cover_texture(ui.ctx(), url, rect.size()) else { return };
     let uv = crop_uv(texture.size.x / texture.size.y, rect.width() / rect.height());
     Image::new(texture).fit_to_exact_size(rect.size()).uv(uv).corner_radius(corners).tint(tint).paint_at(ui, rect);
+    glint(ui, rect, corners, tint);
+}
+
+/// Set around views whose covers go without the edge (the home page's quick tiles).
+pub fn no_glint(ctx: &Context, on: bool) {
+    ctx.data_mut(|d| d.insert_temp(no_glint_id(), on));
+}
+
+fn no_glint_id() -> egui::Id {
+    egui::Id::NULL.with("no-glint")
+}
+
+/// The hairline edge on every cover, as BitChord's `thumbnailBorder`: 1dp, white at 15% on dark, black on light.
+pub fn glint(ui: &Ui, rect: Rect, corners: CornerRadius, tint: Color32) {
+    if rect.width().min(rect.height()) >= 20. && !ui.ctx().data(|d| d.get_temp::<bool>(no_glint_id())).unwrap_or(false) {
+        let ink = if ui.visuals().dark_mode { Color32::WHITE } else { Color32::BLACK };
+        ui.painter().rect_stroke(rect, corners, egui::Stroke::new(1., ink.gamma_multiply(0.15 * tint.a() as f32 / 255.)), egui::StrokeKind::Inside);
+    }
 }
 
 /// A greyscale copy of the cover at `uri`, decoded once from the bytes the colour version already loaded; `None` until they are there.
@@ -1152,6 +1170,7 @@ pub fn paint_cover_gray(ui: &Ui, url: &str, rect: Rect, corners: CornerRadius, t
     let uv = crop_uv(color.size.x / color.size.y, rect.width() / rect.height());
     let texture = gray_texture(ui.ctx(), &uri).map_or(color, |h| SizedTexture::from_handle(&h));
     Image::new(texture).fit_to_exact_size(rect.size()).uv(uv).corner_radius(corners).tint(tint).paint_at(ui, rect);
+    glint(ui, rect, corners, tint);
 }
 
 /// Width / height of the cover at `url` once it has loaded for a `size` slot (video thumbnails are ~16:9, songs 1:1).
@@ -1192,6 +1211,7 @@ pub fn paint_cover_shaded(ui: &Ui, url: &str, rect: Rect, r: f32, stops: &[(f32,
     ui.painter().add(m);
     round_top_corners(ui.painter(), rect, r, bg);
     round_bottom_corners(ui.painter(), rect, r, bg);
+    glint(ui, rect, rad(r), Color32::WHITE);
     true
 }
 

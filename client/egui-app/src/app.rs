@@ -901,6 +901,7 @@ impl App {
         }
         let mut picked = None;
         let mut private = self.private.is_some();
+        crate::modal::popup(ctx, rect);
         egui::Area::new(Id::unique("me-menu")).order(egui::Order::Foreground).fixed_pos(rect.min).show(ctx, |ui| {
             ui.set_opacity(k);
             ui.allocate_rect(rect, egui::Sense::click_and_drag()); // clicks on the menu must not reach what lies beneath
@@ -1756,6 +1757,8 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        crate::modal::hold_scroll(&ctx);
+        crate::phone::ime::pump(&ctx);
         let full = ui.max_rect();
         #[cfg(target_os = "android")]
         let full = {

@@ -332,8 +332,8 @@ impl App {
     }
 
     /// Draws the mini pill (shell, pause button, progress; the cover and text too while the player is closed) and runs its gestures.
-    /// `search`: 0..1, how far the dock has turned into the search bar (the pill fades down and away). Returns whether it was drawn.
-    pub(crate) fn phone_mini(&mut self, ui: &mut Ui, full: Rect, search: f32) -> bool {
+    /// `search`: 0..1, how far the dock has turned into the search bar (the pill fades down and away). `up`: points the keyboard lifts it. Returns whether it was drawn.
+    pub(crate) fn phone_mini(&mut self, ui: &mut Ui, full: Rect, search: f32, up: f32) -> bool {
         let t = self.t;
         let ctx = ui.ctx().clone();
         let has = self.pl.song().is_some();
@@ -345,6 +345,12 @@ impl App {
                 self.phone.anim.p.to = 0.;
             }
             return false;
+        }
+        // Everything the player's first frame needs is ready before it opens: its blurred backdrop and the cover at its large size.
+        // Otherwise the card is bare for the round trip and the backdrop pops in, which reads as a blink at the start of the pull.
+        if let Some(u) = self.pl.song().and_then(|s| s.thumbnail.clone()) {
+            let _ = self.g.card_backdrop(&ctx, &u, None);
+            crate::gfx::preload_cover(&ctx, &u, vec2(full.width(), full.width()));
         }
         let dk = self.phone.anim.dock_k;
         let base = self.phone.anim.mini_rect(full);
@@ -366,7 +372,7 @@ impl App {
             let sy = 1. - 0.05 * hx.abs();
             rect = Rect::from_min_max(pos2(l, rect.center().y - rect.height() * sy / 2.), pos2(r, rect.center().y + rect.height() * sy / 2.));
         }
-        let drop = sk * 14. + (1. - shown) * 32.;
+        let drop = sk * 14. + (1. - shown) * 32. - up;
         let fade = (1. - sk.min(1.)) * shown;
         // Hidden entirely while searching and closed.
         if fade < 0.01 && e < 0.01 {
@@ -387,7 +393,11 @@ impl App {
         let rd = self.phone.anim.radius();
         let from = crate::gfx::mark(ui);
         shadow(&p, rect, rd, 6, 24, lerp(160.0..=110., dk) as u8);
-        p.rect_filled(rect, rd, t.s2);
+        // Frosted while closed; the glass thickens into the player's solid surface as it opens, so the fill never snaps.
+        let solid = (e / 0.3).clamp(0., 1.);
+        crate::glass::paint(&p, rect, rd.nw as f32, op * (1. - solid));
+        p.rect_filled(rect, rd, t.s2.gamma_multiply(lerp(0.62..=1., solid) * op));
+        p.rect_stroke(rect, rd, egui::Stroke::new(1., t.tx.gamma_multiply(0.09 * (1. - solid) * op)), egui::StrokeKind::Inside);
 
         let pause_inset = lerp(36.0..=28., dk);
         let pause = egui::Rect::from_center_size(pos2(base.max.x - pause_inset, base.center().y + drop), vec2(46., 46.));
@@ -493,17 +503,12 @@ impl App {
             return;
         }
         let (dx, dy) = pos.map_or((d.dx, 0.), |p| (p.x - d.o.x, p.y - d.o.y));
-        if d.btn {
-            if !down {
-                a.drag = None;
-            }
-            return;
-        }
         if down {
             let p = pos.unwrap_or(d.o);
             if d.mode == 0 {
                 match super::scroll::axis(ctx) {
-                    Some(Axis::Horizontal) => {
+                    // A press on the pause button only pulls up; sideways it stays a plain button press.
+                    Some(Axis::Horizontal) if !d.btn => {
                         d.mode = 1;
                         d.k0 = a.k.x;
                         a.hold_h = true;
@@ -513,7 +518,7 @@ impl App {
                         d.mode = 2;
                         a.hold_p = true;
                     }
-                    None => {}
+                    _ => {}
                 }
             }
             match d.mode {
@@ -577,7 +582,7 @@ impl App {
                     a.p.kick(v);
                 }
             }
-            0 if rect.contains(d.o) => {
+            0 if rect.contains(d.o) && !d.btn => {
                 a.open();
             }
             _ => {}

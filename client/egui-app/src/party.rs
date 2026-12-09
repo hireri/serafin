@@ -1672,6 +1672,7 @@ impl App {
         let name = self.party_name();
         let my_pic = self.my_avatar();
         let mut act: Option<Box<dyn FnOnce(&mut App)>> = None;
+        crate::modal::popup(ctx, rect);
         egui::Area::new(Id::unique("party-pop")).order(egui::Order::Foreground).fixed_pos(rect.min).show(ctx, |ui| {
             ui.set_opacity(if h > 0. { k } else { 0. });
             ui.allocate_rect(rect, egui::Sense::click_and_drag());

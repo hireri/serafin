@@ -277,7 +277,8 @@ impl App {
         icon(ui, icon!("search"), pos2(r.min.x + 28., r.center().y), 20., t.tm);
         let edit = Rect::from_min_max(pos2(r.min.x + 50., r.min.y), pos2(r.max.x - 48., r.max.y));
         let hint = egui::RichText::new("Search settings").font(font(16.)).color(t.tf);
-        ui.put(edit, egui::TextEdit::singleline(q).id(sid).frame(egui::Frame::NONE).font(font(16.)).hint_text(hint).align(Align2::LEFT_CENTER).desired_width(edit.width()));
+        let te = ui.put(edit, egui::TextEdit::singleline(&mut *q).id(sid).frame(egui::Frame::NONE).font(font(16.)).hint_text(hint).align(Align2::LEFT_CENTER).desired_width(edit.width()));
+        super::ime::bind(ui.ctx(), &te, q);
         if !q.is_empty() {
             let b = Rect::from_center_size(pos2(r.max.x - 26., r.center().y), vec2(48., 48.));
             let hit = press(ui, "settings-search-clear", b);

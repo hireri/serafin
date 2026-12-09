@@ -726,6 +726,39 @@ pub fn copy_text(text: &str) {
     }
 }
 
+fn ime_call(name: &str, text: &str, start: i32, end: i32) {
+    use jni::objects::JValue;
+    if let Err(e) = with_activity(|env, act| {
+        let s = env.new_string(text)?;
+        env.call_method(act, name, "(Ljava/lang/String;II)V", &[JValue::Object(&s), JValue::Int(start), JValue::Int(end)])?;
+        Ok(())
+    }) {
+        if !matches!(e, jni::errors::Error::NullPtr(_)) {
+            eprintln!("android: {name} failed: {e}");
+        }
+    }
+}
+
+/// A text field took focus: hands its text and selection (UTF-16 offsets) to the keyboard's own field and shows the keyboard.
+pub fn ime_open(text: &str, start: i32, end: i32) {
+    ime_call("imeOpen", text, start, end);
+}
+
+pub fn ime_set(text: &str, start: i32, end: i32) {
+    ime_call("imeSet", text, start, end);
+}
+
+pub fn ime_close() {
+    call_activity("imeClose", "()V", &[]);
+}
+
+/// Wakes the UI thread for a frame (a keyboard edit arrived).
+pub fn wake_ui() {
+    if let Some(wake) = WAKE.lock().unwrap().as_ref() {
+        wake();
+    }
+}
+
 pub fn open_cast() {
     call_activity("openCast", "()V", &[]);
 }

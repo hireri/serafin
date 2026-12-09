@@ -4,7 +4,6 @@
 use crate::app::{App, Route};
 use crate::backend;
 use crate::data::{Item, Section, State};
-use super::gesture::{swipe_actions, swipe_row, Dir};
 use crate::gfx::*;
 use crate::live::source_mark_at;
 use crate::live::CHIPS;
@@ -20,7 +19,6 @@ const CARD: f32 = 148.;
 pub const CHIP_H: f32 = 38.;
 
 /// Track ids whose queueing was undone from a toast (that runs off the app thread); `phone_page` removes them.
-static UNDO: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 /// Rows of height `rh` inside `body` (a block allocated in the scroll content) that `vp` shows, with one spare each side.
 pub(crate) fn visible_rows(ui: &Ui, vp: Rect, body: Rect, rh: f32, n: usize) -> std::ops::Range<usize> {
@@ -201,7 +199,7 @@ impl App {
         }
     }
 
-    /// A song row 60 high: cover, title over `sub` (the artist), a ⋯ button. Swipe right = Play next, left = Add to queue.
+    /// A song row 60 high: cover, title over `sub` (the artist), a ⋯ button. Play next and queue are in its ⋯ menu.
     /// True when the row was tapped; playing is up to the caller, which knows the queue.
     pub(crate) fn song_row(&mut self, ui: &mut Ui, row: Rect, it: &Item, sub: Option<&str>, key: impl std::hash::Hash + std::fmt::Debug, stripe: bool) -> bool {
         self.song_row_as(ui, row, it, sub, key, stripe, None)
@@ -212,10 +210,8 @@ impl App {
     pub(crate) fn song_row_as(&mut self, ui: &mut Ui, row: Rect, it: &Item, sub: Option<&str>, key: impl std::hash::Hash + std::fmt::Debug, stripe: bool, number: Option<u32>) -> bool {
         let t = self.t;
         let id = ui.scope_id().with(("song-row", &key));
-        let sw = swipe_row(ui, &key, row, true, true);
-        swipe_actions(ui, &t, row, &sw, ["Play next", "Add to queue"], [icon!("ff"), icon!("que")]);
         let p = ui.painter().clone();
-        let body = row.translate(vec2(sw.dx, 0.));
+        let body = row;
         let tap = ui.interact(body, id.with("tap"), Sense::click());
         let k = held(ui, &tap);
         let (from, center) = (mark(ui), body.center());
@@ -261,17 +257,6 @@ impl App {
         }
         if m.clicked() || tap.secondary_clicked() {
             self.ctx_menu = Some((more.center(), crate::menu::Target::Track(it.track())));
-        }
-        if let Some(d) = sw.fired {
-            let ts = [it.track()];
-            let next = d == Dir::Right;
-            self.pl.enqueue(ui.ctx(), &ts, next);
-            let id = it.id.clone();
-            let ctx = ui.ctx().clone();
-            crate::toast::undo(if next { format!("Playing next · {}", it.title) } else { "Added to queue".into() }, move || {
-                UNDO.lock().unwrap().push(id);
-                ctx.request_repaint();
-            });
         }
         tap.clicked()
     }
@@ -433,7 +418,9 @@ impl App {
                 State::Ready(_) => {
                     if let Some(s) = quick {
                         let items: Vec<&Item> = s.items.iter().take(6).collect();
+                        crate::gfx::no_glint(ui.ctx(), true);
                         self.tiles(ui, rect, &items);
+                        crate::gfx::no_glint(ui.ctx(), false);
                     }
                     for (i, s) in rest.iter().enumerate() {
                         let items: Vec<&Item> = s.items.iter().filter(ok).collect();
@@ -450,8 +437,7 @@ impl App {
                                 self.open_shelf(&s.title, &all);
                             }
                             let songs: Vec<&Item> = items.iter().copied().filter(|i| i.r#type == "song").collect();
-                            let (_, hint) = ui.allocate_space(vec2(rect.width(), 22.));
-                            trunc(ui.painter(), pos2(rect.min.x + PAD, hint.center().y - 8.), rect.width() - 2. * PAD, "Swipe right to play next, left to add to queue", font(13.), self.t.tm);
+                            ui.allocate_space(vec2(rect.width(), 8.));
                             for (n, it) in songs.iter().take(4).enumerate() {
                                 let (_, r) = ui.allocate_space(vec2(rect.width(), 60.));
                                 let row = Rect::from_min_max(pos2(rect.min.x + PAD, r.min.y), pos2(rect.max.x - PAD, r.max.y));
@@ -511,13 +497,6 @@ impl App {
             if let Some(it) = self.lib_items.get(n) {
                 let (r, k, id) = (it.route(), it.endpoint(), it.id.clone());
                 self.open(r, Some((k, id)));
-            }
-        }
-        let undone: Vec<String> = std::mem::take(&mut *UNDO.lock().unwrap());
-        for id in undone {
-            let (q, cur) = self.pl.snapshot();
-            if let Some(i) = q.iter().rposition(|t| t.id == id).filter(|i| *i > cur) {
-                self.pl.remove_at(i);
             }
         }
         match self.route {

@@ -193,7 +193,7 @@ fn build(mode: Mode, query: &str, recents: &[String], sugg: Option<&Suggest>, ar
 }
 
 /// This month's most played songs, topped up from all time to eight.
-fn top_played(log: &Log) -> Vec<Item> {
+pub(crate) fn top_played(log: &Log) -> Vec<Item> {
     let mut v: Vec<Item> = log.stats(Range::Month, None).top_songs.into_iter().map(|(i, _)| i).collect();
     for (i, _) in log.stats(Range::All, None).top_songs {
         if v.len() < 8 && !v.iter().any(|x| x.id == i.id) {

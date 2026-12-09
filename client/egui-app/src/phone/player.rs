@@ -213,6 +213,7 @@ impl App {
                     egui::Image::new(sized(tex.id(), 1.)).fit_to_exact_size(vr.size()).tint(tint.gamma_multiply(vf)).paint_at(ui, vr);
                 } else {
                     egui::Image::new(sized(tex.id(), 1.)).fit_to_exact_size(cr.size()).uv(crop_uv(a, cr.width() / cr.height())).corner_radius(corners).tint(tint.gamma_multiply(vf)).paint_at(ui, cr);
+                    crate::gfx::glint(ui, cr, corners, tint.gamma_multiply(vf));
                 }
             }
             if want.is_some() && self.video.as_ref().is_some_and(|v| v.waiting(self.pl.heard(), self.pl.dur())) {

@@ -2,7 +2,7 @@
 
 use super::gesture::{haptic, Haptic};
 use crate::app::{App, Route};
-use crate::gfx::{bezier, font, font_w, icon, rad, text_w, tween, trunc, Weight};
+use crate::gfx::{bezier, font, font_w, icon, text_w, tween, trunc, Weight};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, Context, Id, Key, Rect, Sense, Ui};
 
 pub const TOP_H: f32 = 52.;
@@ -60,6 +60,7 @@ pub struct Dock {
     pub(crate) scroll_acc: f32,
     pub collapse_k: f32,
     pub mini_dock_k: f32,
+    hov: Option<usize>,
     pub dev: bool,
     /// Top-level page transition: the page shown (tab index, 3 = search), the one fading out, and when it began.
     pub shown: usize,
@@ -71,6 +72,10 @@ pub struct Dock {
     pub slide: Option<(crate::app::Loc, crate::app::Loc)>,
     /// History length last frame, which tells a push from a pop.
     pub depth: usize,
+    /// Page depth last frame while searching: going deeper from the results means the query was used.
+    save_depth: usize,
+    /// Most played songs for the empty search page, gathered when search opens.
+    pub top: Option<Vec<crate::data::Item>>,
 }
 
 fn mix(a: f32, b: f32, k: f32) -> f32 {
@@ -84,6 +89,9 @@ fn dock_ease(x: f32) -> f32 {
 impl App {
     /// Switches the bottom tab: Home and Library are the Home route, History its own.
     pub(crate) fn phone_tab(&mut self, tab: Tab) {
+        if self.phone.dock.searching {
+            self.phone_commit_search();
+        }
         self.phone.dock.searching = false;
         self.phone.dock.collapsed = false;
         self.phone.dock.scroll_acc = 0.;
@@ -93,9 +101,31 @@ impl App {
         }
     }
 
+    /// Remembers the typed query once it has been used (Enter, a result opened or played, search closed), not at every pause in
+    /// typing. A shorter query that this one extends is replaced by it, and a longer one it is the start of is kept as it was.
+    pub(crate) fn phone_commit_search(&mut self) {
+        let q = self.phone.dock.q.trim().to_string();
+        if q.is_empty() || !self.opts.keep_search || self.private.is_some() {
+            return;
+        }
+        let lq = q.to_lowercase();
+        if let Some(at) = self.recents.iter().position(|s| s.to_lowercase().starts_with(&lq)) {
+            let s = self.recents.remove(at);
+            self.recents.insert(0, s);
+            return;
+        }
+        self.recents.retain(|s| !lq.starts_with(&s.to_lowercase()));
+        self.recents.insert(0, q);
+        self.recents.truncate(5);
+    }
+
     pub(crate) fn phone_search_open(&mut self, on: bool) {
+        if !on && self.phone.dock.searching {
+            self.phone_commit_search();
+        }
         let d = &mut self.phone.dock;
         if on {
+            d.top = None;
             d.collapsed = false;
             d.scroll_acc = 0.;
         }
@@ -204,11 +234,11 @@ impl App {
         // Fade of the page under the dock (mockup `.dock::before`); gone while searching.
         let fade_h = mix(118., 96., c_eff);
         let fade = Rect::from_min_max(pos2(full.min.x, full.max.y - fade_h), pos2(full.max.x, full.max.y));
-        crate::gfx::fade_down(&p, Rect::from_min_max(fade.min, pos2(fade.max.x, fade.min.y + fade_h * 0.62)), t.s0.gamma_multiply(1. - kv));
-        p.rect_filled(Rect::from_min_max(pos2(fade.min.x, fade.min.y + fade_h * 0.62), fade.max), 0., t.s0.gamma_multiply(1. - kv));
+        crate::gfx::fade_down(&p, Rect::from_min_max(fade.min, pos2(fade.max.x, fade.min.y + fade_h * 0.62)), t.s0.gamma_multiply((1. - kv) * 0.6));
+        p.rect_filled(Rect::from_min_max(pos2(fade.min.x, fade.min.y + fade_h * 0.62), fade.max), 0., t.s0.gamma_multiply((1. - kv) * 0.6));
 
         for r in [nav, sb] {
-            p.rect_filled(r, rad(h / 2.), t.s2);
+            crate::glass::bar(&p, r, h / 2., t.s2.gamma_multiply(0.6), t.tx.gamma_multiply(0.09), 1.);
         }
 
         // Tab pill: its own element. It glides to the tapped tab, follows a drag, and fades with collapse/search.
@@ -237,13 +267,21 @@ impl App {
                 self.phone.dock.drag = Some((anchor, cur, true, cur as f32));
             }
             if let (true, Some(mut d), Some(pos)) = (nr.dragged(), self.phone.dock.drag, nr.interact_pointer_pos()) {
-                d.3 = ((pos.x - inner.min.x) / slot - 0.5 + d.0).clamp(0., 2.);
+                let raw = (pos.x - inner.min.x) / slot - 0.5 + d.0;
+                // Past either end the pill resists instead of stopping dead.
+                d.3 = if raw < 0. { (raw * 0.3).max(-0.3) } else if raw > 2. { (2. + (raw - 2.) * 0.3).min(2.3) } else { raw };
                 drag_x = Some(d.3);
                 self.phone.dock.drag = Some(d);
             }
         }
         let _ = held;
-        let hov = drag_x.map(|x| x.round() as usize);
+        let hov = drag_x.map(|x| x.round().clamp(0., 2.) as usize);
+        if hov.is_some() && hov != self.phone.dock.hov {
+            if self.phone.dock.hov.is_some() {
+                haptic(Haptic::Tick);
+            }
+        }
+        self.phone.dock.hov = hov;
         // The finger moves the pill one to one; on a tap or on release it glides with the mockup's .5s cubic-bezier(.32,.72,0,1).
         let ind = {
             let d = &mut self.phone.dock;
@@ -266,9 +304,12 @@ impl App {
             let c = to_nav(normal_cx(ind));
             let pw = mix(slot - 4. * s, inner.height(), nav_circle);
             let pr = Rect::from_center_size(pos2(c, nav.center().y), vec2(pw, inner.height()));
-            let scale = if drag_x.is_some() { 1.07 } else { 1. };
+            // Grows the instant a finger lands on the pill or drags it, and settles back on release.
+            let on_pill = nr.is_pointer_button_down_on() && !collapsed_circle && !searching && (drag_x.is_some() || ctx.input(|i| i.pointer.interact_pos()).is_some_and(|q| (q.x - c).abs() < slot / 2.));
+            let grab = crate::gfx::Calm::calm_bool_ease(&ctx, Id::NULL.with("pill-grab"), on_pill, 0.14, crate::gfx::ease_out);
+            let scale = 1. + 0.09 * grab;
             let pr = Rect::from_center_size(pr.center(), pr.size() * scale);
-            p.rect_filled(pr, rad(inner.height() / 2.), t.axc.gamma_multiply(pill_a));
+            crate::glass::bar(&p, pr, pr.height() / 2., t.axc.gamma_multiply(0.62), t.tx.gamma_multiply(0.12), pill_a);
         }
         // Tabs: icon over label; the labels fold away and the other tabs fade as the bar becomes a circle.
         let icon_sz = 24. * mix(1., 0.88, c_eff);
@@ -351,12 +392,13 @@ impl App {
                 if !searching {
                     te.surrender_focus();
                 }
-                if te.changed() {
+                if te.changed() | super::ime::bind(&ctx, &te, &mut self.phone.dock.q) {
                     self.phone.dock.q_at = now;
                 }
                 if te.lost_focus() && ctx.input(|i| i.key_pressed(Key::Enter)) {
                     self.phone.dock.q_at = f64::NEG_INFINITY;
                     ctx.memory_mut(|m| m.surrender_focus(id));
+                    self.phone_commit_search();
                 }
                 let clr = Rect::from_center_size(pos2(sb.max.x - 20. - 6., sb.center().y), vec2(44., 44.));
                 if !self.phone.dock.q.is_empty() {
@@ -373,6 +415,11 @@ impl App {
 
     /// Runs the typed search once typing pauses; keeps the submitted query the page shows in step.
     pub(crate) fn phone_search_tick(&mut self, ctx: &Context) {
+        let depth = self.back.len();
+        if self.phone.dock.searching && depth > self.phone.dock.save_depth {
+            self.phone_commit_search();
+        }
+        self.phone.dock.save_depth = if self.phone.dock.searching { depth } else { 0 };
         let d = &mut self.phone.dock;
         let q = d.q.trim().to_string();
         if q == self.submitted {
@@ -383,18 +430,14 @@ impl App {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
             return;
         }
-        if !q.is_empty() && self.opts.keep_search && self.private.is_none() {
-            self.recents.retain(|s| *s != q);
-            self.recents.insert(0, q.clone());
-            self.recents.truncate(5);
-        }
         self.submitted = q;
     }
 
     /// Sources chips above the search bar: one chip per search source, "Everywhere" first.
     pub(crate) fn phone_src_bar(&mut self, ui: &mut Ui, full: Rect, lift: f32, ime: f32, k: f32) {
         let t = self.t;
-        let a = ((k - 0.2) / 0.8).clamp(0., 1.);
+        // One provider: nothing to pick between, so the bar gives way to the mini player.
+        let a = if self.sources.typed_for("search").len() < 2 { 0. } else { ((k - 0.2) / 0.8).clamp(0., 1.) };
         if a < 0.01 {
             self.phone.dock.src_top = full.max.y;
             return;
@@ -408,7 +451,7 @@ impl App {
         labels.extend(self.sources.typed_for("search"));
         let ui = &mut App::region(ui, bar.expand2(vec2(0., 30.)));
         ui.set_opacity(a);
-        ui.painter().rect_filled(bar, rad(22.), t.s2);
+        crate::glass::bar(ui.painter(), bar, 22., t.s2.gamma_multiply(0.6), t.tx.gamma_multiply(0.09), a);
         let inner = bar.shrink(8.);
         // Each pill is its logo and name with a minimum width; spare room is shared out evenly, and a bar that is too full scrolls.
         let font = font_w(13., Weight::Semi);
@@ -419,17 +462,22 @@ impl App {
         let total = widths.iter().sum::<f32>() + gaps;
         let off_id = Id::NULL.with("src-off");
         let over = (total - inner.width()).max(0.);
-        let off = if over > 0. { super::home::hscroll(ui, off_id, inner, total, false) } else { 0. };
-        let ui = &mut App::region(ui, inner);
+        // The strip runs the bar's full width, so pills slide out under its rounded ends instead of stopping at the padding.
+        let off = if over > 0. { super::home::hscroll(ui, off_id, bar, total + 16., false) } else { 0. };
+        let ui = &mut App::region(ui, bar);
         let mut x = inner.min.x - off;
         for (i, ((l, ty), cw)) in labels.iter().zip(&widths).enumerate() {
             let r = Rect::from_min_size(pos2(x, inner.min.y), vec2(*cw, inner.height()));
+            x += cw + 6.;
+            if r.max.x < bar.min.x || r.min.x > bar.max.x {
+                continue;
+            }
             let on = self.phone.dock.src == i;
-            let hit = ui.interact(r, off_id.with(i), Sense::click());
+            let hit = ui.interact(r.intersect(bar), off_id.with(i), Sense::click());
             if on {
-                ui.painter().rect_filled(r, rad(r.height() / 2.), t.tx);
+                clipped_pill(ui.painter(), r, bar, 22., t.tx);
             } else if hit.is_pointer_button_down_on() {
-                ui.painter().rect_filled(r, rad(r.height() / 2.), t.s3);
+                clipped_pill(ui.painter(), r, bar, 22., t.s3);
             }
             let ink = if on { t.s0 } else { t.tx };
             // Logo and name, centered together.
@@ -445,13 +493,12 @@ impl App {
             if hit.clicked() {
                 self.phone.dock.src = i;
             }
-            x += cw + 6.;
         }
     }
 }
 
 /// How far the keyboard pushes the search bar up: its height minus the space the dock's own margin already leaves.
-fn lift_for_ime(full: Rect, ime: f32, lift: f32) -> f32 {
+pub(super) fn lift_for_ime(full: Rect, ime: f32, lift: f32) -> f32 {
     if ime <= 0. {
         return 0.;
     }
@@ -472,4 +519,27 @@ pub fn ime(_ctx: &Context) -> f32 {
 #[allow(dead_code)]
 pub fn title(p: &egui::Painter, at: egui::Pos2, w: f32, text: &str, color: Color32) {
     trunc(p, at, w, text, font_w(30., Weight::Bold), color);
+}
+
+/// A stadium `r` filled only where it lies inside the rounded rect `bar` (corner radius `rad`): each outline point is pulled in
+/// to the bar's edge at its height, which is the exact cut for a shape sliding sideways under rounded ends.
+fn clipped_pill(p: &egui::Painter, r: Rect, bar: Rect, rad: f32, fill: Color32) {
+    let edge = |y: f32| {
+        let d = (y - bar.min.y).min(bar.max.y - y).clamp(0., rad);
+        rad - (rad * rad - (rad - d) * (rad - d)).max(0.).sqrt()
+    };
+    let (cr, n) = (r.height() / 2., 12);
+    let mut pts = Vec::with_capacity(2 * n + 2);
+    // Left cap top -> bottom, then right cap bottom -> top.
+    for (cx, from) in [(r.min.x + cr, std::f32::consts::FRAC_PI_2), (r.max.x - cr, -std::f32::consts::FRAC_PI_2)] {
+        for i in 0..=n {
+            let a = from + std::f32::consts::PI * i as f32 / n as f32;
+            pts.push(pos2(cx + a.cos() * cr, r.center().y - a.sin() * cr));
+        }
+    }
+    for q in &mut pts {
+        let e = edge(q.y);
+        q.x = q.x.clamp(bar.min.x + e, bar.max.x - e);
+    }
+    p.add(egui::Shape::convex_polygon(pts, fill, egui::Stroke::NONE));
 }

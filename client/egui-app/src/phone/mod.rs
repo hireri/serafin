@@ -10,6 +10,7 @@ pub mod detail;
 pub mod eq_ui;
 pub mod gesture;
 pub mod history;
+pub mod ime;
 pub mod home;
 pub mod layout;
 pub mod library;
@@ -182,7 +183,10 @@ impl App {
         let (k, dk) = self.phone_dock(ui, full, lift, e, ime);
         self.phone.anim.dock_k = dk;
         self.phone_src_bar(ui, full, lift, ime, k);
-        self.phone_mini(ui, full, k);
+        // With one provider there is no source bar, so the mini player stays and rides up with the keyboard instead of fading.
+        let single = self.sources.typed_for("search").len() < 2;
+        let (fade, up) = if single { (0., shell::lift_for_ime(full, ime, lift) * k) } else { (k, 0.) };
+        self.phone_mini(ui, full, fade, up);
         self.phone_player(ui, full);
         if self.route == crate::app::Route::Settings {
             scroll::clear_non_modal_blocks(&ctx);
@@ -240,6 +244,7 @@ impl App {
         let settings = self.route == crate::app::Route::Settings;
         let can = settings || (!self.here().is_root() && !self.back.is_empty());
         let busy = self.phone.dock.searching || self.phone.anim.p.to > 0.5 || self.phone.anim.e() > 0.01 || self.viewer.is_some() || self.ctx_menu.is_some();
+        scroll::allow_back(ctx, can && !busy);
         let page = egui::Id::unique("phone-settings");
         let swipe = scroll::back_swipe(ctx, full, |o| {
             // Sheets and dialogs sit on layers of their own and keep their drags.

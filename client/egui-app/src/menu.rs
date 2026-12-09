@@ -79,6 +79,7 @@ pub fn show_sized(ctx: &Context, t: &Theme, id: &'static str, open: &mut bool, a
     let rect = Rect::from_min_size(pos, vec2(width, h));
     let mut picked = None;
     crate::phone::scroll::block(ctx, scr, true);
+    crate::modal::popup(ctx, rect);
     Area::new(Id::unique(id)).order(Order::Foreground).fixed_pos(pos).show(ctx, |ui| {
         ui.allocate_rect(rect, Sense::click_and_drag()); // swallow clicks so they don't reach widgets beneath
         ui.set_opacity(1. - 0.5 * crate::phone::scroll::peek(ctx));

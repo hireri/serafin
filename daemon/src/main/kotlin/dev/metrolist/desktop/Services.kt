@@ -11,6 +11,8 @@ import android.net.ConnectivityManager
 import com.metrolist.innertube.YouTube
 import com.metrolist.innertube.models.AlbumItem
 import com.metrolist.innertube.models.ArtistItem
+import com.metrolist.innertube.models.EpisodeItem
+import com.metrolist.innertube.models.PodcastItem
 import com.metrolist.innertube.models.YTItem
 import com.metrolist.innertube.utils.completed
 import com.metrolist.innertube.models.PlaylistItem
@@ -347,6 +349,9 @@ object Services {
         is AlbumItem -> ItemDto("album", browseId, title, listOfNotNull(artists?.joinToString { it.name }, year?.toString()).joinToString(" · "), thumbnail, savable = true)
         is PlaylistItem -> ItemDto("playlist", id, title, author?.name, thumbnail, editable = isEditable, savable = isSavable && !isEditable)
         is ArtistItem -> ItemDto("artist", id, title, null, thumbnail)
+        // A podcast opens like a playlist whose tracks are its episodes (see `playlist`); an episode plays like a song.
+        is PodcastItem -> ItemDto("playlist", id, title, listOfNotNull("Podcast", author?.name).joinToString(" · "), thumbnail)
+        is EpisodeItem -> asSongItem().toItem()
         else -> null
     }
 
@@ -363,8 +368,12 @@ object Services {
     }
 
     /** Typed search: song | video | album | artist | playlist. Same ItemDto shape as home/library, so cards render the same. */
-    suspend fun searchItems(query: String, type: String, page: Int = 0): List<ItemDto> =
-        (if (type != "top") ytSearch(query, type, page) else if (page == 0) topResults(query) else emptyList()).mapNotNull { it.toItem() }
+    suspend fun searchItems(query: String, type: String, page: Int = 0): List<ItemDto> {
+        val music = (if (type != "top") ytSearch(query, type, page) else if (page == 0) topResults(query) else emptyList()).mapNotNull { it.toItem() }
+        // Videos also come from youtube.com itself, after YouTube Music's; the first page only, and a failure there is not the search's.
+        if (type != "video" || page != 0) return music
+        return (music + runCatching { YouTubeWeb.videos(query) }.getOrDefault(emptyList())).distinctBy { it.id }
+    }
 
     /** The "Top result" card of the unfiltered search: often something the per-type searches rank low or leave out. */
     private suspend fun topResults(query: String) = YouTube.searchSummary(query).getOrThrow().summaries
@@ -375,11 +384,13 @@ object Services {
 
     private suspend fun ytSearch(query: String, type: String, page: Int): List<YTItem> {
         val f = when (type) {
+            "song" -> YouTube.SearchFilter.FILTER_SONG
             "album" -> YouTube.SearchFilter.FILTER_ALBUM
             "artist" -> YouTube.SearchFilter.FILTER_ARTIST
             "playlist" -> YouTube.SearchFilter.FILTER_COMMUNITY_PLAYLIST
             "video" -> YouTube.SearchFilter.FILTER_VIDEO
-            else -> YouTube.SearchFilter.FILTER_SONG
+            "podcast" -> YouTube.SearchFilter.FILTER_PODCAST
+            else -> return emptyList()
         }
         val result = if (page == 0) YouTube.search(query, f) else YouTube.searchContinuation(searchTokens["$type/$page/$query"] ?: return emptyList())
         val r = result.getOrThrow()
@@ -468,6 +479,10 @@ object Services {
     }
 
     suspend fun playlist(id: String): PageDto {
+        if (id.startsWith("MPSP")) {
+            val p = YouTube.podcast(id).getOrThrow()
+            return PageDto(ItemDto("playlist", p.podcast.id, p.podcast.title, p.podcast.author?.name, p.podcast.thumbnail, author = p.podcast.author?.name), tracks = p.episodes.map { it.asSongItem().toDto() })
+        }
         val p = YouTube.playlist(id).completed().getOrThrow()
         val item = p.playlist.toItem()!!.copy(artistId = p.playlist.author?.id, author = p.playlist.author?.name, authorAvatar = p.playlist.authorAvatarUrl)
         return PageDto(item, tracks = p.songs.map { it.toDto() })

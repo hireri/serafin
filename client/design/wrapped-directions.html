@@ -1,0 +1,879 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Serafin Wrapped · 4 Design Language Demos</title>
+<style>
+  @font-face { font-family: Allo; src: url(wrapped/fonts/AlloVariable.woff2) format("woff2"); font-weight: 100 900; font-style: normal; }
+  @font-face { font-family: Allo; src: url(wrapped/fonts/Allo-Oblique.woff2) format("woff2"); font-weight: 400; font-style: italic; }
+  @font-face { font-family: Allo; src: url(wrapped/fonts/Allo-SemiBoldOblique.woff2) format("woff2"); font-weight: 600; font-style: italic; }
+
+  :root {
+    --shell-bg: oklch(0.14 0.01 260);
+    --shell-s1: oklch(0.19 0.012 260);
+    --shell-s2: oklch(0.24 0.014 260);
+    --shell-line: oklch(1 0 0 / .1);
+    --shell-tx: oklch(0.95 0.006 260);
+    --shell-tm: oklch(0.70 0.014 260);
+    --mono: ui-monospace, "JetBrains Mono", "SF Mono", Menlo, monospace;
+    --sans: Allo, "Inter", system-ui, -apple-system, sans-serif;
+    --serif: "Instrument Serif", Georgia, "Times New Roman", serif;
+  }
+
+  * { box-sizing: border-box; margin: 0; }
+  html, body { height: 100%; background: var(--shell-bg); color: var(--shell-tx); font-family: var(--sans); -webkit-font-smoothing: antialiased; }
+  body { display: flex; flex-direction: column; overflow: hidden; }
+
+  /* ---------- Top control bar ---------- */
+  header.bar {
+    flex: none;
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    padding: 10px 18px;
+    background: var(--shell-s1);
+    border-bottom: 1px solid var(--shell-line);
+    z-index: 20;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 14px; letter-spacing: -.01em; }
+  .brand span { color: var(--shell-tm); font-weight: 500; }
+  .seg { display: inline-flex; background: var(--shell-bg); padding: 3px; border-radius: 10px; border: 1px solid var(--shell-line); gap: 2px; }
+  .seg button {
+    border: 0; background: transparent; color: var(--shell-tm); font: 600 12.5px/1 var(--sans);
+    padding: 7px 12px; border-radius: 7px; cursor: pointer; transition: background .15s, color .15s; white-space: nowrap;
+  }
+  .seg button:hover { color: var(--shell-tx); }
+  .seg button.on { background: var(--shell-tx); color: var(--shell-bg); }
+  .seg button em { font-style: normal; opacity: .55; margin-right: 4px; font-family: var(--mono); font-size: 11px; }
+
+  /* ---------- Stage ---------- */
+  main.stage {
+    flex: 1; min-height: 0;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    padding: 18px 22px 14px; gap: 14px; overflow: auto;
+  }
+  .frames {
+    display: flex; align-items: center; justify-content: center; gap: 24px;
+    width: 100%; max-width: 1380px; flex: 1; min-height: 0;
+  }
+  .device-wrap { display: flex; flex-direction: column; align-items: center; gap: 8px; height: 100%; max-height: 660px; justify-content: center; }
+  .device-wrap.desktop-wrap { flex: 1 1 820px; max-width: 920px; width: 100%; }
+  .device-wrap.phone-wrap { flex: 0 0 auto; }
+  .device-tag { font: 600 11px/1 var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--shell-tm); }
+
+  .viewport {
+    position: relative; overflow: hidden; container-type: size;
+    box-shadow: 0 28px 70px oklch(0 0 0 / .55), 0 0 0 1px oklch(1 0 0 / .1);
+    transition: background-color .35s ease;
+    user-select: none;
+  }
+  .viewport.desktop {
+    width: 100%; aspect-ratio: 16 / 10; max-height: 610px;
+    border-radius: 18px;
+  }
+  .viewport.phone {
+    height: min(610px, calc(100vh - 180px)); aspect-ratio: 9 / 19.5;
+    border-radius: 34px;
+    box-shadow: 0 28px 70px oklch(0 0 0 / .6), 0 0 0 6px oklch(0.22 0.01 260), 0 0 0 7px oklch(1 0 0 / .12);
+  }
+  .frames.only-desktop .phone-wrap { display: none; }
+  .frames.only-phone .desktop-wrap { display: none; }
+
+  /* ---------- Bottom slide bar ---------- */
+  footer.slidebar {
+    flex: none;
+    display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+    padding: 10px 18px;
+    background: var(--shell-s1);
+    border-top: 1px solid var(--shell-line);
+    font-size: 12.5px; color: var(--shell-tm);
+  }
+  .slide-pills { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+  .slide-pills button {
+    border: 1px solid var(--shell-line); background: var(--shell-bg); color: var(--shell-tm);
+    font: 600 12px/1 var(--sans); padding: 7px 12px; border-radius: 99px; cursor: pointer;
+    transition: all .15s;
+  }
+  .slide-pills button:hover { color: var(--shell-tx); border-color: oklch(1 0 0 / .24); }
+  .slide-pills button.on { background: var(--shell-tx); color: var(--shell-bg); border-color: transparent; }
+  .hint { font-family: var(--mono); font-size: 11px; opacity: .7; }
+  .desc-line { max-width: 56ch; }
+  .desc-line b { color: var(--shell-tx); font-weight: 650; }
+
+  /* ---------- Shared Story Progress & Cover Art ---------- */
+  .story-bar {
+    position: absolute; left: 4%; right: 4%; top: 3%;
+    display: flex; gap: 5px; z-index: 10; pointer-events: none;
+  }
+  .viewport.phone .story-bar { top: 2.2%; left: 5.5%; right: 5.5%; }
+  .story-bar i { flex: 1; height: 3px; border-radius: 99px; background: currentColor; opacity: .22; }
+  .story-bar i.done { opacity: .55; }
+  .story-bar i.now { opacity: .95; }
+
+  .tap-prev, .tap-next { position: absolute; top: 0; bottom: 0; width: 16%; z-index: 8; cursor: pointer; }
+  .tap-prev { left: 0; } .tap-next { right: 0; }
+
+  .art {
+    position: relative; aspect-ratio: 1; overflow: hidden; flex: none;
+    display: grid; place-items: center;
+  }
+  .art svg { width: 100%; height: 100%; display: block; }
+
+  @keyframes riseIn {
+    from { opacity: 0; transform: translateY(10px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  .anim { animation: riseIn .38s cubic-bezier(.2,.8,.2,1) both; }
+  .d1 { animation-delay: .05s; } .d2 { animation-delay: .11s; } .d3 { animation-delay: .17s; } .d4 { animation-delay: .23s; }
+
+  /* =====================================================================
+     STYLE 1: LINER NOTES (Editorial Zine · Alternating Paper & Ink)
+     ===================================================================== */
+  .s-zine {
+    width: 100%; height: 100%; position: relative;
+    display: flex; flex-direction: column;
+    padding: 7% 5.5% 5%;
+    font-family: var(--sans);
+  }
+  .viewport.phone .s-zine { padding: 9.5% 6.5% 6%; }
+  .s-zine.paper { background: oklch(0.962 0.012 85); color: oklch(0.15 0.012 260); --z-line: oklch(0.15 0.012 260 / .16); --z-mut: oklch(0.15 0.012 260 / .56); }
+  .s-zine.ink   { background: oklch(0.145 0.014 260); color: oklch(0.955 0.01 85); --z-line: oklch(0.955 0.01 85 / .18); --z-mut: oklch(0.955 0.01 85 / .58); }
+  .s-zine::after {
+    content: ""; position: absolute; inset: 0; pointer-events: none; opacity: .04;
+    background-image: radial-gradient(currentColor .6px, transparent .6px); background-size: 4px 4px;
+  }
+  .z-folio {
+    display: flex; justify-content: space-between; align-items: baseline;
+    font: 600 clamp(9px, 1.3cqi, 12px)/1 var(--mono); letter-spacing: .08em; text-transform: uppercase;
+    padding-bottom: 10px; border-bottom: 1px solid var(--z-line); color: var(--z-mut);
+  }
+  .viewport.phone .z-folio { font-size: 10px; }
+  .z-folio b { color: var(--z-acc); font-weight: 700; }
+  .z-body { flex: 1; min-height: 0; display: grid; grid-template-columns: 1.15fr .85fr; gap: 5%; padding: 4.5% 0; align-items: center; }
+  .viewport.phone .z-body { grid-template-columns: 1fr; gap: 18px; padding: 18px 0; align-content: space-between; }
+  .z-col { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+  .z-col.ruled { border-left: 1px solid var(--z-line); padding-left: 7%; height: 100%; justify-content: center; }
+  .viewport.phone .z-col.ruled { border-left: 0; border-top: 1px solid var(--z-line); padding-left: 0; padding-top: 16px; height: auto; }
+  .z-kicker { font: 600 clamp(10px, 1.4cqi, 13px)/1.2 var(--mono); letter-spacing: .09em; text-transform: uppercase; color: var(--z-acc); }
+  .z-h1 { font-size: clamp(32px, 6.2cqi, 64px); line-height: .94; letter-spacing: -.035em; font-weight: 780; }
+  .viewport.phone .z-h1 { font-size: 38px; }
+  .z-h1 i { font-family: var(--serif); font-weight: 400; font-style: italic; letter-spacing: -.01em; color: var(--z-acc); }
+  .z-p { font-size: clamp(13px, 1.75cqi, 17px); line-height: 1.45; color: var(--z-mut); max-width: 38ch; }
+  .viewport.phone .z-p { font-size: 13.5px; }
+  .z-p strong { color: inherit; font-weight: 650; opacity: 1; filter: contrast(1.4); }
+  .z-meta {
+    display: flex; justify-content: space-between; align-items: center; gap: 10px;
+    padding-top: 10px; border-top: 1px solid var(--z-line);
+    font: 500 clamp(10px, 1.25cqi, 12px)/1.2 var(--mono); color: var(--z-mut);
+  }
+  .viewport.phone .z-meta { font-size: 10px; }
+  .z-art-frame { border: 1px solid var(--z-line); padding: 8px; background: oklch(0.5 0 0 / .04); }
+  .z-art-cap { display: flex; justify-content: space-between; font: 600 10.5px/1.2 var(--mono); margin-top: 8px; color: var(--z-mut); }
+  .z-vs { display: grid; grid-template-columns: 1fr 1fr; gap: 4%; height: 100%; align-items: stretch; }
+  .viewport.phone .z-vs { grid-template-columns: 1fr; gap: 14px; }
+  .z-vs-card { display: flex; flex-direction: column; justify-content: space-between; gap: 10px; padding: 14px; border: 1px solid var(--z-line); }
+  .z-ribbon { display: grid; grid-template-columns: repeat(12, 1fr); gap: 4px; height: 130px; align-items: end; }
+  .viewport.phone .z-ribbon { height: 95px; gap: 3px; }
+  .z-ribbon .bar { border-radius: 2px; position: relative; transition: transform .2s; cursor: pointer; }
+  .z-ribbon .bar:hover { transform: scaleY(1.06); }
+  .z-list { display: flex; flex-direction: column; }
+  .z-row {
+    display: flex; align-items: center; gap: 12px; padding: 10px 0;
+    border-bottom: 1px solid var(--z-line); cursor: pointer; transition: padding-left .15s;
+  }
+  .z-row:hover { padding-left: 6px; }
+  .z-row.active { color: var(--z-acc); }
+  .z-row .num { font: 700 12px/1 var(--mono); width: 22px; opacity: .6; }
+  .z-row .nm { font-weight: 700; font-size: clamp(15px, 2cqi, 19px); flex: 1; }
+  .z-row .ct { font: 600 12px/1 var(--mono); opacity: .7; }
+
+  /* =====================================================================
+     STYLE 2: COLOUR FIELD (Tonal Wash · Kinetic Type · Dot Matrix)
+     ===================================================================== */
+  .s-field {
+    width: 100%; height: 100%; position: relative; overflow: hidden;
+    display: flex; flex-direction: column; justify-content: space-between;
+    padding: 7.5% 6% 5.5%;
+    background: var(--cf-bg); color: var(--cf-fg);
+  }
+  .viewport.phone .s-field { padding: 11% 7% 7%; }
+  .cf-glow {
+    position: absolute; width: 75cqi; height: 75cqi; border-radius: 50%;
+    background: var(--cf-glow); filter: blur(65px); opacity: .55; pointer-events: none;
+    right: -18cqi; top: -18cqi;
+  }
+  .cf-ghost {
+    position: absolute; right: -2%; bottom: -9%; font-weight: 850;
+    font-size: clamp(140px, 30cqi, 280px); line-height: .8; letter-spacing: -.06em;
+    opacity: .11; pointer-events: none; font-variant-numeric: tabular-nums;
+  }
+  .viewport.phone .cf-ghost { font-size: 165px; right: -6%; bottom: 4%; }
+  .cf-top { display: flex; justify-content: space-between; align-items: center; z-index: 2; }
+  .cf-pill {
+    display: inline-flex; align-items: center; gap: 7px;
+    padding: 6px 12px; border-radius: 99px;
+    background: oklch(from var(--cf-fg) l c h / .12);
+    font: 650 11.5px/1 var(--sans); letter-spacing: .04em; text-transform: uppercase;
+  }
+  .cf-mid { z-index: 2; display: flex; align-items: center; justify-content: space-between; gap: 6%; flex: 1; }
+  .viewport.phone .cf-mid { flex-direction: column; align-items: flex-start; justify-content: center; gap: 22px; }
+  .cf-giant { font-size: clamp(46px, 9cqi, 88px); line-height: .9; letter-spacing: -.045em; font-weight: 820; font-variant-numeric: tabular-nums; }
+  .viewport.phone .cf-giant { font-size: 56px; }
+  .cf-sub { font-size: clamp(15px, 2.2cqi, 21px); line-height: 1.35; opacity: .82; max-width: 30ch; margin-top: 10px; font-weight: 500; }
+  .viewport.phone .cf-sub { font-size: 15.5px; }
+  .cf-cover-float {
+    width: clamp(130px, 26cqi, 220px); border-radius: 18px; overflow: hidden;
+    box-shadow: 0 24px 50px oklch(0 0 0 / .28); transform: rotate(-3deg);
+    transition: transform .35s cubic-bezier(.2,1.2,.3,1);
+  }
+  .cf-cover-float:hover { transform: rotate(0deg) scale(1.03); }
+  .viewport.phone .cf-cover-float { width: 136px; align-self: center; }
+  .cf-dots { display: grid; grid-template-columns: repeat(12, 1fr); gap: 6px; width: 100%; align-items: end; }
+  .cf-dot-col { display: flex; flex-direction: column-reverse; gap: 4px; align-items: center; }
+  .cf-dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+  .viewport.phone .cf-dot { width: 6px; height: 6px; }
+  .cf-bot { z-index: 2; display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; font-size: 13px; opacity: .78; }
+  .cf-split { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; width: 100%; }
+  .viewport.phone .cf-split { grid-template-columns: 1fr; gap: 18px; }
+  .cf-stack-chip {
+    display: flex; align-items: center; gap: 12px; padding: 10px 14px; border-radius: 14px;
+    background: oklch(from var(--cf-fg) l c h / .10); cursor: pointer; transition: transform .2s, background .2s;
+  }
+  .cf-stack-chip:hover, .cf-stack-chip.on { background: oklch(from var(--cf-fg) l c h / .20); transform: translateX(4px); }
+
+  /* =====================================================================
+     STYLE 3: HI-FI (Braun / Teenage Engineering Audio Instrument)
+     ===================================================================== */
+  .s-hifi {
+    width: 100%; height: 100%; position: relative;
+    display: flex; flex-direction: column;
+    padding: 6.5% 4.5% 4.5%;
+    background: oklch(0.925 0.008 85); color: oklch(0.18 0.008 260);
+    --hf-line: oklch(0.18 0.008 260 / .18);
+    --hf-panel: oklch(0.96 0.006 85);
+    --hf-mut: oklch(0.18 0.008 260 / .52);
+    --hf-sig: oklch(0.62 0.22 32);
+    font-family: var(--sans);
+  }
+  .s-hifi.dark-rack {
+    background: oklch(0.165 0.008 260); color: oklch(0.93 0.006 85);
+    --hf-line: oklch(1 0 0 / .14);
+    --hf-panel: oklch(0.205 0.008 260);
+    --hf-mut: oklch(1 0 0 / .48);
+  }
+  .viewport.phone .s-hifi { padding: 9% 4.5% 5%; }
+  .hf-head {
+    display: flex; justify-content: space-between; align-items: center;
+    padding: 0 2px 8px; font: 600 10.5px/1 var(--mono); letter-spacing: .09em; text-transform: uppercase;
+    color: var(--hf-mut);
+  }
+  .hf-led { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--hf-sig); margin-right: 6px; box-shadow: 0 0 8px var(--hf-sig); }
+  .hf-grid {
+    flex: 1; min-height: 0;
+    display: grid; grid-template-columns: 1.2fr .8fr; grid-template-rows: 1fr auto;
+    border: 1px solid var(--hf-line); border-radius: 10px; overflow: hidden;
+    background: var(--hf-panel);
+  }
+  .viewport.phone .hf-grid { grid-template-columns: 1fr; grid-template-rows: auto 1fr auto; }
+  .hf-cell { padding: 16px 18px; border-right: 1px solid var(--hf-line); border-bottom: 1px solid var(--hf-line); display: flex; flex-direction: column; justify-content: space-between; min-width: 0; position: relative; }
+  .hf-cell.no-r { border-right: 0; }
+  .hf-cell.no-b { border-bottom: 0; }
+  .hf-cell.span2 { grid-column: 1 / -1; }
+  .viewport.phone .hf-cell { border-right: 0; padding: 13px 14px; }
+  .hf-lbl { font: 600 10px/1 var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--hf-mut); display: flex; justify-content: space-between; }
+  .hf-num { font: 760 clamp(40px, 7.5cqi, 74px)/.92 var(--sans); letter-spacing: -.04em; font-variant-numeric: tabular-nums; margin: 10px 0 6px; }
+  .viewport.phone .hf-num { font-size: 46px; }
+  .hf-num small { font-size: .36em; color: var(--hf-sig); margin-left: 4px; font-family: var(--mono); font-weight: 700; }
+  .hf-copy { font-size: clamp(12.5px, 1.5cqi, 15px); line-height: 1.4; color: var(--hf-mut); }
+  .hf-copy b { color: inherit; filter: contrast(2); }
+  .hf-meter { display: flex; gap: 3px; align-items: flex-end; height: 52px; margin-top: 10px; }
+  .hf-meter span { flex: 1; border-radius: 2px; background: var(--hf-line); transition: height .2s; }
+  .hf-meter span.lit { background: var(--hf-sig); }
+  .hf-meter span.hi  { background: currentColor; }
+  .hf-foot-row { display: flex; justify-content: space-between; gap: 14px; font: 600 11px/1.2 var(--mono); color: var(--hf-mut); flex-wrap: wrap; }
+  .hf-foot-row b { color: inherit; display: block; font-size: 13px; margin-top: 3px; }
+  .hf-btn-row { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+  .hf-key {
+    padding: 7px 11px; border-radius: 6px; border: 1px solid var(--hf-line);
+    font: 600 11.5px/1 var(--mono); cursor: pointer; background: transparent; color: inherit;
+    transition: all .12s;
+  }
+  .hf-key.on, .hf-key:hover { background: var(--hf-sig); color: #fff; border-color: var(--hf-sig); }
+
+  /* =====================================================================
+     STYLE 4: ARTIFACTS (Tactile Physical Music Objects)
+     ===================================================================== */
+  .s-art {
+    width: 100%; height: 100%; position: relative; overflow: hidden;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    padding: 8% 6% 6%;
+    background: var(--ar-bg); color: var(--ar-fg);
+  }
+  .viewport.phone .s-art { padding: 12% 6% 8%; }
+  .ar-caption {
+    position: absolute; bottom: 4.5%; left: 6%; right: 6%;
+    display: flex; justify-content: space-between; align-items: baseline; gap: 10px;
+    font-size: 12.5px; opacity: .72;
+  }
+  .viewport.phone .ar-caption { flex-direction: column; gap: 3px; bottom: 3.5%; }
+  .ar-caption b { font-weight: 700; opacity: 1; }
+
+  /* Cassette J-Card */
+  .jcard {
+    width: min(460px, 86%); background: oklch(0.97 0.015 88); color: oklch(0.16 0.015 260);
+    border-radius: 8px; box-shadow: 0 22px 50px oklch(0 0 0 / .32);
+    display: grid; grid-template-columns: 38px 1fr; overflow: hidden;
+    transform: rotate(-1.2deg); transition: transform .3s cubic-bezier(.2,1.2,.3,1);
+  }
+  .jcard:hover { transform: rotate(0deg) translateY(-3px); }
+  .viewport.phone .jcard { width: 100%; grid-template-columns: 30px 1fr; }
+  .jcard-spine {
+    background: oklch(0.58 0.21 20); color: #fff;
+    writing-mode: vertical-rl; transform: rotate(180deg);
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 14px 0; font: 700 10.5px/1 var(--mono); letter-spacing: .12em; text-transform: uppercase;
+  }
+  .jcard-face { padding: 18px 20px; display: flex; flex-direction: column; gap: 12px; }
+  .jcard-lines { display: flex; flex-direction: column; gap: 6px; border-top: 1.5px solid oklch(0.16 0.015 260 / .16); padding-top: 10px; }
+  .jcard-line { display: flex; justify-content: space-between; font: 600 11.5px/1.2 var(--mono); border-bottom: 1px dashed oklch(0.16 0.015 260 / .18); padding-bottom: 5px; }
+  .stamp {
+    display: inline-block; padding: 4px 9px; border: 2px solid oklch(0.56 0.22 20); color: oklch(0.56 0.22 20);
+    border-radius: 4px; font: 800 11px/1 var(--mono); letter-spacing: .08em; text-transform: uppercase;
+    transform: rotate(-4deg); align-self: flex-start;
+  }
+
+  /* Two 7" Vinyl Sleeves */
+  .sleeves { display: flex; align-items: center; justify-content: center; gap: 0; width: 100%; max-width: 560px; }
+  .viewport.phone .sleeves { flex-direction: column; gap: 12px; }
+  .sleeve {
+    width: 230px; padding: 14px; border-radius: 10px; cursor: pointer;
+    box-shadow: 0 20px 45px oklch(0 0 0 / .32); transition: transform .28s cubic-bezier(.2,1.2,.3,1), z-index 0s;
+    display: flex; flex-direction: column; gap: 10px;
+  }
+  .viewport.phone .sleeve { width: 88%; flex-direction: row; align-items: center; padding: 12px; }
+  .sleeve.day { background: oklch(0.96 0.02 90); color: oklch(0.18 0.02 250); transform: rotate(-4deg) translateX(12px); }
+  .sleeve.night { background: oklch(0.17 0.025 265); color: oklch(0.95 0.01 90); transform: rotate(4deg) translateX(-12px); }
+  .viewport.phone .sleeve.day { transform: rotate(-1.5deg); }
+  .viewport.phone .sleeve.night { transform: rotate(1.5deg); }
+  .sleeve:hover { transform: rotate(0deg) scale(1.04) !important; z-index: 5; }
+
+  /* Pantone Swatch Fan */
+  .swatches { display: flex; align-items: flex-end; justify-content: center; gap: 6px; width: 100%; max-width: 600px; height: 220px; }
+  .viewport.phone .swatches { display: grid; grid-template-columns: repeat(4, 1fr); height: auto; gap: 8px; }
+  .swatch {
+    flex: 1; height: 185px; background: #fff; color: #1a1a1f; border-radius: 6px; padding: 5px 5px 8px;
+    box-shadow: 0 12px 26px oklch(0 0 0 / .24); display: flex; flex-direction: column; justify-content: space-between;
+    cursor: pointer; transition: transform .22s cubic-bezier(.2,1.2,.3,1);
+  }
+  .viewport.phone .swatch { height: 84px; padding: 4px 4px 5px; }
+  .swatch:hover, .swatch.on { transform: translateY(-16px); z-index: 4; }
+  .viewport.phone .swatch:hover, .viewport.phone .swatch.on { transform: translateY(-5px) scale(1.04); }
+  .swatch-chip { flex: 1; border-radius: 3px; }
+  .swatch-lbl { font: 700 9.5px/1 var(--mono); margin-top: 6px; text-align: center; letter-spacing: .04em; }
+
+  /* Thermal Receipt */
+  .receipt {
+    width: min(330px, 88%); background: oklch(0.975 0.008 90); color: oklch(0.18 0.01 260);
+    padding: 20px 20px 22px; font-family: var(--mono);
+    box-shadow: 0 22px 50px oklch(0 0 0 / .35);
+    clip-path: polygon(0 6px, 3% 0, 6% 6px, 9% 0, 12% 6px, 15% 0, 18% 6px, 21% 0, 24% 6px, 27% 0, 30% 6px, 33% 0, 36% 6px, 39% 0, 42% 6px, 45% 0, 48% 6px, 51% 0, 54% 6px, 57% 0, 60% 6px, 63% 0, 66% 6px, 69% 0, 72% 6px, 75% 0, 78% 6px, 81% 0, 84% 6px, 87% 0, 90% 6px, 93% 0, 96% 6px, 100% 0, 100% calc(100% - 6px), 96% 100%, 93% calc(100% - 6px), 90% 100%, 87% calc(100% - 6px), 84% 100%, 81% calc(100% - 6px), 78% 100%, 75% calc(100% - 6px), 72% 100%, 69% calc(100% - 6px), 66% 100%, 63% calc(100% - 6px), 60% 100%, 57% calc(100% - 6px), 54% 100%, 51% calc(100% - 6px), 48% 100%, 45% calc(100% - 6px), 42% 100%, 39% calc(100% - 6px), 36% 100%, 33% calc(100% - 6px), 30% 100%, 27% calc(100% - 6px), 24% 100%, 21% calc(100% - 6px), 18% 100%, 15% calc(100% - 6px), 12% 100%, 9% calc(100% - 6px), 6% 100%, 3% calc(100% - 6px), 0 100%);
+  }
+  .rc-hd { text-align: center; border-bottom: 1px dashed oklch(0.18 0.01 260 / .35); padding-bottom: 10px; margin-bottom: 10px; }
+  .rc-hd b { display: block; font-size: 14px; letter-spacing: .12em; }
+  .rc-hd small { font-size: 10px; opacity: .6; }
+  .rc-row { display: flex; justify-content: space-between; font-size: 11.5px; padding: 5px 4px; border-radius: 3px; cursor: pointer; }
+  .rc-row:hover, .rc-row.on { background: oklch(0.18 0.01 260 / .08); font-weight: 700; }
+  .rc-tot { border-top: 1px dashed oklch(0.18 0.01 260 / .35); margin-top: 10px; padding-top: 10px; display: flex; justify-content: space-between; font-weight: 800; font-size: 13px; }
+</style>
+</head>
+<body>
+
+<header class="bar">
+  <div class="brand">Serafin Wrapped <span>· design language demos</span></div>
+  <div class="seg" id="styleTabs">
+    <button data-style="zine" class="on"><em>01</em>Liner Notes</button>
+    <button data-style="field"><em>02</em>Colour Field</button>
+    <button data-style="hifi"><em>03</em>Hi-Fi</button>
+    <button data-style="artifacts"><em>04</em>Artifacts</button>
+  </div>
+  <div class="seg" id="viewTabs">
+    <button data-view="both" class="on">Side by Side</button>
+    <button data-view="desktop">Desktop</button>
+    <button data-view="phone">Phone</button>
+  </div>
+</header>
+
+<main class="stage">
+  <div class="frames" id="frames">
+    <div class="device-wrap desktop-wrap">
+      <div class="device-tag">Desktop · egui window</div>
+      <div class="viewport desktop" id="vpDesktop"></div>
+    </div>
+    <div class="device-wrap phone-wrap">
+      <div class="device-tag">Android · 9:19.5</div>
+      <div class="viewport phone" id="vpPhone"></div>
+    </div>
+  </div>
+</main>
+
+<footer class="slidebar">
+  <div class="slide-pills" id="slideTabs">
+    <button data-slide="0" class="on">1 · The Spiral</button>
+    <button data-slide="1">2 · Day vs. Midnight</button>
+    <button data-slide="2">3 · Colour of Your Year</button>
+    <button data-slide="3">4 · The Squatters</button>
+  </div>
+  <div class="desc-line" id="styleDesc"></div>
+  <div class="hint">Keys: 1–4 styles · ← → slides · tap edges</div>
+</footer>
+
+<script>
+const STATE = { style: 'zine', view: 'both', slide: 0, squatter: 0, month: 6 };
+
+const STYLE_DESC = {
+  zine: '<b>Liner Notes:</b> Alternating warm paper & ink-black spreads, 2-ink OKLCH rule, editorial rules + monospace folios.',
+  field: '<b>Colour Field:</b> Full-bleed OKLCH washes pulled from your covers, monumental type, zero boxes, dot-matrix charts.',
+  hifi: '<b>Hi-Fi:</b> Braun / Teenage Engineering readout — 1px modular grid, LED meters, signal accent, snaps cleanly to a phone rack.',
+  artifacts: '<b>Artifacts:</b> Flat, springy physical music objects — J-card, 7" sleeves, Pantone swatch fan, thermal receipt.',
+};
+
+const MONTHS = [
+  { m: 'JAN', h: 245, l: .48, c: .12, song: 'Standing in the Rain', plays: 210 },
+  { m: 'FEB', h: 225, l: .52, c: .11, song: 'Cold Air', plays: 185 },
+  { m: 'MAR', h: 195, l: .58, c: .12, song: 'Glasshouse', plays: 240 },
+  { m: 'APR', h: 155, l: .60, c: .13, song: 'sir!!', plays: 295 },
+  { m: 'MAY', h: 115, l: .70, c: .14, song: 'Salt & Static', plays: 260 },
+  { m: 'JUN', h: 65,  l: .72, c: .16, song: 'Sunburn', plays: 340 },
+  { m: 'JUL', h: 20,  l: .58, c: .20, song: 'MI PIACE', plays: 462 },
+  { m: 'AUG', h: 35,  l: .64, c: .18, song: 'Ferragosto', plays: 390 },
+  { m: 'SEP', h: 340, l: .56, c: .16, song: 'sequence_02', plays: 310 },
+  { m: 'OCT', h: 300, l: .48, c: .15, song: 'Psych', plays: 355 },
+  { m: 'NOV', h: 270, l: .44, c: .13, song: 'LA VITTIMA', plays: 280 },
+  { m: 'DEC', h: 250, l: .40, c: .10, song: 'Night Bus Home', plays: 190 },
+];
+
+const SQUATTERS = [
+  { artist: 'FUCKYOURCLIQUE', plays: 186, songs: 9, top: 'MI PIACE', src: 'YouTube Music' },
+  { artist: 'Rei Harakami', plays: 114, songs: 14, top: 'lust', src: 'Spotify' },
+  { artist: 'DenkiQujira', plays: 78, songs: 6, top: 'sequence_02', src: 'SoundCloud' },
+];
+
+/* Crisp vector mock album art */
+function coverSVG(kind) {
+  const map = {
+    spiral: `<svg viewBox="0 0 100 100"><rect width="100" height="100" fill="oklch(.58 .20 18)"/><circle cx="38" cy="38" r="24" fill="oklch(.94 .05 90)"/><rect x="52" y="52" width="38" height="38" fill="oklch(.22 .06 18)"/><circle cx="38" cy="38" r="8" fill="oklch(.58 .20 18)"/></svg>`,
+    day:    `<svg viewBox="0 0 100 100"><rect width="100" height="100" fill="oklch(.84 .07 205)"/><rect y="60" width="100" height="40" fill="oklch(.38 .08 235)"/><circle cx="68" cy="28" r="14" fill="oklch(.96 .03 90)"/></svg>`,
+    night:  `<svg viewBox="0 0 100 100"><rect width="100" height="100" fill="oklch(.24 .07 295)"/><circle cx="50" cy="50" r="30" fill="oklch(.72 .17 335)"/><circle cx="50" cy="50" r="12" fill="oklch(.24 .07 295)"/></svg>`,
+  };
+  return `<div class="art">${map[kind]}</div>`;
+}
+
+function storyBar(slide) {
+  return `<div class="story-bar">${[0,1,2,3].map(i => `<i class="${i < slide ? 'done' : i === slide ? 'now' : ''}"></i>`).join('')}</div>
+          <div class="tap-prev" data-nav="-1" title="Previous slide"></div>
+          <div class="tap-next" data-nav="1" title="Next slide"></div>`;
+}
+
+/* ================= 1. LINER NOTES (Editorial Zine) ================= */
+function renderZine(slide) {
+  const sq = SQUATTERS[STATE.squatter];
+  const mo = MONTHS[STATE.month];
+  if (slide === 0) return `
+    <div class="s-zine paper" style="--z-acc: oklch(.55 .21 18)">
+      ${storyBar(0)}
+      <div class="z-folio"><span>SERAFIN · 2026</span><b>FIG. 01 · THE SPIRAL</b><span>14 OCT</span></div>
+      <div class="z-body">
+        <div class="z-col anim">
+          <div class="z-kicker">Longest unbroken loop</div>
+          <div class="z-h1">11× <i>in a row.</i></div>
+          <div class="z-p">On 14 October at 22:14, you played <strong>MI PIACE</strong> eleven consecutive times. Thirty-eight minutes of one song. Everything okay?</div>
+        </div>
+        <div class="z-col ruled anim d2">
+          <div class="z-art-frame">
+            ${coverSVG('spiral')}
+            <div class="z-art-cap"><span>MI PIACE · FUCKYOURCLIQUE</span><span>38m 12s</span></div>
+          </div>
+        </div>
+      </div>
+      <div class="z-meta"><span>SOURCE: YOUTUBE MUSIC</span><span>01 / 04</span></div>
+    </div>`;
+
+  if (slide === 1) return `
+    <div class="s-zine ink" style="--z-acc: oklch(.78 .14 210)">
+      ${storyBar(1)}
+      <div class="z-folio"><span>SERAFIN · 2026</span><b>FIG. 02 · TWO LISTENERS</b><span>AM / PM</span></div>
+      <div class="z-body" style="grid-template-columns:1fr">
+        <div class="z-vs anim">
+          <div class="z-vs-card">
+            <div class="z-kicker" style="color:oklch(.80 .11 205)">Before noon · 84% exclusive</div>
+            <div style="display:flex;gap:12px;align-items:center">
+              <div style="width:64px;flex:none">${coverSVG('day')}</div>
+              <div><div style="font-size:22px;font-weight:750;letter-spacing:-.02em">Rei Harakami</div><div class="z-p" style="font-size:13px">Peak 11:00 a.m. · calm, instrumental, tidy.</div></div>
+            </div>
+          </div>
+          <div class="z-vs-card" style="border-color:oklch(.72 .17 335 / .5)">
+            <div class="z-kicker" style="color:oklch(.76 .17 335)">After midnight · 91% exclusive</div>
+            <div style="display:flex;gap:12px;align-items:center">
+              <div style="width:64px;flex:none">${coverSVG('night')}</div>
+              <div><div style="font-size:22px;font-weight:750;letter-spacing:-.02em">FUCKYOURCLIQUE</div><div class="z-p" style="font-size:13px">Peak 02:40 a.m. · loud, fast, zero impulse control.</div></div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="z-meta"><span>DAYTIME YOU DOES NOT KNOW MIDNIGHT YOU</span><span>02 / 04</span></div>
+    </div>`;
+
+  if (slide === 2) return `
+    <div class="s-zine paper" style="--z-acc: oklch(${mo.l} ${mo.c} ${mo.h})">
+      ${storyBar(2)}
+      <div class="z-folio"><span>SERAFIN · 2026</span><b>FIG. 03 · CHROMA</b><span>12 MONTHS</span></div>
+      <div class="z-body" style="grid-template-columns:1fr;align-content:space-between">
+        <div class="z-col anim">
+          <div class="z-kicker">The colour of your year</div>
+          <div class="z-h1" style="font-size:clamp(28px,5cqi,52px)">Cold blue until <i>July turned red.</i></div>
+        </div>
+        <div class="z-ribbon anim d2">
+          ${MONTHS.map((x, i) => `<div class="bar" data-month="${i}" title="${x.m}: ${x.song}" style="height:${Math.round(x.plays/470*100)}%;background:oklch(${x.l} ${x.c} ${x.h});outline:${i===STATE.month?'2px solid currentColor':'none'};outline-offset:2px"></div>`).join('')}
+        </div>
+        <div class="z-p anim d3" style="max-width:none"><b>${mo.m}:</b> ${mo.plays} plays · led by <strong>${mo.song}</strong> <span style="opacity:.6">(click any bar)</span></div>
+      </div>
+      <div class="z-meta"><span>WEIGHTED BY COVER ART OKLCH HUE</span><span>03 / 04</span></div>
+    </div>`;
+
+  return `
+    <div class="s-zine ink" style="--z-acc: oklch(.82 .16 85)">
+      ${storyBar(3)}
+      <div class="z-folio"><span>SERAFIN · 2026</span><b>FIG. 04 · THE SQUATTERS</b><span>SAVED: 0</span></div>
+      <div class="z-body">
+        <div class="z-col anim">
+          <div class="z-kicker">Commitment issues</div>
+          <div class="z-h1" style="font-size:clamp(30px,5.2cqi,54px)">378 plays. <i>Never saved.</i></div>
+          <div class="z-p">Artists you came back to all year without once clicking Add to Library.</div>
+        </div>
+        <div class="z-col ruled anim d2">
+          <div class="z-list">
+            ${SQUATTERS.map((s, i) => `<div class="z-row ${i===STATE.squatter?'active':''}" data-sq="${i}"><span class="num">0${i+1}</span><span class="nm">${s.artist}</span><span class="ct">${s.plays}×</span></div>`).join('')}
+          </div>
+          <div class="z-p" style="font-size:12.5px;margin-top:6px">Top track: <strong>${sq.top}</strong> · ${sq.src}</div>
+        </div>
+      </div>
+      <div class="z-meta"><span>CROSS-CHECKED WITH LIBRARY SNAPSHOTS</span><span>04 / 04</span></div>
+    </div>`;
+}
+
+/* ================= 2. COLOUR FIELD (Tonal Kinetic Type) ================= */
+function renderField(slide) {
+  const mo = MONTHS[STATE.month];
+  const sq = SQUATTERS[STATE.squatter];
+  if (slide === 0) return `
+    <div class="s-field" style="--cf-bg:oklch(.48 .19 18);--cf-fg:oklch(.98 .01 90);--cf-glow:oklch(.72 .22 35)">
+      ${storyBar(0)}
+      <div class="cf-glow"></div>
+      <div class="cf-ghost">11×</div>
+      <div class="cf-top"><span class="cf-pill">The Spiral</span><span style="font:600 12px/1 var(--mono);opacity:.75">14 OCT · 22:14</span></div>
+      <div class="cf-mid">
+        <div class="anim">
+          <div class="cf-giant">11 times<br>straight.</div>
+          <div class="cf-sub"><b>MI PIACE</b> looped for 38 minutes without a single break.</div>
+        </div>
+        <div class="cf-cover-float anim d2">${coverSVG('spiral')}</div>
+      </div>
+      <div class="cf-bot"><span>FUCKYOURCLIQUE</span><span>Longest repeat streak of 2026</span></div>
+    </div>`;
+
+  if (slide === 1) return `
+    <div class="s-field" style="--cf-bg:oklch(.22 .07 272);--cf-fg:oklch(.96 .01 90);--cf-glow:oklch(.62 .18 330)">
+      ${storyBar(1)}
+      <div class="cf-glow"></div>
+      <div class="cf-top"><span class="cf-pill">Day vs. Midnight</span><span style="font:600 12px/1 var(--mono);opacity:.75">11:00 / 02:40</span></div>
+      <div class="cf-mid">
+        <div class="cf-split anim">
+          <div>
+            <div style="font:650 11px/1 var(--mono);opacity:.65;letter-spacing:.08em;text-transform:uppercase;margin-bottom:8px">11:00 a.m. · Daytime</div>
+            <div class="cf-giant" style="font-size:clamp(30px,5.2cqi,50px)">Rei<br>Harakami</div>
+            <div class="cf-sub" style="font-size:14px">84% of plays before noon.</div>
+          </div>
+          <div style="border-left:1px solid oklch(1 0 0 / .16);padding-left:18px">
+            <div style="font:650 11px/1 var(--mono);color:oklch(.80 .16 335);letter-spacing:.08em;text-transform:uppercase;margin-bottom:8px">02:40 a.m. · Midnight</div>
+            <div class="cf-giant" style="font-size:clamp(30px,5.2cqi,50px)">FUCK<br>YOURCLIQUE</div>
+            <div class="cf-sub" style="font-size:14px">91% of plays after midnight.</div>
+          </div>
+        </div>
+      </div>
+      <div class="cf-bot"><span>Two shifts, zero overlap</span><span>Serafin · 2026</span></div>
+    </div>`;
+
+  if (slide === 2) return `
+    <div class="s-field" style="--cf-bg:oklch(${Math.max(.26, mo.l - .14)} ${mo.c} ${mo.h});--cf-fg:oklch(.97 .01 90);--cf-glow:oklch(${Math.min(.82, mo.l + .18)} ${mo.c + .04} ${mo.h + 20})">
+      ${storyBar(2)}
+      <div class="cf-glow"></div>
+      <div class="cf-top"><span class="cf-pill">Colour of Your Year</span><span style="font:600 12px/1 var(--mono);opacity:.8">${mo.m} · ${mo.plays} PLAYS</span></div>
+      <div class="cf-mid" style="flex-direction:column;align-items:stretch;justify-content:center;gap:22px">
+        <div class="anim">
+          <div class="cf-giant" style="font-size:clamp(32px,6cqi,58px)">${mo.song}</div>
+          <div class="cf-sub" style="font-size:15px">Tap a month to flood the room with its cover hue.</div>
+        </div>
+        <div class="cf-dots anim d2">
+          ${MONTHS.map((x, i) => {
+            const dots = Math.max(2, Math.round(x.plays / 68));
+            return `<div class="cf-dot-col" data-month="${i}" style="cursor:pointer;opacity:${i===STATE.month?1:.45}">
+              <span style="font:600 9px/1 var(--mono);margin-top:4px">${x.m[0]}</span>
+              ${Array.from({length: dots}, () => `<span class="cf-dot"></span>`).join('')}
+            </div>`;
+          }).join('')}
+        </div>
+      </div>
+      <div class="cf-bot"><span>12 months of artwork OKLCH</span><span>Peak: July</span></div>
+    </div>`;
+
+  return `
+    <div class="s-field" style="--cf-bg:oklch(.86 .11 98);--cf-fg:oklch(.16 .02 260);--cf-glow:oklch(.78 .16 65)">
+      ${storyBar(3)}
+      <div class="cf-glow"></div>
+      <div class="cf-ghost">0</div>
+      <div class="cf-top"><span class="cf-pill">The Squatters</span><span style="font:600 12px/1 var(--mono);opacity:.7">NEVER SAVED</span></div>
+      <div class="cf-mid" style="align-items:stretch">
+        <div class="anim" style="display:flex;flex-direction:column;justify-content:center">
+          <div class="cf-giant" style="font-size:clamp(36px,6.5cqi,64px)">378 plays.<br>Zero saves.</div>
+          <div class="cf-sub" style="font-size:15px">You lived here all year and never unpacked.</div>
+        </div>
+        <div class="anim d2" style="display:flex;flex-direction:column;justify-content:center;gap:8px;min-width:210px">
+          ${SQUATTERS.map((s, i) => `<div class="cf-stack-chip ${i===STATE.squatter?'on':''}" data-sq="${i}">
+            <b style="font-family:var(--mono);font-size:12px;opacity:.6">0${i+1}</b>
+            <div style="flex:1"><div style="font-weight:750;font-size:14px">${s.artist}</div><div style="font-size:11.5px;opacity:.7">${s.top}</div></div>
+            <b style="font-family:var(--mono);font-size:13px">${s.plays}×</b>
+          </div>`).join('')}
+        </div>
+      </div>
+      <div class="cf-bot"><span>${sq.artist} · ${sq.src}</span><span>Library vs. Play Log</span></div>
+    </div>`;
+}
+
+/* ================= 3. HI-FI (Braun / Teenage Engineering) ================= */
+function renderHiFi(slide) {
+  const mo = MONTHS[STATE.month];
+  const sq = SQUATTERS[STATE.squatter];
+  const dark = slide % 2 === 1 ? 'dark-rack' : '';
+
+  if (slide === 0) return `
+    <div class="s-hifi ${dark}">
+      ${storyBar(0)}
+      <div class="hf-head"><span><i class="hf-led"></i>CH.01 // REPEAT LOCK</span><span>SERAFIN-26</span></div>
+      <div class="hf-grid anim">
+        <div class="hf-cell">
+          <div class="hf-lbl"><span>CONSECUTIVE PLAYS</span><span>14.10.26</span></div>
+          <div>
+            <div class="hf-num">11<small>LOOP</small></div>
+            <div class="hf-copy"><b>MI PIACE</b> — FUCKYOURCLIQUE. Held in an unbroken loop for 38m 12s.</div>
+          </div>
+          <div class="hf-meter">${Array.from({length: 14}, (_, i) => `<span class="${i < 11 ? 'lit' : ''}" style="height:${i < 11 ? 30 + i*6 : 18}%"></span>`).join('')}</div>
+        </div>
+        <div class="hf-cell no-r">
+          <div class="hf-lbl"><span>SIGNAL ART</span><span>YT</span></div>
+          <div style="width:min(160px, 70%);margin:10px auto;border-radius:6px;overflow:hidden;border:1px solid var(--hf-line)">${coverSVG('spiral')}</div>
+          <div class="hf-lbl"><span>START 22:14</span><span>END 22:52</span></div>
+        </div>
+        <div class="hf-cell span2 no-r no-b">
+          <div class="hf-foot-row">
+            <div>TRACK LEN<b>03:28</b></div>
+            <div>SESSION SHARE<b>100%</b></div>
+            <div>YEAR TOTAL<b>442 PLAYS</b></div>
+            <div>STATUS<b>LOCKED</b></div>
+          </div>
+        </div>
+      </div>
+    </div>`;
+
+  if (slide === 1) return `
+    <div class="s-hifi ${dark}" style="--hf-sig:oklch(.72 .18 335)">
+      ${storyBar(1)}
+      <div class="hf-head"><span><i class="hf-led"></i>CH.02 // DUAL CHANNEL</span><span>AM / PM SPLIT</span></div>
+      <div class="hf-grid anim">
+        <div class="hf-cell">
+          <div class="hf-lbl"><span>DECK A · 06:00–12:00</span><span>84% LOCK</span></div>
+          <div class="hf-num" style="font-size:clamp(26px,4.2cqi,42px)">Rei Harakami</div>
+          <div class="hf-copy">Peak activity at <b>11:00</b>. Average track 04:42.</div>
+        </div>
+        <div class="hf-cell no-r">
+          <div class="hf-lbl"><span>DECK B · 00:00–05:00</span><span>91% LOCK</span></div>
+          <div class="hf-num" style="font-size:clamp(26px,4.2cqi,42px);color:var(--hf-sig)">FUCKYOURCLIQUE</div>
+          <div class="hf-copy">Peak activity at <b>02:40</b>. Average track 02:26.</div>
+        </div>
+        <div class="hf-cell span2 no-r no-b">
+          <div class="hf-lbl"><span>24H ACTIVITY PROFILE</span><span>PEAK 02:40</span></div>
+          <div class="hf-meter" style="height:36px">${[82,94,100,70,22,8,6,14,32,58,76,84,48,38,44,52,60,55,46,62,74,80,86,90].map((v,i)=>`<span class="${i<4?'lit':i>=9&&i<=11?'hi':''}" style="height:${v}%"></span>`).join('')}</div>
+        </div>
+      </div>
+    </div>`;
+
+  if (slide === 2) return `
+    <div class="s-hifi ${dark}" style="--hf-sig:oklch(${mo.l} ${mo.c} ${mo.h})">
+      ${storyBar(2)}
+      <div class="hf-head"><span><i class="hf-led"></i>CH.03 // SPECTRUM ANALYSER</span><span>HUE ${mo.h}°</span></div>
+      <div class="hf-grid anim">
+        <div class="hf-cell span2 no-r">
+          <div class="hf-lbl"><span>MONTHLY COVER HUE · CLICK BAND</span><span>${mo.m} · ${mo.plays} PLAYS</span></div>
+          <div class="hf-num" style="font-size:clamp(28px,5cqi,50px)">${mo.song}</div>
+          <div class="hf-meter" style="height:78px;gap:5px">
+            ${MONTHS.map((x, i) => `<span data-month="${i}" style="cursor:pointer;height:${Math.round(x.plays/470*100)}%;background:oklch(${x.l} ${x.c} ${x.h});opacity:${i===STATE.month?1:.55};outline:${i===STATE.month?'2px solid currentColor':'none'}"></span>`).join('')}
+          </div>
+        </div>
+        <div class="hf-cell span2 no-r no-b">
+          <div class="hf-foot-row">
+            <div>COOLEST MONTH<b>JAN · 245°</b></div>
+            <div>WARMEST MONTH<b>JUL · 20°</b></div>
+            <div>SELECTED<b>${mo.m} · ${mo.h}°</b></div>
+          </div>
+        </div>
+      </div>
+    </div>`;
+
+  return `
+    <div class="s-hifi ${dark}" style="--hf-sig:oklch(.76 .16 145)">
+      ${storyBar(3)}
+      <div class="hf-head"><span><i class="hf-led"></i>CH.04 // UNREGISTERED</span><span>LIB DIFF</span></div>
+      <div class="hf-grid anim">
+        <div class="hf-cell span2 no-r">
+          <div class="hf-lbl"><span>HIGH-PLAY ARTISTS NOT IN LIBRARY</span><span>SAVED = FALSE</span></div>
+          <div class="hf-num">${sq.plays}<small>PLAYS</small></div>
+          <div class="hf-copy"><b>${sq.artist}</b> — top track <b>${sq.top}</b> (${sq.src}). Zero saves all year.</div>
+          <div class="hf-btn-row">
+            ${SQUATTERS.map((s, i) => `<button class="hf-key ${i===STATE.squatter?'on':''}" data-sq="${i}">0${i+1} ${s.artist}</button>`).join('')}
+          </div>
+        </div>
+        <div class="hf-cell span2 no-r no-b">
+          <div class="hf-foot-row">
+            <div>TOTAL SQUATTER PLAYS<b>378</b></div>
+            <div>UNIQUE TRACKS<b>${sq.songs}</b></div>
+            <div>LIBRARY STATUS<b>UNSAVED</b></div>
+          </div>
+        </div>
+      </div>
+    </div>`;
+}
+
+/* ================= 4. ARTIFACTS (Tactile Physical Objects) ================= */
+function renderArtifacts(slide) {
+  const mo = MONTHS[STATE.month];
+  const sq = SQUATTERS[STATE.squatter];
+
+  if (slide === 0) return `
+    <div class="s-art" style="--ar-bg:oklch(.22 .03 20);--ar-fg:oklch(.95 .01 90)">
+      ${storyBar(0)}
+      <div class="jcard anim">
+        <div class="jcard-spine"><span>SIDE A</span><span>SERAFIN · 26</span></div>
+        <div class="jcard-face">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px">
+            <div>
+              <div style="font:600 10px/1 var(--mono);opacity:.55;letter-spacing:.08em">THE SPIRAL · 14 OCT</div>
+              <div style="font-size:24px;font-weight:800;letter-spacing:-.03em;margin-top:4px">MI PIACE</div>
+              <div style="font-size:13px;opacity:.7">FUCKYOURCLIQUE</div>
+            </div>
+            <div style="width:62px;border-radius:4px;overflow:hidden">${coverSVG('spiral')}</div>
+          </div>
+          <div class="stamp">11× IN A ROW</div>
+          <div class="jcard-lines">
+            <div class="jcard-line"><span>01–11  MI PIACE</span><span>38:12</span></div>
+            <div class="jcard-line"><span>STARTED</span><span>22:14</span></div>
+            <div class="jcard-line"><span>SOURCE</span><span>YOUTUBE MUSIC</span></div>
+          </div>
+        </div>
+      </div>
+      <div class="ar-caption"><b>Cassette J-card</b><span>Longest unbroken loop of your year</span></div>
+    </div>`;
+
+  if (slide === 1) return `
+    <div class="s-art" style="--ar-bg:oklch(.24 .025 250);--ar-fg:oklch(.95 .01 90)">
+      ${storyBar(1)}
+      <div class="sleeves anim">
+        <div class="sleeve day">
+          <div style="width:100%;max-width:110px;border-radius:4px;overflow:hidden;flex:none">${coverSVG('day')}</div>
+          <div>
+            <div style="font:700 10px/1 var(--mono);opacity:.55">11:00 A.M. · DAYTIME</div>
+            <div style="font-size:19px;font-weight:800;letter-spacing:-.02em;margin:4px 0">Rei Harakami</div>
+            <div style="font-size:12px;opacity:.7">84% of plays before noon.</div>
+          </div>
+        </div>
+        <div class="sleeve night">
+          <div style="width:100%;max-width:110px;border-radius:4px;overflow:hidden;flex:none">${coverSVG('night')}</div>
+          <div>
+            <div style="font:700 10px/1 var(--mono);color:oklch(.78 .16 335)">02:40 A.M. · MIDNIGHT</div>
+            <div style="font-size:19px;font-weight:800;letter-spacing:-.02em;margin:4px 0">FUCKYOURCLIQUE</div>
+            <div style="font-size:12px;opacity:.72">91% of plays after midnight.</div>
+          </div>
+        </div>
+      </div>
+      <div class="ar-caption"><b>Two 7" sleeves</b><span>Daytime you vs. Midnight you</span></div>
+    </div>`;
+
+  if (slide === 2) return `
+    <div class="s-art" style="--ar-bg:oklch(${Math.max(.22, mo.l - .22)} ${mo.c * .7} ${mo.h});--ar-fg:oklch(.96 .01 90)">
+      ${storyBar(2)}
+      <div class="swatches anim">
+        ${MONTHS.map((x, i) => `
+          <div class="swatch ${i===STATE.month?'on':''}" data-month="${i}">
+            <div class="swatch-chip" style="background:oklch(${x.l} ${x.c} ${x.h})"></div>
+            <div class="swatch-lbl">${x.m}</div>
+          </div>`).join('')}
+      </div>
+      <div class="ar-caption"><b>${mo.m} · ${mo.song}</b><span>${mo.plays} plays · tap any swatch chip</span></div>
+    </div>`;
+
+  return `
+    <div class="s-art" style="--ar-bg:oklch(.23 .02 90);--ar-fg:oklch(.95 .01 90)">
+      ${storyBar(3)}
+      <div class="receipt anim">
+        <div class="rc-hd"><b>SERAFIN RECORDS</b><small>UNCLAIMED PLAYS · 2026</small></div>
+        ${SQUATTERS.map((s, i) => `<div class="rc-row ${i===STATE.squatter?'on':''}" data-sq="${i}"><span>${s.artist}</span><span>${s.plays}×</span></div>`).join('')}
+        <div class="rc-tot"><span>SAVED TO LIBRARY</span><span>0</span></div>
+        <div style="text-align:center;font-size:10px;opacity:.6;margin-top:10px">TOP: ${sq.top.toUpperCase()} · ${sq.src.toUpperCase()}</div>
+      </div>
+      <div class="ar-caption"><b>Thermal receipt</b><span>Artists you played all year without saving</span></div>
+    </div>`;
+}
+
+function render() {
+  const fn = { zine: renderZine, field: renderField, hifi: renderHiFi, artifacts: renderArtifacts }[STATE.style];
+  const html = fn(STATE.slide);
+  document.getElementById('vpDesktop').innerHTML = html;
+  document.getElementById('vpPhone').innerHTML = html;
+  document.getElementById('styleDesc').innerHTML = STYLE_DESC[STATE.style];
+
+  const f = document.getElementById('frames');
+  f.className = 'frames' + (STATE.view === 'desktop' ? ' only-desktop' : STATE.view === 'phone' ? ' only-phone' : '');
+
+  document.querySelectorAll('#styleTabs button').forEach(b => b.classList.toggle('on', b.dataset.style === STATE.style));
+  document.querySelectorAll('#viewTabs button').forEach(b => b.classList.toggle('on', b.dataset.view === STATE.view));
+  document.querySelectorAll('#slideTabs button').forEach(b => b.classList.toggle('on', +b.dataset.slide === STATE.slide));
+}
+
+document.getElementById('styleTabs').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  STATE.style = b.dataset.style; render();
+});
+document.getElementById('viewTabs').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  STATE.view = b.dataset.view; render();
+});
+document.getElementById('slideTabs').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  STATE.slide = +b.dataset.slide; render();
+});
+document.getElementById('frames').addEventListener('click', e => {
+  const m = e.target.closest('[data-month]');
+  if (m) { STATE.month = +m.dataset.month; render(); return; }
+  const s = e.target.closest('[data-sq]');
+  if (s) { STATE.squatter = +s.dataset.sq; render(); return; }
+  const n = e.target.closest('[data-nav]');
+  if (n) { STATE.slide = (STATE.slide + +n.dataset.nav + 4) % 4; render(); }
+});
+window.addEventListener('keydown', e => {
+  if (e.key === 'ArrowRight') { STATE.slide = (STATE.slide + 1) % 4; render(); }
+  if (e.key === 'ArrowLeft')  { STATE.slide = (STATE.slide + 3) % 4; render(); }
+  const map = { '1': 'zine', '2': 'field', '3': 'hifi', '4': 'artifacts' };
+  if (map[e.key]) { STATE.style = map[e.key]; render(); }
+});
+
+render();
+</script>
+</body>
+</html>

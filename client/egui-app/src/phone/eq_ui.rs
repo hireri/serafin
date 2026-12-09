@@ -772,6 +772,7 @@ fn draw_save_sheet(ctx: &Context, t: &Theme, app: &mut App, st: &mut St) {
                 .hint_text(egui::RichText::new("My preset").color(t.tm))
                 .desired_width(inner.width()),
         );
+        super::ime::bind(ctx, &te, &mut st.save_name);
         if std::mem::take(&mut st.save_focus) {
             te.request_focus();
         }

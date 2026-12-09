@@ -116,11 +116,9 @@ impl App {
         let secs = if reduced_motion() { 0.001 } else if v.closing { 0.22 } else { 0.3 };
         let k = tween(ctx, anim_id(), if v.closing { 0. } else { 1. }, secs, ease_out_soft);
         let k = k * (1. - 0.25 * crate::phone::scroll::peek(ctx));
-        if v.closing && k <= 0.001 {
-            self.viewer = None;
-            ctx.request_repaint(); // the hero draws its art again
-            return;
-        }
+        // Dropped after this frame's overlay is drawn: the page skipped its own art while the viewer was up, so dropping it here
+        // first would leave one frame with neither on screen.
+        let done = v.closing && k <= 0.001;
         let scr = ctx.content_rect();
         let phone = crate::phone::is_phone();
         let frame = if phone { crate::phone::frame(ctx, scr) } else { scr };
@@ -152,14 +150,16 @@ impl App {
         let mut right = None;
         let mut picked = None;
         crate::phone::scroll::block(ctx, scr, true);
-        Area::new(Id::unique("viewer")).order(Order::Foreground).fixed_pos(scr.min).show(ctx, |ui| {
+        // No fade-in of its own: the hero it replaces vanishes at once, so a fading area reads as a blink.
+        Area::new(Id::unique("viewer")).order(Order::Foreground).fixed_pos(scr.min).fade_in(false).show(ctx, |ui| {
             let r = ui.allocate_rect(scr, Sense::click_and_drag()); // also keeps clicks and the wheel off the page
             ui.painter().rect_filled(scr, 0., Color32::from_black_alpha((215. * k) as u8));
-            shadow(ui.painter(), rect, corners.nw as f32, 16, 40, (120. * k) as u8);
+            shadow(ui.painter(), rect, corners.nw as f32, 16, 40, lerp(71.0..=120., k) as u8);
             let tex = big.unwrap_or(small);
             // Cropped like the hero at the start, the whole picture by the end.
             let uv = crop_uv(tex.size.x / tex.size.y, rect.width() / rect.height());
             egui::Image::new(tex).fit_to_exact_size(rect.size()).uv(uv).corner_radius(corners).paint_at(ui, rect);
+            crate::gfx::glint(ui, rect, corners, Color32::WHITE);
             if phone {
                 let alpha = ((k - 0.35) / 0.65).clamp(0., 1.);
                 let gap = 12.;
@@ -215,6 +215,11 @@ impl App {
         } else if !had_menu && (dismiss || esc) {
             v.closing = true;
             ctx.request_repaint();
+        }
+        if done {
+            self.viewer = None;
+            ctx.request_repaint(); // the hero draws its art again
+            return;
         }
         match picked {
             Some(COPY) => copy(ctx.clone(), v.url.clone(), v.title.clone()),

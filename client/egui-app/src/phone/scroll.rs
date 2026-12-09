@@ -108,7 +108,9 @@ pub fn begin_frame(ctx: &Context) {
             if p.axis == 0 {
                 let strip = f.prev.strips.iter().rev().find(|(_, r)| r.contains(o)).map(|s| s.0);
                 let kept = f.prev.keeps.iter().any(|r| r.contains(o));
-                let edge_back = o.x <= 32. && tot.x > 0.;
+                // Where a back swipe is possible any rightward drag may lock horizontal, not just one from the edge: pages only
+                // scroll vertically, so a sideways drag on plain content would otherwise never become a drag at all.
+                let edge_back = tot.x > 0. && (o.x <= BACK_BAND || ctx.data(|d| d.get_temp::<bool>(key().with("back-ok"))).unwrap_or(false));
                 let has_horiz = strip.is_some() || kept || p.hit_block || edge_back;
                 if has_horiz {
                     if tot.x.abs().max(tot.y.abs()) > SLOP {
@@ -322,6 +324,11 @@ pub fn touch_hold_tap(ui: &Ui, rect: Rect) -> (bool, bool) {
     (p.down && !released && in_hit, released && in_hit)
 }
 
+/// Whether a back swipe is possible this frame (read by the next frame's axis decision).
+pub fn allow_back(ctx: &Context, on: bool) {
+    ctx.data_mut(|d| d.insert_temp(key().with("back-ok"), on));
+}
+
 /// A rightward drag starting inside `r` is its own, not a back swipe.
 pub fn keep(ctx: &Context, r: Rect) {
     if !super::is_phone() || inert(ctx) {
@@ -344,11 +351,6 @@ pub fn keep_vertical(ctx: &Context, r: Rect) {
         f.cur.handles.push(r);
         d.insert_temp(key(), f);
     });
-}
-
-/// The current drag is a back swipe, so nothing else may use it.
-pub fn backing(ctx: &Context) -> bool {
-    pan(ctx).back == Some(true)
 }
 
 /// What a back swipe does this frame.

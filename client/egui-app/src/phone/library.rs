@@ -78,7 +78,8 @@ impl App {
             ui.painter().rect_filled(field, rad(23.), t.s2);
             icon(ui, icon!("search"), pos2(field.min.x + 26., field.center().y), 20., t.tm);
             let edit = Rect::from_min_max(pos2(field.min.x + 46., field.min.y), pos2(field.max.x - 14., field.max.y));
-            ui.put(edit, egui::TextEdit::singleline(&mut self.lib_search).frame(egui::Frame::NONE).align(Align2::LEFT_CENTER).font(font(16.)).hint_text(egui::RichText::new("Search your library").color(t.tm)).desired_width(edit.width()));
+            let te = ui.put(edit, egui::TextEdit::singleline(&mut self.lib_search).id(egui::Id::NULL.with("phone-lib-search")).frame(egui::Frame::NONE).align(Align2::LEFT_CENTER).font(font(16.)).hint_text(egui::RichText::new("Search your library").color(t.tm)).desired_width(edit.width()));
+            super::ime::bind(ui.ctx(), &te, &mut self.lib_search);
             let sq = Rect::from_min_size(pos2(rect.max.x - PAD - 46., r.min.y), vec2(46., 46.));
             let hit = ui.interact(sq, ui.scope_id().with("lib-sort"), Sense::click());
             ui.painter().rect_filled(sq, rad(14.), if hit.is_pointer_button_down_on() { t.s3 } else { t.s2 });

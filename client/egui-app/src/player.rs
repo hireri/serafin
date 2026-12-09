@@ -1885,7 +1885,7 @@ impl App {
         let max_sc = (top_h + ctrl_h + 6. + cards_h - c.height()).max(0.);
         let sc = self.pl.card_scroll.clamp(0., max_sc);
         let body_hit = Rect::from_min_max(pos2(x0, c.min.y - sc + head), pos2(x1, c.min.y - sc + top_h));
-        let wheel = ui.input(|i| i.pointer.hover_pos().filter(|p| c.contains(*p) && (art || !body_hit.contains(*p))).map_or(0., |_| i.smooth_scroll_delta.y));
+        let wheel = if ui.rect_contains_pointer(c) { ui.input(|i| i.pointer.hover_pos().filter(|p| art || !body_hit.contains(*p)).map_or(0., |_| i.smooth_scroll_delta.y)) } else { 0. };
         let swipe = if ph.is_some() { self.card_swipe(ui, c, ui_id) } else { 0. };
         let sc = if open > 0.9 { (sc - wheel - swipe).clamp(0., max_sc) } else { sc };
         self.pl.card_scroll = sc;
@@ -2100,6 +2100,7 @@ impl App {
         }
         if let Some((tex, a)) = vtex.filter(|_| vf > 0.) {
             egui::Image::new(sized(tex.id(), 1.)).fit_to_exact_size(cr.size()).uv(crop_uv(a, cr.width() / cr.height())).corner_radius(cr_corners).tint(tint.gamma_multiply(vf)).paint_at(ui, cr);
+            crate::gfx::glint(ui, cr, cr_corners, tint.gamma_multiply(vf));
         }
         #[cfg(feature = "video")]
         if want.is_some() && self.video.as_ref().is_some_and(|v| v.waiting(self.pl.heard(), self.pl.dur())) {

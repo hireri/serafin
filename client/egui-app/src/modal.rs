@@ -13,6 +13,24 @@ pub enum Kind {
 
 const PAD: f32 = 14.;
 
+fn popups_id() -> Id {
+    Id::NULL.with("open-popups")
+}
+
+/// A popup that closes on an outside press calls this with its rect each frame it is open.
+pub fn popup(ctx: &Context, r: Rect) {
+    ctx.data_mut(|d| d.get_temp_mut_or_default::<Vec<Rect>>(popups_id()).push(r));
+}
+
+/// Call first thing each frame: while a popup was open last frame, the wheel does nothing except over the popup itself,
+/// so the page and player behind it do not scroll.
+pub fn hold_scroll(ctx: &Context) {
+    let open: Vec<Rect> = ctx.data_mut(|d| std::mem::take(d.get_temp_mut_or_default::<Vec<Rect>>(popups_id())));
+    if !open.is_empty() && !ctx.input(|i| i.pointer.hover_pos().is_some_and(|p| open.iter().any(|r| r.contains(p)))) {
+        ctx.input_mut(|i| i.smooth_scroll_delta = egui::Vec2::ZERO);
+    }
+}
+
 /// Top-down layout cursor inside the card.
 pub struct Card<'a> {
     pub ui: &'a mut Ui,
@@ -107,6 +125,7 @@ impl Card<'_> {
         let inner = r.shrink2(vec2(12., 0.));
         let te = self.ui.put(inner, egui::TextEdit::singleline(text).id(fid).frame(egui::Frame::NONE).font(font(13.)).align(Align2::LEFT_CENTER)
             .hint_text(egui::RichText::new(hint).color(self.t.tm)).desired_width(inner.width()));
+        crate::phone::ime::bind(self.ui.ctx(), &te, text);
         if !focused {
             te.request_focus();
         }

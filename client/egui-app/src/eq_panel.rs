@@ -60,6 +60,7 @@ impl App {
         let mut picked = None;
         let user: Vec<String> = self.opts.eq_presets.iter().map(|p| p.0.clone()).collect();
         crate::phone::scroll::block(ctx, scr, true);
+        crate::modal::popup(ctx, rect);
         egui::Area::new(Id::unique("eq-popup")).order(egui::Order::Foreground).fixed_pos(rect.min).show(ctx, |ui| {
             ui.set_opacity(k);
             ui.allocate_rect(rect, Sense::click_and_drag());
@@ -379,10 +380,17 @@ fn knob(ui: &Ui, t: &Theme, key: &str, c: egui::Pos2, name: &str, v: &mut f32, l
         let raw = lo + (a + sweep) / (2. * sweep) * (hi - lo);
         *v = if (raw - zero).abs() < (hi - lo) * 0.03 { zero } else { (raw * 10.).round() / 10. };
     } else if hit.hovered() {
-        let wheel = ui.input(|i| i.smooth_scroll_delta.y);
+        // The wheel is taken so nothing behind scrolls too. It adds up unrounded (a smooth wheel sends many tiny deltas that
+        // would each round back to where they started), and only the value it lands on is snapped.
+        let wheel = ui.ctx().input_mut(|i| std::mem::take(&mut i.smooth_scroll_delta.y));
+        let id = ui.scope_id().with(("eq-knob-acc", key));
+        let (acc, last) = ui.data(|d| d.get_temp::<(f32, f32)>(id)).filter(|(_, last)| (*last - *v).abs() < 1e-4).unwrap_or((*v, *v));
         if wheel != 0. {
-            *v = (*v + wheel.signum() * (hi - lo) / 40.).clamp(lo, hi);
-            *v = if (*v - zero).abs() < (hi - lo) * 0.01 { zero } else { (*v * 10.).round() / 10. };
+            let acc = (acc + wheel * (hi - lo) / 2000.).clamp(lo, hi);
+            *v = if (acc - zero).abs() < (hi - lo) * 0.01 { zero } else { (acc * 10.).round() / 10. };
+            ui.data_mut(|d| d.insert_temp(id, (acc, *v)));
+        } else {
+            ui.data_mut(|d| d.insert_temp(id, (acc, last)));
         }
     }
     if hit.hovered() || hit.dragged() {

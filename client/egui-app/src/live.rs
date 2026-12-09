@@ -13,7 +13,7 @@ use std::borrow::Cow;
 /// Seconds a carousel arrow takes to slide the row.
 const CAR_SLIDE: f64 = 0.45;
 pub const CHIPS: [(&str, &str); 5] = [("All", ""), ("Songs", "song"), ("Albums", "album"), ("Playlists", "playlist"), ("Artists", "artist")];
-const SEARCH_CHIPS: [&str; 5] = ["All", "Songs", "Videos", "Albums", "Artists"];
+const SEARCH_CHIPS: [&str; 7] = ["All", "Songs", "Videos", "Albums", "Artists", "Playlists", "Podcasts"];
 
 /// Adds the later pages' rows to the first page's, skipping repeats.
 fn append<T, K: std::hash::Hash + Eq>(list: &mut Result<Vec<T>, String>, extra: impl Iterator<Item = T>, key: impl Fn(&T) -> K) {
@@ -121,6 +121,7 @@ impl App {
             } else {
                 img(list_cover(ui.ctx(), &to, 1, cover)).paint_at(ui, rect);
             }
+            crate::gfx::glint(ui, rect, rad(r), Color32::WHITE);
             let fg = self.t.on_ax;
             let s = side / 256.;
             if cover == LIKED_COVER {
@@ -849,22 +850,29 @@ impl App {
 
         let chip_id = ui.scope_id().with(("search-chip", &q));
         let cur = ui.ctx().data(|m| m.get_temp::<usize>(chip_id)).unwrap_or(0);
+        // Playlists and podcasts are only searched once their chip is opened: two more requests per query otherwise.
+        let (mut playlists, mut podcasts) = (Err(String::new()), Err(String::new()));
+        if cur == 5 {
+            playlists = ready(&d.search_items(ui.ctx(), &q, "playlist", 0), "playlists");
+        } else if cur == 6 {
+            podcasts = ready(&d.search_items(ui.ctx(), &q, "podcast", 0), "podcasts");
+        }
         // A single-type chip pages on: every page asked for so far is appended, and reaching the end asks for the next.
         let pages_id = chip_id.with(("pages", cur));
         let pages = ui.ctx().data(|m| m.get_temp::<usize>(pages_id)).unwrap_or(1);
         let mut more = false;
         if cur > 0 && !q.is_empty() {
-            let kind = ["song", "video", "album", "artist"][cur - 1];
+            let kind = ["song", "video", "album", "artist", "playlist", "podcast"][cur - 1];
             let extra: Vec<_> = (1..pages).map(|n| d.search_items(ui.ctx(), &q, kind, n)).map(|r| r.ready()).collect();
             // Stop at a page that is loading, failed or empty.
             more = extra.last().is_none_or(|p| p.as_ref().is_some_and(|v| !v.is_empty()));
             let extra = extra.iter().flatten().flat_map(|v| v.iter());
             match cur {
                 1 => append(&mut songs, extra.map(Item::track), |t| (t.source.clone(), t.id.clone())),
-                n => append(match n { 2 => &mut videos, 3 => &mut albums, _ => &mut artists }, extra.cloned(), |i| (i.src().to_string(), i.id.clone())),
+                n => append(match n { 2 => &mut videos, 3 => &mut albums, 4 => &mut artists, 5 => &mut playlists, _ => &mut podcasts }, extra.cloned(), |i| (i.src().to_string(), i.id.clone())),
             }
             // Not before the first page is in: later pages continue from it.
-            more &= [songs.is_ok(), videos.is_ok(), albums.is_ok(), artists.is_ok()][cur - 1];
+            more &= [songs.is_ok(), videos.is_ok(), albums.is_ok(), artists.is_ok(), playlists.is_ok(), podcasts.is_ok()][cur - 1];
         }
         let mut area = App::region(ui, card);
         let out = ScrollArea::vertical().id_salt(("search", &q, cur)).auto_shrink(false).show(&mut area, |ui| {
@@ -960,7 +968,7 @@ impl App {
             }
 
             // Albums and artists: one row of cards under All, the full wrapped grid under their own chip.
-            for (title, kind, v, si) in [("Albums", 3, &albums, 0), ("Artists", 4, &artists, 1)] {
+            for (title, kind, v, si) in [("Albums", 3, &albums, 0), ("Artists", 4, &artists, 1), ("Playlists", 5, &playlists, 2), ("Podcasts", 6, &podcasts, 3)] {
                 if !(all || chip == kind) {
                     continue;
                 }

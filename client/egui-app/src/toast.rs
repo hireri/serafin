@@ -11,7 +11,6 @@ const MAX_W: f32 = 420.;
 const PAD_X: f32 = 18.;
 const PAD_Y: f32 = 10.;
 const MAX: usize = 4;
-const UNDO_LIFETIME: Duration = Duration::from_millis(3800);
 
 struct Toast {
     text: String,
@@ -44,11 +43,6 @@ pub fn error(text: impl Into<String>) {
 
 pub fn info(text: impl Into<String>) {
     push(text.into(), false);
-}
-
-/// Toast with an Undo button for 3.8 s; `undo` runs on the thread that calls `show`.
-pub fn undo(text: impl Into<String>, undo: impl FnOnce() + Send + 'static) {
-    push_with(Toast { text: text.into(), error: false, until: Instant::now() + UNDO_LIFETIME, life: UNDO_LIFETIME, undo: Some(Box::new(undo)), avatar: None });
 }
 
 fn push(text: String, error: bool) {
