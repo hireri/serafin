@@ -189,7 +189,7 @@ impl App {
             icon(ui, icon!("lock"), c, 9., t.on_ax);
         }
         if r.clicked() {
-            (self.settings_tab, self.settings_q) = (crate::settings::APPEARANCE, String::new());
+            (self.settings_tab, self.settings_q) = (crate::settings::Tab::General, String::new());
             self.go(Route::Settings);
         }
         self.phone_party_pill(ui, me.min.x - 2., cy);
@@ -312,7 +312,7 @@ impl App {
             crate::glass::bar(&p, pr, pr.height() / 2., t.axc.gamma_multiply(0.62), t.tx.gamma_multiply(0.12), pill_a);
         }
         // Tabs: icon over label; the labels fold away and the other tabs fade as the bar becomes a circle.
-        let icon_sz = 24. * mix(1., 0.88, c_eff);
+        let icon_k = mix(1., 0.88, c_eff);
         let la = (1. - nav_circle * 2.).max(0.);
         for (i, (label, off, on)) in TABS.into_iter().enumerate() {
             let active = i == cur;
@@ -329,7 +329,7 @@ impl App {
                 && (if collapsed_circle { active } else { ctx.input(|i| i.pointer.interact_pos()).is_some_and(|q| (q.x - cx).abs() < slot / 2.) });
             let down = crate::gfx::Calm::calm_bool_ease(&ctx, Id::NULL.with(("tab-press", i)), press, 0.1, crate::gfx::ease_out);
             let from = crate::gfx::mark(ui);
-            icon(ui, if active && kv < 0.5 { on } else { off }, pos2(cx, nav.center().y + dy), icon_sz, ink);
+            crate::gfx::icon_scaled(ui, if active && kv < 0.5 { on } else { off }, pos2(cx, nav.center().y + dy), 24., icon_k, ink);
             if la > 0. {
                 p.text(pos2(cx, nav.center().y + 13. * s), Align2::CENTER_CENTER, label, font_w(11. * mix(1., 0.9, c_wide), if lit { Weight::Semi } else { Weight::Medium }), ink.gamma_multiply(la));
             }
@@ -372,7 +372,7 @@ impl App {
         // Search button, growing into the bar.
         let sr = ui.interact(sb, ui.scope_id().with("sbtn"), Sense::click());
         let ink = if searching { t.tx } else { t.tm };
-        icon(ui, icon!("search"), pos2(sb.min.x + sb_w_closed / 2., sb.center().y), icon_sz, ink);
+        crate::gfx::icon_scaled(ui, icon!("search"), pos2(sb.min.x + sb_w_closed / 2., sb.center().y), 24., icon_k, ink);
         if live && !searching && sr.clicked() {
             self.phone_search_open(true);
         }
@@ -421,8 +421,7 @@ impl App {
         }
         self.phone.dock.save_depth = if self.phone.dock.searching { depth } else { 0 };
         let d = &mut self.phone.dock;
-        let q = d.q.trim().to_string();
-        if q == self.submitted {
+        if d.q.trim() == self.submitted {
             return;
         }
         let wait = 0.35 - (ctx.input(|i| i.time) - d.q_at);
@@ -430,14 +429,16 @@ impl App {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
             return;
         }
-        self.submitted = q;
+        self.submitted = d.q.trim().to_owned();
     }
 
     /// Sources chips above the search bar: one chip per search source, "Everywhere" first.
     pub(crate) fn phone_src_bar(&mut self, ui: &mut Ui, full: Rect, lift: f32, ime: f32, k: f32) {
         let t = self.t;
         // One provider: nothing to pick between, so the bar gives way to the mini player.
-        let a = if self.sources.typed_for("search").len() < 2 { 0. } else { ((k - 0.2) / 0.8).clamp(0., 1.) };
+        let a = ((k - 0.2) / 0.8).clamp(0., 1.);
+        let srcs = if a < 0.01 { Vec::new() } else { self.sources.typed_for("search") };
+        let a = if srcs.len() < 2 { 0. } else { a };
         if a < 0.01 {
             self.phone.dock.src_top = full.max.y;
             return;
@@ -448,7 +449,7 @@ impl App {
         self.phone.dock.src_top = bar.min.y;
         super::scroll::block(ui.ctx(), bar, false);
         let mut labels = vec![("Everywhere".to_string(), String::new())];
-        labels.extend(self.sources.typed_for("search"));
+        labels.extend(srcs);
         let ui = &mut App::region(ui, bar.expand2(vec2(0., 30.)));
         ui.set_opacity(a);
         crate::glass::bar(ui.painter(), bar, 22., t.s2.gamma_multiply(0.6), t.tx.gamma_multiply(0.09), a);

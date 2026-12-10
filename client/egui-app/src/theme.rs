@@ -88,6 +88,11 @@ pub struct Theme {
 }
 
 impl Theme {
+    /// The one border colour: a hairline on floating surfaces and unfilled inputs, never on in-flow content.
+    pub fn edge(&self) -> Color32 {
+        self.tx.gamma_multiply(0.10)
+    }
+
     pub fn new(hue: f32, ac: f32, nc: f32, dark: bool) -> Self {
         // Monochrome (ac == 0): the fixed text chroma would otherwise tint everything red at hue 0.
         let k = if ac == 0. { 0. } else { 1. };

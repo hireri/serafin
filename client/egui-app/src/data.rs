@@ -987,6 +987,8 @@ pub struct Data {
     /// Prefixed ids of the favorites on SoundCloud, Jellyfin and Navidrome: SoundCloud never flags them on its tracks,
     /// and a queue restored from the last session has no flags at all.
     pub source_likes: Remote<HashSet<String>>,
+    /// Ids on the loaded Liked songs page (`playlists/LM`), rebuilt when it reloads; the weak pointer pins its address.
+    liked_ids: Mutex<(std::sync::Weak<Detail>, HashSet<String>)>,
     /// Set while a sign-in/out is in flight (the login window blocks), with the last error.
     pub busy: Arc<Mutex<(Option<&'static str>, Option<String>)>>,
 }
@@ -1016,6 +1018,7 @@ impl Data {
             song_infos: Mutex::new(Cache::new(48)),
             provider_likes: Default::default(),
             source_likes: Remote::new(),
+            liked_ids: Default::default(),
             busy: Default::default(),
         }
     }
@@ -1537,7 +1540,16 @@ impl Data {
         }
         track.liked || self.source_likes.ready().is_some_and(|l| l.contains(&track.id)) || {
             let page = self.details.lock().unwrap().get("playlists/LM").cloned();
-            page.is_some_and(|p| matches!(&*p.lock(), State::Ready(d) if d.tracks.iter().any(|t| t.id == track.id)))
+            page.is_some_and(|p| match &*p.lock() {
+                State::Ready(d) => {
+                    let mut ids = self.liked_ids.lock().unwrap();
+                    if !std::ptr::eq(ids.0.as_ptr(), Arc::as_ptr(d)) {
+                        *ids = (Arc::downgrade(d), d.tracks.iter().map(|t| t.id.clone()).collect());
+                    }
+                    ids.1.contains(&track.id)
+                }
+                _ => false,
+            })
         }
     }
 

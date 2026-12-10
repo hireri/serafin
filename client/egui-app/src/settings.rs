@@ -225,7 +225,7 @@ pub struct Opts {
 
 impl Default for Opts {
     fn default() -> Self {
-        Opts { compact: false, hide_off: false, home_layout: 0, tint: true, mode: 0, colours: Colours::Artwork, custom: false, auto_theme: true, accent: 0, spotify_direct: false, spotify_connect: false, crossfade: 0, gapless: true, endless: false, video: true, video_h: VIDEO_HEIGHTS[0], discord: true, discord_paused: false, discord_party: true, discord_join: false, discord_type: 0, discord_status: 0, discord_link: 0, discord_link2: 0, party_auto_accept: false, party_auto_sync: true, party_fallback: true, notify_requests: true, notify_people: false, notify_ended: true, notify_background: true, cache_mb: 512, local_dirs: Vec::new(), shuffle_local: false, hide_explicit: false, hide_video: false, show_bio: true, show_subs: true, show_monthly: true, artist_banner: true, pure_black: false, normalize: true, independent_volume: false, font: String::new(), romaji: false, lyrics_best: false, lyrics_size: 100, lyrics_center: false, lyrics_follow: true, lyrics_tap_seek: true, reduce_motion: false, close_tray: true, start_minimized: false, autostart: false, seek_step: 5, vol_step: 5, no_dupes: false, add_top: false, keep_search: true, ui_scale: 100, opacity: 100, scroll_speed: 100, target_lufs: -14, eq: Default::default(), eq_presets: Vec::new(), remember_modes: false, sleep_fade: false, sleep_extend: true, sleep_auto: false, sleep_at: 23 * 60, sleep_wk: false, sleep_at_wk: 24 * 60 - 30, sleep_log: Vec::new(), sleep_told: 0, progressive_seek: false, image_cache: 96, hide_recents: false, hide_moods: false, hide_top_picks: false, hide_shorts: false, music_only: false, auto_playlists: true, auto_update: true, restore_queue: true, skip_on_error: false, output: String::new(), viz_style: 1, viz_logo: true, logo: 1, viz_ambient: false, viz_wave: false, viz_fps: 60, cover_style: 0, immersive_style: 0, immersive_window: false, sync_player_theme: false, crop_videos: false, custom_titlebar: true }
+        Opts { compact: false, hide_off: false, home_layout: 0, tint: true, mode: 0, colours: Colours::Artwork, custom: false, auto_theme: true, accent: 0, spotify_direct: false, spotify_connect: false, crossfade: 0, gapless: true, endless: true, video: true, video_h: VIDEO_HEIGHTS[0], discord: true, discord_paused: false, discord_party: true, discord_join: false, discord_type: 0, discord_status: 0, discord_link: 0, discord_link2: 0, party_auto_accept: false, party_auto_sync: true, party_fallback: true, notify_requests: true, notify_people: true, notify_ended: true, notify_background: true, cache_mb: 512, local_dirs: Vec::new(), shuffle_local: false, hide_explicit: false, hide_video: false, show_bio: true, show_subs: true, show_monthly: true, artist_banner: true, pure_black: false, normalize: true, independent_volume: false, font: String::new(), romaji: false, lyrics_best: true, lyrics_size: 100, lyrics_center: false, lyrics_follow: true, lyrics_tap_seek: true, reduce_motion: false, close_tray: true, start_minimized: false, autostart: false, seek_step: 5, vol_step: 5, no_dupes: true, add_top: false, keep_search: true, ui_scale: 100, opacity: 100, scroll_speed: 100, target_lufs: -14, eq: Default::default(), eq_presets: Vec::new(), remember_modes: true, sleep_fade: false, sleep_extend: true, sleep_auto: false, sleep_at: 23 * 60, sleep_wk: false, sleep_at_wk: 24 * 60 - 30, sleep_log: Vec::new(), sleep_told: 0, progressive_seek: false, image_cache: 96, hide_recents: false, hide_moods: false, hide_top_picks: false, hide_shorts: false, music_only: false, auto_playlists: true, auto_update: true, restore_queue: true, skip_on_error: true, output: String::new(), viz_style: 1, viz_logo: true, logo: 1, viz_ambient: false, viz_wave: false, viz_fps: 60, cover_style: 0, immersive_style: 0, immersive_window: false, sync_player_theme: false, crop_videos: false, custom_titlebar: true }
     }
 }
 
@@ -274,16 +274,36 @@ pub enum Pick {
 }
 
 const SYSTEM: &str = "SYSTEM_DEFAULT";
-/// Name of each tab, in bar order.
-const TABS: [&str; 8] = ["Appearance", "Playback", "Library", "Storage", "Privacy", "Sources", "Accounts", "System"];
-pub const APPEARANCE: usize = 0;
-const SOURCES: usize = 5;
-pub const ACCOUNTS: usize = 6;
-/// Shortcuts live on the System tab.
-pub const KEYS: usize = 7;
-const LIBRARY: usize = 2;
-/// Tabs made of plain rows, which the search looks through (Accounts and System are custom layouts).
-const SEARCHABLE: usize = 6;
+/// The desktop settings tabs; `Help` is opened from the question mark at the end of the bar rather than from a tab.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub enum Tab {
+    #[default]
+    General,
+    Appearance,
+    Playback,
+    Library,
+    Storage,
+    Accounts,
+    Privacy,
+    Help,
+}
+
+impl Tab {
+    /// The tabs in bar order.
+    pub const BAR: [Tab; 7] = [Tab::General, Tab::Appearance, Tab::Playback, Tab::Library, Tab::Storage, Tab::Accounts, Tab::Privacy];
+    pub fn title(self) -> &'static str {
+        match self {
+            Tab::General => "General",
+            Tab::Appearance => "Appearance",
+            Tab::Playback => "Playback",
+            Tab::Library => "Library",
+            Tab::Storage => "Sources & storage",
+            Tab::Accounts => "Accounts & sharing",
+            Tab::Privacy => "Privacy & data",
+            Tab::Help => "Help",
+        }
+    }
+}
 pub const SCALES: [u8; 6] = [80, 90, 100, 110, 125, 150];
 pub const OPACITIES: [u8; 6] = [100, 95, 90, 80, 70, 60];
 const SCROLL: [u8; 3] = [60, 100, 150];
@@ -348,6 +368,9 @@ pub(crate) fn source_icons(ty: &str) -> (&'static str, Option<&'static str>) {
 }
 
 const ROW_H: f32 = 60.;
+
+/// Widest the desktop settings column grows; wider windows leave margins on both sides.
+const MAX_PAGE_W: f32 = 1140.;
 const BAR_H: f32 = 44.;
 /// Room kept free left of a row's text for its control.
 const CONTROL_W: f32 = 320.;
@@ -568,12 +591,13 @@ impl App {
 
     pub fn settings_page(&mut self, ui: &mut egui::Ui, card: Rect, top: f32) {
         let t = self.t;
-        let (x0, x1) = (card.min.x + 22., card.max.x - 22.);
+        let side = ((card.width() - MAX_PAGE_W) / 2.).max(22.);
+        let (x0, x1) = (card.min.x + side, card.max.x - side);
         self.tab_bar(ui, Rect::from_min_max(pos2(x0, top), pos2(x1, top + BAR_H)));
         let area = Rect::from_min_max(pos2(x0, top + BAR_H + 12.), pos2(x1, (card.max.y - 8.).max(top + 140.)));
-        let (tab, q) = (self.settings_tab.min(TABS.len() - 1), self.settings_q.trim().to_lowercase());
+        let (tab, q) = (self.settings_tab, self.settings_q.trim().to_lowercase());
         let mut pui = App::region(ui, area);
-        if let (LIBRARY, Some(which), true) = (tab, self.settings_pick, q.is_empty()) {
+        if let (Tab::General, Some(which), true) = (tab, self.settings_pick, q.is_empty()) {
             pui.painter().rect_filled(area, rad(18.), t.s2);
             return self.picker(&mut pui, area, which);
         }
@@ -582,29 +606,14 @@ impl App {
             let hid = ui.scope_id().with(("settings-h", tab, !q.is_empty()));
             let h = ui.data(|d| d.get_temp::<f32>(hid)).unwrap_or(area.height());
             let (_, virt) = ui.allocate_space(vec2(area.width(), h));
-            let mut pg = Page { x0: virt.min.x, x1: virt.max.x, y: virt.min.y + 4., q, tab: TABS[tab], head: None, card: None, rows: 0, card_rows: 0, last_row: None, pad: 0., mark: Default::default(), narrow: false };
+            let mut pg = Page { x0: virt.min.x, x1: virt.max.x, y: virt.min.y + 4., q, tab: tab.title(), head: None, card: None, rows: 0, card_rows: 0, last_row: None, pad: 0., mark: Default::default(), narrow: false };
             if pg.q.is_empty() {
-                match tab {
-                    0 => self.appearance(ui, &mut pg),
-                    1 => self.playback(ui, &mut pg),
-                    LIBRARY => self.library_tab(ui, &mut pg),
-                    3 => self.storage_tab(ui, &mut pg),
-                    4 => self.privacy_tab(ui, &mut pg),
-                    SOURCES => self.sources_tab(ui, &mut pg),
-                    ACCOUNTS => self.accounts(ui, &mut pg),
-                    _ => self.system(ui, &mut pg),
-                }
+                self.tab_body(ui, &mut pg, tab);
             } else {
-                for (i, name) in TABS[..SEARCHABLE].iter().enumerate() {
-                    pg.tab = name;
-                    match i {
-                        0 => self.appearance(ui, &mut pg),
-                        1 => self.playback(ui, &mut pg),
-                        LIBRARY => self.library_tab(ui, &mut pg),
-                        3 => self.storage_tab(ui, &mut pg),
-                        SOURCES => self.sources_tab(ui, &mut pg),
-                        _ => self.privacy_tab(ui, &mut pg),
-                    }
+                // Help is a custom layout, so the search looks through the other tabs.
+                for t in Tab::BAR {
+                    pg.tab = t.title();
+                    self.tab_body(ui, &mut pg, t);
                 }
                 if pg.rows == 0 {
                     let msg = format!("No settings match “{}”", self.settings_q.trim());
@@ -613,7 +622,7 @@ impl App {
                 }
             }
             self.close(ui, &mut pg);
-            let used = pg.y - virt.min.y + 20.;
+            let used = pg.y - virt.min.y + 20. + crate::gfx::MINI_GUTTER;
             if (used - h).abs() > 0.5 {
                 ui.data_mut(|d| d.insert_temp(hid, used));
                 ui.ctx().request_repaint();
@@ -636,11 +645,13 @@ impl App {
         let search = Rect::from_min_size(pos2(bar.max.x - sw, bar.center().y - 18.), vec2(sw, 36.));
         let p = ui.painter().clone();
         p.hline(bar.x_range(), bar.max.y, egui::Stroke::new(1., t.s2));
-        let tabs = p.with_clip_rect(Rect::from_min_max(bar.min, pos2(search.min.x - 8., bar.max.y + 1.)));
+        let help = Rect::from_center_size(pos2(search.min.x - 20., search.center().y), vec2(32., 32.));
+        let tabs = p.with_clip_rect(Rect::from_min_max(bar.min, pos2(help.min.x - 8., bar.max.y + 1.)));
         let searching = !self.settings_q.trim().is_empty();
         let mut x = bar.min.x;
-        for (i, name) in TABS.iter().enumerate() {
-            let on = self.settings_tab == i && !searching;
+        for (i, tab) in Tab::BAR.into_iter().enumerate() {
+            let name = tab.title();
+            let on = self.settings_tab == tab && !searching;
             let tw = text_w(&p, name, font_w(13., Weight::Semi));
             let r = Rect::from_min_size(pos2(x, bar.min.y), vec2(tw + 22., BAR_H));
             let hit = press(ui, ("settings-tab", i), r.intersect(tabs.clip_rect()));
@@ -652,11 +663,23 @@ impl App {
             if a > 0. {
                 tabs.rect_filled(Rect::from_min_max(pos2(cx - tw / 2. * a, bar.max.y - 2.), pos2(cx + tw / 2. * a, bar.max.y)), rad(1.), t.ax);
             }
-            if hit.pressed() {
-                (self.settings_tab, self.settings_q, open) = (i, String::new(), false);
+            if hit.clicked() {
+                (self.settings_tab, self.settings_q, open) = (tab, String::new(), false);
                 self.settings_pick = None;
             }
             x += tw + 22.;
+        }
+        {
+            // Keyboard shortcuts live behind a question mark rather than a tab of their own.
+            let on = self.settings_tab == Tab::Help && !searching;
+            let hit = press(ui, "settings-help", help);
+            p.rect_filled(help, rad(16.), t.s0.gamma_multiply(if hit.hovered() || on { 1. } else { 0. }));
+            icon(ui, icon!("qmark"), help.center(), 18., if hit.hovered() || on { t.tx } else { t.tm });
+            hit.clone().tip(&t, "Keyboard shortcuts");
+            if hit.clicked() {
+                (self.settings_tab, self.settings_q, open) = (Tab::Help, String::new(), false);
+                self.settings_pick = None;
+            }
         }
         if open {
             p.rect_filled(search, rad(18.), t.s0);
@@ -672,7 +695,7 @@ impl App {
             let b = Rect::from_center_size(pos2(search.max.x - 18., search.center().y), vec2(24., 24.));
             let hit = press(ui, "settings-search-clear", b);
             icon(ui, icon!("x"), b.center(), 14., if hit.hovered() { t.tx } else { t.tm });
-            if hit.pressed() {
+            if hit.clicked() {
                 (self.settings_q, open) = (String::new(), false);
             }
         } else {
@@ -680,7 +703,7 @@ impl App {
             p.rect_filled(search, rad(18.), t.s0.gamma_multiply(if hit.hovered() { 1. } else { 0. }));
             icon(ui, icon!("search"), search.center(), 18., if hit.hovered() { t.tx } else { t.tm });
             hit.clone().tip(&t, "Search settings");
-            if hit.pressed() {
+            if hit.clicked() {
                 open = true;
                 ui.memory_mut(|m| m.request_focus(sid));
             }
@@ -1001,7 +1024,7 @@ impl App {
                 *drag = Some((r.id.to_string(), origin - rect.min.y, pos_y));
                 ui.ctx().request_repaint();
             }
-            if hit.pressed() {
+            if hit.clicked() {
                 out.clicked = Some(i);
             }
             hit.hovered() || is_dragged
@@ -1052,7 +1075,7 @@ impl App {
         let t = self.t;
         let hit = press(ui, ("revert", pg.tab, pg.rows), Rect::from_center_size(pg.mark, vec2(22., 22.)));
         icon(ui, icon!("revert"), pg.mark, 13., if hit.hovered() { t.tx } else { t.tm });
-        let clicked = hit.pressed();
+        let clicked = hit.clicked();
         hit.tip(&t, "Reset to default");
         if clicked {
             // `apply_opts` also resets what the player's own toggles changed for this session; one row must not do that.
@@ -1099,7 +1122,8 @@ impl App {
         }
     }
 
-    fn appearance(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
+    #[allow(unused_variables)]
+    fn appearance_theme(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
         let right = pg.right();
         self.sec(ui, pg, "Theme");
         if let Some((_, body)) = self.block(ui, pg, "Mode", "Light, dark, or follow the system", 100.) {
@@ -1127,7 +1151,7 @@ impl App {
                 let p = ui.painter();
                 p.circle_filled(c, 13., crate::theme::Theme::preset(i as u8, true).ax);
                 p.circle_stroke(c, 17., egui::Stroke::new(2., self.t.tx.gamma_multiply(k)));
-                if hit.pressed() {
+                if hit.clicked() {
                     self.opts.accent = i as u8;
                 }
                 hit.tip(&self.t, name);
@@ -1145,16 +1169,32 @@ impl App {
             self.revert(ui, pg, |o, d| o.pure_black = d.pure_black);
             toggle(ui, &self.t, "pure-black", right, cy, &mut self.opts.pure_black);
         }
-        self.sec(ui, pg, "Display");
-        if let Some(cy) = self.row(ui, pg, "Interface scale", "Size of text and controls") {
-            self.revert(ui, pg, |o, d| o.ui_scale = d.ui_scale);
-            let labels = SCALES.map(|v| format!("{v}%"));
-            let cur = SCALES.iter().position(|v| *v == self.opts.ui_scale).unwrap_or(2);
-            let sel = dropdown(ui, &self.t, "ui-scale", right, cy, &labels.each_ref().map(String::as_str), cur);
-            if SCALES[sel] != self.opts.ui_scale {
-                self.opts.ui_scale = SCALES[sel];
-                set_scale(ui.ctx(), self.opts.ui_scale);
+        if let Some(cy) = self.row(ui, pg, "Font", "Any installed font, or leave empty for Allo") {
+            let id = ui.scope_id().with("font-buf");
+            if self.revert(ui, pg, |o, d| o.font = d.font.clone()) {
+                ui.data_mut(|d| d.remove_temp::<String>(id));
             }
+            let mut buf = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| self.opts.font.clone());
+            if text_field(ui, &self.t, "font", right, cy, &mut buf, false) && buf.trim() != self.opts.font {
+                if set_fonts(ui.ctx(), &buf) {
+                    self.opts.font = buf.trim().to_string();
+                } else {
+                    crate::toast::error(format!("No installed font named “{}”", buf.trim()));
+                    set_fonts(ui.ctx(), &self.opts.font);
+                    buf = self.opts.font.clone();
+                }
+            }
+            ui.data_mut(|d| d.insert_temp(id, buf));
+        }
+    }
+    #[allow(unused_variables)]
+    fn appearance_density(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
+        let right = pg.right();
+        self.sec(ui, pg, "Density");
+        if let Some(cy) = self.row(ui, pg, "Row density", "Height of track rows") {
+            self.revert(ui, pg, |o, d| o.compact = d.compact);
+            let sel = segmented(ui, &self.t, "density", right, cy, &["Comfortable", "Compact"], self.opts.compact as usize);
+            self.opts.compact = sel == 1;
         }
         if let Some(cy) = self.row(ui, pg, "Scroll speed", "Mouse wheel only, not touchpads") {
             self.revert(ui, pg, |o, d| o.scroll_speed = d.scroll_speed);
@@ -1165,15 +1205,36 @@ impl App {
                 set_scroll_speed(ui.ctx(), self.opts.scroll_speed);
             }
         }
+        if let Some(cy) = self.row(ui, pg, "Tint headers from artwork", "On album and artist pages") {
+            self.revert(ui, pg, |o, d| o.tint = d.tint);
+            toggle(ui, &self.t, "tint", right, cy, &mut self.opts.tint);
+        }
         if let Some(cy) = self.row(ui, pg, "Reduce motion", "Fewer animations and no lyrics blur") {
             self.revert(ui, pg, |o, d| o.reduce_motion = d.reduce_motion);
             if toggle(ui, &self.t, "reduce-motion", right, cy, &mut self.opts.reduce_motion) {
                 crate::gfx::set_reduced_motion(self.opts.reduce_motion);
             }
         }
+    }
+    #[allow(unused_variables)]
+    fn appearance_player(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
+        let right = pg.right();
+        self.sec(ui, pg, "Player");
         if let Some(cy) = self.row(ui, pg, "Player art", "Auto keeps videos wide. Framed floats covers and shrinks them when paused. Cropped squares videos") {
             self.revert(ui, pg, |o, d| o.cover_style = d.cover_style);
             self.opts.cover_style = segmented(ui, &self.t, "cover-style", right, cy, &["Auto", "Framed", "Cropped"], (self.opts.cover_style as usize).min(2)) as u8;
+        }
+        if let Some(cy) = self.row(ui, pg, "Fullscreen player", "Opens from the player header, or with F") {
+            self.revert(ui, pg, |o, d| o.immersive_style = d.immersive_style);
+            self.opts.immersive_style = segmented(ui, &self.t, "immersive-style", right, cy, &["Apple Music", "YouTube Music"], (self.opts.immersive_style as usize).min(1)) as u8;
+        }
+        if let Some(cy) = self.row(ui, pg, "Fullscreen inside the window", "Keep the window as it is instead of using system fullscreen") {
+            self.revert(ui, pg, |o, d| o.immersive_window = d.immersive_window);
+            toggle(ui, &self.t, "immersive-window", right, cy, &mut self.opts.immersive_window);
+        }
+        if let Some(cy) = self.row(ui, pg, "Sync player theme", "Light player in light mode, dark in dark mode, instead of following the cover") {
+            self.revert(ui, pg, |o, d| o.sync_player_theme = d.sync_player_theme);
+            toggle(ui, &self.t, "sync-player-theme", right, cy, &mut self.opts.sync_player_theme);
         }
         if let Some(cy) = self.row(ui, pg, "Square video thumbnails", "Crop videos to square like every other cover in lists and cards. The player is set by Player art") {
             self.revert(ui, pg, |o, d| o.crop_videos = d.crop_videos);
@@ -1181,6 +1242,10 @@ impl App {
                 self.opts.apply_globals();
             }
         }
+    }
+    #[allow(unused_variables)]
+    fn appearance_visualizer(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
+        let right = pg.right();
         self.sec(ui, pg, "Visualizer");
         if let Some(cy) = self.row(ui, pg, "Style", "Opens from the button in the player header") {
             self.revert(ui, pg, |o, d| o.viz_style = d.viz_style);
@@ -1210,48 +1275,22 @@ impl App {
             self.revert(ui, pg, |o, d| o.viz_wave = d.viz_wave);
             toggle(ui, &self.t, "viz-wave", right, cy, &mut self.opts.viz_wave);
         }
-        self.sec(ui, pg, "Layout");
-        if let Some(cy) = self.row(ui, pg, "Fullscreen player", "Opens from the player header, or with F") {
-            self.revert(ui, pg, |o, d| o.immersive_style = d.immersive_style);
-            self.opts.immersive_style = segmented(ui, &self.t, "immersive-style", right, cy, &["Apple Music", "YouTube Music"], (self.opts.immersive_style as usize).min(1)) as u8;
-        }
-        if let Some(cy) = self.row(ui, pg, "Fullscreen inside the window", "Keep the window as it is instead of using system fullscreen") {
-            self.revert(ui, pg, |o, d| o.immersive_window = d.immersive_window);
-            toggle(ui, &self.t, "immersive-window", right, cy, &mut self.opts.immersive_window);
-        }
-        if let Some(cy) = self.row(ui, pg, "Sync player theme", "Light player in light mode, dark in dark mode, instead of following the cover") {
-            self.revert(ui, pg, |o, d| o.sync_player_theme = d.sync_player_theme);
-            toggle(ui, &self.t, "sync-player-theme", right, cy, &mut self.opts.sync_player_theme);
-        }
-        if let Some(cy) = self.row(ui, pg, "Row density", "Height of track rows") {
-            self.revert(ui, pg, |o, d| o.compact = d.compact);
-            let sel = segmented(ui, &self.t, "density", right, cy, &["Comfortable", "Compact"], self.opts.compact as usize);
-            self.opts.compact = sel == 1;
-        }
-        if let Some(cy) = self.row(ui, pg, "Tint headers from artwork", "On album and artist pages") {
-            self.revert(ui, pg, |o, d| o.tint = d.tint);
-            toggle(ui, &self.t, "tint", right, cy, &mut self.opts.tint);
-        }
-        if let Some(cy) = self.row(ui, pg, "Font", "Any installed font, or leave empty for Allo") {
-            let id = ui.scope_id().with("font-buf");
-            if self.revert(ui, pg, |o, d| o.font = d.font.clone()) {
-                ui.data_mut(|d| d.remove_temp::<String>(id));
+    }
+    #[allow(unused_variables)]
+    fn general_interface(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
+        let right = pg.right();
+        self.sec(ui, pg, "Interface");
+        if let Some(cy) = self.row(ui, pg, "Interface scale", "Size of text and controls") {
+            self.revert(ui, pg, |o, d| o.ui_scale = d.ui_scale);
+            let labels = SCALES.map(|v| format!("{v}%"));
+            let cur = SCALES.iter().position(|v| *v == self.opts.ui_scale).unwrap_or(2);
+            let sel = dropdown(ui, &self.t, "ui-scale", right, cy, &labels.each_ref().map(String::as_str), cur);
+            if SCALES[sel] != self.opts.ui_scale {
+                self.opts.ui_scale = SCALES[sel];
+                set_scale(ui.ctx(), self.opts.ui_scale);
             }
-            let mut buf = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| self.opts.font.clone());
-            if text_field(ui, &self.t, "font", right, cy, &mut buf, false) && buf.trim() != self.opts.font {
-                if set_fonts(ui.ctx(), &buf) {
-                    self.opts.font = buf.trim().to_string();
-                } else {
-                    crate::toast::error(format!("No installed font named “{}”", buf.trim()));
-                    set_fonts(ui.ctx(), &self.opts.font);
-                    buf = self.opts.font.clone();
-                }
-            }
-            ui.data_mut(|d| d.insert_temp(id, buf));
         }
-        // The window, tray and autostart rows mean nothing on Android: the activity owns the one window.
         if !cfg!(target_os = "android") {
-        self.sec(ui, pg, "Window");
         if let Some(cy) = self.row(ui, pg, "Window opacity", "Let the desktop show through the window; needs a compositor") {
             self.revert(ui, pg, |o, d| o.opacity = d.opacity);
             let labels = OPACITIES.map(|v| format!("{v}%"));
@@ -1265,6 +1304,14 @@ impl App {
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::Decorations(!self.opts.custom_titlebar));
             }
         }
+        }
+    }
+    #[allow(unused_variables)]
+    fn general_startup(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
+        let right = pg.right();
+        // Tray and autostart mean nothing on Android: the activity owns the one window.
+        if !cfg!(target_os = "android") {
+        self.sec(ui, pg, "Startup");
         if let Some(cy) = self.row(ui, pg, "Keep playing in the tray", "Closing the window keeps music playing") {
             self.revert(ui, pg, |o, d| o.close_tray = d.close_tray);
             toggle(ui, &self.t, "close-tray", right, cy, &mut self.opts.close_tray);
@@ -1282,6 +1329,15 @@ impl App {
             }
         }
         }
+    }
+    #[allow(unused_variables)]
+    fn appearance(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
+        self.appearance_theme(ui, pg);
+        self.appearance_density(ui, pg);
+        self.appearance_player(ui, pg);
+        self.appearance_visualizer(ui, pg);
+        self.general_interface(ui, pg);
+        self.general_startup(ui, pg);
     }
 
     /// System / light / dark as three small window previews in the current accent.
@@ -1315,17 +1371,18 @@ impl App {
             }
             p.rect_stroke(r, rad(12.), egui::Stroke::new(2., t.tf.gamma_multiply(0.4).lerp_to_gamma(t.ax, k.max(if hit.hovered() { 0.5 } else { 0. }))), egui::StrokeKind::Outside);
             p.text(pos2(r.min.x + 2., r.max.y + 14.), Align2::LEFT_CENTER, name, font_w(12., Weight::Medium), t.tm.lerp_to_gamma(t.tx, k));
-            if hit.pressed() {
+            if hit.clicked() {
                 self.opts.mode = i as u8;
             }
         }
     }
 
-    fn playback(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
+    #[allow(unused_variables)]
+    fn playback_sound(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
         let right = pg.right();
         let d = self.daemon(ui);
         let offline = d.as_ref().err().map(|_| "The daemon isn't connected");
-        self.sec(ui, pg, "Audio");
+        self.sec(ui, pg, "Sound");
         if let Some(cy) = self.row(ui, pg, "Audio quality", "") {
             const Q: [&str; 3] = ["AUTO", "LOW", "HIGH"];
             let cur = d.as_ref().ok().and_then(|d| Q.iter().position(|q| *q == d.audio_quality)).unwrap_or(0);
@@ -1334,6 +1391,22 @@ impl App {
                 self.put(ui, json!({ "audioQuality": Q[sel] }), |d| d.audio_quality = Q[sel].into());
             }
             self.gate(ui, pg, cy, "aq", offline);
+        }
+        if let Some(cy) = self.row(ui, pg, "Output device", "Uses the default if it disconnects") {
+            self.revert(ui, pg, |o, d| o.output = d.output.clone());
+            let label = if self.opts.output.is_empty() { "Default" } else { &self.opts.output };
+            if picker_pill(ui, &self.t, "output-device", right, cy, label) {
+                self.out_menu = !self.out_menu;
+            }
+            let names = crate::audio::output_names();
+            let mut items = vec![Item::Check(0, "Default", self.opts.output.is_empty())];
+            items.extend(names.iter().enumerate().map(|(i, n)| Item::Check(i + 1, n, *n == self.opts.output)));
+            let pill = Rect::from_min_size(pos2(right - 200., cy - 16.), vec2(200., 32.));
+            if let Some(i) = crate::menu::show(ui.ctx(), &self.t, "output-menu", &mut self.out_menu, pos2(right - 232., pill.max.y + 6.), pill, &items) {
+                self.opts.output = if i == 0 { String::new() } else { names[i - 1].clone() };
+                self.out_menu = false;
+                self.set_output(ui.ctx());
+            }
         }
         if let Some(cy) = self.row(ui, pg, "Normalize volume", "Keeps songs at a similar volume") {
             self.revert(ui, pg, |o, d| o.normalize = d.normalize);
@@ -1365,6 +1438,13 @@ impl App {
                 }
             }
         }
+    }
+    #[allow(unused_variables)]
+    fn playback_transitions(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
+        let right = pg.right();
+        let d = self.daemon(ui);
+        let offline = d.as_ref().err().map(|_| "The daemon isn't connected");
+        self.sec(ui, pg, "Transitions");
         if let Some((card, body)) = self.block(ui, pg, "Crossfade", "Blend one song into the next", 130.) {
             self.revert(ui, pg, |o, d| o.crossfade = d.crossfade);
             let label = if self.opts.crossfade == 0 { "Off".into() } else { format!("{} s", self.opts.crossfade) };
@@ -1386,22 +1466,12 @@ impl App {
                 self.pl.engine.set_gapless(self.opts.gapless);
             }
         }
-        if let Some(cy) = self.row(ui, pg, "Output device", "Uses the default if it disconnects") {
-            self.revert(ui, pg, |o, d| o.output = d.output.clone());
-            let label = if self.opts.output.is_empty() { "Default" } else { &self.opts.output };
-            if picker_pill(ui, &self.t, "output-device", right, cy, label) {
-                self.out_menu = !self.out_menu;
-            }
-            let names = crate::audio::output_names();
-            let mut items = vec![Item::Check(0, "Default", self.opts.output.is_empty())];
-            items.extend(names.iter().enumerate().map(|(i, n)| Item::Check(i + 1, n, *n == self.opts.output)));
-            let pill = Rect::from_min_size(pos2(right - 200., cy - 16.), vec2(200., 32.));
-            if let Some(i) = crate::menu::show(ui.ctx(), &self.t, "output-menu", &mut self.out_menu, pos2(right - 232., pill.max.y + 6.), pill, &items) {
-                self.opts.output = if i == 0 { String::new() } else { names[i - 1].clone() };
-                self.out_menu = false;
-                self.set_output(ui.ctx());
-            }
-        }
+    }
+    #[allow(unused_variables)]
+    fn playback_queue(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
+        let right = pg.right();
+        let d = self.daemon(ui);
+        let offline = d.as_ref().err().map(|_| "The daemon isn't connected");
         self.sec(ui, pg, "Queue");
         if let Some(cy) = self.row(ui, pg, "Start with Endless on", "Plays similar songs when the queue ends") {
             self.revert(ui, pg, |o, d| o.endless = d.endless);
@@ -1433,6 +1503,12 @@ impl App {
                 crate::data::ADD_TOP.store(self.opts.add_top, std::sync::atomic::Ordering::Relaxed);
             }
         }
+    }
+    #[allow(unused_variables)]
+    fn playback_video(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
+        let right = pg.right();
+        let d = self.daemon(ui);
+        let offline = d.as_ref().err().map(|_| "The daemon isn't connected");
         self.sec(ui, pg, "Video");
         if let Some(cy) = self.row(ui, pg, "Play music videos by default", "Show video instead of the cover") {
             self.revert(ui, pg, |o, d| o.video = d.video);
@@ -1445,7 +1521,13 @@ impl App {
             let sel = segmented(ui, &self.t, "video-h", right, cy, &labels.each_ref().map(String::as_str), cur);
             self.opts.video_h = VIDEO_HEIGHTS[sel];
         }
-        self.sec(ui, pg, if pg.narrow { "Sleep" } else { "Controls" });
+    }
+    #[allow(unused_variables)]
+    fn playback_controls(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
+        let right = pg.right();
+        let d = self.daemon(ui);
+        let offline = d.as_ref().err().map(|_| "The daemon isn't connected");
+        self.sec(ui, pg, "Controls");
         if let Some(cy) = self.row(ui, pg, "Seek step", "How far the arrow keys jump") {
             self.revert(ui, pg, |o, d| o.seek_step = d.seek_step);
             let cur = SEEK.iter().position(|s| *s == self.opts.seek_step).unwrap_or(0);
@@ -1462,6 +1544,13 @@ impl App {
             let d = stepper(ui, &self.t, "vol-step", right, cy, &format!("{}%", VOL[cur]), cur > 0, cur + 1 < VOL.len());
             self.opts.vol_step = VOL[(cur as i32 + d) as usize];
         }
+    }
+    #[allow(unused_variables)]
+    fn playback_sleep(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
+        let right = pg.right();
+        let d = self.daemon(ui);
+        let offline = d.as_ref().err().map(|_| "The daemon isn't connected");
+        self.sec(ui, pg, "Sleep timer");
         if let Some(cy) = self.row(ui, pg, "Fade out before sleep", "Volume drops over the last 30 s") {
             self.revert(ui, pg, |o, d| o.sleep_fade = d.sleep_fade);
             toggle(ui, &self.t, "sleep-fade", right, cy, &mut self.opts.sleep_fade);
@@ -1523,26 +1612,19 @@ impl App {
             }
         }
     }
+    #[allow(unused_variables)]
+    fn playback(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
+        self.playback_sound(ui, pg);
+        self.playback_transitions(ui, pg);
+        self.playback_queue(ui, pg);
+        self.playback_video(ui, pg);
+        self.playback_controls(ui, pg);
+        self.playback_sleep(ui, pg);
+    }
 
-    fn content(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
+    #[allow(unused_variables)]
+    fn lib_home(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
         let right = pg.right();
-        self.sec(ui, pg, "Filters");
-        let mut changed = false;
-        for (key, title, desc) in [
-            ("hide-explicit", "Hide explicit content", "In lists and search"),
-            ("hide-video", "Hide video songs", "In lists and search"),
-        ] {
-            if let Some(cy) = self.row(ui, pg, title, desc) {
-                changed |= self.revert(ui, pg, |o, d| if key == "hide-explicit" { o.hide_explicit = d.hide_explicit } else { o.hide_video = d.hide_video });
-                let v = if key == "hide-explicit" { &mut self.opts.hide_explicit } else { &mut self.opts.hide_video };
-                changed |= toggle(ui, &self.t, key, right, cy, v);
-            }
-        }
-        if changed {
-            crate::data::HIDE_EXPLICIT.store(self.opts.hide_explicit, std::sync::atomic::Ordering::Relaxed);
-            crate::data::HIDE_VIDEO.store(self.opts.hide_video, std::sync::atomic::Ordering::Relaxed);
-            self.data.refilter();
-        }
         self.sec(ui, pg, "Home");
         let before = self.opts.clone();
         for (key, title, desc) in [
@@ -1569,11 +1651,55 @@ impl App {
             self.opts.apply_globals();
             self.data.home.reset();
         }
+        if let Some(cy) = self.row(ui, pg, "Home layout", "") {
+            if self.revert(ui, pg, |o, d| o.home_layout = d.home_layout) {
+                self.data.home.reset();
+            }
+            let cur = self.opts.home_layout as usize;
+            let sel = segmented(ui, &self.t, "home-layout", right, cy, &["Mixed shelves", "One section per source"], cur);
+            if sel != cur {
+                self.opts.home_layout = sel as u8;
+                self.data.home.reset();
+            }
+        }
+    }
+    #[allow(unused_variables)]
+    fn lib_filters(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
+        let right = pg.right();
+        self.sec(ui, pg, "Filters");
+        let mut changed = false;
+        for (key, title, desc) in [
+            ("hide-explicit", "Hide explicit content", "In lists and search"),
+            ("hide-video", "Hide video songs", "In lists and search"),
+        ] {
+            if let Some(cy) = self.row(ui, pg, title, desc) {
+                changed |= self.revert(ui, pg, |o, d| if key == "hide-explicit" { o.hide_explicit = d.hide_explicit } else { o.hide_video = d.hide_video });
+                let v = if key == "hide-explicit" { &mut self.opts.hide_explicit } else { &mut self.opts.hide_video };
+                changed |= toggle(ui, &self.t, key, right, cy, v);
+            }
+        }
+        if changed {
+            crate::data::HIDE_EXPLICIT.store(self.opts.hide_explicit, std::sync::atomic::Ordering::Relaxed);
+            crate::data::HIDE_VIDEO.store(self.opts.hide_video, std::sync::atomic::Ordering::Relaxed);
+            self.data.refilter();
+        }
+        if let Some(cy) = self.row(ui, pg, "Unavailable items", "Items from sources that are off or offline") {
+            self.revert(ui, pg, |o, d| o.hide_off = d.hide_off);
+            self.opts.hide_off = segmented(ui, &self.t, "hide-off", right, cy, &["Gray out", "Hide"], self.opts.hide_off as usize) == 1;
+        }
+    }
+    #[allow(unused_variables)]
+    fn lib_sidebar(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
+        let right = pg.right();
         self.sec(ui, pg, "Sidebar");
         if let Some(cy) = self.row(ui, pg, "Show auto playlists", "Liked songs, Downloads and History & stats") {
             self.revert(ui, pg, |o, d| o.auto_playlists = d.auto_playlists);
             toggle(ui, &self.t, "auto-playlists", right, cy, &mut self.opts.auto_playlists);
         }
+    }
+    #[allow(unused_variables)]
+    fn lib_artist(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
+        let right = pg.right();
         self.sec(ui, pg, "Artist page");
         for (key, title, desc) in [
             ("artist-banner", "Artist banner", "Wide picture behind the artist page header"),
@@ -1593,12 +1719,20 @@ impl App {
             }
         }
     }
+    #[allow(unused_variables)]
+    fn content(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
+        self.lib_home(ui, pg);
+        self.lib_filters(ui, pg);
+        self.lib_sidebar(ui, pg);
+        self.lib_artist(ui, pg);
+    }
 
-    /// Language, country and proxy: everything that needs the daemon's settings.
-    fn network(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
+    /// Language and country, which live in the daemon's settings.
+    #[allow(unused_variables)]
+    fn net_region(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
         let right = pg.right();
         let Ok(d) = self.daemon(ui) else { return };
-        self.sec(ui, pg, "Region");
+        self.sec(ui, pg, "Language & region");
         let name = |list: &[Named], code: &str| if code == SYSTEM { "System default".into() } else { list.iter().find(|n| n.code == code).map_or(code.to_string(), |n| n.name.clone()) };
         for (i, (which, title, desc, cur, list)) in [
             (Pick::Language, "Content language", "Language for titles and shelves", &d.content_language, &d.languages),
@@ -1606,11 +1740,16 @@ impl App {
         ].into_iter().enumerate() {
             let Some(cy) = self.row(ui, pg, title, desc) else { continue };
             if picker_pill(ui, &self.t, ("pick", i), right, cy, &name(list, cur)) {
-                (self.settings_pick, self.settings_tab, self.settings_q) = (Some(which), LIBRARY, String::new());
+                (self.settings_pick, self.settings_tab, self.settings_q) = (Some(which), Tab::General, String::new());
             }
         }
+    }
+    #[allow(unused_variables)]
+    fn net_proxy(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
+        let right = pg.right();
+        let Ok(d) = self.daemon(ui) else { return };
         self.sec(ui, pg, "Proxy");
-        if let Some(cy) = self.row(ui, pg, "Use a proxy", "Send requests through a proxy") {
+        if let Some(cy) = self.row(ui, pg, "Use a proxy", "For YouTube browsing, search and account requests. Audio streams, lyrics and your own servers connect directly") {
             let mut on = d.proxy.enabled;
             if toggle(ui, &self.t, "proxy", right, cy, &mut on) {
                 self.put(ui, json!({ "proxy": { "enabled": on } }), |d| d.proxy.enabled = on);
@@ -1638,15 +1777,10 @@ impl App {
         }
         self.proxy_buf = Some(buf);
     }
-
-    /// Content filters and artist page, lyrics, then the daemon-backed region and proxy.
-    fn library_tab(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
-        self.content(ui, pg);
-        self.lyrics(ui, pg);
-        self.network(ui, pg);
-        if let Err(e) = self.daemon(ui) {
-            self.info(ui, pg, &e);
-        }
+    #[allow(unused_variables)]
+    fn network(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
+        self.net_region(ui, pg);
+        self.net_proxy(ui, pg);
     }
 
     fn lyrics(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
@@ -1683,6 +1817,10 @@ impl App {
             self.revert(ui, pg, |o, d| o.lyrics_tap_seek = d.lyrics_tap_seek);
             toggle(ui, &self.t, "lyrics-tap-seek", right, cy, &mut self.opts.lyrics_tap_seek);
         }
+        let ctx = ui.ctx().clone();
+        if let Some(Ok(list)) = self.sources.list(&ctx) {
+            self.lyric_providers(ui, pg, &list);
+        }
     }
 
     /// Lyric providers in priority order; a connected Jellyfin or Navidrome server is always asked first, so its row is fixed and dimmed without one.
@@ -1711,7 +1849,8 @@ impl App {
     }
 
     /// Private session and history.
-    fn privacy_tab(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
+    #[allow(unused_variables)]
+    fn privacy_history(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
         let right = pg.right();
         let d = self.daemon(ui);
         let offline = d.as_ref().err().map(|_| "The daemon isn't connected");
@@ -1722,7 +1861,7 @@ impl App {
                 self.private = on.then(std::time::Instant::now);
             }
         }
-        if let Some(cy) = self.row(ui, pg, "Send listening history to YouTube", "Plays show up in your YouTube Music history") {
+        if let Some(cy) = self.row(ui, pg, "Send listening history to YouTube", "Plays show up in your YouTube Music history. Off also stops Serafin recording plays for stats and sync") {
             let mut on = d.as_ref().map_or(false, |d| d.report_history);
             if toggle(ui, &self.t, "report-history", right, cy, &mut on) && d.is_ok() {
                 self.put(ui, json!({ "reportHistory": on }), |d| d.report_history = on);
@@ -1741,7 +1880,11 @@ impl App {
                 crate::toast::info("Search history cleared");
             }
         }
-        self.sec(ui, pg, "Linked devices");
+    }
+    #[allow(unused_variables)]
+    fn sync_devices(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
+        let right = pg.right();
+        self.sec(ui, pg, "Sync across devices");
         let st = crate::sync::status();
         let ago = st.last_sync.and_then(|t| t.elapsed().ok()).map(|d| match d.as_secs() / 60 {
             0 => "Synced just now".to_string(),
@@ -1798,11 +1941,16 @@ impl App {
             }
         }
     }
+    #[allow(unused_variables)]
+    fn privacy_tab(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
+        self.privacy_history(ui, pg);
+        self.sync_devices(ui, pg);
+    }
 
-    /// Audio cache and the files the app keeps on disk.
-    fn storage_tab(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
+    /// How much audio is kept on disk.
+    #[allow(unused_variables)]
+    fn st_cache(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
         let right = pg.right();
-        self.space(ui, pg);
         self.sec(ui, pg, "Audio cache");
         let used = crate::cache::usage() as f64 / (1 << 20) as f64;
         let limit_desc = if self.opts.cache_mb == 0 { format!("Off · {used:.0} MB still on disk") } else { format!("{used:.0} MB of {} MB used", self.opts.cache_mb) };
@@ -1822,6 +1970,10 @@ impl App {
                 crate::toast::info("Audio cache cleared");
             }
         }
+    }
+    #[allow(unused_variables)]
+    fn st_local(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
+        let right = pg.right();
         self.sec(ui, pg, "Local music");
         let mut gone = None;
         let songs = crate::local::list();
@@ -1860,6 +2012,10 @@ impl App {
                 }
             }
         }
+    }
+    #[allow(unused_variables)]
+    fn st_cover(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
+        let right = pg.right();
         self.sec(ui, pg, "Cover memory");
         let (n, bytes) = crate::gfx::cover_usage(ui.ctx());
         if let Some(cy) = self.row(ui, pg, "Covers to keep", &format!("{n} loaded now, {:.0} MB of memory", bytes as f64 / (1 << 20) as f64)) {
@@ -1877,6 +2033,10 @@ impl App {
                 crate::toast::info("Image cache cleared");
             }
         }
+    }
+    #[allow(unused_variables)]
+    fn st_files(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
+        let right = pg.right();
         self.sec(ui, pg, "Files");
         for (key, title, path) in [("open-data", "Data folder", crate::backend::data_dir()), ("open-log", "Log file", crate::backend::log_path())] {
             if let Some(cy) = self.row(ui, pg, title, &path.display().to_string()) {
@@ -1885,6 +2045,14 @@ impl App {
                 }
             }
         }
+    }
+    #[allow(unused_variables)]
+    fn storage_tab(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
+        self.space(ui, pg);
+        self.st_cache(ui, pg);
+        self.st_local(ui, pg);
+        self.st_cover(ui, pg);
+        self.st_files(ui, pg);
         self.backup(ui, pg);
     }
 
@@ -1914,11 +2082,13 @@ impl App {
         let cols: [egui::Color32; 4] = std::array::from_fn(|i| crate::theme::oklch(if t.dark { 0.74 } else { 0.62 }, 0.14, t.hue + 75. * i as f32));
         let bar = Rect::from_min_max(pos2(x0, top + 34. + 18.), pos2(x1, top + 34. + 18. + 12.));
         p.rect_filled(bar, rad(6.), t.s3);
+        const MIN: f32 = 10.;
         let parts: Vec<usize> = (0..4).filter(|i| sizes[*i] > 0).collect();
         let mut x = bar.min.x;
         for (k, &i) in parts.iter().enumerate() {
             let last = k + 1 == parts.len();
-            let w = if last { bar.max.x - x } else { (bar.width() * sizes[i] as f32 / used.max(1) as f32).max(6.) };
+            // Every part keeps a floor wide enough to show its rounded end, however tiny it is next to the others.
+            let w = if last { bar.max.x - x } else { MIN + (bar.width() - MIN * parts.len() as f32) * sizes[i] as f32 / used.max(1) as f32 };
             let (l, r) = (6 * (k == 0) as u8, 6 * last as u8);
             p.rect_filled(Rect::from_min_size(pos2(x, bar.min.y), vec2(w, bar.height())), egui::CornerRadius { nw: l, sw: l, ne: r, se: r }, cols[i]);
             x += w;
@@ -1985,7 +2155,7 @@ impl App {
         }
         icon(ui, icon!("back"), b.center(), 18., t.tx);
         trunc(ui.painter(), pos2(b.max.x + 8., panel.min.y + 28.), panel.width() - 100., title, font_w(15., Weight::Semi), t.tx);
-        if hit.pressed() {
+        if hit.clicked() {
             return self.settings_pick = None;
         }
         let sys = Named { code: SYSTEM.into(), name: "System default".into() };
@@ -2006,7 +2176,7 @@ impl App {
                 if on {
                     icon(ui, icon!("check"), pos2(r.max.x - 20., r.center().y), 16., t.tx);
                 }
-                if resp.pressed() {
+                if resp.clicked() {
                     picked = Some(n.code.clone());
                 }
             }
@@ -2023,7 +2193,6 @@ impl App {
     /// Music sources in priority order (drag the grip to reorder), their details when expanded, and the add form.
     fn sources_tab(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
         let (t, ctx) = (self.t, ui.ctx().clone());
-        let right = pg.right();
         let list = match self.sources.list(&ctx) {
             None => return self.info(ui, pg, "Loading sources…"),
             Some(Err(e)) => return self.info(ui, pg, &format!("Couldn't load sources: {e}")),
@@ -2076,22 +2245,6 @@ impl App {
         }
         self.add_source(ui, pg);
         self.info(ui, pg, "When a song is in more than one source, the one higher up plays.");
-        if let Some(cy) = self.row(ui, pg, "Unavailable items", "Items from sources that are off or offline") {
-            self.revert(ui, pg, |o, d| o.hide_off = d.hide_off);
-            self.opts.hide_off = segmented(ui, &self.t, "hide-off", right, cy, &["Gray out", "Hide"], self.opts.hide_off as usize) == 1;
-        }
-        if let Some(cy) = self.row(ui, pg, "Home layout", "") {
-            if self.revert(ui, pg, |o, d| o.home_layout = d.home_layout) {
-                self.data.home.reset();
-            }
-            let cur = self.opts.home_layout as usize;
-            let sel = segmented(ui, &self.t, "home-layout", right, cy, &["Mixed shelves", "One section per source"], cur);
-            if sel != cur {
-                self.opts.home_layout = sel as u8;
-                self.data.home.reset();
-            }
-        }
-        self.lyric_providers(ui, pg, &list);
     }
 
     /// The expanded source's settings, opened and closed with a slide and fade. Its height is measured while it is drawn and reused the next frame.
@@ -2416,6 +2569,69 @@ impl App {
         }
     }
 
+    /// Desktop Accounts & sharing: who you are, what you sign in to, and who you listen with.
+    fn accounts_tab(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
+        self.profile_settings(ui, pg);
+        // The sign-in cards are laid out by `accounts_panel` with 16px of inset, so give it a rect 16px wider each side.
+        if pg.q.is_empty() {
+            let wide = Rect::from_min_max(pos2(pg.x0 - 16., pg.y), pos2(pg.x1 + 16., pg.y + 300.));
+            pg.y += self.accounts_panel(ui, wide, pg.y - 16.);
+        }
+        self.party_notifications(ui, pg);
+        self.sync_devices(ui, pg);
+        self.lastfm(ui, pg);
+        self.listenbrainz(ui, pg);
+        if !cfg!(target_os = "android") {
+            self.discord_settings(ui, pg);
+        }
+    }
+
+    /// The rows of one desktop tab.
+    fn tab_body(&mut self, ui: &mut egui::Ui, pg: &mut Page, tab: Tab) {
+        match tab {
+            Tab::General => {
+                self.net_region(ui, pg);
+                if let Err(e) = self.daemon(ui) {
+                    self.info(ui, pg, &e);
+                }
+                self.general_interface(ui, pg);
+                self.general_startup(ui, pg);
+                self.about_updates(ui, pg);
+            }
+            Tab::Appearance => {
+                self.appearance_theme(ui, pg);
+                self.appearance_density(ui, pg);
+                self.appearance_player(ui, pg);
+                self.appearance_visualizer(ui, pg);
+            }
+            Tab::Playback => self.playback(ui, pg),
+            Tab::Library => {
+                self.content(ui, pg);
+                self.lyrics(ui, pg);
+            }
+            Tab::Storage => {
+                self.sources_tab(ui, pg);
+                self.space(ui, pg);
+                self.st_local(ui, pg);
+                self.st_cache(ui, pg);
+                self.st_cover(ui, pg);
+                self.st_files(ui, pg);
+                self.net_proxy(ui, pg);
+                if let Err(e) = self.daemon(ui) {
+                    self.info(ui, pg, &e);
+                }
+            }
+            Tab::Accounts => self.accounts_tab(ui, pg),
+            Tab::Privacy => {
+                self.privacy_history(ui, pg);
+                self.backup(ui, pg);
+                self.about_legal(ui, pg);
+                self.about_reset(ui, pg);
+            }
+            Tab::Help => self.help(ui, pg),
+        }
+    }
+
     fn accounts(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
         self.profile_settings(ui, pg);
         // The sign-in cards are laid out by `accounts_panel` with 16px of inset, so give it a rect 16px wider each side.
@@ -2431,26 +2647,139 @@ impl App {
         }
     }
 
-    /// The name and picture friends see in parties.
+    /// Pictures of the services you are signed in to, which the profile picture can copy: (service, label, url).
+    fn provider_pictures() -> Vec<(&'static str, &'static str, String)> {
+        [("youtube", "YouTube Music"), ("spotify", "Spotify"), ("soundcloud", "SoundCloud"), ("lastfm", "Last.fm")]
+            .into_iter()
+            .filter_map(|(k, l)| Some((k, l, crate::backend::avatar_for(k, None)?)))
+            .collect()
+    }
+
+    /// The name and picture friends see in parties. Tapping the picture opens a row of choices: a file, each signed-in
+    /// service's own picture, and a red bin to remove it (a popover on desktop, a bottom sheet on phone).
     fn profile_settings(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
+        const DESC: &str = "Shown to friends in parties and on your other devices";
+        if !Self::visible(pg, "Profile", "name picture avatar") && !Self::visible(pg, "Name", DESC) {
+            return;
+        }
         self.sec(ui, pg, "Profile");
-        let right = pg.right();
-        if let Some(cy) = self.row(ui, pg, "Name", "Shown to friends in parties and on your other devices") {
-            let id = ui.scope_id().with("profile-name");
-            let mut buf = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(crate::profile::name);
-            if text_field(ui, &self.t, "profile-name", right, cy, &mut buf, false) {
-                crate::profile::save_name(&buf);
-            }
-            ui.data_mut(|d| d.insert_temp(id, buf));
-        }
-        let name = Some(crate::profile::name()).filter(|n| !n.is_empty()).or_else(|| self.user_name());
+        self.close(ui, pg);
+        self.head(ui, pg);
+        let (t, phone) = (self.t, pg.narrow);
+        let (pad, r) = if phone { (16., 32.) } else { (20., 32.) };
         let pic = crate::profile::picture_uri();
-        if let Some(cy) = self.row(ui, pg, "Picture", "Stored on this device and sent only to people in your parties") {
-            self.avatar(ui, pic.as_deref(), pos2(right - 16., cy), 16., name.as_deref());
+        let card = Rect::from_min_size(pos2(pg.x0, pg.y), vec2(pg.x1 - pg.x0, pad * 2. + r * 2.));
+        let (cr, fill) = self.card_style(pg);
+        ui.painter().rect_filled(card, cr, fill);
+        pg.rows += 1;
+        pg.y = card.max.y + 22.;
+
+        let c = pos2(card.min.x + pad + r, card.center().y);
+        let name = Some(crate::profile::name()).filter(|n| !n.is_empty()).or_else(|| self.user_name());
+        self.avatar(ui, pic.as_deref(), c, r, name.as_deref());
+        let av = Rect::from_center_size(c, vec2(r * 2., r * 2.));
+        let hit = press(ui, "profile-avatar", av);
+
+        let x = c.x + r + 16.;
+        let right = card.max.x - pad;
+        let field = Rect::from_min_size(pos2(x, c.y - 26.), vec2((right - x).max(80.), 40.));
+        let id = ui.scope_id().with("profile-name");
+        ui.painter().rect_filled(field, rad(12.), t.s1);
+        if ui.memory(|m| m.has_focus(id)) {
+            ui.painter().rect_stroke(field, rad(12.), egui::Stroke::new(2., t.ax), egui::StrokeKind::Inside);
         }
-        if let Some(cy) = self.row(ui, pg, "Choose a picture", "") {
-            if button(ui, &self.t, "profile-choose", right, cy, "Choose…") {
-                let ctx = ui.ctx().clone();
+        let mut buf = ui.data(|d| d.get_temp::<String>(id.with("buf"))).unwrap_or_else(crate::profile::name);
+        let edit = field.shrink2(vec2(12., 0.));
+        let te = ui.put(edit, egui::TextEdit::singleline(&mut buf).id(id).frame(egui::Frame::NONE).font(font_w(if phone { 17. } else { 16. }, Weight::Semi)).hint_text("Your name").align(Align2::LEFT_CENTER).desired_width(edit.width()));
+        crate::phone::ime::bind(ui.ctx(), &te, &mut buf);
+        if te.lost_focus() {
+            crate::profile::save_name(&buf);
+        }
+        ui.data_mut(|d| d.insert_temp(id.with("buf"), buf));
+        trunc(ui.painter(), pos2(x + 2., field.max.y + 16.), (right - x).max(80.), "Friends see this in parties", font(12.), t.tm);
+
+        enum Act {
+            File,
+            Copy(String),
+            Remove,
+        }
+        let providers = Self::provider_pictures();
+        let (sz, rose) = (if phone { 48. } else { 40. }, Color32::from_rgb(0xff, 0x9f, 0xb4));
+        let strip = |ui: &mut egui::Ui| -> Option<Act> {
+            let mut out = None;
+            ui.spacing_mut().item_spacing.x = 10.;
+            let chip = |ui: &mut egui::Ui, tip: &str, bg: Color32, draw: &dyn Fn(&egui::Ui, egui::Pos2)| {
+                let (rc, resp) = ui.allocate_exact_size(vec2(sz, sz), Sense::click());
+                let resp = resp.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand);
+                ui.painter().circle_filled(rc.center(), sz / 2., if resp.hovered() { bg.lerp_to_gamma(t.tx, 0.12) } else { bg });
+                draw(ui, rc.center());
+                resp.clicked()
+            };
+            if chip(ui, "Choose from files", t.s3, &|ui, ce| icon(ui, icon!("dir"), ce, 20., t.tx)) {
+                out = Some(Act::File);
+            }
+            for (_, label, url) in &providers {
+                if chip(ui, &format!("Use your {label} picture"), t.s3, &|ui, ce| self.avatar(ui, Some(url), ce, sz / 2., name.as_deref())) {
+                    out = Some(Act::Copy(url.clone()));
+                }
+            }
+            if pic.is_some() {
+                let (rc, _) = ui.allocate_exact_size(vec2(1., sz * 0.6), Sense::hover());
+                ui.painter().vline(rc.center().x, rc.y_range(), egui::Stroke::new(1., t.s3));
+                if chip(ui, "Remove picture", t.s3.lerp_to_gamma(rose, 0.16), &|ui, ce| icon(ui, icon!("mtrash"), ce, 20., rose)) {
+                    out = Some(Act::Remove);
+                }
+            }
+            out
+        };
+        // Tells the avatar opens something.
+        let badge = c + vec2(r * 0.74, r * 0.74);
+        let p = ui.painter();
+        p.circle_filled(badge, 12., fill);
+        let base = if phone { t.s3 } else { t.s1 };
+        p.circle_filled(badge, 10., if hit.hovered() { base.lerp_to_gamma(t.tx, 0.1) } else { base });
+        let ink = if hit.hovered() { t.tx } else { t.tm };
+        let (bx, by) = (badge.x, badge.y - 1.);
+        p.line_segment([pos2(bx - 3.5, by - 1.5), pos2(bx, by + 2.)], egui::Stroke::new(1.8, ink));
+        p.line_segment([pos2(bx, by + 2.), pos2(bx + 3.5, by - 1.5)], egui::Stroke::new(1.8, ink));
+
+        let open_id = ui.scope_id().with("profile-pic-open");
+        let mut open = ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
+        let mut chosen = None;
+        let ctx = ui.ctx().clone();
+        if phone {
+            if hit.clicked() {
+                open = true;
+            }
+            crate::phone::sheet::sheet(&ctx, &t, "profile-pic", &mut open, |ui| {
+                crate::phone::sheet::title(ui, &t, "Profile picture");
+                ui.horizontal_wrapped(|ui| chosen = strip(ui));
+                ui.add_space(8.);
+            });
+        } else {
+            if hit.clicked() {
+                open = !open;
+            }
+            let mut chips = vec![(0, None, icon!("dir"), "Choose from files".to_string(), false)];
+            chips.extend(providers.iter().enumerate().map(|(i, (_, label, url))| (1 + i, Some(url.clone()), icon!("macct"), format!("Use your {label} picture"), false)));
+            if pic.is_some() {
+                chips.push((100, None, icon!("mtrash"), "Remove picture".into(), true));
+            }
+            let width = 12. + chips.len() as f32 * 48. + 4. + if pic.is_some() { 7. } else { 0. };
+            let n = providers.len();
+            chosen = crate::menu::show_sized(&ctx, &t, "profile-pic", &mut open, pos2(av.min.x, av.max.y + 8.), av, &[Item::Strip(chips)], width).map(|i| match i {
+                0 => Act::File,
+                100 => Act::Remove,
+                i if i <= n => Act::Copy(providers[i - 1].2.clone()),
+                _ => Act::Remove,
+            });
+        }
+        if chosen.is_some() {
+            open = false;
+        }
+        ui.data_mut(|d| d.insert_temp(open_id, open));
+        match chosen {
+            Some(Act::File) => {
                 std::thread::spawn(move || {
                     let file = rfd::FileDialog::new().set_title("Choose a picture").add_filter("Image", &["jpg", "jpeg", "png", "webp"]).pick_file();
                     if let Some(Err(e)) = file.map(crate::profile::set_avatar_from_file) {
@@ -2459,28 +2788,18 @@ impl App {
                     ctx.request_repaint();
                 });
             }
-        }
-        if let Some(url) = self.youtube_user().and_then(|u| u.0) {
-            if let Some(cy) = self.row(ui, pg, "Use your YouTube picture", "Copied once, it does not follow the account") {
-                if button(ui, &self.t, "profile-youtube", right, cy, "Use") {
-                    let ctx = ui.ctx().clone();
-                    std::thread::spawn(move || {
-                        let mut b = vec![];
-                        let got = ureq::get(&url).call().map_err(|e| e.to_string()).and_then(|r| std::io::Read::read_to_end(&mut std::io::Read::take(r.into_reader(), 8 << 20), &mut b).map_err(|e| e.to_string()));
-                        if let Err(e) = got.and_then(|_| crate::profile::set_avatar_from_bytes(&b)) {
-                            crate::toast::error(e);
-                        }
-                        ctx.request_repaint();
-                    });
-                }
+            Some(Act::Copy(url)) => {
+                std::thread::spawn(move || {
+                    let mut b = vec![];
+                    let got = ureq::get(&url).call().map_err(|e| e.to_string()).and_then(|r| std::io::Read::read_to_end(&mut std::io::Read::take(r.into_reader(), 8 << 20), &mut b).map_err(|e| e.to_string()));
+                    if let Err(e) = got.and_then(|_| crate::profile::set_avatar_from_bytes(&b)) {
+                        crate::toast::error(e);
+                    }
+                    ctx.request_repaint();
+                });
             }
-        }
-        if pic.is_some() {
-            if let Some(cy) = self.row(ui, pg, "Remove picture", "") {
-                if danger_button(ui, &self.t, "profile-remove", right, cy, "Remove") {
-                    crate::profile::clear_avatar();
-                }
-            }
+            Some(Act::Remove) => crate::profile::clear_avatar(),
+            None => {}
         }
     }
 
@@ -2664,7 +2983,8 @@ impl App {
     }
 
     /// Keyboard shortcuts, then reset.
-    fn system(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
+    /// Keyboard shortcuts, opened from the question mark at the end of the tab bar.
+    fn help(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
         let t = self.t;
         let cols = if pg.x1 - pg.x0 < 560. { 1 } else { 2 };
         let per_col = SHORTCUTS.len().div_ceil(cols);
@@ -2689,10 +3009,10 @@ impl App {
             }
         }
         pg.y = panel.max.y + 22.;
-        self.about(ui, pg);
     }
 
-    fn about(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
+    #[allow(unused_variables)]
+    fn about_updates(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
         let right = pg.right();
         // Updates are Windows installers (and the Play-less APK is sideloaded), so there is nothing to offer on Android.
         if !cfg!(target_os = "android") {
@@ -2743,12 +3063,20 @@ impl App {
             }
         }
         }
+    }
+    #[allow(unused_variables)]
+    fn about_legal(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
+        let right = pg.right();
         self.sec(ui, pg, "Legal");
         if let Some(cy) = self.row(ui, pg, "Terms & privacy", "What Serafin stores, and what the party and sync servers see") {
             if button(ui, &self.t, "terms", right, cy, "Read") {
                 self.link = Some(crate::link::Link::Terms);
             }
         }
+    }
+    #[allow(unused_variables)]
+    fn about_reset(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
+        let right = pg.right();
         self.sec(ui, pg, "Reset");
         if let Some(cy) = self.row(ui, pg, "Reset preferences", "Keeps your sign-ins and proxy") {
             let id = ui.scope_id().with("reset-armed");
@@ -2761,6 +3089,12 @@ impl App {
                 ui.data_mut(|d| d.insert_temp(id, !armed));
             }
         }
+    }
+    #[allow(unused_variables)]
+    fn about(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
+        self.about_updates(ui, pg);
+        self.about_legal(ui, pg);
+        self.about_reset(ui, pg);
     }
 
     /// Reopens the audio output on `opts.output` and carries the engine settings over.
@@ -2911,10 +3245,10 @@ pub(crate) fn toggle(ui: &egui::Ui, t: &crate::theme::Theme, key: &str, right: f
     let p = ui.painter();
     p.rect_filled(r, rad(12.), t.s3.lerp_to_gamma(t.ax, k));
     p.circle_filled(pos2(r.min.x + 12. + 16. * k, cy), 8., t.tm.lerp_to_gamma(t.on_ax, k));
-    if hit.pressed() {
+    if hit.clicked() {
         *on = !*on;
     }
-    hit.pressed()
+    hit.clicked()
 }
 
 /// Pill button at the right edge; true on press.
@@ -2954,7 +3288,7 @@ fn pill_button(ui: &egui::Ui, t: &crate::theme::Theme, key: &str, right: f32, cy
     let hit = press(ui, ("settings", key), r);
     p.rect_filled(r, rad(18.), if hit.hovered() { t.s3.lerp_to_gamma(t.tx, 0.1) } else { t.s3 });
     p.text(r.center(), Align2::CENTER_CENTER, text, font_w(13., Weight::Semi), t.tx);
-    if on_release { hit.clicked() } else { hit.pressed() }
+    if on_release { hit.clicked() } else { hit.clicked() }
 }
 
 /// Value pill that opens a menu of `opts` (for lists too long for `segmented`); returns the selected index.
@@ -3003,7 +3337,7 @@ fn segmented(ui: &egui::Ui, t: &crate::theme::Theme, key: &str, right: f32, cy: 
         p.rect_filled(r, rad(6.), t.s2.gamma_multiply(h * (1. - k)));
         p.rect_filled(r, rad(6.), t.axc.gamma_multiply(k));
         p.text(r.center(), Align2::CENTER_CENTER, o, font_w(13., Weight::Medium), t.tm.lerp_to_gamma(t.tx, k));
-        if hit.pressed() {
+        if hit.clicked() {
             out = i;
         }
         x += ws[i];
@@ -3043,7 +3377,7 @@ fn slider(ui: &egui::Ui, t: &crate::theme::Theme, key: &str, l: f32, r: f32, cy:
     crate::phone::scroll::keep(ui.ctx(), track);
     let hit = ui.interact(track, ui.scope_id().with(("settings", key)), Sense::click_and_drag());
     let was = *v;
-    if let (true, Some(pos)) = (hit.dragged() || hit.pressed(), hit.interact_pointer_pos()) {
+    if let (true, Some(pos)) = (hit.dragged() || hit.is_pointer_button_down_on(), hit.interact_pointer_pos()) {
         *v = ((pos.x - l - 8.) / (r - l - 16.) * MAX).round().clamp(0., MAX) as u8;
     }
     if hit.hovered() || hit.dragged() {
@@ -3072,7 +3406,7 @@ fn picker_pill(ui: &egui::Ui, t: &crate::theme::Theme, key: impl std::hash::Hash
     let s = egui::Stroke::new(1.8, t.tm);
     p.line_segment([c + vec2(-4., -2.), c + vec2(0., 2.)], s);
     p.line_segment([c + vec2(0., 2.), c + vec2(4., -2.)], s);
-    hit.pressed()
+    hit.clicked()
 }
 
 /// `-  value  +` control; returns -1, 1 or 0 for the button pressed this frame.
@@ -3124,7 +3458,7 @@ fn stepper(ui: &egui::Ui, t: &crate::theme::Theme, key: &str, right: f32, cy: f3
         if i == 1 {
             p.line_segment([c + vec2(0., -5.), c + vec2(0., 5.)], s);
         }
-        if on && hit.pressed() {
+        if on && hit.clicked() {
             out = if i == 0 { -1 } else { 1 };
         }
     }

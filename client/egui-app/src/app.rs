@@ -260,7 +260,7 @@ pub struct App {
     vol_wheel_at: f64,
     pub opts: Opts,
     /// Category shown on the Settings page.
-    pub settings_tab: usize,
+    pub settings_tab: crate::settings::Tab,
     /// Text in the settings search box.
     pub settings_q: String,
     /// Language or country list open on the Content tab.
@@ -404,8 +404,12 @@ fn visuals(ctx: &Context, t: &Theme) {
     v.selection.bg_fill = t.ax.gamma_multiply(0.35);
     v.selection.stroke = egui::Stroke::NONE;
     v.text_cursor.stroke.color = t.ax;
-    v.window_fill = t.s0;
     v.panel_fill = t.s0;
+    v.window_fill = t.s2;
+    v.menu_corner_radius = egui::CornerRadius::same(14);
+    v.window_stroke = egui::Stroke::new(1., t.edge());
+    v.popup_shadow = egui::Shadow { offset: [0, 8], blur: 24, spread: 0, color: egui::Color32::from_black_alpha(if t.dark { 90 } else { 36 }) };
+    v.widgets.noninteractive.bg_stroke = egui::Stroke::NONE;
     ctx.set_visuals(v);
 }
 
@@ -535,7 +539,7 @@ impl App {
             float: false,
             vol_wheel_at: f64::NEG_INFINITY,
             opts: prefs.opts.clone(),
-            settings_tab: 0,
+            settings_tab: Default::default(),
             settings_q: String::new(),
             settings_pick: None,
             proxy_buf: None,
@@ -694,7 +698,8 @@ impl App {
         match logo {
             1 => crate::logo3d::show(ui, pos2(tb.min.x + 30., cy), 28., scale, t.ax),
             2 => crate::logo3d::show_fuzzy(ui, pos2(tb.min.x + 30., cy), 28., scale, t.ax),
-            _ => icon(ui, icon!("serafin"), pos2(tb.min.x + 30., cy), 30. * scale, t.ax.lerp_to_gamma(Color32::WHITE, flash)),
+            // Rasterised at the pulse's largest size (~1.32x).
+            _ => icon_scaled(ui, icon!("serafin"), pos2(tb.min.x + 30., cy), 40., scale * 0.75, t.ax.lerp_to_gamma(Color32::WHITE, flash)),
         }
         // Only a change (or the first frame) needs the command; the main.rs builder icon covers the flat default until then.
         let wid = egui::Id::unique("window-icon");
@@ -703,10 +708,10 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Icon(Some(crate::logo3d::window_icon(logo))));
             crate::logo3d::install_launcher_icon(logo);
         }
-        if icon_button(ui, &t, "back", pos2(tb.min.x + 71., cy), 32., icon!("back"), 16., if self.back.is_empty() { t.tf } else { t.tm }).pressed() {
+        if icon_button(ui, &t, "back", pos2(tb.min.x + 71., cy), 32., icon!("back"), 16., if self.back.is_empty() { t.tf } else { t.tm }).clicked() {
             self.back();
         }
-        if icon_button(ui, &t, "fwd", pos2(tb.min.x + 105., cy), 32., icon!("fwd"), 16., if self.fwd.is_empty() { t.tf } else { t.tm }).pressed() {
+        if icon_button(ui, &t, "fwd", pos2(tb.min.x + 105., cy), 32., icon!("fwd"), 16., if self.fwd.is_empty() { t.tf } else { t.tm }).clicked() {
             self.forward();
         }
 
@@ -724,9 +729,9 @@ impl App {
         let r = tonal(ui, &t, "me", me, 16., None);
         if r.double_clicked() {
             self.me_menu = None;
-            (self.settings_tab, self.settings_q) = (crate::settings::APPEARANCE, String::new());
+            (self.settings_tab, self.settings_q) = (crate::settings::Tab::General, String::new());
             self.go(Route::Settings);
-        } else if r.pressed() {
+        } else if r.clicked() {
             if self.me_menu.is_some() {
                 self.me_menu = None;
             } else {
@@ -746,7 +751,7 @@ impl App {
         let eqb = Rect::from_center_size(pos2(me.min.x - 6. - 16., cy), vec2(32., 32.));
         self.eq_btn = eqb;
         let r = tonal(ui, &t, "eq", eqb, 16., None);
-        if r.pressed() {
+        if r.clicked() {
             self.toggle_eq(&ctx);
         } else if self.eq_open.is_some() {
             p.rect_filled(eqb, rad(16.), t.s2);
@@ -763,7 +768,7 @@ impl App {
         let cmdb = Rect::from_min_size(pos2(pill.max.x + 8., both.min.y), vec2(32., 32.));
         let rc = tonal(ui, &t, "commands", cmdb, 16., Some(t.s2));
         icon(ui, icon!("menu"), cmdb.center(), 16., t.tm);
-        let clicked = rc.pressed();
+        let clicked = rc.clicked();
         rc.tip_unless(self.palette.is_some(), &t, "Commands (Ctrl Shift P)");
         if clicked {
             self.open_palette(&ctx, crate::palette::Mode::Command);
@@ -781,7 +786,7 @@ impl App {
         let kw = text_w(&p, kbd, kf.clone());
         p.text(pos2(pill.max.x - 12., cy), egui::Align2::RIGHT_CENTER, kbd, kf, t.tf);
         trunc(&p, pos2(pill.min.x + 36., cy), pill.max.x - 12. - kw - 8. - (pill.min.x + 36.), if searched { &self.submitted } else { "Search" }, font(13.), if searched { t.tx } else { t.tm });
-        if r.pressed() {
+        if r.clicked() {
             self.open_palette(&ctx, crate::palette::Mode::Search);
         }
     }
@@ -843,7 +848,7 @@ impl App {
             let to = (st == shown) as u8 as f32;
             let (a, s) = (tween(&ctx, Id::unique(("isl-a", i)), to, 0.16, ease_out), tween(&ctx, Id::unique(("isl-s", i)), to, 0.28, spring));
             if a > 0.01 {
-                icon(ui, uri, c, 16. * (0.6 + 0.4 * s), if i == 2 { t.ax } else { fg }.gamma_multiply(a));
+                icon_scaled(ui, uri, c, 16., 0.6 + 0.4 * s, if i == 2 { t.ax } else { fg }.gamma_multiply(a));
             }
         }
 
@@ -870,7 +875,7 @@ impl App {
             p.circle_filled(at, 4. * ds, t.ax.gamma_multiply(da));
         }
 
-        let clicked = resp.pressed();
+        let clicked = resp.clicked();
         resp.tip(&t, match st {
             IslState::Idle => "Notifications",
             IslState::Import => "Matching Spotify songs",
@@ -915,6 +920,7 @@ impl App {
             let p = ui.painter().clone().with_clip_rect(scr);
             shadow(&p, rect, 14., 16, 40, 102);
             p.rect_filled(rect, rad(14.), t.s2);
+            p.rect_stroke(rect, rad(14.), egui::Stroke::new(1., t.edge()), egui::StrokeKind::Inside);
             let name = self.user_name().unwrap_or_else(|| "Not signed in".into());
             trunc(&p, pos2(rect.min.x + 16., rect.min.y + 6. + 16.), rect.width() - 32., &name, font_w(13., Weight::Bold), t.tx);
             trunc(&p, pos2(rect.min.x + 16., rect.min.y + 6. + 34.), rect.width() - 32., "YouTube Music · Spotify", font(12.), t.tm);
@@ -927,7 +933,7 @@ impl App {
                 }
                 icon(ui, ic, pos2(r.min.x + 19., r.center().y), 16., t.tm);
                 trunc(&p, pos2(r.min.x + 36., r.center().y), r.width() - 46., label, font(13.), t.tx);
-                if resp.pressed() {
+                if resp.clicked() {
                     picked = Some(i);
                 }
             }
@@ -943,7 +949,7 @@ impl App {
         self.me_menu = None;
         match i {
             0 | 1 | 2 => {
-                (self.settings_tab, self.settings_q) = ([crate::settings::APPEARANCE, crate::settings::ACCOUNTS, crate::settings::KEYS][i], String::new());
+                (self.settings_tab, self.settings_q) = ([crate::settings::Tab::General, crate::settings::Tab::Accounts, crate::settings::Tab::Help][i], String::new());
                 self.go(Route::Settings);
             }
             _ => self.go(Route::Import),
@@ -963,20 +969,20 @@ impl App {
         let p = ui.painter().clone();
         shadow(&p, rect, 32., 10, 28, 82);
         p.rect_filled(rect, rad(32.), t.s2);
+        p.rect_stroke(rect, rad(32.), egui::Stroke::new(1., t.edge()), egui::StrokeKind::Inside);
         let tc = rect.center().y;
 
-        // Transport: shuffle, prev, play, next, repeat, endless.
+        // Transport: shuffle, prev, play, next, repeat.
         let x0 = rect.min.x + 40.;
         let play = if self.pl.playing { icon!("pause") } else { icon!("play") };
-        for (i, (ic, s)) in [(icon!("shuf"), 16.), (icon!("rw"), 18.), (play, 24.), (icon!("ff"), 18.), (if self.pl.repeat == 2 { icon!("rep1") } else { icon!("rep") }, 16.), (icon!("inf"), 18.)].into_iter().enumerate() {
+        for (i, (ic, s)) in [(icon!("shuf"), 16.), (icon!("rw"), 18.), (play, 24.), (icon!("ff"), 18.), (if self.pl.repeat == 2 { icon!("rep1") } else { icon!("rep") }, 16.)].into_iter().enumerate() {
             let c = pos2(x0 + i as f32 * 40., tc);
             let on = match i {
                 0 => self.pl.shuffle,
                 4 => self.pl.repeat != 0,
-                5 => self.pl.endless,
                 _ => true,
             };
-            if matches!(i, 0 | 4 | 5) && on {
+            if matches!(i, 0 | 4) && on {
                 p.circle_filled(c, 18., t.tx.gamma_multiply(0.24));
             }
             let buffering = i == 2 && self.pl.buffering();
@@ -993,12 +999,11 @@ impl App {
                     1 => self.pl.prev(ui.ctx()),
                     2 => self.pl.toggle(ui.ctx()),
                     3 => self.pl.next(ui.ctx()),
-                    4 => self.pl.toggle_repeat(),
-                    _ => self.pl.toggle_endless(),
+                    _ => self.pl.toggle_repeat(),
                 }
             }
         }
-        let ldiv = x0 + 200. + 32.;
+        let ldiv = x0 + 160. + 32.;
         p.rect_filled(Rect::from_center_size(pos2(ldiv, tc), vec2(1., 28.)), 0., t.s3);
 
         // Right cluster: favourite, lyrics, queue, volume (the track block opens the sidebar).
@@ -1041,7 +1046,7 @@ impl App {
 
         // Track: cover + title/artist over a thin progress line; opens the sidebar.
         let sec = Rect::from_min_max(pos2(ldiv + 10., rect.min.y + 6.), pos2(rdiv - 10., rect.max.y - 6.));
-        if tonal(ui, &t, "mini-who", sec, 14., None).pressed() {
+        if tonal(ui, &t, "mini-who", sec, 14., None).clicked() {
             self.set_player(Some(PlayerView::Art));
         }
         let cy = tc - 4.;
@@ -1061,6 +1066,7 @@ impl App {
         if self.vol_open {
             shadow(&p, pop, 22., 6, 20, 70);
             p.rect_filled(pop, rad(22.), t.s2);
+            p.rect_stroke(pop, rad(22.), egui::Stroke::new(1., t.edge()), egui::StrokeKind::Inside);
             let track = Rect::from_x_y_ranges(pop.center().x - 2.0..=pop.center().x + 2.0, pop.min.y + 16.0..=pop.max.y - 34.0);
             p.text(pos2(pop.center().x, pop.max.y - 16.), egui::Align2::CENTER_CENTER, &pct, font_w(11., Weight::Medium), t.tm);
             let r = ui.interact(track.expand2(vec2(14., 8.)), ui.scope_id().with("mini-vol-slider"), egui::Sense::click_and_drag());
@@ -1126,7 +1132,7 @@ impl App {
         let mut g = ui.new_child(UiBuilder::new().max_rect(sliver));
         g.set_opacity(shown);
         icon(&g, icon!("back"), pos2(sliver.center().x + nudge, sliver.center().y), 22., if t.dark { Color32::from_gray(250) } else { Color32::from_gray(20) });
-        if hot.pressed() {
+        if hot.clicked() {
             self.set_player(Some(self.view));
         }
     }
@@ -1607,8 +1613,13 @@ impl App {
         }
         // Pick up edits to theme.toml while it is on.
         if self.opts.colours == Colours::Custom {
-            if crate::theme::mtime() != self.custom_seen {
-                self.reload_custom();
+            // A stat at most every 400 ms, not every frame.
+            let (now, id) = (ctx.input(|i| i.time), Id::unique("theme-stat"));
+            if now - ctx.data(|d| d.get_temp::<f64>(id)).unwrap_or(f64::NEG_INFINITY) >= 0.35 {
+                ctx.data_mut(|d| d.insert_temp(id, now));
+                if crate::theme::mtime() != self.custom_seen {
+                    self.reload_custom();
+                }
             }
             ctx.request_repaint_after(std::time::Duration::from_millis(400));
         }

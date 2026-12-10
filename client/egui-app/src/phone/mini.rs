@@ -286,7 +286,9 @@ pub(crate) fn marquee(ui: &mut Ui, pos: Pos2, max: f32, pad: f32, text: &str, fo
         if t < 0. {
             ui.ctx().request_repaint_after(std::time::Duration::from_secs_f32(-t));
         } else {
-            ui.ctx().request_repaint();
+            // A frame per physical pixel moved is enough, at most 60 a second.
+            let px = SPEED * ui.ctx().pixels_per_point();
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs_f32((1. / px).max(1. / 60.)));
         }
     }
     let (ctx, layer, clip) = (ui.ctx().clone(), ui.layer_id(), ui.clip_rect());
@@ -479,7 +481,7 @@ impl App {
                 p.circle_filled(c, lerp(22.0..=19., dk), t.tx.gamma_multiply(0.1));
             }
             if !buf {
-                icon(ui, if self.pl.playing { icon!("pause") } else { icon!("play") }, c, lerp(24.0..=21., dk), t.tx);
+                crate::gfx::icon_scaled(ui, if self.pl.playing { icon!("pause") } else { icon!("play") }, c, 24., lerp(1.0..=21. / 24., dk), t.tx);
             }
             if hit.clicked() {
                 self.pl.toggle(&ctx);
@@ -490,7 +492,7 @@ impl App {
                 if hit.is_pointer_button_down_on() {
                     p.circle_filled(devs_r.center(), lerp(22.0..=19., dk), t.tx.gamma_multiply(0.1));
                 }
-                icon(ui, icon!("speaker"), devs_r.center(), lerp(22.0..=20., dk), if on { t.ax } else { t.tx });
+                crate::gfx::icon_scaled(ui, icon!("speaker"), devs_r.center(), 22., lerp(1.0..=20. / 22., dk), if on { t.ax } else { t.tx });
                 if hit.clicked() {
                     super::output_ui::open(&ctx);
                 }

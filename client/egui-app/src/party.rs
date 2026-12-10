@@ -1432,7 +1432,7 @@ pub(crate) fn btn(ui: &egui::Ui, t: &crate::theme::Theme, key: &str, r: Rect, te
     let (bg, fg) = if strong { (t.tx, t.s0) } else { (if hit.hovered() { t.s1 } else { t.s3 }, t.tx) };
     ui.painter().rect_filled(r, rad(10.), bg);
     ui.painter().text(r.center(), Align2::CENTER_CENTER, text, font_w(13., Weight::Semi), fg);
-    hit.pressed()
+    hit.clicked()
 }
 
 
@@ -1502,7 +1502,7 @@ impl App {
         if out > 0.001 {
             let on = self.sp.group.is_some();
             let ink = if open || on { t.tx } else { t.tm };
-            icon(ui, if on { icon!("partyf") } else { icon!("party") }, rect.center(), 16. * (0.5 + 0.5 * out), ink.gamma_multiply(out));
+            icon_scaled(ui, if on { icon!("partyf") } else { icon!("party") }, rect.center(), 16., 0.5 + 0.5 * out, ink.gamma_multiply(out));
         }
         // Everything in the pill is clipped to it, so faces on the move never show outside.
         ui.scope(|ui| {
@@ -1552,7 +1552,7 @@ impl App {
                 round_bottom_corners(ui.painter(), rect, bubbles::R, t.s0);
             }
         });
-        let clicked = resp.pressed();
+        let clicked = resp.clicked();
         crate::tip::Tip::tip_unless(resp, open, &t, "Listening party");
         if clicked {
             if open {
@@ -1602,6 +1602,7 @@ impl App {
             let p = ui.painter().clone().with_clip_rect(scr);
             shadow(&p, rect, 16., 16, 40, 102);
             p.rect_filled(rect, rad(16.), t.s2);
+            p.rect_stroke(rect, rad(16.), egui::Stroke::new(1., t.edge()), egui::StrokeKind::Inside);
             let mut y = rect.min.y + pad;
             let live = self.party.room.as_ref().map(|r| r.members.iter().filter(|m| m.connected).count());
             icon(ui, icon!("partyf"), pos2(l + 9., y + 11.), 18., t.tx);

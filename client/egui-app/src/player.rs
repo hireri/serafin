@@ -2520,7 +2520,7 @@ impl App {
             if let Some(l) = label {
                 ui.painter().text(pos2(r.min.x + 25., q_y), Align2::LEFT_CENTER, l, font, col);
             }
-            if resp.tip(&self.t, "Sleep timer").pressed() {
+            if resp.tip(&self.t, "Sleep timer").clicked() {
                 self.sleep_menu = !self.sleep_menu;
             }
             let timed = matches!(self.sleep, crate::sleep::Sleep::At(..));
@@ -2648,13 +2648,13 @@ impl App {
         if va > 0.01 && !phone {
             trunc(&p, pos2(x0 + 4., top + 16.), w - if self.opts.viz_style > 0 { 120. } else { 82. } - if show_devs { 38. } else { 0. }, if album.is_empty() { &title } else { &album }, font_w(13., Weight::Semi), it.tx.gamma_multiply(va));
         }
-        let hide_hit = ha > 0.05 && glyph_button(ui, "hide", hide_at, 32., icon!("colr"), 16., (if va < 0.5 { it.tx } else { it.tm }).gamma_multiply(ha)).pressed();
+        let hide_hit = ha > 0.05 && glyph_button(ui, "hide", hide_at, 32., icon!("colr"), 16., (if va < 0.5 { it.tx } else { it.tm }).gamma_multiply(ha)).clicked();
         let hide = hide_hit;
         let mut collapse = false;
         if phone {
             let at = pos2(c.center().x, base + pt + 16.);
             p.rect_filled(Rect::from_center_size(at, vec2(38., 5.)), rad(2.5), it.tx.gamma_multiply(0.5));
-            collapse = press(ui, "pl-collapse", Rect::from_center_size(at, vec2(96., 32.))).pressed();
+            collapse = press(ui, "pl-collapse", Rect::from_center_size(at, vec2(96., 32.))).clicked();
         }
         if self.opts.viz_style > 0 {
             let at = hide_at - vec2(38., 0.);
@@ -2663,7 +2663,7 @@ impl App {
             if ha > 0. {
                 p.circle_filled(at, 16., disc.gamma_multiply(ha));
             }
-            let hit = ha > 0.05 && { let r = glyph_button(ui, "viz", at, 32., icon!("viz"), 16., (if on { it.s1 } else if va < 0.5 { it.tx } else { it.tm }).gamma_multiply(ha)); if let (true, Some(pos)) = (r.secondary_clicked(), r.interact_pointer_pos()) { self.ctx_menu = Some((pos, crate::menu::Target::VizStyle)); } r.pressed() };
+            let hit = ha > 0.05 && { let r = glyph_button(ui, "viz", at, 32., icon!("viz"), 16., (if on { it.s1 } else if va < 0.5 { it.tx } else { it.tm }).gamma_multiply(ha)); if let (true, Some(pos)) = (r.secondary_clicked(), r.interact_pointer_pos()) { self.ctx_menu = Some((pos, crate::menu::Target::VizStyle)); } r.clicked() };
             if hit {
                 self.view = if on { PlayerView::Art } else { PlayerView::Viz };
                 pl.scroll = 0.;
@@ -2674,7 +2674,7 @@ impl App {
         if ha > 0. && ph.is_none() {
             p.circle_filled(at, 16., disc_fill(light).gamma_multiply((1. - va) * ha));
         }
-        let expand = ph.is_none() && ha > 0.05 && glyph_button(ui, "expand", at, 32., icon!("expand"), 16., (if va < 0.5 { it.tx } else { it.tm }).gamma_multiply(ha)).tip(&self.t, "Fullscreen (F)").pressed();
+        let expand = ph.is_none() && ha > 0.05 && glyph_button(ui, "expand", at, 32., icon!("expand"), 16., (if va < 0.5 { it.tx } else { it.tm }).gamma_multiply(ha)).tip(&self.t, "Fullscreen (F)").clicked();
         if show_devs && ha > 0.05 {
             let at = at - vec2(38., 0.);
             p.circle_filled(at, 16., disc_fill(light).gamma_multiply((1. - va) * ha));
@@ -2740,12 +2740,12 @@ impl App {
         if !empty && !flying {
             let resp = ui.interact(title_r, ui.scope_id().with("pl-title"), Sense::click());
             link_hover(ui.ctx(), &p, &resp, title_r, it.tx);
-            title_click = resp.pressed();
+            title_click = resp.clicked();
         }
         if artist_id.is_some() && !flying {
             let resp = ui.interact(artist_r, ui.scope_id().with("pl-artist"), Sense::click());
             link_hover(ui.ctx(), &p, &resp, artist_r, it.tm);
-            artist_click = resp.pressed();
+            artist_click = resp.clicked();
         }
         if !phone && !empty && glyph_button(ui, "fav", pos2(x1 - 52., cy), 32., if pl.liked { icon!("starf") } else { icon!("star") }, 16., if pl.liked { it.ax } else { it.tm }).clicked() {
             pl.set_like(ui.ctx());
@@ -2780,7 +2780,7 @@ impl App {
             }
         }
         let more = Rect::from_center_size(pos2(x1 - 16., cy), vec2(32., 32.));
-        if ph.is_none() && !empty && glyph_button(ui, "pl-more", more.center(), 32., icon!("more"), 16., it.tm).pressed() {
+        if ph.is_none() && !empty && glyph_button(ui, "pl-more", more.center(), 32., icon!("more"), 16., it.tm).clicked() {
             if let Some(tr) = pl.song().map(Song::track) {
                 pending_menu = Some((pos2(more.min.x - 200., more.max.y + 6.), Target::Track(tr)));
                 menu_btn = Some(more);
@@ -2944,7 +2944,7 @@ impl App {
         let tab = |label: &str, x: f32, w: f32, on: bool| {
             let hit = press(&b, label, Rect::from_min_size(pos2(x - 4., body.min.y), vec2(w + 8., 26.)));
             bp.text(pos2(x, body.min.y + 12.), Align2::LEFT_CENTER, label, tabs.clone(), if on { it.tx } else if hit.hovered() { it.tm } else { it.tf });
-            hit.pressed() && !on
+            hit.clicked() && !on
         };
         let to_queue = tab("Queue", x0, qw, !hist);
         let to_hist = !pl.played.is_empty() && tab("History", x0 + qw + 16., hw, hist);
@@ -2985,7 +2985,7 @@ impl App {
         if !hist && pl.queue.len() > 1 {
             let r = glyph_button(&b, "q-save", pos2(x1 - 12., body.min.y + 12.), 28., icon!("pl"), 18., it.tm);
             crate::tip::tip(&r, &self.t, "Save queue as playlist", false);
-            save = r.pressed();
+            save = r.clicked();
         }
         let lp = bp.with_clip_rect(list);
         let slot = list.min.y - pl.qscroll + 12. * (1. - tk);
@@ -3096,7 +3096,7 @@ impl App {
             let r = Rect::from_center_size(pos2(x1 - cw / 2., y), vec2(cw, 26.));
             let hit = press(&b, "q-undo", r);
             vp.text(r.center(), Align2::CENTER_CENTER, "Undo", f, if hit.hovered() { it.tx } else { it.tm });
-            undo = hit.pressed();
+            undo = hit.clicked();
         }
         let (mut play, mut gone, mut hist_play) = (None, None, None);
         let ptr_y = ui.input(|i| i.pointer.interact_pos()).map(|p| p.y);
@@ -3313,13 +3313,15 @@ impl App {
             let k = if full { size } else { 1. };
             let c = pos2(body.center().x, area.center().y - 24. * k);
             let badge = pos2(c.x, c.y - 30. * k);
+            // Rasterised per whole step of `k`, which follows the window size.
+            let kb = k.ceil().max(1.);
             if loading {
                 crate::page::spinner(&bp, badge, 12. * k, ui.input(|i| i.time) as f32, it.tm);
             } else if matches!(pl.lyr, Lyr::Done(_)) {
-                icon(&b, icon!("qmark"), badge, 48. * k, it.tm);
+                icon_scaled(&b, icon!("qmark"), badge, 48. * kb, k / kb, it.tm);
             } else {
                 bp.circle_filled(badge, 28. * k, it.tx.gamma_multiply(0.08));
-                icon(&b, icon!("lyr"), badge, 24. * k, it.tm);
+                icon_scaled(&b, icon!("lyr"), badge, 24. * kb, k / kb, it.tm);
             }
             bp.text(pos2(c.x, c.y + 20. * k), Align2::CENTER_CENTER, title, font_w(17. * k, Weight::Semi), it.tx);
             if !detail.is_empty() {
@@ -3473,7 +3475,7 @@ impl App {
                 let id = ("lyr-line", i);
                 let hit = hover_ok && ui.rect_contains_pointer(row.intersect(area));
                 // A lifted finger leaves no hover, so the tap is read from the row itself, not from `hit`.
-                let tapped = l.synced && self.opts.lyrics_tap_seek && press(ui, id, row.intersect(area)).pressed();
+                let tapped = l.synced && self.opts.lyrics_tap_seek && press(ui, id, row.intersect(area)).clicked();
                 let ha = ctx.calm_bool_ease(ui.scope_id().with(id), hit, 0.18, ease_out);
                 if ha > 0. {
                     lp.rect_filled(row, rad(10.), it.tx.gamma_multiply(0.10 * ha));
@@ -3564,7 +3566,7 @@ impl App {
                 let hit = press(ui, "lyr-sync", r.expand(RESYNC_PAD));
                 bp.rect_filled(r, rad(15.), it.s3.gamma_multiply(if hit.hovered() { 1. } else { 0.9 }));
                 bp.text(r.center(), Align2::CENTER_CENTER, "Resync", font_w(12., Weight::Semi), it.tx);
-                if hit.pressed() {
+                if hit.clicked() {
                     // Animate every row from where the user left it back to the playing line.
                     let an = &mut pl.lyr_anim;
                     let at = an.shown.first().copied().unwrap_or(follow);
@@ -3681,7 +3683,7 @@ impl App {
                 (false, false) => (icon!("vid"), "Play the video"),
             };
             let dim = if missing { 0.4 } else { 1. };
-            if glyph_button(ui, "pl-video", at, 32., ic, 16., Color32::WHITE.gamma_multiply(a * dim)).tip(&self.t, tip).pressed() && !missing {
+            if glyph_button(ui, "pl-video", at, 32., ic, 16., Color32::WHITE.gamma_multiply(a * dim)).tip(&self.t, tip).clicked() && !missing {
                 self.video_on = !self.video_on;
             }
             if self.video_on && !missing {
@@ -3694,7 +3696,7 @@ impl App {
                 let r = press(ui, "pl-vq", pill).tip(&self.t, "Video quality (right-click for lower)");
                 let hs = crate::app::VIDEO_HEIGHTS;
                 let i = hs.iter().position(|h| *h == self.video_h).unwrap_or(0);
-                if r.pressed() {
+                if r.clicked() {
                     self.video_h = hs[(i + 1) % hs.len()];
                 } else if r.secondary_clicked() {
                     self.video_h = hs[(i + hs.len() - 1) % hs.len()];

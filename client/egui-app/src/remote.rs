@@ -445,6 +445,7 @@ impl App {
             let p = ui.painter().clone().with_clip_rect(scr);
             shadow(&p, rect, 16., 16, 40, 102);
             p.rect_filled(rect, rad(16.), t.s2);
+            p.rect_stroke(rect, rad(16.), egui::Stroke::new(1., t.edge()), egui::StrokeKind::Inside);
             let (l, w) = (rect.min.x + pad, POP_W - 2. * pad);
             let mut y = rect.min.y + pad;
             trunc(&p, pos2(l, y + 11.), w, "Play on", font_w(15., Weight::Bold), t.tx);
@@ -524,7 +525,7 @@ pub fn remote_bar(ui: &mut egui::Ui, t: &crate::theme::Theme, devs: &mut Devices
     icon(ui, if pc { icon!("desktop") } else { icon!("phone") }, pos2(r.min.x + 20., y), 14., t.on_ax);
     trunc(&p, pos2(r.min.x + 34., y), tw, &name, font, t.on_ax);
     // The picker hangs from whichever button opened it; the header button is drawn too, so only a press may set the anchor.
-    if resp.pressed() {
+    if resp.clicked() {
         (devs.btn, devs.open) = (Some(r), if devs.open.is_some() { None } else { Some(ui.input(|i| i.time)) });
     }
     rest
@@ -534,7 +535,7 @@ pub fn remote_bar(ui: &mut egui::Ui, t: &crate::theme::Theme, devs: &mut Devices
 pub fn devices_button(ui: &mut egui::Ui, t: &crate::theme::Theme, devs: &mut Devices, mirror: bool, at: egui::Pos2, col: egui::Color32) {
     let r = Rect::from_center_size(at, vec2(32., 32.));
     let resp = glyph_button(ui, "devices-btn", at, 32., icon!("speaker"), 16., if mirror { t.ax } else { col });
-    if resp.tip(t, "Your devices").pressed() {
+    if resp.tip(t, "Your devices").clicked() {
         (devs.btn, devs.open) = (Some(r), if devs.open.is_some() { None } else { Some(ui.input(|i| i.time)) });
     }
 }

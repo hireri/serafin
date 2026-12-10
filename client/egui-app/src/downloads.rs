@@ -13,7 +13,8 @@ use std::collections::{HashSet, VecDeque};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
@@ -58,6 +59,16 @@ pub struct Live {
 static INDEX: Mutex<Option<Vec<Entry>>> = Mutex::new(None);
 /// Downloads in progress, in the order they started.
 static ACTIVE: Mutex<Vec<Active>> = Mutex::new(Vec::new());
+static GEN: AtomicU64 = AtomicU64::new(0);
+
+/// Changes whenever the saved songs or the running downloads do (not their progress), so pages can cache what they derive.
+pub fn generation() -> u64 {
+    GEN.load(Relaxed)
+}
+
+fn bump() {
+    GEN.fetch_add(1, Relaxed);
+}
 
 fn root() -> PathBuf {
     crate::backend::data_dir().join("downloads")
@@ -65,6 +76,11 @@ fn root() -> PathBuf {
 
 fn key(t: &Track) -> String {
     format!("{}:{}", t.source, t.id)
+}
+
+/// `key(a) == key(b)` without building the keys.
+fn same(a: &Track, b: &Track) -> bool {
+    a.source == b.source && a.id == b.id
 }
 
 fn with<R>(f: impl FnOnce(&mut Vec<Entry>) -> R) -> R {
@@ -103,8 +119,7 @@ fn file_url(p: &Path) -> String {
 
 /// The entry for `t`: its own download, else the same song saved from another source (one song is kept once).
 fn find(all: &[Entry], t: &Track) -> Option<usize> {
-    let k = key(t);
-    all.iter().position(|e| key(&e.track) == k).or_else(|| {
+    all.iter().position(|e| same(&e.track, t)).or_else(|| {
         let s = crate::data::song_key(t);
         all.iter().position(|e| e.skey == s)
     })
@@ -133,34 +148,64 @@ pub fn has(t: &Track) -> bool {
 }
 
 pub fn busy(t: &Track) -> bool {
-    let (k, s) = (key(t), crate::data::song_key(t));
-    ACTIVE.lock().unwrap().iter().any(|a| (a.key == k || a.skey == s) && a.done.is_none())
+    let act = ACTIVE.lock().unwrap();
+    let mut run = act.iter().filter(|a| a.done.is_none()).peekable();
+    run.peek().is_some() && {
+        let s = crate::data::song_key(t);
+        run.any(|a| same(&a.track, t) || a.skey == s)
+    }
 }
 
 /// Progress of `t` if it is downloading or has just finished.
 pub fn live(t: &Track) -> Option<Live> {
-    let k = key(t);
-    ACTIVE.lock().unwrap().iter().find(|a| a.key == k).map(|a| Live { p: a.p, done: a.done.map(|d| d.elapsed().as_secs_f32()) })
+    ACTIVE.lock().unwrap().iter().find(|a| same(&a.track, t)).map(|a| Live { p: a.p, done: a.done.map(|d| d.elapsed().as_secs_f32()) })
 }
 
 /// The Offline listening page's songs: the downloads running now first, then what is saved, newest first.
 /// A batch leaves the running section once every download in it has finished and faded.
-pub fn rows() -> Vec<Track> {
+/// Rebuilt only when [`generation`] changes.
+pub fn rows() -> Arc<Vec<Track>> {
+    static CACHE: Mutex<Option<(u64, Arc<Vec<Track>>)>> = Mutex::new(None);
     let mut act = ACTIVE.lock().unwrap();
-    if act.iter().all(|a| a.done.is_some_and(|d| d.elapsed().as_secs_f32() > FADE)) {
+    if !act.is_empty() && act.iter().all(|a| a.done.is_some_and(|d| d.elapsed().as_secs_f32() > FADE)) {
         act.clear();
+        bump();
     }
-    let keys: Vec<String> = act.iter().map(|a| a.key.clone()).collect();
+    let gen = generation();
+    let mut c = CACHE.lock().unwrap();
+    if let Some((g, v)) = &*c {
+        if *g == gen {
+            return v.clone();
+        }
+    }
+    let keys: HashSet<String> = act.iter().map(|a| a.key.clone()).collect();
     let mut v: Vec<Track> = act.iter().map(|a| a.track.clone()).collect();
     drop(act);
     v.extend(list().into_iter().filter(|t| !keys.contains(&key(t))));
+    let v = Arc::new(v);
+    *c = Some((gen, v.clone()));
     v
+}
+
+/// `ts` without the songs still downloading.
+pub fn ready(ts: &[Track]) -> Vec<Track> {
+    let act = ACTIVE.lock().unwrap();
+    let run: HashSet<(&str, &str)> = act.iter().filter(|a| a.done.is_none()).map(|a| (a.track.source.as_str(), a.track.id.as_str())).collect();
+    ts.iter().filter(|t| !run.contains(&(t.source.as_str(), t.id.as_str()))).cloned().collect()
 }
 
 /// Songs saved, how many are downloading, and the bytes on disk per source (sources whose size is unknown are left out).
 pub fn stats() -> (usize, usize, Vec<(String, u64)>) {
+    static CACHE: Mutex<Option<(u64, (usize, usize, Vec<(String, u64)>))>> = Mutex::new(None);
+    let gen = generation();
+    let mut c = CACHE.lock().unwrap();
+    if let Some((g, v)) = &*c {
+        if *g == gen {
+            return v.clone();
+        }
+    }
     let running = ACTIVE.lock().unwrap().iter().filter(|a| a.done.is_none()).count();
-    with(|all| {
+    let v = with(|all| {
         let mut by: Vec<(String, u64)> = vec![];
         for e in all.iter().filter(|e| e.size > 0) {
             let src = if e.track.source == "youtube" { "yt" } else { e.track.source.as_str() };
@@ -171,7 +216,9 @@ pub fn stats() -> (usize, usize, Vec<(String, u64)>) {
         }
         by.sort_by_key(|(_, b)| std::cmp::Reverse(*b));
         (all.iter().map(|e| &e.skey).collect::<HashSet<_>>().len(), running, by)
-    })
+    });
+    *c = Some((gen, v.clone()));
+    v
 }
 
 /// The stream of a downloaded song or a local file, played without the network.
@@ -257,10 +304,12 @@ fn run_job(Job { key: k, track: t }: Job) {
             if let Some(a) = ACTIVE.lock().unwrap().iter_mut().find(|a| a.key == k) {
                 (a.p, a.done) = (Some(1.), Some(Instant::now()));
             }
+            bump();
             crate::toast::info(format!("Downloaded “{}”", t.title));
         }
         Err(e) => {
             ACTIVE.lock().unwrap().retain(|a| a.key != k);
+            bump();
             crate::toast::error(format!("Couldn't download “{}”: {e}", t.title));
         }
     }
@@ -301,6 +350,7 @@ pub fn start(t: Track) {
     act.retain(|a| a.key != k);
     act.push(Active { key: k.clone(), skey: crate::data::song_key(&t), track: t.clone(), p: Some(0.), done: None });
     drop(act);
+    bump();
     enqueue(Job { key: k, track: t });
 }
 
@@ -314,8 +364,7 @@ pub fn remove(t: &Track) {
         Some(gone)
     });
     for e in gone.into_iter().flatten() {
-        let k = key(&e.track);
-        ACTIVE.lock().unwrap().retain(|a| a.key != k);
+        ACTIVE.lock().unwrap().retain(|a| !same(&a.track, &e.track));
         match &e.file {
             None => {
                 let _ = crate::spotify::remove_download(&e.track.id);
@@ -330,6 +379,7 @@ pub fn remove(t: &Track) {
             let _ = fs::remove_file(root().join(c));
         }
     }
+    bump();
 }
 
 /// File names from ids that may hold `/` or `:` (Navidrome, Jellyfin paths).
@@ -346,7 +396,7 @@ fn fetch(t: &Track, progress: &dyn Fn(f32)) -> Result<Entry, String> {
     let name = safe(&t.id);
     let cover = save_cover(t, &dir, &name);
     if info.url.starts_with("spotify:") {
-        if let Some(a) = ACTIVE.lock().unwrap().iter_mut().find(|a| a.key == key(t)) {
+        if let Some(a) = ACTIVE.lock().unwrap().iter_mut().find(|a| same(&a.track, t)) {
             a.p = None;
         }
         crate::spotify::download(&t.id)?;

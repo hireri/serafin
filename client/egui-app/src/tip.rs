@@ -50,7 +50,7 @@ pub fn tip(resp: &Response, t: &Theme, text: &str, pin: bool) {
     let r = Rect::from_min_size(pos2(x, y), size);
     shadow(&p, r, 8., 4, 14, (70. * k) as u8);
     p.rect_filled(r, rad(8.), t.s3.gamma_multiply(k));
-    p.rect_stroke(r, rad(8.), egui::Stroke::new(1., t.tf.gamma_multiply(0.35 * k)), egui::StrokeKind::Inside);
+    p.rect_stroke(r, rad(8.), egui::Stroke::new(1., t.edge().gamma_multiply(k)), egui::StrokeKind::Inside);
     p.galley(Align2::CENTER_CENTER.anchor_size(r.center(), g.size()).min, g, t.tx);
 }
 

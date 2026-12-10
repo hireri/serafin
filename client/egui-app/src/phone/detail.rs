@@ -271,15 +271,16 @@ impl App {
         }
     }
 
-    fn detail_body(&mut self, ui: &mut Ui, rect: Rect, vp: Rect, kind: &'static str, id: &str, p: &Detail) {
+    fn detail_body(&mut self, ui: &mut Ui, rect: Rect, vp: Rect, kind: &'static str, id: &str, p: &std::sync::Arc<Detail>) {
         let t = self.t;
         let h = self.detail_head(kind, id, p);
-        let playable = Self::detail_playable(kind, id, p);
+        let own = Self::detail_playable(ui.ctx(), kind, id, p);
+        let playable = own.as_deref().map_or(&p.tracks[..], Vec::as_slice);
         let by = h.by.as_ref().map(|(a, b)| (a.as_str(), b.as_deref()));
         self.pl_ctx = (kind == "playlists" && p.item.editable).then(|| id.to_string());
         self.detail_head_block(ui, rect, h.round, &p.item.title, p.item.thumbnail.as_deref(), &h.sub, by, if p.item.r#type == "playlist" { &p.item.id } else { "" }, false);
         let save = h.save.as_ref().map(|(k, sid, on)| (*k, sid.as_str(), *on));
-        self.detail_actions(ui, rect, &playable, save, (kind == "artists").then_some(id));
+        self.detail_actions(ui, rect, playable, save, (kind == "artists").then_some(id));
         // Page-specific actions not in the overflow menu
         if kind == "spotify" {
             ui.add_space(12.);

@@ -94,6 +94,7 @@ pub(crate) fn paint_modal_bg(ui: &egui::Ui, rect: Rect, corners: CornerRadius, t
         .filter(|b| b.cur.is_some() || b.old.is_some() || b.milk > 0.01);
     let Some(b) = b else {
         ui.painter().rect_filled(rect, corners, t.s2);
+        ui.painter().rect_stroke(rect, corners, egui::Stroke::new(1., t.edge()), egui::StrokeKind::Inside);
         return;
     };
     let cover_a = (1. - b.milk).clamp(0., 1.);
@@ -253,6 +254,7 @@ fn menu_sheet(ctx: &Context, t: &crate::theme::Theme, open: &mut bool, head: &He
         for it in items {
             match it {
                 Item::Divider => sheet::divider(ui, t),
+                Item::Strip(_) => {}
                 Item::Heading(s) => sheet::message(ui, t, s, 13.),
                 Item::Quick(q) => hit = sheet::quick(ui, t, q).or(hit),
                 Item::Action(i, label, ic) => {

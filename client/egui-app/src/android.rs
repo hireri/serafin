@@ -779,12 +779,33 @@ pub fn open_cast() {
     call_activity("openCast", "()V", &[]);
 }
 
-/// Height of the soft keyboard in physical pixels (0 when hidden, or before Android 11). Cached for a few frames: it is a JNI round trip.
+/// Soft keyboard height in physical pixels, pushed by the activity's insets listener; -1 until the first push.
+static IME_PX: AtomicI32 = AtomicI32::new(-1);
+
+/// Kotlin's insets listener: the keyboard height changed.
+#[no_mangle]
+pub extern "system" fn Java_fish_aveline_serafin_Playback_nativeIme(_env: jni::JNIEnv, _class: jni::objects::JClass, px: jni::sys::jint) {
+    if IME_PX.swap(px, Ordering::Relaxed) != px {
+        wake_ui();
+    }
+}
+
+/// Whether the activity pushes the keyboard height; if not, [`ime_px`] polls and the caller must keep frames coming.
+pub fn ime_pushed() -> bool {
+    IME_PX.load(Ordering::Relaxed) >= 0
+}
+
+/// Height of the soft keyboard in physical pixels (0 when hidden, or before Android 11).
 pub fn ime_px() -> f32 {
+    let px = IME_PX.load(Ordering::Relaxed);
+    if px >= 0 {
+        return px as f32;
+    }
+    // No push yet: a JNI round trip, so cached.
     static C: Mutex<Option<(Instant, f32)>> = Mutex::new(None);
     let mut c = C.lock().unwrap();
     if let Some((at, v)) = *c {
-        if at.elapsed() < Duration::from_millis(8) {
+        if at.elapsed() < Duration::from_millis(100) {
             return v;
         }
     }

@@ -8,7 +8,7 @@ use crate::gfx::*;
 use crate::menu::Target;
 use crate::page::{Look, HEAD, HERO_H, HERO_MIN};
 use eframe::egui::{self, pos2, Image, vec2, Align2, Color32, Rect, ScrollArea};
-use std::borrow::Cow;
+use std::sync::{Arc, Weak};
 
 /// Seconds a carousel arrow takes to slide the row.
 const CAR_SLIDE: f64 = 0.45;
@@ -227,7 +227,7 @@ impl App {
         if r.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
-        over && r.pressed()
+        over && r.clicked()
     }
 
     /// Right-click on a card opens its context menu; a song card's menu acts on the song.
@@ -255,7 +255,7 @@ impl App {
         if r.hovered() {
             self.prefetch(ui.ctx(), it);
         }
-        if r.pressed() {
+        if r.clicked() {
             self.open_item(ui.ctx(), it);
         }
         self.card_menu(&r, cell, it);
@@ -317,7 +317,7 @@ impl App {
         let mut go = None;
         if max_off > 0. {
             for (dir, ic, can) in [(1., icon!("fwd"), base < max_off - 1.), (-1., icon!("back"), base > 1.)] {
-                if icon_button(ui, &t, ("car-arrow", title, dir as i32), pos2(rx - 16., cy), 32., ic, 18., if can { t.tx } else { t.tf }).pressed() && can {
+                if icon_button(ui, &t, ("car-arrow", title, dir as i32), pos2(rx - 16., cy), 32., ic, 18., if can { t.tx } else { t.tf }).clicked() && can {
                     go = Some(dir);
                 }
                 rx -= 36.;
@@ -329,9 +329,9 @@ impl App {
             let b = Rect::from_center_size(pos2(rx - bw / 2., cy), vec2(bw, 28.));
             let r = press(ui, ("show-all", title), b);
             p.text(b.center(), Align2::CENTER_CENTER, "Show all", f, if r.hovered() { t.tx } else { t.tm });
-            if r.pressed() && self.route == Route::Search {
+            if r.clicked() && self.route == Route::Search {
                 chip_asked = true;
-            } else if r.pressed() {
+            } else if r.clicked() {
                 let sub = match src.or_else(|| all.first().map(|i| i.src())).filter(|_| !badge && self.route == Route::Home) {
                     Some(id) => format!("From {}", self.sources.name(id)),
                     None => String::new(),
@@ -412,7 +412,7 @@ impl App {
                     self.item_card(ui, cell, items[i], items, (0, i), badge);
                 }
             }
-            ui.add_space((rows - last) as f32 * rh + 70.);
+            ui.add_space((rows - last) as f32 * rh + crate::gfx::MINI_GUTTER);
         });
         scroll_fades(&lui, &out, self.t.s1);
     }
@@ -453,7 +453,7 @@ impl App {
                     self.carousel_from(ui, (l, w, area.width()), &s.title, s.source.as_deref(), s.items.iter(), si, true);
                 }
             }
-            ui.add_space(70.);
+            ui.add_space(crate::gfx::MINI_GUTTER);
         });
         scroll_fades(&lui, &out, self.t.s1);
         let off = out.state.clamped_offset().y;
@@ -500,7 +500,7 @@ impl App {
         trunc(p, pos2(tx, card.center().y - 11.), card.max.x - tx - 48., "From your library", font_w(15., Weight::Bold), t.tx);
         trunc(p, pos2(tx, card.center().y + 11.), card.max.x - tx - 48., &summary(&liked), font(13.), t.tm);
         icon(ui, icon!("fwd"), pos2(card.max.x - 28., card.center().y), 18., t.tm);
-        if hit.pressed() {
+        if hit.clicked() {
             self.open(Route::LibraryTracks, Some(("library", id)));
         }
     }
@@ -527,7 +527,7 @@ impl App {
             let (first, last) = ((((vp.min.y - HEAD).max(0.) / rh) as usize).min(n), ((((vp.max.y - HEAD).max(0.) / rh).ceil() as usize) + 1).min(n));
             ui.add_space(first as f32 * rh);
             let acts = self.track_rows(ui, salt, tracks, first..last, (tl, tr), rh, look);
-            ui.add_space((n - last) as f32 * rh + 70.);
+            ui.add_space((n - last) as f32 * rh + crate::gfx::MINI_GUTTER);
             acts
         });
         scroll_fades(&lui, &out, t.s1);
@@ -554,7 +554,7 @@ impl App {
             self.table_head(ui, head.min.y + 14., tl, tr, look, None);
             let acts = self.track_rows(ui, "library-tracks", &tracks, 0..tracks.len(), (tl, tr), self.cover_row_h(), look);
             self.apply_acts(ui, &tracks, acts, look);
-            ui.add_space(70.);
+            ui.add_space(crate::gfx::MINI_GUTTER);
         });
         scroll_fades(&lui, &out, t.s1);
     }
@@ -566,7 +566,7 @@ impl App {
         if r.hovered() {
             self.prefetch(ui.ctx(), it);
         }
-        if r.pressed() {
+        if r.clicked() {
             self.open_item(ui.ctx(), it);
         }
         self.card_menu(&r, cell, it);
@@ -616,7 +616,7 @@ impl App {
         }
         if self.play_badge(ui, cell, pos2(cell.max.x - 16. - 24., cell.max.y - 16. - 24.), 48., ("feat-play", key)) {
             self.play_item(ui.ctx(), it, queue);
-        } else if r.pressed() {
+        } else if r.clicked() {
             self.open_item(ui.ctx(), it);
         }
         self.card_menu(&r, cell, it);
@@ -633,7 +633,7 @@ impl App {
             let r = press(ui, (key, i), b);
             let fill = if on { t.tx } else if r.is_pointer_button_down_on() { t.s2 } else if r.hovered() { t.s3 } else { t.s2 };
             ui.painter().rect_filled(b, rad(16.), fill);
-            if r.pressed() {
+            if r.clicked() {
                 sel = i;
             }
             ui.painter().text(b.center(), Align2::CENTER_CENTER, label, if on { font_w(13., Weight::Medium) } else { font(13.) }, if on { t.s0 } else if r.hovered() { t.tx } else { t.tm });
@@ -789,7 +789,7 @@ impl App {
                     self.feature_card(ui, cell, &s.title, one, &shelf, row * 4 + c);
                 }
             }
-            ui.add_space(70.);
+            ui.add_space(crate::gfx::MINI_GUTTER);
         });
         scroll_fades(&lui, &out, self.t.s1);
     }
@@ -816,8 +816,9 @@ impl App {
                 // Rows of a playlist the user can edit get "Remove from this playlist" in their menu.
                 self.pl_ctx = (kind == "playlists" && p.item.editable).then(|| id.to_string());
                 let off = if p.tracks.is_empty() { self.sections(ui, card, &p.sections) } else { self.tracks_table(ui, card, &p.tracks, album.then(|| (by.and_then(|b| b.1).unwrap_or(""), p.sections.as_slice(), note))) };
-                let playable = Self::detail_playable(kind, id, &p);
-                self.hero(ui, card, round, head, &p.item.title, by, sub, p.item.thumbnail.as_deref(), &playable, save, off);
+                let own = Self::detail_playable(ui.ctx(), kind, id, &p);
+                let playable = own.as_deref().map_or(&p.tracks[..], Vec::as_slice);
+                self.hero(ui, card, round, head, &p.item.title, by, sub, p.item.thumbnail.as_deref(), playable, save, off);
             }
             Err(Some(e)) => self.note(ui, card, card.min.y + 40., &e),
             Err(None) => {
@@ -991,7 +992,7 @@ impl App {
                 }
             }
             // Laid out below everything: once it is nearly in view, ask for the next page.
-            let (_, end) = ui.allocate_space(vec2(full, 70.));
+            let (_, end) = ui.allocate_space(vec2(full, crate::gfx::MINI_GUTTER));
             if !all && more && ui.clip_rect().expand(300.).intersects(end) {
                 ui.ctx().data_mut(|m| m.insert_temp(pages_id, pages + 1));
                 ui.ctx().request_repaint();
@@ -1033,7 +1034,7 @@ impl App {
         if r.hovered() {
             self.prefetch(ui.ctx(), it);
         }
-        if r.pressed() {
+        if r.clicked() {
             self.open_item(ui.ctx(), it);
         }
         self.card_menu(&r, rect, it);
@@ -1058,7 +1059,7 @@ impl App {
         if r.hovered() {
             self.prefetch(ui.ctx(), it);
         }
-        if r.pressed() {
+        if r.clicked() {
             self.open_item(ui.ctx(), it);
         }
         self.card_menu(&r, rect, it);
@@ -1141,7 +1142,7 @@ impl App {
                 if ir.hovered() {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
-                if ir.pressed() {
+                if ir.clicked() {
                     self.go(Route::Import);
                 }
             }
@@ -1299,7 +1300,7 @@ impl App {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                         p.line_segment([title_r.left_bottom() + vec2(0., 1.), title_r.right_bottom() + vec2(0., 1.)], (1., t.tx));
                     }
-                    if open.pressed() {
+                    if open.clicked() {
                         self.open_album(&d.item.id);
                     }
                     let year = d.item.subtitle.as_deref().and_then(|s| s.rsplit(" · ").next()).filter(|y| is_year(y));
@@ -1312,7 +1313,7 @@ impl App {
                     if pr.hovered() {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                     }
-                    if pr.pressed() {
+                    if pr.clicked() {
                         self.touch_page();
                         self.pl.play_tracks(ui.ctx(), &d.tracks, 0, false);
                     }
@@ -1323,7 +1324,7 @@ impl App {
                     ui.add_space(28.);
                 });
             }
-            ui.add_space(70.);
+            ui.add_space(crate::gfx::MINI_GUTTER);
         });
         scroll_fades(&lui, &out, t.s1);
     }
@@ -1448,19 +1449,29 @@ impl App {
         Head { head, round, album, sub, by: by.map(|(a, b)| (a.to_string(), b.map(String::from))), save: save.map(|(k, i, s)| (k, i.to_string(), s)), note }
     }
 
-    /// The songs Play and Shuffle take on a detail page.
-    pub(crate) fn detail_playable<'a>(kind: &str, id: &str, p: &'a crate::data::Detail) -> Cow<'a, [Track]> {
+    /// The songs Play and Shuffle take on a detail page; none when they are its own `tracks`. Built once per loaded page.
+    pub(crate) fn detail_playable(ctx: &egui::Context, kind: &str, id: &str, p: &Arc<crate::data::Detail>) -> Option<Arc<Vec<Track>>> {
+        let cache_id = egui::Id::unique("detail-playable");
+        // The weak pointer keeps the page's address from being reused while it is the key.
+        if let Some((w, v)) = ctx.data(|d| d.get_temp::<(Weak<crate::data::Detail>, Option<Arc<Vec<Track>>>)>(cache_id)) {
+            if std::ptr::eq(w.as_ptr(), Arc::as_ptr(p)) {
+                return v;
+            }
+        }
         // While a Spotify import resolves, only its matched rows can play (they are YouTube songs by then).
-        if kind == "spotify" {
-            Cow::Owned(p.tracks.iter().filter(|t| !t.resolving && !t.unavailable).cloned().collect())
+        let v = if kind == "spotify" {
+            Some(p.tracks.iter().filter(|t| !t.resolving && !t.unavailable).cloned().collect())
         } else if id.starts_with("spotify:") {
             // The whole list queues; songs are matched as they come up.
-            Cow::Owned(p.tracks.iter().filter(|t| !t.unavailable).cloned().collect())
+            Some(p.tracks.iter().filter(|t| !t.unavailable).cloned().collect())
         } else if p.tracks.is_empty() {
             // Artist pages are shelves only; Play and Shuffle take their songs, like a card's play button.
-            Cow::Owned(p.songs())
+            Some(p.songs())
         } else {
-            Cow::Borrowed(&p.tracks)
+            None
         }
+        .map(Arc::new);
+        ctx.data_mut(|d| d.insert_temp(cache_id, (Arc::downgrade(p), v.clone())));
+        v
     }
 }

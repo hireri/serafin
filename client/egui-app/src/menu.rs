@@ -44,6 +44,8 @@ pub enum Item<'a> {
     Quick(Vec<(usize, &'static str, &'static str)>),
     /// A row with subtext, led by the picture at the URL, or the icon without one: (id, label, subtext, icon, picture).
     Rich(usize, &'a str, String, &'static str, Option<String>),
+    /// A row of round choices without labels: (id, picture, icon shown without one, tooltip, destructive).
+    Strip(Vec<(usize, Option<String>, &'static str, String, bool)>),
 }
 
 fn height(i: &Item) -> f32 {
@@ -54,6 +56,7 @@ fn height(i: &Item) -> f32 {
         Item::Seg(_) => 46.,
         Item::Quick(_) => 56.,
         Item::Rich(..) => 45.,
+        Item::Strip(_) => 52.,
     }
 }
 
@@ -105,12 +108,11 @@ pub fn show_sized(ctx: &Context, t: &Theme, id: &'static str, open: &mut bool, a
                     p.text(pos2(x0 + 10., y + 8. + 7.), Align2::LEFT_CENTER, s.to_uppercase(), font_w(10.5, Weight::Semi), t.tf);
                 }
                 Item::Divider => {
-                    let col = if crate::phone::player::has_backdrop(ui.ctx()) { t.tx.gamma_multiply(0.12) } else { t.s3 };
-                    p.rect_filled(Rect::from_min_max(pos2(x0 + 4., y + 4.), pos2(x1 - 4., y + 5.)), 0., col);
+                    p.rect_filled(Rect::from_min_max(pos2(x0 + 4., y + 4.), pos2(x1 - 4., y + 5.)), 0., t.edge());
                 }
                 Item::Check(id, label, on) => {
                     let r = Rect::from_min_size(pos2(x0, y), vec2(x1 - x0, 34.));
-                    if hot(ui, k, r, false).pressed() {
+                    if hot(ui, k, r, false).clicked() {
                         picked = Some(*id);
                     }
                     p.text(pos2(r.min.x + 10., r.center().y), Align2::LEFT_CENTER, label, if *on { font_w(13., Weight::Medium) } else { font(13.) }, t.tx);
@@ -120,7 +122,7 @@ pub fn show_sized(ctx: &Context, t: &Theme, id: &'static str, open: &mut bool, a
                 }
                 Item::Action(id, label, ic) => {
                     let r = Rect::from_min_size(pos2(x0, y), vec2(x1 - x0, 34.));
-                    if hot(ui, k, r, false).pressed() {
+                    if hot(ui, k, r, false).clicked() {
                         picked = Some(*id);
                     }
                     let lx = if ic.is_some() { 36. } else { 10. };
@@ -137,7 +139,7 @@ pub fn show_sized(ctx: &Context, t: &Theme, id: &'static str, open: &mut bool, a
                     for (n, (id, ic, tip, on)) in segs.iter().enumerate() {
                         let r = Rect::from_min_size(pos2(inner.min.x + n as f32 * (bw + 2.), inner.min.y), vec2(bw, 34.));
                         let resp = hot(ui, 10_000 + k * 100 + n, r, *on).tip(t, tip);
-                        if resp.pressed() {
+                        if resp.clicked() {
                             picked = Some(*id);
                         }
                         icon(ui, ic, r.center(), 16., if *on { t.tx } else { t.tm });
@@ -147,16 +149,41 @@ pub fn show_sized(ctx: &Context, t: &Theme, id: &'static str, open: &mut bool, a
                     let bw = (x1 - x0) / q.len() as f32;
                     for (n, (id, ic, label)) in q.iter().enumerate() {
                         let r = Rect::from_min_size(pos2(x0 + n as f32 * bw, y), vec2(bw, 54.));
-                        if hot(ui, 10_000 + k * 100 + n, r, false).pressed() {
+                        if hot(ui, 10_000 + k * 100 + n, r, false).clicked() {
                             picked = Some(*id);
                         }
                         icon(ui, ic, pos2(r.center().x, r.min.y + 19.), 18., t.tx);
                         p.text(pos2(r.center().x, r.min.y + 40.), Align2::CENTER_CENTER, label, font(10.5), t.tm);
                     }
                 }
+                Item::Strip(chips) => {
+                    let mut x = x0 + 4.;
+                    for (n, (id, art, ic, tip, danger)) in chips.iter().enumerate() {
+                        if *danger && n > 0 {
+                            p.rect_filled(Rect::from_min_size(pos2(x - 1., y + 14.), vec2(1., 24.)), 0., t.s3);
+                            x += 7.;
+                        }
+                        let r = Rect::from_min_size(pos2(x, y + 6.), vec2(40., 40.));
+                        let resp = ui.interact(r, ui.scope_id().with(10_000 + k * 100 + n), Sense::click()).tip(t, tip);
+                        if resp.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        let rose = egui::Color32::from_rgb(0xff, 0x9f, 0xb4);
+                        let bg = if *danger { t.s3.lerp_to_gamma(rose, 0.16) } else { t.s3 };
+                        p.circle_filled(r.center(), 20., if resp.hovered() { bg.lerp_to_gamma(t.tx, 0.12) } else { bg });
+                        match art {
+                            Some(u) => paint_cover(ui, u, r, rad(20.), egui::Color32::WHITE),
+                            None => icon(ui, ic, r.center(), 20., if *danger { rose } else { t.tx }),
+                        }
+                        if resp.clicked() {
+                            picked = Some(*id);
+                        }
+                        x += 48.;
+                    }
+                }
                 Item::Rich(id, label, sub, ic, art) => {
                     let r = Rect::from_min_size(pos2(x0, y), vec2(x1 - x0, 44.));
-                    if hot(ui, k, r, false).pressed() {
+                    if hot(ui, k, r, false).clicked() {
                         picked = Some(*id);
                     }
                     let c = pos2(r.min.x + 22., r.center().y);

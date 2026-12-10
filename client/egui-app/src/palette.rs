@@ -427,7 +427,7 @@ impl App {
         let (mut run, mut close, mut clear, mut rm) = (None::<Kind>, esc && live, false, None::<String>);
         Area::new(Id::unique("palette-scrim")).order(Order::Foreground).fixed_pos(scr.min).show(ctx, |ui| {
             let r = ui.allocate_rect(scr, Sense::click_and_drag());
-            close |= r.pressed() && live;
+            close |= r.clicked() && live;
             ui.painter().rect_filled(scr, 0., Color32::from_black_alpha((107. * veil) as u8));
         });
         let box_layer = LayerId::new(Order::Tooltip, Id::unique("palette-box"));
@@ -438,7 +438,7 @@ impl App {
             let cr = if search { 16. - 4. * rise } else { 12. };
             shadow(&p, shown, cr, 24, 64, 115);
             p.rect_filled(shown, rad(cr), if search { t.s2.lerp_to_gamma(t.s3, hot0 * (1. - rise)) } else { t.s2 });
-            p.rect_stroke(shown, rad(cr), Stroke::new(1., t.s3), StrokeKind::Outside);
+            p.rect_stroke(shown, rad(cr), Stroke::new(1., t.edge()), StrokeKind::Outside);
             ui.set_clip_rect(shown);
 
             // Input row.
@@ -479,7 +479,7 @@ impl App {
                                     ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                                 }
                                 p.text(pos2(cr.max.x - 4., cr.center().y), Align2::RIGHT_CENTER, "Clear", font(12.), if ch.hovered() { t.tx } else { t.tm });
-                                clear |= ch.pressed();
+                                clear |= ch.clicked();
                             }
                         }
                         Line::Row(kind) => {
@@ -535,9 +535,9 @@ impl App {
                                         icon(ui, icon!("x"), xr.center(), 14., if xh.hovered() { t.tx } else { t.tf });
                                     }
                                     trunc(&p, pos2(tx, cy), vr.max.x - 10. - 24. - 8. - tx, s, reg, t.tx);
-                                    if xh.pressed() && live {
+                                    if xh.clicked() && live {
                                         rm = Some(s.clone());
-                                    } else if resp.pressed() && !xh.hovered() {
+                                    } else if resp.clicked() && !xh.hovered() {
                                         run = Some(kind.clone());
                                     }
                                     continue;
@@ -597,7 +597,7 @@ impl App {
                                     p.text(pos2(vr.max.x - 10., cy), Align2::RIGHT_CENTER, en.hint, FontId::monospace(10.5), t.tf);
                                 }
                             }
-                            if resp.pressed() && live {
+                            if resp.clicked() && live {
                                 run = Some(kind.clone());
                             }
                         }
@@ -607,7 +607,7 @@ impl App {
             scroll_fades(&lui, &out, t.s2);
 
             // Footer.
-            p.hline(foot_r.x_range(), foot_r.min.y, Stroke::new(1., t.s3));
+            p.hline(foot_r.x_range(), foot_r.min.y, Stroke::new(1., t.edge()));
             let mut x = foot_r.min.x + 16.;
             for (key, what) in [("↑↓", "Navigate"), ("Enter", "Open"), ("Esc", "Close")] {
                 let mono = FontId::monospace(10.5);
@@ -658,7 +658,7 @@ impl App {
         match a {
             Act::Go(r) => self.go(r),
             Act::Settings => {
-                (self.settings_tab, self.settings_q) = (crate::settings::APPEARANCE, String::new());
+                (self.settings_tab, self.settings_q) = (crate::settings::Tab::General, String::new());
                 self.go(Route::Settings);
             }
             Act::Player => self.set_player((!self.player_open).then_some(self.view)),

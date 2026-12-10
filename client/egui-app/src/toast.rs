@@ -1,6 +1,5 @@
 //! Toast notifications. `toast::error(..)` / `toast::info(..)` work from any thread; `show` paints them bottom-centre, above the mini player (`lift`).
 
-use crate::gfx::Pressed;
 use crate::theme::Theme;
 use eframe::egui::{self, pos2, vec2, Align2, Color32, Context, FontId, Rect, Sense, Stroke};
 use std::sync::Mutex;
@@ -90,7 +89,7 @@ pub fn show(ctx: &Context, t: &Theme, lift: f32) {
             }
             let e = k;
             // Phone: the mockup's light pill with dark ink.
-            let (bg, ink, edge) = if phone { (Color32::from_rgb(0xf4, 0xf1, 0xf0), Color32::from_rgb(0x1a, 0x12, 0x14), Color32::TRANSPARENT) } else { (t.s2, if x.error { Color32::from_rgb(0xe5, 0x6b, 0x6b) } else { t.tx }, t.s3) };
+            let (bg, ink, edge) = if phone { (Color32::from_rgb(0xf4, 0xf1, 0xf0), Color32::from_rgb(0x1a, 0x12, 0x14), Color32::TRANSPARENT) } else { (t.s2, if x.error { Color32::from_rgb(0xe5, 0x6b, 0x6b) } else { t.tx }, t.edge()) };
             let ink = if phone && x.error { Color32::from_rgb(0xb0, 0x2a, 0x3a) } else { ink };
             let font = if phone { crate::gfx::font_w(13., crate::gfx::Weight::Semi) } else { FontId::proportional(13.) };
             let galley = ui.painter().layout(x.text.clone(), font, ink.gamma_multiply(e), MAX_W - 2. * PAD_X);
@@ -117,7 +116,7 @@ pub fn show(ctx: &Context, t: &Theme, lift: f32) {
                 if hit.clicked() {
                     undone = Some(i);
                 }
-            } else if r.on_hover_cursor(egui::CursorIcon::PointingHand).pressed() {
+            } else if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 dismissed = Some(i);
             }
         }

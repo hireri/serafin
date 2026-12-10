@@ -92,7 +92,7 @@ impl App {
             let b = Rect::from_center_size(pos2(l + w - 8. - bw / 2., cy), vec2(bw, 28.));
             let r = press(ui, "local-songs-all", b);
             p.text(b.center(), Align2::CENTER_CENTER, "Show all", f, if r.hovered() { t.tx } else { t.tm });
-            if r.pressed() {
+            if r.clicked() {
                 self.open(Route::Local, Some(("local-songs", String::new())));
             }
             let look = Look { cover_w: self.cover_px(), open: false, album: true };
@@ -100,7 +100,7 @@ impl App {
             let (_, head) = ui.allocate_space(vec2(area.width(), HEAD));
             self.table_head(ui, head.min.y + 14., tl, tr, look, None);
             let acts = self.track_rows(ui, "local-songs", &songs, 0..songs.len().min(6), (tl, tr), self.cover_row_h(), look);
-            ui.add_space(70.);
+            ui.add_space(crate::gfx::MINI_GUTTER);
             acts
         });
         scroll_fades(&lui, &out, t.s1);

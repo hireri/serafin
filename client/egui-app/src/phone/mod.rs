@@ -106,10 +106,11 @@ impl App {
         let full = frame(&ctx, window);
         ui.painter().rect_filled(window, 0., egui::Color32::BLACK);
         ui.painter().rect_filled(full, 0., t.s0);
-        match std::env::var("SERAFIN_PHONE_GALLERY").as_deref() {
-            Ok("layout") => return layout::gallery(ui, &t, full),
-            Ok("motion") => return motion::gallery(ui, &t, full),
-            Ok("controls") => return controls::gallery(ui, &t, full),
+        static GALLERY: OnceLock<Option<String>> = OnceLock::new();
+        match GALLERY.get_or_init(|| std::env::var("SERAFIN_PHONE_GALLERY").ok()).as_deref() {
+            Some("layout") => return layout::gallery(ui, &t, full),
+            Some("motion") => return motion::gallery(ui, &t, full),
+            Some("controls") => return controls::gallery(ui, &t, full),
             _ => {}
         }
         // Dev: SERAFIN_PHONE_SEARCH=text opens search with that text, SERAFIN_PHONE_TAB=lib|hist picks the tab, SERAFIN_PHONE_OPEN=1 opens the player.
@@ -143,10 +144,11 @@ impl App {
         let swipe = self.phone_back_swipe(&ctx, full, system);
         let m = layout::metrics(&ctx, full);
         let lift = (m.bottom - 24.).max(0.);
-        // The keyboard height glides, and frames keep coming while it can change (Android sends the app no event for it).
+        // The keyboard height glides; the activity pushes it and wakes a frame, else it is polled while search is open.
         let raw_ime = shell::ime(&ctx);
-        if self.phone.dock.searching || raw_ime > 0. {
-            ctx.request_repaint();
+        #[cfg(target_os = "android")]
+        if self.phone.dock.searching && !crate::android::ime_pushed() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
         let ime = motion::tick(&ctx, egui::Id::NULL.with("ime"), raw_ime, motion::P);
         self.phone.anim.lift = lift;

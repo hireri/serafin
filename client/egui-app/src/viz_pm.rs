@@ -3,7 +3,6 @@
 //! textures shared with the app's GL context (`viz_thread`), so starting it and loading presets never stall the UI.
 //! Without EGL (Windows, macOS, GLX) it renders inside the paint callback instead. Either way `viz_gl` blits the result.
 
-use crate::gfx::Pressed;
 use crate::{viz_gl, viz_thread};
 use eframe::egui::{self, pos2, Align2, Color32, Context, FontId, Rect, Sense, Ui};
 use eframe::egui_glow::{self, glow, glow::HasContext};
@@ -236,7 +235,7 @@ pub fn paint(ui: &Ui, rect: Rect, pcm: &[f32], opacity: f32, radius: f32) {
     {
         let mut g = st.lock().unwrap();
         g.last_used = Some(Instant::now());
-        if !deck.started || resp.pressed() || now - deck.since > PRESET_SECS {
+        if !deck.started || resp.clicked() || now - deck.since > PRESET_SECS {
             deck.cur = if deck.started { (deck.cur + 1 + pcg(now.to_bits()) as usize % deck.list.len().max(2).saturating_sub(1)) % deck.list.len() } else { pcg(now.to_bits()) as usize % deck.list.len() };
             (deck.since, deck.started) = (now, true);
             g.request = Some(deck.list[deck.cur].clone());

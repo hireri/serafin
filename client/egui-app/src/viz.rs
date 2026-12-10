@@ -198,10 +198,20 @@ static FULLSCREEN: AtomicBool = AtomicBool::new(false);
 
 /// Called once at the top of every frame. An unfocused window with no pointer over it redraws at most 30 times a second,
 /// whatever asks for frames; the fullscreen player is made to be watched unfocused, so it gets 60.
+/// Not while it is being resized: compositors often resize a window that is unfocused or doesn't get the pointer.
 pub fn pace(ctx: &Context, fullscreen: bool) {
     FULLSCREEN.store(fullscreen, Relaxed);
     let id = egui::Id::unique("frame-pace");
-    if !ctx.input(|i| i.focused || i.pointer.has_pointer()) {
+    let size_id = egui::Id::unique("frame-pace-size");
+    let size = ctx.content_rect().size();
+    let resized = match ctx.data(|d| d.get_temp::<(egui::Vec2, Instant)>(size_id)) {
+        Some((s, at)) if s == size => at.elapsed() < Duration::from_millis(500),
+        _ => {
+            ctx.data_mut(|d| d.insert_temp(size_id, (size, Instant::now())));
+            true
+        }
+    };
+    if !resized && !ctx.input(|i| i.focused || i.pointer.has_pointer()) {
         let gap = Duration::from_secs(1) / if fullscreen { 60 } else { 30 };
         if let Some(last) = ctx.data(|d| d.get_temp::<Instant>(id)) {
             std::thread::sleep(gap.saturating_sub(last.elapsed()));

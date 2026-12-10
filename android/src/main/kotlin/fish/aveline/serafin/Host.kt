@@ -141,6 +141,11 @@ class SerafinActivity : NativeActivity() {
         windowManager.defaultDisplay.supportedModes.filter { it.physicalWidth == cur.physicalWidth && it.physicalHeight == cur.physicalHeight }.maxByOrNull { it.refreshRate }?.let { best ->
             window.attributes = window.attributes.also { it.preferredDisplayModeId = best.modeId; it.preferredRefreshRate = best.refreshRate }
         }
+        // The keyboard height goes to Rust when it changes, so the UI need not ask for it every frame (before Android 11 there is none to read).
+        window.decorView.setOnApplyWindowInsetsListener { v, insets ->
+            Playback.nativeIme(if (Build.VERSION.SDK_INT >= 30) insets.getInsets(android.view.WindowInsets.Type.ime()).bottom else 0)
+            v.onApplyWindowInsets(insets)
+        }
         volumeControlStream = AudioManager.STREAM_MUSIC
         registerOutputObserver()
         registerVolumeObserver()
@@ -508,6 +513,7 @@ object Playback {
     /** Implemented in Rust (android.rs): the activity is going away, so the UI thread must leave its loop. */
     @JvmStatic external fun nativeDestroy()
     @JvmStatic external fun nativeBack(phase: Int, progress: Float)
+    @JvmStatic external fun nativeIme(px: Int)
 
     /** Implemented in Rust (android.rs): Android is asking the process to shed caches. */
     @JvmStatic external fun nativeTrimMemory(level: Int)

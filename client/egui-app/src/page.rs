@@ -6,6 +6,7 @@ use crate::data::{Item, Section, State, Track};
 use crate::gfx::*;
 use crate::menu::Target;
 use eframe::egui::{self, pos2, vec2, Align2, Color32, Painter, Rect, ScrollArea};
+use std::sync::Arc;
 use std::time::Duration;
 
 pub const ROW_H: f32 = 44.;
@@ -133,13 +134,14 @@ pub fn spinner(p: &Painter, center: egui::Pos2, r: f32, time: f32, col: Color32)
 /// ordered by `sort` = (column: 1 title, 2 artist, 3 album, 4 time; ascending), case-insensitively; blanks first when ascending.
 fn view(tracks: &[Track], query: &str, sort: Option<(usize, bool)>) -> Vec<usize> {
     let query = query.to_lowercase();
-    let mut v: Vec<usize> = (0..tracks.len())
-        .filter(|&i| {
+    let mut v: Vec<usize> = (0..tracks.len()).collect();
+    if !query.trim().is_empty() {
+        v.retain(|&i| {
             let t = &tracks[i];
             let text = format!("{}\n{}\n{}", t.title, t.artists.join(", "), t.album.as_deref().unwrap_or("")).to_lowercase();
             query.split_whitespace().all(|w| text.contains(w))
-        })
-        .collect();
+        });
+    }
     if let Some((col, asc)) = sort {
         match col {
             1 => v.sort_by_cached_key(|&i| tracks[i].title.to_lowercase()),
@@ -446,7 +448,7 @@ impl App {
         }
         if let Some(url) = cover_url.filter(|u| matches!(self.route, Route::Album | Route::Artist) && cover_aspect(ui.ctx(), u, art.size()).is_some()) {
             let hit = press(ui, "hero-art", art);
-            if hit.pressed() {
+            if hit.clicked() {
                 self.open_viewer(ui.ctx(), url, title, art, ar);
             }
             // Right-click keeps opening the page's menu, as on the rest of the header.
@@ -482,7 +484,7 @@ impl App {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                     p.line_segment([r.left_bottom() + vec2(0., 1.), r.right_bottom() + vec2(0., 1.)], (1., t.tx));
                 }
-                if hit.pressed() {
+                if hit.clicked() {
                     self.open_artist(id);
                 }
             }
@@ -509,19 +511,19 @@ impl App {
         if r.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
-        if r.pressed() {
+        if r.clicked() {
             self.touch_page();
             self.pl.play_tracks(ui.ctx(), tracks, 0, false);
         }
         let mut x = play.max.x + 8.;
-        if icon_button(ui, &t, "page-shuffle", pos2(x + 17.5, ay + 17.5), 35., icon!("shuf"), 18., t.tm).pressed() {
+        if icon_button(ui, &t, "page-shuffle", pos2(x + 17.5, ay + 17.5), 35., icon!("shuf"), 18., t.tm).clicked() {
             self.touch_page();
             self.pl.play_tracks(ui.ctx(), tracks, 0, true);
         }
         x += 43.;
         if let Some(it) = radio {
             let hit = icon_button(ui, &t, "page-radio", pos2(x + 17.5, ay + 17.5), 35., icon!("radio"), 18., t.tm);
-            if hit.on_hover_text("Start radio").pressed() {
+            if hit.on_hover_text("Start radio").clicked() {
                 self.touch_page();
                 self.pl.item_radio(ui.ctx(), &it.r#type, &it.id, it.source.as_deref().unwrap_or("yt"));
             }
@@ -533,7 +535,7 @@ impl App {
             // Discography is the way into the rest of an artist's work, so it wears the accent.
             let disco = label == "Discography";
             let hot = tonal(ui, &t, label, b, 8., disco.then(|| t.ax.gamma_multiply(0.22)));
-            if hot.pressed() {
+            if hot.clicked() {
                 if label == "Export" {
                     self.data.export_spotify(ui.ctx(), title, tracks);
                 } else if label == "Download" || label == "Remove downloads" {
@@ -553,7 +555,7 @@ impl App {
         }
         if let Some(it) = page_item {
             let more = Rect::from_min_size(pos2(x, ay), vec2(35., 35.));
-            if icon_button(ui, &t, "page-more", more.center(), 35., icon!("more"), 18., t.tm).pressed() {
+            if icon_button(ui, &t, "page-more", more.center(), 35., icon!("more"), 18., t.tm).clicked() {
                 self.toggle_menu(Some(more), (pos2(more.min.x, more.max.y + 6.), Target::Item(it.clone())));
             }
             x += 43.;
@@ -590,16 +592,24 @@ impl App {
         let find_id = self.find_id();
         let find: Find = ui.ctx().data(|d| d.get_temp(find_id)).unwrap_or_default();
         let query = find.query.as_str();
-        // ponytail: re-filtered, sorted and cloned every frame while active; cache by (page, query, sort) if huge playlists lag.
-        let order = (sort.is_some() || !query.trim().is_empty()).then(|| view(tracks, query, sort));
-        let shown;
-        let tracks = match &order {
-            Some(o) => {
-                shown = o.iter().map(|&i| tracks[i].clone()).collect::<Vec<_>>();
-                &shown[..]
+        // Filtered and sorted rows are kept until the songs (address, length, ids and playability), the query or the sort change.
+        let shown = (sort.is_some() || !query.trim().is_empty()).then(|| {
+            let cache_id = sort_id.with("order");
+            let songs = cache_id.with((tracks.as_ptr() as usize, tracks.len(), query, sort));
+            let fp = tracks.iter().fold(songs, |f, t| f.with((&t.id, t.resolving, t.unavailable)));
+            match ui.ctx().data(|d| d.get_temp::<(egui::Id, Arc<(Vec<usize>, Vec<Track>)>)>(cache_id)) {
+                Some((f, v)) if f == fp => v,
+                _ => {
+                    let o = view(tracks, query, sort);
+                    let rows = o.iter().map(|&i| tracks[i].clone()).collect();
+                    let v = Arc::new((o, rows));
+                    ui.ctx().data_mut(|d| d.insert_temp(cache_id, (fp, v.clone())));
+                    v
+                }
             }
-            None => tracks,
-        };
+        });
+        let order = shown.as_ref().map(|v| &v.0);
+        let tracks = shown.as_ref().map_or(tracks, |v| &v.1[..]);
         let shown_sort = sort;
         let n = tracks.len();
         let breaks = if order.is_none() { disc_breaks(tracks) } else { vec![] };
@@ -667,6 +677,7 @@ impl App {
             if let Some((artist_id, own, note)) = footer {
                 self.track_footer(ui, (card.min.x + 14., card.width() - 28., list.width()), tracks, artist_id, own, note);
             }
+            ui.add_space(crate::gfx::MINI_GUTTER);
             acts
         });
         scroll_fades(&lui, &out, self.t.s1);
@@ -715,7 +726,7 @@ impl App {
             (f.open, f.query) = (false, String::new());
         }
         if !f.open {
-            if icon_button(ui, &t, "find", pos2(r.max.x - 17.5, r.center().y), 35., icon!("search"), 18., t.tm).pressed() {
+            if icon_button(ui, &t, "find", pos2(r.max.x - 17.5, r.center().y), 35., icon!("search"), 18., t.tm).clicked() {
                 (f.open, f.grab) = (true, true);
             }
         } else {
@@ -741,37 +752,49 @@ impl App {
     /// Offline listening: the downloaded songs as one playlist, with the downloads that are running first.
     fn offline_page(&mut self, ui: &mut egui::Ui, card: Rect) {
         let all = crate::downloads::rows();
-        // The source chips (drawn in the table's scroll area) and the one picked; a pick whose source is gone falls back to All.
-        let norm = |s: &str| if s == "youtube" { "yt".to_string() } else { s.to_string() };
-        let mut sources: Vec<String> = vec![];
-        for t in &all {
-            if !sources.contains(&norm(&t.source)) {
-                sources.push(norm(&t.source));
-            }
-        }
         let chips_id = egui::Id::unique("offline-chips");
         let picked = ui.ctx().data(|d| d.get_temp::<(Vec<String>, usize)>(chips_id)).map_or(0, |(_, i)| i);
-        let picked = if picked <= sources.len() { picked } else { 0 };
-        let labels: Vec<String> = ["All".to_string()].into_iter().chain(sources.iter().map(|s| self.sources.name(s))).collect();
-        ui.ctx().data_mut(|d| d.insert_temp(chips_id, (labels, picked)));
-        let songs: Vec<Track> = match picked {
-            0 => all,
-            n => all.into_iter().filter(|t| norm(&t.source) == sources[n - 1]).collect(),
+        // Rebuilt when the downloads (a new `rows` list) or the chip change; running downloads' progress is read per row.
+        type Page = (Arc<Vec<Track>>, usize, Arc<(Vec<String>, usize, Vec<Track>, Vec<Track>, String)>);
+        let cache_id = egui::Id::unique("offline-page");
+        let page = match ui.ctx().data(|d| d.get_temp::<Page>(cache_id)) {
+            Some((a, p, v)) if Arc::ptr_eq(&a, &all) && p == picked => v,
+            _ => {
+                // The source chips (drawn in the table's scroll area) and the one picked; a pick whose source is gone falls back to All.
+                let norm = |s: &str| if s == "youtube" { "yt".to_string() } else { s.to_string() };
+                let mut sources: Vec<String> = vec![];
+                for t in all.iter() {
+                    if !sources.contains(&norm(&t.source)) {
+                        sources.push(norm(&t.source));
+                    }
+                }
+                let picked = if picked <= sources.len() { picked } else { 0 };
+                let labels: Vec<String> = ["All".to_string()].into_iter().chain(sources.iter().map(|s| self.sources.name(s))).collect();
+                let songs: Vec<Track> = match picked {
+                    0 => all.to_vec(),
+                    n => all.iter().filter(|t| norm(&t.source) == sources[n - 1]).cloned().collect(),
+                };
+                let (_, _, by) = crate::downloads::stats();
+                let bytes: u64 = by.iter().map(|(_, b)| b).sum();
+                let mut sub = crate::live::summary(&songs);
+                if bytes > 0 {
+                    sub += &format!(" · {}", if bytes >= 1 << 30 { format!("{:.1} GB", bytes as f64 / (1u64 << 30) as f64) } else { format!("{} MB", (bytes + (1 << 19)) >> 20) });
+                }
+                let ready = crate::downloads::ready(&songs);
+                let v = Arc::new((labels, picked, songs, ready, sub));
+                ui.ctx().data_mut(|d| d.insert_temp::<Page>(cache_id, (all.clone(), picked, v.clone())));
+                v
+            }
         };
-        let (_, _, by) = crate::downloads::stats();
-        let bytes: u64 = by.iter().map(|(_, b)| b).sum();
-        let mut sub = crate::live::summary(&songs);
-        if bytes > 0 {
-            sub += &format!(" · {}", if bytes >= 1 << 30 { format!("{:.1} GB", bytes as f64 / (1u64 << 30) as f64) } else { format!("{} MB", (bytes + (1 << 19)) >> 20) });
-        }
+        let (labels, picked, songs, ready, sub) = &*page;
+        ui.ctx().data_mut(|d| d.insert_temp(chips_id, (labels.clone(), *picked)));
         let off = if songs.is_empty() {
             self.note(ui, card, card.min.y + HERO_H - 30., "Nothing saved yet. Right-click a song and pick Download.");
             0.
         } else {
-            self.tracks_table(ui, card, &songs, None)
+            self.tracks_table(ui, card, songs, None)
         };
-        let ready: Vec<Track> = songs.iter().filter(|t| crate::downloads::live(t).is_none_or(|d| d.done.is_some())).cloned().collect();
-        self.hero(ui, card, false, "Offline", "Offline listening", None, &sub, None, &ready, None, off);
+        self.hero(ui, card, false, "Offline", "Offline listening", None, sub, None, ready, None, off);
     }
 
     /// A cover whose song is downloading: grey, with the colour wiping in from the bottom as it fills, all under a scrim
@@ -874,7 +897,7 @@ impl App {
                 p.add(egui::Shape::line(vec![pos2(x - 3.5, hy - d), pos2(x, hy + d), pos2(x + 3.5, hy - d)], (1.5, t.tx)));
             }
             if let (Some(s), Some(h)) = (sort.as_deref_mut(), hit) {
-                if h.pressed() {
+                if h.clicked() {
                     *s = match (i, *s) {
                         (0, _) => None,
                         (_, Some((c, true))) if c == i => Some((i, false)),
@@ -925,7 +948,7 @@ impl App {
             let chosen = table && self.picked.contains(&tracks[ix].id);
             let band = if chosen { t.s1.lerp_to_gamma(t.ax, if hot { 0.34 } else { 0.26 }) } else { band };
             let hit = tonal(ui, &t, (sid, "row", ix), row, 8., (hot || chosen || ix % 2 == 1).then_some(band));
-            if hit.pressed() {
+            if hit.clicked() {
                 let m = ui.input(|i| i.modifiers);
                 if table && (m.command || m.shift) {
                     self.pick(tracks, ix, m);
@@ -977,7 +1000,7 @@ impl App {
                     }
                 }
                 // Rows with their own cover open the song's album; the cover plays it.
-                if hot && !dim && press(ui, (sid, "row-play", ix), cover).pressed() {
+                if hot && !dim && press(ui, (sid, "row-play", ix), cover).clicked() {
                     a.play = Some(ix);
                 }
             } else if cur {
@@ -1012,7 +1035,7 @@ impl App {
             if fw < aw - 8. {
                 trunc(p, pos2(ax0 + fw, cy), aw - fw, &rest, font(13.), if dim { t.tf } else { t.tm });
             }
-            if link && press(ui, (sid, "row-artist", ix), ar).pressed() {
+            if link && press(ui, (sid, "row-artist", ix), ar).clicked() {
                 a.artist = tk.artist_id.clone();
             }
             if look.album {
@@ -1030,7 +1053,7 @@ impl App {
                     }
                 }
                 let more = pos2(cols[5].0 + 46., cy);
-                if icon_button(ui, &t, (sid, "row-more", ix), more, 28., icon!("more"), 16., t.tm).pressed() {
+                if icon_button(ui, &t, (sid, "row-more", ix), more, 28., icon!("more"), 16., t.tm).clicked() {
                     a.menu = Some((pos2(more.x - 14., more.y + 16.), ix));
                 }
             }
@@ -1155,7 +1178,7 @@ impl App {
             si += 1;
         }
         if artist_id.is_empty() {
-            return ui.add_space(70.);
+            return ui.add_space(crate::gfx::MINI_GUTTER);
         }
         let d = self.data.detail(ui.ctx(), "artists", artist_id);
         let ready = d.ready();
@@ -1182,7 +1205,7 @@ impl App {
             let h = text_h.max(PHOTO) + 40.;
             let (_, row) = ui.allocate_space(vec2(full, h + 24.));
             let card = Rect::from_min_size(pos2(l + 8., row.min.y), vec2(w - 16., h));
-            if tonal(ui, &t, "about-card", card, 14., Some(t.s2)).pressed() {
+            if tonal(ui, &t, "about-card", card, 14., Some(t.s2)).clicked() {
                 open = true;
             }
             let photo = Rect::from_min_size(card.min + vec2(20., 20.), vec2(PHOTO, PHOTO));
@@ -1207,7 +1230,7 @@ impl App {
                 let (fill, ink) = if a.subscribed { (if r.hovered() { Color32::from_gray(225) } else { Color32::WHITE }, Color32::BLACK) } else { (if r.hovered() { t.ax.gamma_multiply(0.9) } else { t.ax }, t.on_ax) };
                 p.rect_filled(b, rad(17.5), fill);
                 p.text(b.center(), Align2::CENTER_CENTER, label, font_w(13., Weight::Semi), ink);
-                if r.pressed() {
+                if r.clicked() {
                     sub = Some((ch.to_string(), !a.subscribed));
                     open = false;
                 }
@@ -1218,7 +1241,7 @@ impl App {
                 self.carousel(ui, dims, "Fans also like", similar.into_iter(), si, true);
             }
         }
-        ui.add_space(70.);
+        ui.add_space(crate::gfx::MINI_GUTTER);
         if let Some((ch, on)) = sub {
             self.data.subscribe(ui.ctx(), artist_id, &ch, on);
         } else if open {

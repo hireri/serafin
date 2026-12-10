@@ -6,7 +6,7 @@ use crate::rfd;
 use crate::app::{App, Route};
 use crate::gfx::*;
 use crate::menu::{show_sized, Item};
-use eframe::egui::{self, lerp, pos2, vec2, Align2, Area, Color32, Context, Id, Key, Order, Rect, Sense, Stroke, StrokeKind};
+use eframe::egui::{self, lerp, pos2, vec2, Align2, Area, Color32, Context, Id, Key, Order, Rect, Sense};
 use std::io::Read;
 
 const COPY: usize = 0;
@@ -181,7 +181,6 @@ impl App {
                         shadow(ui.painter(), br, 22., 6, 18, (80. * alpha) as u8);
                         let fill = if down { t.s3 } else { t.s2 }.gamma_multiply(alpha);
                         ui.painter().rect_filled(br, rad(22.), fill);
-                        ui.painter().rect_stroke(br, rad(22.), Stroke::new(1., t.s3.gamma_multiply(alpha)), StrokeKind::Inside);
                         let fg = t.tx.gamma_multiply(alpha);
                         let lead = 18. + 8. + text_w(ui.painter(), label, f.clone());
                         icon(ui, ic, pos2(br.center().x - lead / 2. + 9., br.center().y), 18., fg);
@@ -195,7 +194,7 @@ impl App {
                 let over_btn = r.interact_pointer_pos().is_some_and(|p| b0.contains(p) || b1.contains(p));
                 dismiss = r.clicked() && !btn_hit && !over_btn;
             } else {
-                dismiss = r.pressed();
+                dismiss = r.clicked();
                 right = r.interact_pointer_pos().filter(|p| r.secondary_clicked() && rect.contains(*p));
             }
         });

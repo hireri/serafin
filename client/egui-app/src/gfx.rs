@@ -307,12 +307,14 @@ struct Blurred {
     at: egui::Vec2,
     size: egui::Vec2,
     used: u64,
+    /// The exact layout it was made from (wrap width and fonts included).
+    full: u64,
 }
 
 type BlurCache = std::sync::Arc<std::sync::Mutex<BlurStore>>;
-/// A galley's identity and a strength level.
+/// A line's identity (its text and formats, not its wrap width) and a strength level.
 type BlurKey = (u64, usize);
-type BlurDone = (BlurKey, Option<(ColorImage, egui::Vec2, egui::Vec2)>);
+type BlurDone = (BlurKey, u64, Option<(ColorImage, egui::Vec2, egui::Vec2)>);
 
 struct AlphaAtlas {
     size: [usize; 2],
@@ -329,12 +331,14 @@ impl AlphaAtlas {
 enum ToBlur {
     /// A change to the font atlas (only the alpha channel), for the thread's own copy of it.
     Atlas(Option<[usize; 2]>, [usize; 2], Vec<u8>),
-    Line(BlurKey, std::sync::Arc<egui::Galley>, f32),
+    Line(BlurKey, u64, std::sync::Arc<egui::Galley>, f32),
 }
 
 #[derive(Default)]
 struct BlurStore {
+    /// One texture per line and level: a newer layout of the line replaces the older.
     lines: std::collections::HashMap<BlurKey, Blurred>,
+    /// At most one job per line and level, so a resize can't queue one per frame.
     pending: std::collections::HashSet<BlurKey>,
     /// Lines asked for this pass, sent once its new glyphs have been.
     queued: Vec<ToBlur>,
@@ -369,9 +373,9 @@ fn blur_thread(ctx: Context) -> (std::sync::mpsc::Sender<ToBlur>, std::sync::mps
         for job in rx {
             match job {
                 ToBlur::Atlas(pos, size, alpha) => apply_delta(&mut atlas, pos, size, alpha),
-                ToBlur::Line(key, g, sigma) => {
+                ToBlur::Line(key, full, g, sigma) => {
                     let made = atlas.as_ref().and_then(|a| blur_image(&g, a, g.pixels_per_point, sigma));
-                    if tx.send((key, made)).is_err() {
+                    if tx.send((key, full, made)).is_err() {
                         break;
                     }
                     ctx.request_repaint();
@@ -511,30 +515,31 @@ pub fn blur_galley(p: &Painter, g: &std::sync::Arc<egui::Galley>, pos: Pos2, rgb
 }
 
 /// The cached blurred texture of a galley at a strength level, with its offset and size in physical pixels. While that
-/// level is still being made, the nearest one there is; `None` before any.
+/// level is still being made (or remade for a new wrap width), the nearest one there is; `None` before any.
 fn blur_texture(p: &Painter, g: &std::sync::Arc<egui::Galley>, level: usize) -> Option<(egui::TextureId, egui::Vec2, egui::Vec2)> {
-    use std::hash::{Hash, Hasher};
+    use std::hash::BuildHasher;
     let ctx = p.ctx();
     let (ppp, now) = (ctx.pixels_per_point(), ctx.cumulative_pass_nr());
-    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let h = std::hash::BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::default();
+    let key = (h.hash_one((&g.job.text, &g.job.sections, ppp.to_bits())), level);
     // The bounds tell apart the same text set in a different font.
     let b = g.mesh_bounds;
-    (&*g.job, [ppp, b.min.x, b.min.y, b.max.x, b.max.y].map(f32::to_bits)).hash(&mut h);
-    let key = (h.finish(), level);
+    let full = h.hash_one((&*g.job, [ppp, b.min.x, b.min.y, b.max.x, b.max.y].map(f32::to_bits)));
     let cache = blur_cache(ctx);
     let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
     let BlurStore { lines, pending, queued, thread } = &mut *cache;
-    for (k, made) in thread.iter().flat_map(|t| t.1.try_iter()) {
+    for (k, made_for, made) in thread.iter().flat_map(|t| t.1.try_iter()) {
         pending.remove(&k);
         if let Some((image, at, size)) = made {
-            // Lines not drawn for a while (an old song, another size) give their textures back.
+            // Lines not drawn for a while (an old song) give their textures back.
             lines.retain(|_, e| now.saturating_sub(e.used) < 600);
             let tex = ctx.load_texture("blurred-line", image, egui::TextureOptions::LINEAR);
-            lines.insert(k, Blurred { tex, at, size, used: now });
+            lines.insert(k, Blurred { tex, at, size, used: now, full: made_for });
         }
     }
-    if !lines.contains_key(&key) && pending.insert(key) {
-        queued.push(ToBlur::Line(key, g.clone(), BLUR_LEVELS[level] * ppp));
+    // A layout that changed while its job ran is queued again here, as it is by then.
+    if lines.get(&key).is_none_or(|e| e.full != full) && pending.insert(key) {
+        queued.push(ToBlur::Line(key, full, g.clone(), BLUR_LEVELS[level] * ppp));
     }
     let near = (1..BLUR_LEVELS.len()).filter(|&l| lines.contains_key(&(key.0, l))).min_by_key(|l| l.abs_diff(level))?;
     let e = lines.get_mut(&(key.0, near))?;
@@ -577,6 +582,15 @@ fn glow_wiped(p: &Painter, g: &std::sync::Arc<egui::Galley>, pos: Pos2, color: C
 
 pub fn icon(ui: &Ui, uri: &'static str, center: Pos2, size: f32, color: Color32) {
     Image::new(uri).fit_to_exact_size(egui::vec2(size, size)).tint(color).paint_at(ui, Rect::from_center_size(center, egui::vec2(size, size)));
+}
+
+/// [`icon`] rasterised once at `base` and drawn as a quad scaled by `scale`: the SVG loader renders every distinct pixel size
+/// anew, so an icon whose size animates must not ask for each one.
+pub fn icon_scaled(ui: &Ui, uri: &'static str, center: Pos2, base: f32, scale: f32, color: Color32) {
+    let load = egui::vec2(base, base);
+    if let Ok(TexturePoll::Ready { texture }) = Image::new(uri).fit_to_exact_size(load).load_for_size(ui.ctx(), load) {
+        ui.painter().image(texture.id, Rect::from_center_size(center, load * scale), Rect::from_min_max(egui::pos2(0., 0.), egui::pos2(1., 1.)), color);
+    }
 }
 
 // ---------- shapes & text ----------
@@ -652,6 +666,9 @@ fn corner_wedges(painter: &Painter, rect: Rect, r: f32, bg: Color32, bottom: boo
 fn shadow_alpha(painter: &Painter, alpha: u8) -> u8 {
     if painter.ctx().global_style().visuals.dark_mode { alpha } else { (alpha as f32 * 0.4) as u8 }
 }
+
+/// Space every scrolling page keeps under its last row, so the floating mini player never covers it. Fixed, so pages do not shift when the player collapses.
+pub const MINI_GUTTER: f32 = 92.;
 
 pub fn shadow(painter: &Painter, rect: Rect, r: impl Into<CornerRadius>, dy: i8, blur: u8, alpha: u8) {
     let alpha = shadow_alpha(painter, alpha);
@@ -765,8 +782,8 @@ pub fn squish(ui: &Ui, from: egui::layers::ShapeIdx, center: Pos2, s: f32) {
 
 /// Back and forward chevron buttons at the two centres; `Some(true)` when the forward one is clicked.
 pub fn chevron_pair(ui: &Ui, key: &str, left: Pos2, right: Pos2, size: f32, color: Color32) -> Option<bool> {
-    let back = glyph_button(ui, (key, false), left, size * 1.8, icon!("back"), size, color).pressed();
-    let fwd = glyph_button(ui, (key, true), right, size * 1.8, icon!("fwd"), size, color).pressed();
+    let back = glyph_button(ui, (key, false), left, size * 1.8, icon!("back"), size, color).clicked();
+    let fwd = glyph_button(ui, (key, true), right, size * 1.8, icon!("fwd"), size, color).clicked();
     fwd.then_some(true).or(back.then_some(false))
 }
 
@@ -779,7 +796,7 @@ pub fn glyph_button(ui: &Ui, key: impl std::hash::Hash + std::fmt::Debug, center
         (true, true) => color.lerp_to_gamma(Color32::BLACK, 0.45),
         (true, false) => color.lerp_to_gamma(Color32::WHITE, 0.45),
     };
-    icon(ui, uri, center, if resp.is_pointer_button_down_on() && !crate::phone::is_phone() { glyph * 0.9 } else { glyph }, col);
+    icon_scaled(ui, uri, center, glyph, if resp.is_pointer_button_down_on() && !crate::phone::is_phone() { 0.9 } else { 1. }, col);
     resp
 }
 
@@ -796,12 +813,9 @@ pub fn play_button(ui: &Ui, key: impl std::hash::Hash + std::fmt::Debug, center:
     let out = (1. - (2. * k - 1.).abs()).powi(2);
     let col = if resp.hovered() { color.lerp_to_gamma(Color32::WHITE, 0.45) } else { color };
     let scale = 1. - 0.45 * out;
-    // Rasterised once at `glyph` and scaled as a quad, so the animation does not render the SVG at every size.
-    let load = egui::vec2(glyph, glyph);
     for (uri, a) in [(sharp, (1. - out) * (1. - out)), (soft, out * (1. - out) * 2.)] {
-        let tex = Image::new(uri).fit_to_exact_size(load).load_for_size(ui.ctx(), load);
-        if let (true, Ok(TexturePoll::Ready { texture })) = (a > 0., tex) {
-            ui.painter().image(texture.id, Rect::from_center_size(center, load * scale), Rect::from_min_max(egui::pos2(0., 0.), egui::pos2(1., 1.)), col.gamma_multiply(a));
+        if a > 0. {
+            icon_scaled(ui, uri, center, glyph, scale, col.gamma_multiply(a));
         }
     }
     resp
@@ -855,8 +869,8 @@ pub fn clear_covers(ctx: &Context) {
 pub fn trim_memory(ctx: &Context) {
     clear_covers(ctx);
     ctx.data_mut(|d| {
-        d.remove::<HashMap<String, egui::TextureHandle>>(egui::Id::NULL.with("gray-covers"));
-        d.remove::<HashMap<String, egui::TextureHandle>>(egui::Id::NULL.with("ambient-covers"));
+        d.remove::<GrayCovers>(egui::Id::NULL.with("gray-covers"));
+        d.remove::<HashMap<String, (egui::TextureHandle, u64)>>(egui::Id::NULL.with("ambient-covers"));
     });
     let cache = blur_cache(ctx);
     let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
@@ -887,6 +901,10 @@ pub fn trim_covers(ctx: &Context) {
 /// The least recently drawn uris to take the texture from, and to forget altogether. Anything drawn in this pass or the last
 /// is on screen and stays, even over the limit.
 fn evict_covers(m: &mut Covers, keep: usize, now: u64) -> (Vec<String>, Vec<String>) {
+    let textured = m.values().filter(|v| v.1).count();
+    if textured <= keep && m.len() - textured <= keep * BYTES_PER_TEXTURE {
+        return (vec![], vec![]);
+    }
     let oldest = |m: &Covers, textured: bool, limit: usize| -> Vec<String> {
         let mut tier: Vec<_> = m.iter().filter(|(_, v)| v.1 == textured).map(|(k, v)| (v.0, k)).collect();
         let over = tier.len().saturating_sub(limit);
@@ -932,7 +950,8 @@ fn cover_loaded(ctx: &Context, url: &str, size: egui::Vec2) -> Option<(SizedText
             _ => None,
         }
     };
-    let px = want.max(shown);
+    // Mid-resize, each bucket crossed would refetch every cover on screen; the larger one loads once the size settles.
+    let px = if shown > 0 && resizing(ctx) { shown } else { want.max(shown) };
     if let Some(texture) = load(px) {
         if px > shown {
             ctx.data_mut(|d| d.insert_temp(key, px));
@@ -940,6 +959,23 @@ fn cover_loaded(ctx: &Context, url: &str, size: egui::Vec2) -> Option<(SizedText
         return Some(texture);
     }
     (shown > 0).then(|| load(shown)).flatten()
+}
+
+/// True while the window size changed within the last 0.3 s; then a repaint is due once it has settled.
+fn resizing(ctx: &Context) -> bool {
+    let (size, now) = (ctx.content_rect().size(), ctx.input(|i| i.time));
+    let since = ctx.data_mut(|d| {
+        let e = d.get_temp_mut_or_insert_with(egui::Id::NULL.with("screen-size"), || (size, f64::NEG_INFINITY));
+        if e.0 != size {
+            *e = (size, now);
+        }
+        now - e.1
+    });
+    let left = 0.3 - since;
+    if left > 0. {
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
+    }
+    left > 0.
 }
 
 /// True once the cover at `url` has definitely failed to load (a 404, or bytes that are not an image). Only ask while it has not
@@ -974,24 +1010,46 @@ pub fn glint(ui: &Ui, rect: Rect, corners: CornerRadius, tint: Color32) {
     }
 }
 
-/// A greyscale copy of the cover at `uri`, decoded once from the bytes the colour version already loaded; `None` until they are there.
+/// uri -> (grey texture, `None` while decoding or if that failed; pass it was last drawn in).
+type GrayCovers = HashMap<String, (Option<egui::TextureHandle>, u64)>;
+
+/// Drops the least recently used entries down to below `cap`, but never one used in this pass or the last (it is on screen).
+fn evict_lru<V>(m: &mut HashMap<String, (V, u64)>, cap: usize, now: u64) {
+    while m.len() >= cap {
+        let Some(k) = m.iter().filter(|(_, v)| v.1 + 1 < now).min_by_key(|(_, v)| v.1).map(|(k, _)| k.clone()) else { break };
+        m.remove(&k);
+    }
+}
+
+/// A greyscale copy of the cover at `uri`, decoded once off the UI thread from the bytes the colour version already loaded;
+/// `None` until it is ready.
 fn gray_texture(ctx: &Context, uri: &str) -> Option<egui::TextureHandle> {
     let cache = egui::Id::NULL.with("gray-covers");
-    if let Some(t) = ctx.data_mut(|d| d.get_temp_mut_or_default::<HashMap<String, egui::TextureHandle>>(cache).get(uri).cloned()) {
-        return Some(t);
+    let now = ctx.cumulative_pass_nr();
+    let hit = ctx.data_mut(|d| d.get_temp_mut_or_default::<GrayCovers>(cache).get_mut(uri).map(|e| {
+        e.1 = now;
+        e.0.clone()
+    }));
+    if let Some(t) = hit {
+        return t;
     }
     let Ok(egui::load::BytesPoll::Ready { bytes, .. }) = ctx.try_load_bytes(uri) else { return None };
-    let img = image::load_from_memory(&bytes).ok()?.grayscale().to_rgba8();
-    let size = [img.width() as usize, img.height() as usize];
-    let tex = ctx.load_texture(format!("gray:{uri}"), egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw()), egui::TextureOptions::LINEAR);
     ctx.data_mut(|d| {
-        let m = d.get_temp_mut_or_default::<HashMap<String, egui::TextureHandle>>(cache);
-        if m.len() >= 16 {
-            m.clear(); // ponytail: wholesale reset past 16 covers; few items are ever greyed at once
-        }
-        m.insert(uri.to_owned(), tex.clone());
+        let m = d.get_temp_mut_or_default::<GrayCovers>(cache);
+        evict_lru(m, 16, now);
+        m.insert(uri.to_owned(), (None, now));
     });
-    Some(tex)
+    let (ctx, uri) = (ctx.clone(), uri.to_owned());
+    std::thread::spawn(move || {
+        let Ok(img) = image::load_from_memory(&bytes) else { return };
+        let img = img.grayscale().to_rgba8();
+        let size = [img.width() as usize, img.height() as usize];
+        let tex = ctx.load_texture(format!("gray:{uri}"), egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw()), egui::TextureOptions::LINEAR);
+        // Evicted (or trimmed) meanwhile: drop it rather than bring the entry back.
+        ctx.data_mut(|d| d.get_temp_mut_or_default::<GrayCovers>(cache).get_mut(&uri).map(|e| e.0 = Some(tex)));
+        ctx.request_repaint();
+    });
+    None
 }
 
 /// Fills the union of pills (stadiums) on one row as a single antialiased surface, so translucent pills that overlap or meet
@@ -1151,7 +1209,11 @@ pub fn ambient_image(w: u32, h: u32, rgba: &[u8]) -> Option<ColorImage> {
 /// [`ambient_image`] of the cover at `url`, decoded once from the bytes a loaded cover already fetched; `None` until they are there.
 pub fn ambient_cover(ctx: &Context, url: &str) -> Option<TextureId> {
     let cache = egui::Id::NULL.with("ambient-covers");
-    if let Some(t) = ctx.data_mut(|d| d.get_temp_mut_or_default::<HashMap<String, egui::TextureHandle>>(cache).get(url).map(|t| t.id())) {
+    let now = ctx.cumulative_pass_nr();
+    if let Some(t) = ctx.data_mut(|d| d.get_temp_mut_or_default::<HashMap<String, (egui::TextureHandle, u64)>>(cache).get_mut(url).map(|e| {
+        e.1 = now;
+        e.0.id()
+    })) {
         return Some(t);
     }
     let (_, uri) = cover_loaded(ctx, url, egui::vec2(64., 64.))?;
@@ -1160,11 +1222,9 @@ pub fn ambient_cover(ctx: &Context, url: &str) -> Option<TextureId> {
     let tex = ctx.load_texture("ambient", ambient_image(img.width(), img.height(), img.as_raw())?, egui::TextureOptions::LINEAR);
     let id = tex.id();
     ctx.data_mut(|d| {
-        let m = d.get_temp_mut_or_default::<HashMap<String, egui::TextureHandle>>(cache);
-        if m.len() >= 16 {
-            m.clear(); // ponytail: wholesale reset; only the playing and previous covers are ever asked for
-        }
-        m.insert(url.to_owned(), tex);
+        let m = d.get_temp_mut_or_default::<HashMap<String, (egui::TextureHandle, u64)>>(cache);
+        evict_lru(m, 16, now);
+        m.insert(url.to_owned(), (tex, now));
     });
     Some(id)
 }
@@ -2182,20 +2242,5 @@ mod blur_tests {
             }
         });
         frame.textures_delta.clear();
-    }
-}
-
-/// A click that lands on the press instead of the release. Keep `clicked()` for destructive actions and drag sources.
-/// On a phone it stays on release: a touch that goes down may still turn into a scroll or swipe.
-pub trait Pressed {
-    fn pressed(&self) -> bool;
-}
-
-impl Pressed for Response {
-    fn pressed(&self) -> bool {
-        if crate::phone::is_phone() {
-            return self.clicked();
-        }
-        self.is_pointer_button_down_on() && self.ctx.input(|i| i.pointer.primary_pressed())
     }
 }
