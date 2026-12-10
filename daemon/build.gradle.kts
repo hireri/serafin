@@ -7,7 +7,7 @@ plugins {
 application {
     mainClass.set("dev.metrolist.desktop.MainKt")
     // For the start script; the bundled release passes the same list from client/egui-app/src/backend.rs (JVM_ARGS).
-    applicationDefaultJvmArgs = listOf("-XX:+UseSerialGC", "-Xms16m", "-Xmx384m", "-XX:MinHeapFreeRatio=10", "-XX:MaxHeapFreeRatio=20", "-XX:+UseCompactObjectHeaders", "-XX:-UsePerfData", "-Xss512k", "-XX:ReservedCodeCacheSize=48m", "-XX:CICompilerCount=2", "-Xlog:disable", "-Xlog:all=warning:stderr")
+    applicationDefaultJvmArgs = listOf("-XX:+UseSerialGC", "-Xms16m", "-Xmx384m", "-XX:MinHeapFreeRatio=10", "-XX:MaxHeapFreeRatio=20", "-XX:+IgnoreUnrecognizedVMOptions", "-XX:+UseCompactObjectHeaders", "-XX:-UsePerfData", "-Xss512k", "-XX:ReservedCodeCacheSize=48m", "-XX:CICompilerCount=2", "-Xlog:disable", "-Xlog:all=warning:stderr")
 }
 
 // Only loaded for Kotlin reflection nothing here uses; on the classpath it costs ~15-20 MB of metaspace and heap at startup.

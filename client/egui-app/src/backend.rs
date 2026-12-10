@@ -94,7 +94,8 @@ fn potoken_helper() -> std::path::PathBuf {
 
 /// Small-footprint JVM settings; keep in step with daemon/build.gradle.kts. `-Xlog` keeps JVM warnings off stdout,
 /// whose first line is the handshake. C1-only (`TieredStopAtLevel=1`) saves more but cripples TLS throughput.
-const JVM_ARGS: &[&str] = &["-XX:+UseSerialGC", "-Xms16m", "-Xmx384m", "-XX:MinHeapFreeRatio=10", "-XX:MaxHeapFreeRatio=20", "-XX:+UseCompactObjectHeaders", "-XX:-UsePerfData", "-Xss512k", "-XX:ReservedCodeCacheSize=48m", "-XX:CICompilerCount=2", "-Xlog:disable", "-Xlog:all=warning:stderr"];
+// IgnoreUnrecognizedVMOptions: UseCompactObjectHeaders needs JDK 25; the release still bundles a 21 JRE, which would refuse to start on it.
+const JVM_ARGS: &[&str] = &["-XX:+UseSerialGC", "-Xms16m", "-Xmx384m", "-XX:MinHeapFreeRatio=10", "-XX:MaxHeapFreeRatio=20", "-XX:+IgnoreUnrecognizedVMOptions", "-XX:+UseCompactObjectHeaders", "-XX:-UsePerfData", "-Xss512k", "-XX:ReservedCodeCacheSize=48m", "-XX:CICompilerCount=2", "-Xlog:disable", "-Xlog:all=warning:stderr"];
 
 fn daemon_command() -> Command {
     let script = if cfg!(windows) { "daemon.bat" } else { "daemon" };
