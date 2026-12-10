@@ -94,7 +94,7 @@ fn potoken_helper() -> std::path::PathBuf {
 
 /// Small-footprint JVM settings; keep in step with daemon/build.gradle.kts. `-Xlog` keeps JVM warnings off stdout,
 /// whose first line is the handshake. C1-only (`TieredStopAtLevel=1`) saves more but cripples TLS throughput.
-const JVM_ARGS: &[&str] = &["-XX:+UseSerialGC", "-Xms16m", "-Xmx384m", "-XX:MinHeapFreeRatio=10", "-XX:MaxHeapFreeRatio=20", "-Xlog:disable", "-Xlog:all=warning:stderr"];
+const JVM_ARGS: &[&str] = &["-XX:+UseSerialGC", "-Xms16m", "-Xmx384m", "-XX:MinHeapFreeRatio=10", "-XX:MaxHeapFreeRatio=20", "-XX:+UseCompactObjectHeaders", "-XX:-UsePerfData", "-Xss512k", "-XX:ReservedCodeCacheSize=48m", "-XX:CICompilerCount=2", "-Xlog:disable", "-Xlog:all=warning:stderr"];
 
 fn daemon_command() -> Command {
     let script = if cfg!(windows) { "daemon.bat" } else { "daemon" };
@@ -119,6 +119,8 @@ fn daemon_command() -> Command {
     if let Some(jre) = jre {
         cmd.env("JAVA_HOME", jre);
     }
+    // The daemon's many threads otherwise each get a glibc malloc arena; two keep fragmentation down (~10 MB).
+    cmd.env("MALLOC_ARENA_MAX", "2");
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000); // CREATE_NO_WINDOW
     cmd

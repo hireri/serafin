@@ -39,6 +39,8 @@ qrcode = { version = "0.14", default-features = false }
 libloading = "0.8"
 # Already in the tree via egui; reads decoded video straight into texture pixels.
 bytemuck = "1"
+# File-backed system CJK font (gfx::system_cjk).
+memmap2 = "0.9"
 lofty = "0.25.5"
 ogg = "0.9.2"
 # Free space on the drive holding the data folder, for the storage bar.

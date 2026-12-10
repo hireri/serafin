@@ -5674,6 +5674,7 @@ dependencies = [
  "libc",
  "libloading",
  "lofty",
+ "memmap2",
  "notify-rust",
  "ogg",
  "opus",

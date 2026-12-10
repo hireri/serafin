@@ -142,11 +142,15 @@ pub fn install(ctx: &Context) {
     set_fonts(ctx, "");
 }
 
-fn system_cjk() -> Option<&'static FontData> {
-    static CJK: std::sync::OnceLock<Option<FontData>> = std::sync::OnceLock::new();
+fn system_cjk() -> Option<&'static std::sync::Arc<FontData>> {
+    static CJK: std::sync::OnceLock<Option<std::sync::Arc<FontData>>> = std::sync::OnceLock::new();
     CJK.get_or_init(|| {
         ["/system/fonts/NotoSansCJK-Regular.ttc", "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc", "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"]
-            .iter().find_map(|p| std::fs::read(p).ok()).map(FontData::from_owned)
+            .iter().find_map(|p| std::fs::File::open(p).ok())
+            // Mapped, not read: the ~20 MB font stays file-backed and only the pages of glyphs actually drawn become resident.
+            // Leaked because the font lives for the whole process.
+            .and_then(|f| unsafe { memmap2::Mmap::map(&f) }.ok())
+            .map(|m| FontData::from_static(&Box::leak(Box::new(m))[..]).into())
     }).as_ref()
 }
 
@@ -163,7 +167,7 @@ pub fn set_fonts(ctx: &Context, user: &str) -> bool {
     defs.font_data.insert("kosugi".into(), FontData::from_static(include_bytes!("../assets/fonts/KosugiMaru-Regular.ttf")).into());
     // Hangul and the rest of CJK: the bundled fonts have none, so use the system's Noto CJK when there is one (always on Android).
     let cjk = system_cjk();
-    if let Some(d) = cjk { defs.font_data.insert("cjk".into(), d.clone().into()); }
+    if let Some(d) = cjk { defs.font_data.insert("cjk".into(), d.clone()); }
     #[cfg(not(target_os = "android"))]
     let mut font_lookup = (!user.is_empty()).then(|| {
         use fontique::{Collection, CollectionOptions, SourceCache};
