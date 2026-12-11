@@ -787,15 +787,9 @@ impl App {
         }
         let hot = ctx.calm_bool(r.id.with("hot"), r.hovered(), 0.09);
         self.search_hot = hot;
-        // On the Search page the pill wears the selected page's colour, as a sidebar row does, so it is clear where you are.
         let on_search = self.route == Route::Search;
-        let base = if on_search { t.axc } else { t.s2 };
-        p.rect_filled(pill, rad(16.), base.lerp_to_gamma(t.tx, if on_search { 0.06 * hot } else { hot }));
-        if on_search {
-            p.rect_stroke(pill, rad(16.), egui::Stroke::new(1., t.ax.gamma_multiply(0.4)), egui::StrokeKind::Inside);
-        }
-        let ink = if on_search { t.tx } else { t.tm };
-        icon(ui, icon!("search"), pos2(pill.min.x + 20., cy), 16., ink);
+        p.rect_filled(pill, rad(16.), t.s2.lerp_to_gamma(t.s3, hot));
+        icon(ui, icon!("search"), pos2(pill.min.x + 20., cy), 16., t.tm);
         // The field keeps what was typed on every page; the x beside it clears it.
         let drafted = !self.search_draft.is_empty();
         let mut clear = false;
@@ -805,14 +799,14 @@ impl App {
             if xh.hovered() {
                 ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
             }
-            icon(ui, icon!("x"), xr.center(), 14., if xh.hovered() { t.tx } else { ink });
+            icon(ui, icon!("x"), xr.center(), 14., if xh.hovered() { t.tx } else { t.tm });
             clear = xh.clicked();
         } else {
             let (kbd, kf) = ("Ctrl K", egui::FontId::monospace(10.5));
             p.text(pos2(pill.max.x - 12., cy), egui::Align2::RIGHT_CENTER, kbd, kf, if on_search { t.tm } else { t.tf });
         }
         let tail = if drafted { 38. } else { text_w(&p, "Ctrl K", egui::FontId::monospace(10.5)) + 8. };
-        trunc(&p, pos2(pill.min.x + 36., cy), (pill.max.x - 12. - tail - (pill.min.x + 36.)).max(0.), if drafted { self.search_draft.as_str() } else { "Search" }, font(13.), if drafted { t.tx } else { ink });
+        trunc(&p, pos2(pill.min.x + 36., cy), (pill.max.x - 12. - tail - (pill.min.x + 36.)).max(0.), if drafted { self.search_draft.as_str() } else { "Search" }, font(13.), if drafted { t.tx } else { t.tm });
         if clear {
             self.search_draft.clear();
             if on_search && !self.submitted.is_empty() {
