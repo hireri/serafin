@@ -405,13 +405,16 @@ object Services {
         SuggestDto(s.queries, items.mapNotNull { it.toItem() })
     }
 
-    suspend fun explore(): List<SectionDto> {
-        val e = YouTube.explore().getOrThrow()
-        return listOf(
-            SectionDto("New releases", e.newReleaseAlbums.mapNotNull { it.toItem() }),
-            // Mood/genre browse params are not wired to a page yet, so they are plain labels for now.
-            SectionDto("Moods & genres", e.moodAndGenres.map { ItemDto("mood", it.endpoint.params ?: it.endpoint.browseId, it.title) }),
-        ).filter { it.items.isNotEmpty() }
+    suspend fun explore(): List<SectionDto> = coroutineScope {
+        val explore = async { YouTube.explore() }
+        val charts = async { YouTube.getChartsPage() }
+        val (e, c) = explore.await() to charts.await()
+        // Either half failing leaves the other; only both failing is an error.
+        if (e.isFailure && c.isFailure) throw e.exceptionOrNull()!!
+        val shelves = mutableListOf<SectionDto>()
+        e.getOrNull()?.let { shelves += SectionDto("New releases", it.newReleaseAlbums.mapNotNull { a -> a.toItem() }) }
+        c.getOrNull()?.sections?.forEach { shelves += SectionDto(it.title, it.items.mapNotNull { i -> i.toItem() }) }
+        shelves.filter { it.items.isNotEmpty() }
     }
 
     /** One song with its album (feed items often lack it). */

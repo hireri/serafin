@@ -2,12 +2,11 @@
 
 use super::gesture::{haptic, Haptic};
 use crate::app::{App, Route};
-use crate::gfx::{bezier, font, font_w, icon, text_w, tween, trunc, Weight};
+use crate::gfx::{bezier, font, font_w, icon, tween, trunc, Weight};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, Context, Id, Key, Rect, Sense, Ui};
 
 pub const TOP_H: f32 = 52.;
 /// Narrowest a source pill in the search bar gets.
-const MIN_PILL: f32 = 92.;
 pub const DOCK_H: f32 = 64.;
 pub const DOCK_H_MINI: f32 = 56.;
 pub const DOCK_H_COMPACT: f32 = 52.;
@@ -42,8 +41,10 @@ pub struct Dock {
     pub q: String,
     /// When `q` last changed; the search runs once typing pauses.
     pub q_at: f64,
-    /// Selected chip of the sources bar (0 = everywhere).
+    /// Selected source chip on the search page (0 = everywhere), and the selected kind of result.
     pub src: usize,
+    pub src_menu: bool,
+    pub ty: usize,
     /// Pill drag: (press x, tab index at the press, drag started).
     drag: Option<(f32, usize, bool, f32)>,
     /// Indicator position in tab units as drawn, where it glided from, when, and the tab it is heading to.
@@ -52,8 +53,6 @@ pub struct Dock {
     ind_t0: f64,
     ind_to: usize,
     focus: bool,
-    /// Top of the sources bar last frame, so the search page can end above it.
-    pub src_top: f32,
     /// How far the dock has become the search bar, last frame (0..1).
     pub search_k: f32,
     pub collapsed: bool,
@@ -116,7 +115,7 @@ impl App {
         }
         self.recents.retain(|s| !lq.starts_with(&s.to_lowercase()));
         self.recents.insert(0, q);
-        self.recents.truncate(5);
+        self.recents.truncate(crate::palette::RECENTS);
     }
 
     pub(crate) fn phone_search_open(&mut self, on: bool) {
@@ -431,71 +430,6 @@ impl App {
         }
         self.submitted = d.q.trim().to_owned();
     }
-
-    /// Sources chips above the search bar: one chip per search source, "Everywhere" first.
-    pub(crate) fn phone_src_bar(&mut self, ui: &mut Ui, full: Rect, lift: f32, ime: f32, k: f32) {
-        let t = self.t;
-        // One provider: nothing to pick between, so the bar gives way to the mini player.
-        let a = ((k - 0.2) / 0.8).clamp(0., 1.);
-        let srcs = if a < 0.01 { Vec::new() } else { self.sources.typed_for("search") };
-        let a = if srcs.len() < 2 { 0. } else { a };
-        if a < 0.01 {
-            self.phone.dock.src_top = full.max.y;
-            return;
-        }
-        let up = lift_for_ime(full, ime, lift) * k;
-        let bottom = full.max.y - lift - 98. - up + (1. - a) * 10.;
-        let bar = Rect::from_min_max(pos2(full.min.x + DOCK_SIDE, bottom - 50.), pos2(full.max.x - DOCK_SIDE, bottom));
-        self.phone.dock.src_top = bar.min.y;
-        super::scroll::block(ui.ctx(), bar, false);
-        let mut labels = vec![("Everywhere".to_string(), String::new())];
-        labels.extend(srcs);
-        let ui = &mut App::region(ui, bar.expand2(vec2(0., 30.)));
-        ui.set_opacity(a);
-        crate::glass::bar(ui.painter(), bar, 22., t.s2.gamma_multiply(0.6), t.tx.gamma_multiply(0.09), a);
-        let inner = bar.shrink(8.);
-        // Each pill is its logo and name with a minimum width; spare room is shared out evenly, and a bar that is too full scrolls.
-        let font = font_w(13., Weight::Semi);
-        let want: Vec<f32> = labels.iter().map(|(l, _)| (text_w(ui.painter(), l, font.clone()) + 14. + 18. + 6. + 14.).max(MIN_PILL)).collect();
-        let gaps = 6. * (labels.len() - 1) as f32;
-        let spare = (inner.width() - want.iter().sum::<f32>() - gaps).max(0.);
-        let widths: Vec<f32> = want.iter().map(|w| w + spare / want.len() as f32).collect();
-        let total = widths.iter().sum::<f32>() + gaps;
-        let off_id = Id::NULL.with("src-off");
-        let over = (total - inner.width()).max(0.);
-        // The strip runs the bar's full width, so pills slide out under its rounded ends instead of stopping at the padding.
-        let off = if over > 0. { super::home::hscroll(ui, off_id, bar, total + 16., false) } else { 0. };
-        let ui = &mut App::region(ui, bar);
-        let mut x = inner.min.x - off;
-        for (i, ((l, ty), cw)) in labels.iter().zip(&widths).enumerate() {
-            let r = Rect::from_min_size(pos2(x, inner.min.y), vec2(*cw, inner.height()));
-            x += cw + 6.;
-            if r.max.x < bar.min.x || r.min.x > bar.max.x {
-                continue;
-            }
-            let on = self.phone.dock.src == i;
-            let hit = ui.interact(r.intersect(bar), off_id.with(i), Sense::click());
-            if on {
-                clipped_pill(ui.painter(), r, bar, 22., t.tx);
-            } else if hit.is_pointer_button_down_on() {
-                clipped_pill(ui.painter(), r, bar, 22., t.s3);
-            }
-            let ink = if on { t.s0 } else { t.tx };
-            // Logo and name, centered together.
-            let tw = text_w(ui.painter(), l, font.clone());
-            let x0 = r.center().x - (18. + 6. + tw) / 2.;
-            let c = pos2(x0 + 9., r.center().y);
-            if ty.is_empty() {
-                icon(ui, icon!("grid"), c, 18., ink);
-            } else {
-                super::controls::source_logo(ui, ty, c, 18., ink);
-            }
-            ui.painter().text(pos2(x0 + 18. + 6., r.center().y), Align2::LEFT_CENTER, l, font_w(13., if on { Weight::Semi } else { Weight::Medium }), ink);
-            if hit.clicked() {
-                self.phone.dock.src = i;
-            }
-        }
-    }
 }
 
 /// How far the keyboard pushes the search bar up: its height minus the space the dock's own margin already leaves.
@@ -520,27 +454,4 @@ pub fn ime(_ctx: &Context) -> f32 {
 #[allow(dead_code)]
 pub fn title(p: &egui::Painter, at: egui::Pos2, w: f32, text: &str, color: Color32) {
     trunc(p, at, w, text, font_w(30., Weight::Bold), color);
-}
-
-/// A stadium `r` filled only where it lies inside the rounded rect `bar` (corner radius `rad`): each outline point is pulled in
-/// to the bar's edge at its height, which is the exact cut for a shape sliding sideways under rounded ends.
-fn clipped_pill(p: &egui::Painter, r: Rect, bar: Rect, rad: f32, fill: Color32) {
-    let edge = |y: f32| {
-        let d = (y - bar.min.y).min(bar.max.y - y).clamp(0., rad);
-        rad - (rad * rad - (rad - d) * (rad - d)).max(0.).sqrt()
-    };
-    let (cr, n) = (r.height() / 2., 12);
-    let mut pts = Vec::with_capacity(2 * n + 2);
-    // Left cap top -> bottom, then right cap bottom -> top.
-    for (cx, from) in [(r.min.x + cr, std::f32::consts::FRAC_PI_2), (r.max.x - cr, -std::f32::consts::FRAC_PI_2)] {
-        for i in 0..=n {
-            let a = from + std::f32::consts::PI * i as f32 / n as f32;
-            pts.push(pos2(cx + a.cos() * cr, r.center().y - a.sin() * cr));
-        }
-    }
-    for q in &mut pts {
-        let e = edge(q.y);
-        q.x = q.x.clamp(bar.min.x + e, bar.max.x - e);
-    }
-    p.add(egui::Shape::convex_polygon(pts, fill, egui::Stroke::NONE));
 }

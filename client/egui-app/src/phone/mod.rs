@@ -184,11 +184,7 @@ impl App {
         }
         let (k, dk) = self.phone_dock(ui, full, lift, e, ime);
         self.phone.anim.dock_k = dk;
-        self.phone_src_bar(ui, full, lift, ime, k);
-        // With one provider there is no source bar, so the mini player stays and rides up with the keyboard instead of fading.
-        let single = self.sources.typed_for("search").len() < 2;
-        let (fade, up) = if single { (0., shell::lift_for_ime(full, ime, lift) * k) } else { (k, 0.) };
-        self.phone_mini(ui, full, fade, up);
+        self.phone_mini(ui, full, 0., shell::lift_for_ime(full, ime, lift) * k);
         self.phone_player(ui, full);
         if self.route == crate::app::Route::Settings {
             scroll::clear_non_modal_blocks(&ctx);
@@ -397,12 +393,7 @@ impl App {
         let was = scroll::inert(c.ctx());
         scroll::set_inert(c.ctx(), was || other.is_some());
         scroll::mute(&mut c);
-        // Search results end above the sources bar.
-        let mut body = r;
-        if key == 3 {
-            body.max.y = body.max.y.min(self.phone.dock.src_top - 8.);
-        }
-        self.phone_content_of(&mut c, body, key);
+        self.phone_content_of(&mut c, r, key);
         scroll::set_inert(c.ctx(), was);
         if let Some(l) = other.as_mut() {
             self.swap_loc(l);

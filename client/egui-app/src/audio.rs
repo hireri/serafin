@@ -115,6 +115,53 @@ struct ChunkCache {
     ready: Condvar,
 }
 
+/// The daemon's proxy as ureq wants it, or `None` when it is off (or the daemon can't be asked).
+fn proxy() -> Option<ureq::Proxy> {
+    let d: crate::settings::Daemon = match crate::backend::get("/settings") {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("audio: proxy unknown, fetching direct: {e}");
+            return None;
+        }
+    };
+    let url = d.proxy_url()?;
+    match ureq::Proxy::new(&url) {
+        Ok(p) => Some(p),
+        Err(e) => {
+            eprintln!("audio: unusable proxy {url}: {e}");
+            None
+        }
+    }
+}
+
+/// Agent for a stream, and for downloading one: a YouTube stream goes through the daemon's proxy, since the player
+/// request that signed its URL went through it and googlevideo serves the URL only to the address that asked for it.
+/// Every other source is asked directly, as the daemon does, so a local Jellyfin or Navidrome server keeps working.
+fn agent(url: &str) -> ureq::Agent {
+    let mut b = ureq::AgentBuilder::new().timeout(Duration::from_secs(30));
+    if url.contains(".googlevideo.com") {
+        if let Some(p) = proxy() {
+            b = b.proxy(p);
+        }
+    }
+    b.build()
+}
+
+/// A refused range request, with the start of the body: googlevideo's 403 names its reason (an expired URL, one signed
+/// for another address, a bot check) and the status alone does not.
+fn refused(status: u16, resp: ureq::Response) -> io::Error {
+    if status < 400 {
+        return io::Error::other(format!("unexpected HTTP {status}"));
+    }
+    let mut body = Vec::with_capacity(200);
+    let _ = resp.into_reader().take(200).read_to_end(&mut body);
+    let why = String::from_utf8_lossy(&body).split_whitespace().collect::<Vec<_>>().join(" ");
+    io::Error::other(match why.is_empty() {
+        true => format!("unexpected HTTP {status}"),
+        false => format!("unexpected HTTP {status}: {why}"),
+    })
+}
+
 /// Fetches `chunk`-sized byte ranges of the stream into a shared cache. Cheap to clone for background prefetches.
 #[derive(Clone)]
 struct Fetcher {
@@ -177,9 +224,14 @@ impl Fetcher {
         for (k, v) in &self.info.headers {
             req = req.set(k, v);
         }
-        let resp = req.call().map_err(|e| io::Error::other(e.to_string()))?;
+        let resp = match req.call() {
+            Ok(r) => r,
+            // ureq 2 reports a 4xx/5xx as this error; the response it carries still has the body that says why.
+            Err(ureq::Error::Status(code, r)) => return Err(refused(code, r)),
+            Err(e) => return Err(io::Error::other(e.to_string())),
+        };
         if resp.status() != 206 {
-            return Err(io::Error::other(format!("unexpected HTTP {}", resp.status())));
+            return Err(refused(resp.status(), resp));
         }
         let total = resp.header("Content-Range").and_then(|cr| cr.rsplit('/').next()).and_then(|t| t.parse().ok());
         let len = end - start + 1;
@@ -206,7 +258,7 @@ impl HttpSource {
         let cache = Arc::new(ChunkCache::default());
         cache.state.lock().unwrap().keep = (CACHE_BYTES / chunk).clamp(3, 16) as usize;
         let f = Fetcher {
-            agent: ureq::AgentBuilder::new().timeout(Duration::from_secs(30)).build(),
+            agent: agent(&info.url),
             info: Arc::new(info.clone()),
             chunk,
             cache,

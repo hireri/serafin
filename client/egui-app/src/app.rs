@@ -111,6 +111,8 @@ pub struct Loc {
     search: bool,
     /// Phone dock tab the page was under, so back moves the dock too.
     tab: crate::phone::shell::Tab,
+    /// Desktop: the search shown, when the route is Search.
+    query: String,
 }
 
 impl Loc {
@@ -152,7 +154,7 @@ impl Loc {
 
     /// The root page of a phone dock tab.
     pub(crate) fn tab_root(self, route: Route, tab: crate::phone::shell::Tab) -> Loc {
-        Loc { route, sel: None, tab, origin: None, search: false, ..self }
+        Loc { route, sel: None, tab, origin: None, search: false, query: String::new(), ..self }
     }
 }
 
@@ -208,6 +210,10 @@ pub struct App {
     pub lib_rev: usize,
     /// Query the Search page shows, set by the palette.
     pub submitted: String,
+    /// What the search field holds while it is idle and unfocused, so text survives closing the overlay.
+    pub(crate) search_draft: String,
+    /// Bumped on every submit so a new search starts on All, at the top.
+    pub(crate) search_n: u32,
     pub data: Arc<Data>,
     /// Album/artist/playlist shown by the Album and Artist routes: (endpoint segment, browse id).
     pub sel: Option<(&'static str, String)>,
@@ -231,7 +237,7 @@ pub struct App {
     pub viewer: Option<crate::viewer::Viewer>,
     /// Command palette (Ctrl K) while open. Drawn by `App::palette`.
     pub palette: Option<crate::palette::State>,
-    /// Last searches run from the palette, newest first (max 5). Kept between runs.
+    /// Last searches run from the palette, newest first (max 6). Kept between runs.
     pub recents: Vec<String>,
     /// Profile dropdown: when it opened, while it is open. Drawn by `App::me_dropdown`.
     pub(crate) me_menu: Option<f64>,
@@ -304,7 +310,7 @@ pub struct App {
     seek_run: (f32, f64, u32),
     started: bool,
     /// Playlist waiting on the delete popup: (id, label).
-    delete_ask: Option<(String, String, String)>,
+    pub(crate) delete_ask: Option<(String, String, String)>,
     /// Songs waiting for a playlist to be picked from the "Add to playlist" menu, and where it opened.
     pub pl_pick: Option<(egui::Pos2, Vec<Track>)>,
     /// The picker offers only "New playlist…" (from the Library's + or a selection).
@@ -510,6 +516,8 @@ impl App {
             lib_loaded: false,
             lib_rev: 0,
             submitted: String::new(),
+            search_draft: String::new(),
+            search_n: 0,
             data: Arc::new(Data::new()),
             sel: None,
             song: None,
@@ -779,15 +787,45 @@ impl App {
         }
         let hot = ctx.calm_bool(r.id.with("hot"), r.hovered(), 0.09);
         self.search_hot = hot;
-        p.rect_filled(pill, rad(16.), t.s2.lerp_to_gamma(t.s3, hot));
-        icon(ui, icon!("search"), pos2(pill.min.x + 20., cy), 16., t.tm);
-        let (kbd, kf) = ("Ctrl K", egui::FontId::monospace(10.5));
-        let searched = self.route == Route::Search && !self.submitted.is_empty();
-        let kw = text_w(&p, kbd, kf.clone());
-        p.text(pos2(pill.max.x - 12., cy), egui::Align2::RIGHT_CENTER, kbd, kf, t.tf);
-        trunc(&p, pos2(pill.min.x + 36., cy), pill.max.x - 12. - kw - 8. - (pill.min.x + 36.), if searched { &self.submitted } else { "Search" }, font(13.), if searched { t.tx } else { t.tm });
-        if r.clicked() {
-            self.open_palette(&ctx, crate::palette::Mode::Search);
+        // On the Search page the pill wears the selected page's colour, as a sidebar row does, so it is clear where you are.
+        let on_search = self.route == Route::Search;
+        let base = if on_search { t.axc } else { t.s2 };
+        p.rect_filled(pill, rad(16.), base.lerp_to_gamma(t.tx, if on_search { 0.06 * hot } else { hot }));
+        if on_search {
+            p.rect_stroke(pill, rad(16.), egui::Stroke::new(1., t.ax.gamma_multiply(0.4)), egui::StrokeKind::Inside);
+        }
+        let ink = if on_search { t.tx } else { t.tm };
+        icon(ui, icon!("search"), pos2(pill.min.x + 20., cy), 16., ink);
+        // The field keeps what was typed on every page; the x beside it clears it.
+        let drafted = !self.search_draft.is_empty();
+        let mut clear = false;
+        if drafted {
+            let xr = Rect::from_center_size(pos2(pill.max.x - 20., cy), vec2(24., 24.));
+            let xh = ui.interact(xr, ui.scope_id().with("pill-clear"), egui::Sense::click());
+            if xh.hovered() {
+                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            icon(ui, icon!("x"), xr.center(), 14., if xh.hovered() { t.tx } else { ink });
+            clear = xh.clicked();
+        } else {
+            let (kbd, kf) = ("Ctrl K", egui::FontId::monospace(10.5));
+            p.text(pos2(pill.max.x - 12., cy), egui::Align2::RIGHT_CENTER, kbd, kf, if on_search { t.tm } else { t.tf });
+        }
+        let tail = if drafted { 38. } else { text_w(&p, "Ctrl K", egui::FontId::monospace(10.5)) + 8. };
+        trunc(&p, pos2(pill.min.x + 36., cy), (pill.max.x - 12. - tail - (pill.min.x + 36.)).max(0.), if drafted { self.search_draft.as_str() } else { "Search" }, font(13.), if drafted { t.tx } else { ink });
+        if clear {
+            self.search_draft.clear();
+            if on_search && !self.submitted.is_empty() {
+                self.set_query("");
+            }
+        } else if r.clicked() {
+            // On the Search page the overlay opens over it; from elsewhere a query already in the bar is brought along, selected,
+            // with the page's empty state under it, so Enter runs it again or typing replaces it.
+            if crate::phone::is_phone() || self.route == Route::Search || drafted {
+                self.open_palette(&ctx, crate::palette::Mode::Search);
+            } else {
+                self.go(Route::Search);
+            }
         }
     }
 
@@ -1138,7 +1176,7 @@ impl App {
     }
 
     pub(crate) fn here(&self) -> Loc {
-        Loc { route: self.route, sel: self.sel.clone(), song: self.song.clone(), origin: self.origin.clone(), search: self.phone.dock.searching, tab: self.phone.dock.tab }
+        Loc { route: self.route, sel: self.sel.clone(), song: self.song.clone(), origin: self.origin.clone(), search: self.phone.dock.searching, tab: self.phone.dock.tab, query: if self.route == Route::Search { self.submitted.clone() } else { String::new() } }
     }
 
     /// Swaps the shown page with `l` without touching history, to draw a page that was just left.
@@ -1173,6 +1211,9 @@ impl App {
             self.reload_custom();
             self.data.settings.reset();
         }
+        if l.route == Route::Search && !crate::phone::is_phone() {
+            self.submitted = l.query.clone();
+        }
         (self.route, self.sel, self.song, self.origin, self.phone.dock.tab) = (l.route, l.sel, l.song, l.origin, l.tab);
         self.phone.dock.searching = l.search;
         was
@@ -1181,7 +1222,7 @@ impl App {
     /// Opens a route that needs no selection (nav, settings, search).
     pub fn go(&mut self, r: Route) {
         if r != self.route {
-            let sel = self.sel.clone();
+            let sel = if r == Route::Search { None } else { self.sel.clone() };
             self.open(r, sel);
         }
     }
@@ -1203,7 +1244,7 @@ impl App {
         if r == self.route && sel == self.sel && !self.phone.dock.searching {
             return;
         }
-        self.visit(Loc { route: r, sel, song, origin, search: false, tab: self.phone.dock.tab });
+        self.visit(Loc { route: r, sel, song, origin, search: false, tab: self.phone.dock.tab, query: String::new() });
     }
 
     /// Makes `l` the current page and records the one left in the back history.
@@ -1214,6 +1255,19 @@ impl App {
         }
         self.back.push(was);
         self.fwd.clear();
+    }
+
+    /// Shows `q` on the Search page as a new history entry, starting fresh on All at the top.
+    pub(crate) fn set_query(&mut self, q: &str) {
+        self.search_n += 1;
+        if self.route == Route::Search && self.submitted != q && !crate::phone::is_phone() {
+            let l = Loc { query: q.to_string(), ..self.here() };
+            self.visit(l);
+        } else {
+            self.go(Route::Search);
+        }
+        self.submitted = q.to_string();
+        self.search_draft = q.to_string();
     }
 
     pub fn open_artist(&mut self, id: &str) {
@@ -1791,6 +1845,7 @@ impl eframe::App for App {
         if crate::phone::is_phone() {
             crate::phone::shot(&ctx);
         }
+        self.search_page_typing(&ctx);
         crate::viz::pace(&ctx, self.im.on);
         if ctx.input(|i| i.viewport().close_requested()) && self.opts.close_tray && crate::tray::hide_on_close() {
             crate::tray::hide(&ctx);

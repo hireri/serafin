@@ -959,6 +959,8 @@ pub struct Data {
     pub status: Remote<backend::Status>,
     pub settings: Remote<crate::settings::Daemon>,
     pub home: Remote<Vec<Section>>,
+    /// YouTube Music's explore shelves (new releases), for the empty Search page.
+    pub explore: Remote<Vec<Section>>,
     pub history: Remote<Log>,
     /// Number of Spotify playlists (its listening history is not exposed).
     pub spotify: Remote<Vec<Item>>,
@@ -1003,12 +1005,13 @@ impl Data {
             status: Remote::new(),
             settings: Remote::new(),
             home: Remote::new(),
+            explore: Remote::new(),
             history: Remote::new(),
             spotify: Remote::new(),
             library: Remote::new(),
             lib_rev: AtomicUsize::new(0),
-            searches: Mutex::new(Cache::new(16)),
-            item_searches: Mutex::new(Cache::new(16)),
+            searches: Mutex::new(Cache::new(if cfg!(target_os = "android") { 16 } else { 32 })),
+            item_searches: Mutex::new(Cache::new(if cfg!(target_os = "android") { 16 } else { 64 })),
             discos: Mutex::new(Cache::new(if cfg!(target_os = "android") { 12 } else { 24 })),
             details: Mutex::new(Cache::new(if cfg!(target_os = "android") { 32 } else { 48 })),
             suggests: Mutex::new(Cache::new(32)),
@@ -1329,6 +1332,15 @@ impl Data {
             s
         }));
         r
+    }
+
+    /// Starts loading the explore shelves, if it hasn't.
+    pub fn ensure_explore(&self, ctx: &Context) {
+        self.explore.ensure(ctx, || {
+            let mut v: Vec<Section> = backend::get("/youtube/explore")?;
+            v.iter_mut().for_each(|s| s.source = Some("youtube".into()));
+            Ok(v)
+        });
     }
 
     /// Starts loading the play log behind History & stats, if it hasn't.

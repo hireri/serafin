@@ -223,7 +223,8 @@ const CLOSE: f64 = 0.12;
 /// Open timings in seconds: scrim fade, box scale and rise.
 const OPEN_VEIL: f32 = 0.1;
 const OPEN_BOX: f32 = 0.2;
-const RECENTS: usize = 5;
+/// How many past searches are kept and shown, on every layout.
+pub(crate) const RECENTS: usize = 6;
 
 fn height(l: &Line) -> f32 {
     match l {
@@ -277,12 +278,16 @@ impl App {
         if self.palette.as_ref().is_some_and(|s| s.closing.is_none()) {
             return;
         }
+        // Search lives on the Search page, so the overlay sits over it (and closing leaves you there, not back where you were).
+        if mode == Mode::Search && !crate::phone::is_phone() {
+            self.go(Route::Search);
+        }
         self.me_menu = None;
         self.ctx_menu = None;
         self.lib_menu = false;
         self.vol_open = false;
-        // On the Search page search reopens on the query shown there, selected so typing replaces it.
-        let query = if mode == Mode::Search && self.route == Route::Search { self.submitted.clone() } else { String::new() };
+        // The field reopens on what the bar was showing, selected so typing replaces it; the page under it starts empty.
+        let query = if mode == Mode::Search && self.route == Route::Search { self.search_draft.clone() } else { String::new() };
         let id = Id::unique("palette-input");
         let mut edit = egui::text_edit::TextEditState::load(ctx, id).unwrap_or_default();
         edit.cursor.set_char_range(Some(egui::text::CCursorRange::select_all_str(&query)));
@@ -314,14 +319,66 @@ impl App {
         self.recents.truncate(RECENTS);
     }
 
-    fn run_search(&mut self, q: &str) {
+    pub(crate) fn run_search(&mut self, q: &str) {
         let q = q.trim();
         if q.is_empty() {
             return;
         }
         self.remember_search(q);
-        self.submitted = q.to_string();
-        self.go(Route::Search);
+        self.set_query(q);
+    }
+
+    /// On the Search page the field is not forced: it takes focus only when the user clicks it or starts typing.
+    pub(crate) fn search_page_typing(&mut self, ctx: &Context) {
+        if crate::phone::is_phone() || self.route != Route::Search || self.palette.is_some() {
+            return;
+        }
+        let busy = self.me_menu.is_some()
+            || self.ctx_menu.is_some()
+            || self.lib_menu
+            || self.vol_open
+            || self.eq_open.is_some()
+            || self.party_open.is_some()
+            || self.name_ask.is_some()
+            || self.delete_ask.is_some()
+            || self.pl_pick.is_some()
+            || self.link.is_some();
+        if busy {
+            return;
+        }
+        let typed: String = ctx.input_mut(|i| {
+            if i.modifiers.command {
+                return String::new();
+            }
+            let mut typed = String::new();
+            i.events.retain(|e| match e {
+                egui::Event::Text(s) => {
+                    typed.push_str(s);
+                    false
+                }
+                _ => true,
+            });
+            typed
+        });
+        if typed.is_empty() {
+            return;
+        }
+        // Refocus the field with the typed text continuing what it already showed.
+        let mut q = self.search_draft.clone();
+        q.push_str(&typed);
+        self.open_palette(ctx, Mode::Search);
+        let now = ctx.input(|i| i.time);
+        let id = Id::unique("palette-input");
+        if let Some(st) = self.palette.as_mut() {
+            st.base = q.clone();
+            st.query = q.clone();
+            st.typed = now;
+        }
+        let len = q.chars().count();
+        self.search_draft = q;
+        let mut edit = egui::text_edit::TextEditState::load(ctx, id).unwrap_or_default();
+        edit.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(len))));
+        edit.store(ctx, id);
     }
 
     pub fn palette(&mut self, ctx: &Context) {
@@ -640,6 +697,9 @@ impl App {
         if let Some(s) = rm {
             self.recents.retain(|r| *r != s);
         }
+        if search {
+            self.search_draft = st.query.clone();
+        }
         self.palette = Some(st);
         if let Some(kind) = run {
             match kind {
@@ -737,12 +797,12 @@ mod tests {
     fn rows_follow_the_mode_and_typing_state() {
         let rows = |lines: &[Line]| lines.iter().filter_map(|l| if let Line::Row(k) = l { Some(k.clone()) } else { None }).collect::<Vec<_>>();
         let song = |t: String| Item { r#type: "song".into(), title: t, ..Default::default() };
-        let recents: Vec<String> = ["a", "b", "c", "d", "e", "f"].map(String::from).into();
+        let recents: Vec<String> = ["a", "b", "c", "d", "e", "f", "g"].map(String::from).into();
         let grid: Vec<Item> = (0..8).map(|i| song(format!("Top {i}"))).collect();
-        // Empty search box: up to five recents, then the eight most played; no commands.
+        // Empty search box: the six latest recents, then the eight most played; no commands.
         let empty = rows(&build(Mode::Search, "", &recents, None, false, &grid));
-        assert!(matches!(&empty[..6], [Kind::Recent(_), Kind::Recent(_), Kind::Recent(_), Kind::Recent(_), Kind::Recent(_), Kind::Tile(_, 0)]));
-        assert_eq!(empty.len(), 13);
+        assert!(matches!(&empty[..7], [Kind::Recent(_), Kind::Recent(_), Kind::Recent(_), Kind::Recent(_), Kind::Recent(_), Kind::Recent(_), Kind::Tile(_, 0)]));
+        assert_eq!(empty.len(), 14);
         // Commands: only entries, never search rows.
         let cmds = rows(&build(Mode::Command, "next", &recents, None, false, &grid));
         assert!(matches!(&cmds[..], [Kind::Entry(_)]));

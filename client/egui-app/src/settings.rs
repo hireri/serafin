@@ -188,6 +188,11 @@ pub struct Opts {
     pub hide_top_picks: bool,
     pub hide_shorts: bool,
     pub music_only: bool,
+    /// Parts of the phone's search page while the box is empty.
+    pub search_chips: bool,
+    pub search_recents: bool,
+    pub search_browse: bool,
+    pub search_top_played: bool,
     /// Sidebar shortcuts to Liked songs, Downloads and History & stats.
     pub auto_playlists: bool,
     /// Look for a newer release once at startup.
@@ -225,7 +230,7 @@ pub struct Opts {
 
 impl Default for Opts {
     fn default() -> Self {
-        Opts { compact: false, hide_off: false, home_layout: 0, tint: true, mode: 0, colours: Colours::Artwork, custom: false, auto_theme: true, accent: 0, spotify_direct: false, spotify_connect: false, crossfade: 0, gapless: true, endless: true, video: true, video_h: VIDEO_HEIGHTS[0], discord: true, discord_paused: false, discord_party: true, discord_join: false, discord_type: 0, discord_status: 0, discord_link: 0, discord_link2: 0, party_auto_accept: false, party_auto_sync: true, party_fallback: true, notify_requests: true, notify_people: true, notify_ended: true, notify_background: true, cache_mb: 512, local_dirs: Vec::new(), shuffle_local: false, hide_explicit: false, hide_video: false, show_bio: true, show_subs: true, show_monthly: true, artist_banner: true, pure_black: false, normalize: true, independent_volume: false, font: String::new(), romaji: false, lyrics_best: true, lyrics_size: 100, lyrics_center: false, lyrics_follow: true, lyrics_tap_seek: true, reduce_motion: false, close_tray: true, start_minimized: false, autostart: false, seek_step: 5, vol_step: 5, no_dupes: true, add_top: false, keep_search: true, ui_scale: 100, opacity: 100, scroll_speed: 100, target_lufs: -14, eq: Default::default(), eq_presets: Vec::new(), remember_modes: true, sleep_fade: false, sleep_extend: true, sleep_auto: false, sleep_at: 23 * 60, sleep_wk: false, sleep_at_wk: 24 * 60 - 30, sleep_log: Vec::new(), sleep_told: 0, progressive_seek: false, image_cache: 96, hide_recents: false, hide_moods: false, hide_top_picks: false, hide_shorts: false, music_only: false, auto_playlists: true, auto_update: true, restore_queue: true, skip_on_error: true, output: String::new(), viz_style: 1, viz_logo: true, logo: 1, viz_ambient: false, viz_wave: false, viz_fps: 60, cover_style: 0, immersive_style: 0, immersive_window: false, sync_player_theme: false, crop_videos: false, custom_titlebar: true }
+        Opts { compact: false, hide_off: false, home_layout: 0, tint: true, mode: 0, colours: Colours::Artwork, custom: false, auto_theme: true, accent: 0, spotify_direct: false, spotify_connect: false, crossfade: 0, gapless: true, endless: true, video: true, video_h: VIDEO_HEIGHTS[0], discord: true, discord_paused: false, discord_party: true, discord_join: false, discord_type: 0, discord_status: 0, discord_link: 0, discord_link2: 0, party_auto_accept: false, party_auto_sync: true, party_fallback: true, notify_requests: true, notify_people: true, notify_ended: true, notify_background: true, cache_mb: 512, local_dirs: Vec::new(), shuffle_local: false, hide_explicit: false, hide_video: false, show_bio: true, show_subs: true, show_monthly: true, artist_banner: true, pure_black: false, normalize: true, independent_volume: false, font: String::new(), romaji: false, lyrics_best: true, lyrics_size: 100, lyrics_center: false, lyrics_follow: true, lyrics_tap_seek: true, reduce_motion: false, close_tray: true, start_minimized: false, autostart: false, seek_step: 5, vol_step: 5, no_dupes: true, add_top: false, keep_search: true, ui_scale: 100, opacity: 100, scroll_speed: 100, target_lufs: -14, eq: Default::default(), eq_presets: Vec::new(), remember_modes: true, sleep_fade: false, sleep_extend: true, sleep_auto: false, sleep_at: 23 * 60, sleep_wk: false, sleep_at_wk: 24 * 60 - 30, sleep_log: Vec::new(), sleep_told: 0, progressive_seek: false, image_cache: 96, hide_recents: false, hide_moods: false, hide_top_picks: false, hide_shorts: false, music_only: false, search_chips: true, search_recents: true, search_browse: true, search_top_played: true, auto_playlists: true, auto_update: true, restore_queue: true, skip_on_error: true, output: String::new(), viz_style: 1, viz_logo: true, logo: 1, viz_ambient: false, viz_wave: false, viz_fps: 60, cover_style: 0, immersive_style: 0, immersive_window: false, sync_player_theme: false, crop_videos: false, custom_titlebar: true }
     }
 }
 
@@ -251,6 +256,25 @@ struct Proxy {
     url: String,
     username: String,
     password: String,
+}
+
+impl Daemon {
+    /// The proxy as a URL ureq takes (`None` when it is off). The player request already goes through it, and
+    /// googlevideo serves a signed stream URL only to the address that asked for it, so audio has to leave through
+    /// the same one. The daemon stores `host:port`; `socks` support needs ureq's `socks-proxy` feature.
+    pub fn proxy_url(&self) -> Option<String> {
+        let p = &self.proxy;
+        if !p.enabled || p.url.is_empty() {
+            return None;
+        }
+        let scheme = if p.r#type.eq_ignore_ascii_case("socks") { "socks5" } else { "http" };
+        let auth = if p.username.is_empty() && p.password.is_empty() {
+            String::new()
+        } else {
+            format!("{}:{}@", crate::backend::enc(&p.username), crate::backend::enc(&p.password))
+        };
+        Some(format!("{scheme}://{auth}{}", p.url))
+    }
 }
 
 #[derive(Deserialize, Clone, Default)]
@@ -1664,6 +1688,29 @@ impl App {
         }
     }
     #[allow(unused_variables)]
+    fn lib_search(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
+        let right = pg.right();
+        self.sec(ui, pg, "Search page");
+        const KEYS: [&str; 4] = ["search-chips", "search-recents", "search-browse", "search-top-played"];
+        fn field(o: &mut Opts, i: usize) -> &mut bool {
+            [&mut o.search_chips, &mut o.search_recents, &mut o.search_browse, &mut o.search_top_played].into_iter().nth(i).unwrap()
+        }
+        for (i, (title, desc)) in [
+            ("Filter chips", "Phone: the kind of result, above the results"),
+            ("Recent searches", "Past searches as chips, with a button to clear them"),
+            ("Browse", "Mood and genre tiles, and the charts under them"),
+            ("Most played", "Your top songs, from your history"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if let Some(cy) = self.row(ui, pg, title, desc) {
+                self.revert(ui, pg, |o, d| *field(o, i) = *field(&mut d.clone(), i));
+                toggle(ui, &self.t, KEYS[i], right, cy, field(&mut self.opts, i));
+            }
+        }
+    }
+
     fn lib_filters(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
         let right = pg.right();
         self.sec(ui, pg, "Filters");
@@ -1722,6 +1769,7 @@ impl App {
     #[allow(unused_variables)]
     fn content(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
         self.lib_home(ui, pg);
+        self.lib_search(ui, pg);
         self.lib_filters(ui, pg);
         self.lib_sidebar(ui, pg);
         self.lib_artist(ui, pg);
@@ -1749,7 +1797,7 @@ impl App {
         let right = pg.right();
         let Ok(d) = self.daemon(ui) else { return };
         self.sec(ui, pg, "Proxy");
-        if let Some(cy) = self.row(ui, pg, "Use a proxy", "For YouTube browsing, search and account requests. Audio streams, lyrics and your own servers connect directly") {
+        if let Some(cy) = self.row(ui, pg, "Use a proxy", "For YouTube browsing, search, account and audio requests. Lyrics, covers and your own servers connect directly") {
             let mut on = d.proxy.enabled;
             if toggle(ui, &self.t, "proxy", right, cy, &mut on) {
                 self.put(ui, json!({ "proxy": { "enabled": on } }), |d| d.proxy.enabled = on);
@@ -3508,6 +3556,22 @@ mod colour_tests {
             o.sanitize();
             assert!(o.colours == want, "a second pass must not change it");
         }
+    }
+}
+
+#[cfg(test)]
+mod proxy_tests {
+    use super::*;
+
+    fn daemon(enabled: bool, kind: &str, user: &str, pass: &str) -> Daemon {
+        serde_json::from_value(json!({"proxy": {"enabled": enabled, "type": kind, "url": "proxy.example:1080", "username": user, "password": pass}})).unwrap()
+    }
+
+    #[test]
+    fn audio_leaves_through_the_daemons_proxy() {
+        assert_eq!(daemon(false, "HTTP", "", "").proxy_url(), None);
+        assert_eq!(daemon(true, "HTTP", "", "").proxy_url().as_deref(), Some("http://proxy.example:1080"));
+        assert_eq!(daemon(true, "SOCKS", "us@er", "p:ss").proxy_url().as_deref(), Some("socks5://us%40er:p%3Ass@proxy.example:1080"));
     }
 }
 

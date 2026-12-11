@@ -18,6 +18,7 @@ import io.ktor.client.request.header
 import io.ktor.client.request.parameter
 import io.ktor.client.statement.bodyAsText
 import io.ktor.serialization.kotlinx.json.json
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
@@ -126,12 +127,14 @@ object Paxsenix {
         val token = tokenManager.getToken()
         return@runCatching searchWithToken(token, query)
     }.getOrElse { e ->
+        if (e is CancellationException) throw e
         if (e is ClientRequestException && e.response.status.value == 401) {
             tokenManager.clearToken()
             return@getOrElse runCatching {
                 val newToken = tokenManager.getToken()
                 searchWithToken(newToken, query)
             }.getOrElse { e2 ->
+                if (e2 is CancellationException) throw e2
                 Timber.e(e2, "Search retry error: ${e2.message}")
                 emptyList()
             }
@@ -225,7 +228,7 @@ object Paxsenix {
 
         for ((result, score) in allResults.take(10)) {
             Timber.d("Trying: ${result.displayName} (ID: ${result.id}, dur: ${result.duration}, score: $score)")
-            val lrc = fetchLyricsForTrack(result.id).getOrNull() ?: continue
+            val lrc = fetchLyricsOrNull(result.id) ?: continue
             if (lrc.isEmpty()) continue
             
             val quality = getQuality(lrc)
@@ -246,6 +249,9 @@ object Paxsenix {
         
         Timber.w("No lyrics content from Paxsenix for matched tracks")
         return Result.failure(IllegalStateException("No lyrics available from Paxsenix"))
+    }.onFailure {
+        // A cancelled caller must see the cancellation, not a failed Result.
+        if (it is CancellationException) throw it
     }
     
     private fun getQuality(lrc: String): Int {
@@ -326,6 +332,16 @@ object Paxsenix {
             result to score
         }.sortedByDescending { it.second }.filter { it.second > 0 }.take(10)
     }
+
+    /** [fetchLyricsForTrack] fails its Result when the caller is cancelled; that must not read as "this track has no lyrics". */
+    private suspend fun fetchLyricsOrNull(id: String): String? =
+        try {
+            fetchLyricsForTrack(id).getOrThrow()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
 
     private suspend fun fetchLyricsForTrack(id: String): Result<String> = runCatching {
         Timber.d("Fetching lyrics for track ID: $id")
@@ -445,7 +461,7 @@ object Paxsenix {
 
         for ((result, _) in scoredResults.take(5)) {
             Timber.d("Trying lyrics for: ${result.displayName}")
-            val lrc = fetchLyricsForTrack(result.id).getOrNull() ?: continue
+            val lrc = fetchLyricsOrNull(result.id) ?: continue
             if (lrc.isNotEmpty()) {
                 val quality = getQuality(lrc)
                 collectedLyrics.add(lrc to quality)
@@ -501,6 +517,8 @@ object Paxsenix {
                 cachedToken = token
                 Timber.d("Fetched new Apple Music token")
                 return token
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Timber.e(e, "Error fetching Apple Music token")
                 throw Exception("Error fetching Apple Music token: ${e.message}", e)

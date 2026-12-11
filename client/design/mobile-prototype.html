@@ -479,7 +479,11 @@ const lib=`${topbar()}
 ${libItems.map(l=>`<div class="row">${l[3]?art(l[3]):l[4]===1?`<div class="art heart" style="width:48px;height:48px;display:grid;place-items:center">${ic('heart',24)}</div>`:`<div class="art thumb" style="width:48px;height:48px;display:grid;place-items:center">${ic('thumb',24)}</div>`}<div class="t"><b>${l[0]}</b><div class="sub">${l[4]?`<svg class="pin" viewBox="0 0 24 24"><path d="${I.star}"/></svg>`:''}${srcI(l[2])}<span>${l[1]}</span></div></div></div>`).join('')}`;
 
 const searchP=`${topbar()}<h1 style="margin-bottom:4px">Search</h1>
-<div class="sh" style="margin-top:14px"><h2>Songs</h2></div><div id="res"></div>
+<div class="pills" style="margin-top:14px">${['All','Songs','Videos','Albums','Artists','Playlists','Podcasts'].map((c,i)=>`<button class="chip${i?'':' on'}">${c}</button>`).join('')}</div>
+<div class="pills" style="margin-top:8px"><button class="chip on">Everywhere</button><button class="chip">YT Music</button><button class="chip">SoundCloud</button><button class="chip">Spotify</button><button class="chip">Local</button></div>
+<div class="sh" style="margin-top:14px"><h2>Top result</h2></div><div class="row" style="background:var(--s2);border-radius:20px;padding:12px;height:88px">${art('hoshi','','width:64px;height:64px;border-radius:12px')}<div class="t"><b style="font-size:17px">hoshinusumi Radio</b><div class="sub"><span>Playlist · Mix</span></div></div><span style="width:44px;height:44px;border-radius:50%;background:var(--tx);color:var(--s0);display:grid;place-items:center">${ic('play',22)}</span></div>
+<div class="sh" style="margin-top:6px"><h2>Songs</h2><span class="sub">Show all</span></div><div id="res"></div>
+<div class="sh"><h2>Videos</h2><span class="sub">Show all</span></div>
 <div class="sh"><h2>Albums & playlists</h2></div><div class="hs">${['hoshi','radar','dm1','dm2'].map((k,i)=>`<div class="card">${art(k)}<b>${['hoshinusumi Radio','Release Radar','Daily Mix 1','Daily Mix 2'][i]}</b><div class="sub"><span>Playlist</span></div></div>`).join('')}</div>`;
 function joinCode(c){go('home');party=true;refreshParty();toast('Joined party '+c)}
 function doSearch(){const raw=($('#q').value||'').trim(),q=raw.toLowerCase(),isCode=/^[a-z0-9]{4}-?[a-z0-9]{4}$/i.test(raw)&&/\d/.test(raw)&&/[a-z]/i.test(raw),jc=isCode?`<div class="row" onclick="joinCode('${raw.toUpperCase()}')"><div class="art" style="display:grid;place-items:center;background:var(--act);width:48px;height:48px">${ic('party',24)}</div><div class="t"><b>Join party ${raw.toUpperCase()}</b><div class="sub"><span>${party?'Leaves your current party':'Listen together'}</span></div></div><span class="mini2" style="display:grid;place-items:center">Join</span></div>`:'';$('#res').innerHTML=jc+T.filter(t=>!q||(t[0]+t[1]).toLowerCase().includes(q)||q.length<5).slice(0,6).map(t=>songRow(T.indexOf(t))).join('')}
@@ -501,7 +505,7 @@ const hist=`${topbar()}
 
 const pages={home,search:searchP,lib,hist};
 $('#app').innerHTML=Object.entries(pages).map(([k,v],i)=>`<section class="page${i?'':' on'}" id="${k}">${v}</section>`).join('')+
-`<div class="srcbar" id="srcbar"><button class="chip on">Everywhere</button><button class="chip">${srcI('ym')}&nbsp;YT Music</button><button class="chip">${srcI('sc')}&nbsp;SoundCloud</button><button class="chip">${srcI('sp')}&nbsp;Spotify</button><button class="chip">Local</button></div>
+`
 <div class="dock" id="dock"><div class="navpill" id="nav"><i class="ind" id="ind"></i>${[['home','Home','home'],['lib','Library','lib'],['hist','History','hist']].map((n,i)=>`<button class="${i?'':'on'}" data-p="${n[0]}">${ic(n[2])}<span>${n[1]}</span></button>`).join('')}</div>
 <div class="sbtn" id="sbtn">${ic('search')}<span class="sl">Search</span><input id="q" value="hosh" placeholder="Search songs, artists, commands" oninput="doSearch()"><button class="clr" onclick="event.stopPropagation();$('#q').value='';doSearch();$('#q').focus()">${ic('x',18)}</button></div></div>`;
 let lastTab='home';

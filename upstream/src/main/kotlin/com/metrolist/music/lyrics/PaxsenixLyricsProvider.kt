@@ -10,6 +10,7 @@ import com.metrolist.paxsenix.Paxsenix
 import com.metrolist.music.constants.EnablePaxsenixKey
 import com.metrolist.music.utils.dataStore
 import com.metrolist.music.utils.get
+import kotlinx.coroutines.CancellationException
 import timber.log.Timber
 
 object PaxsenixLyricsProvider : LyricsProvider {
@@ -32,6 +33,7 @@ object PaxsenixLyricsProvider : LyricsProvider {
         try {
             Paxsenix.init(context)
             val result = Paxsenix.getLyrics(title, artist, duration, album)
+            result.exceptionOrNull()?.let { if (it is CancellationException) throw it }
             
             result.onSuccess { lyrics ->
                 Timber.tag(TAG).i("Success! Got ${lyrics.length} chars of lyrics")
@@ -40,6 +42,8 @@ object PaxsenixLyricsProvider : LyricsProvider {
             }
             
             return result
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Timber.tag(TAG).e(e, "Exception in getLyrics")
             return Result.failure(e)
@@ -59,6 +63,8 @@ object PaxsenixLyricsProvider : LyricsProvider {
         try {
             Paxsenix.init(context)
             Paxsenix.getAllLyrics(title, artist, duration, album, callback)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Timber.tag(TAG).e(e, "Error fetching lyrics from Paxsenix")
             callback("")

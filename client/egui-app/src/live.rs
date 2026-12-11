@@ -828,12 +828,29 @@ impl App {
         }
     }
 
+    /// The Search page before a query: title and the idle shelves, with no requests made.
+    fn search_empty(&mut self, ui: &mut egui::Ui, card: Rect) {
+        let (t, l, full) = (self.t, card.min.x + 22., card.width());
+        let mut area = App::region(ui, card);
+        ScrollArea::vertical().id_salt("search-idle").auto_shrink(false).show(&mut area, |ui| {
+            ui.spacing_mut().item_spacing = vec2(0., 0.);
+            let (_, hr) = ui.allocate_space(vec2(full, 90.));
+            let p = ui.painter().clone();
+            trunc(&p, pos2(l, hr.min.y + 28.), full - 44., "Search", font_w(26., Weight::Bold), t.tx);
+            trunc(&p, pos2(l, hr.min.y + 62.), full - 44., "Press Ctrl K or click the search box above", font(13.), t.tm);
+            self.search_idle(ui, card);
+        });
+    }
+
     /// The whole search page is one scroll area: title, type chips, then a section per kind of result.
     /// All shows the top result beside the first songs and a short run of each kind; a chip shows one kind in full.
     pub fn search_page(&mut self, ui: &mut egui::Ui, card: Rect) {
         let t = self.t;
         let (d, q) = (self.data.clone(), self.submitted.clone());
         let (l, full) = (card.min.x + 22., card.width());
+        if q.is_empty() {
+            return self.search_empty(ui, card);
+        }
         let (songs_r, albums_r, artists_r, videos_r) = (d.search(ui.ctx(), &q), d.search_items(ui.ctx(), &q, "album", 0), d.search_items(ui.ctx(), &q, "artist", 0), d.search_items(ui.ctx(), &q, "video", 0));
         let top_r = d.search_items(ui.ctx(), &q, "top", 0);
         // `None` while loading or failed, with the message to show instead.
@@ -849,7 +866,7 @@ impl App {
         let (mut albums, mut artists, mut videos) = (ready(&albums_r, "albums"), ready(&artists_r, "artists"), ready(&videos_r, "videos"));
         let top = top_r.ready().and_then(|v| v.first().cloned());
 
-        let chip_id = ui.scope_id().with(("search-chip", &q));
+        let chip_id = ui.scope_id().with(("search-chip", &q, self.search_n));
         let cur = ui.ctx().data(|m| m.get_temp::<usize>(chip_id)).unwrap_or(0);
         // Playlists and podcasts are only searched once their chip is opened: two more requests per query otherwise.
         let (mut playlists, mut podcasts) = (Err(String::new()), Err(String::new()));
@@ -876,21 +893,16 @@ impl App {
             more &= [songs.is_ok(), videos.is_ok(), albums.is_ok(), artists.is_ok(), playlists.is_ok(), podcasts.is_ok()][cur - 1];
         }
         let mut area = App::region(ui, card);
-        let out = ScrollArea::vertical().id_salt(("search", &q, cur)).auto_shrink(false).show(&mut area, |ui| {
+        let out = ScrollArea::vertical().id_salt(("search", &q, cur, self.search_n)).auto_shrink(false).show(&mut area, |ui| {
             ui.spacing_mut().item_spacing = vec2(0., 0.);
-            let (_, hr) = ui.allocate_space(vec2(full, 90.));
+            let (_, hr) = ui.allocate_space(vec2(full, 100.));
             let p = ui.painter().clone();
-            trunc(&p, pos2(l, hr.min.y + 38.), full - 44., "Search", font_w(26., Weight::Bold), t.tx);
             let names = self.sources.names_for("search");
-            let sub = match (q.is_empty(), names.is_empty()) {
-                (true, _) => "Press Ctrl K to search".to_string(),
-                (false, true) => String::new(),
-                (false, false) => format!("Results from {}", names.join(", ")),
-            };
-            trunc(&p, pos2(l, hr.min.y + 66.), full - 44., &sub, font(13.), t.tm);
-            if q.is_empty() {
-                return;
-            }
+            let sub = if names.is_empty() { String::new() } else { format!("From {}", names.join(", ")) };
+            let y = 8.;
+            trunc(&p, pos2(l, hr.min.y + 24.), full - 44., "RESULTS FOR", font_w(11., Weight::Semi), t.tm);
+            trunc(&p, pos2(l, hr.min.y + 38. + y), full - 44., &q, font_w(26., Weight::Bold), t.tx);
+            trunc(&p, pos2(l, hr.min.y + 66. + y + 4.), full - 44., &sub, font(13.), t.tm);
 
             let (_, cr) = ui.allocate_space(vec2(full, 44.));
             let chip = self.chips(ui, "chip", l, cr.min.y, &SEARCH_CHIPS, cur);
@@ -1013,6 +1025,162 @@ impl App {
                 self.item_card(ui, cell, items[i], items, (si, i), badge);
             }
         }
+    }
+
+    /// Fixed mood and genre tiles: covers rendered from the SVGs in `assets/browse` by its gen.py, labelled on their bottom strip. Returns the search term of the
+    /// tile picked; `min_w` sets the column count.
+    pub(crate) fn browse_tiles(&self, ui: &mut egui::Ui, l: f32, w: f32, min_w: f32) -> Option<&'static str> {
+        macro_rules! tile {
+            ($q:literal, $f:literal) => {
+                ($q, concat!("bytes://browse/", $f, ".webp"), include_bytes!(concat!("../assets/browse/", $f, ".webp")) as &[u8])
+            };
+        }
+        const TILES: [(&str, &str, &[u8]); 12] = [
+            tile!("Chill", "chill"), tile!("Focus", "focus"), tile!("Workout", "workout"), tile!("Sleep", "sleep"), tile!("Party", "party"), tile!("Commute", "commute"),
+            tile!("Anime", "anime"), tile!("Lo-fi", "lofi"), tile!("Pop", "pop"), tile!("Rock", "rock"), tile!("Hip-hop", "hiphop"), tile!("Jazz", "jazz"),
+        ];
+        let ctx = ui.ctx().clone();
+        let key = egui::Id::NULL.with("browse-art");
+        if !ctx.data(|d| d.get_temp::<bool>(key)).unwrap_or(false) {
+            TILES.iter().for_each(|(_, uri, bytes)| ctx.include_bytes(*uri, *bytes));
+            ctx.data_mut(|d| d.insert_temp(key, true));
+        }
+        let gap = self.gap();
+        // Twelve tiles fill even rows: the widest count that still gives `min_w`, out of those that divide them.
+        let cols = [6usize, 4, 3, 2].into_iter().find(|&c| (w - gap * (c - 1) as f32) / c as f32 >= min_w).unwrap_or(1);
+        let tw = (w - gap * (cols - 1) as f32) / cols as f32;
+        let th = tw / 1.72;
+        let mut picked = None;
+        for (r, row) in TILES.chunks(cols).enumerate() {
+            let (_, rr) = ui.allocate_space(vec2(w, th + gap));
+            for (i, (q, uri, _)) in row.iter().enumerate() {
+                let b = Rect::from_min_size(pos2(l + i as f32 * (tw + gap), rr.min.y), vec2(tw, th));
+                let hit = press(ui, ("browse", r, i), b);
+                Image::new(*uri).fit_to_exact_size(b.size()).corner_radius(rad(14.)).paint_at(ui, b);
+                // The art's bottom quarter is the label strip (STRIP in gen.py).
+                let strip = th * 0.25;
+                let f = font_w((strip * 0.4).clamp(12., 18.), Weight::Bold);
+                trunc(ui.painter(), pos2(b.min.x + strip * 0.4, b.max.y - strip / 2.), tw - strip * 0.8, q, f, Color32::WHITE);
+                if hit.hovered() {
+                    ui.painter().rect_filled(b, rad(14.), Color32::from_white_alpha(16));
+                }
+                crate::gfx::glint(ui, b, rad(14.), Color32::WHITE);
+                if hit.clicked() {
+                    picked = Some(*q);
+                }
+            }
+        }
+        picked
+    }
+
+    /// The search page before anything is typed, one column of sections sharing the title's left edge: recent searches,
+    /// then the Browse tiles, then the shelves (most played, then the charts). The phone stacks the same parts.
+    fn search_idle(&mut self, ui: &mut egui::Ui, card: Rect) {
+        let (l, full) = (card.min.x + 22., card.width());
+        let w = full - 44.;
+        // The carousels inset their titles and art by 8, as on Home; widening the strip puts them on the same edge as the rest.
+        let dims = (l - 8., w + 16., full);
+        let mut run = None;
+        if self.opts.search_recents && !self.recents.is_empty() {
+            let (r, gone, clear) = self.recents_list(ui, l, w);
+            run = r;
+            if clear {
+                self.recents.clear();
+            } else if let Some(n) = gone {
+                self.recents.remove(n);
+            }
+            ui.add_space(8.);
+        }
+        if self.opts.search_browse {
+            self.idle_head(ui, l, w, "Browse");
+            // Small tiles: twelve of them are two rows on a wide card instead of a wall that pushes the shelves off the screen.
+            if let Some(m) = self.browse_tiles(ui, l, w, 150.) {
+                run = Some(format!("{m} music"));
+            }
+            ui.add_space(4.);
+        }
+        // Everything under the tiles is a shelf, in the phone's order: what you play most, then the charts.
+        let mut shelves: Vec<(String, Vec<Item>)> = Vec::new();
+        if self.opts.search_top_played {
+            self.data.ensure_history(ui.ctx());
+            if let State::Ready(h) = &*self.data.history.lock() {
+                let top: Vec<Item> = crate::palette::top_played(h).into_iter().take(20).collect();
+                if !top.is_empty() {
+                    shelves.push(("Most played".into(), top));
+                }
+            }
+        }
+        if self.opts.search_browse {
+            self.data.ensure_explore(ui.ctx());
+            if let State::Ready(v) = &*self.data.explore.lock() {
+                // The charts run to a hundred a shelf; a screenful of each is plenty on a page that only leads in.
+                for s in v.iter().take(4) {
+                    let items: Vec<Item> = s.items.iter().take(20).cloned().collect();
+                    if !items.is_empty() {
+                        shelves.push((s.title.clone(), items));
+                    }
+                }
+            }
+        }
+        for (i, (title, items)) in shelves.iter().enumerate() {
+            self.carousel(ui, dims, title, items.iter(), i, false);
+        }
+        ui.add_space(crate::gfx::MINI_GUTTER);
+        if let Some(s) = run {
+            self.run_search(&s);
+        }
+    }
+
+    /// A section title on the shared 44-high head row, so Browse and the shelves line up with Recent searches.
+    fn idle_head(&self, ui: &mut egui::Ui, l: f32, w: f32, title: &str) {
+        let t = self.t;
+        let (_, hd) = ui.allocate_space(vec2(w, 44.));
+        trunc(ui.painter(), pos2(l, hd.center().y + 6.), w, title, font_w(17., Weight::Bold), t.tx);
+    }
+
+    /// Recent searches as rows — clock, the query (trimmed to the row), a remove button — under a "Recent searches" head
+    /// with Clear. Returns the query picked, the row to remove, or a request to clear the whole list.
+    fn recents_list(&self, ui: &mut egui::Ui, l: f32, w: f32) -> (Option<String>, Option<usize>, bool) {
+        let t = self.t;
+        let (mut run, mut gone, mut clear) = (None, None, false);
+        let (_, hd) = ui.allocate_space(vec2(w, 44.));
+        let cy = hd.center().y + 6.;
+        trunc(ui.painter(), pos2(l, cy), (w - 84.).max(0.), "Recent searches", font_w(17., Weight::Bold), t.tx);
+        let cf = font_w(13., Weight::Semi);
+        let cw = text_w(ui.painter(), "Clear", cf.clone()) + 16.;
+        let cb = Rect::from_center_size(pos2(l + w - cw / 2., cy), vec2(cw, 28.));
+        let c = press(ui, "recent-clear", cb);
+        ui.painter().text(cb.center(), Align2::CENTER_CENTER, "Clear", cf, if c.hovered() { t.tx } else { t.tm });
+        clear |= c.clicked();
+        let rh = 44.;
+        let items: Vec<&String> = self.recents.iter().take(crate::palette::RECENTS).collect();
+        // As many columns as still leave each row usable, so the block fills the width instead of stretching one column.
+        let cols = if w >= 1080. { 3 } else if w >= 720. { 2 } else { 1 };
+        let cgap = 24.;
+        let cw = (w - cgap * (cols - 1) as f32) / cols as f32;
+        let rows = items.len().div_ceil(cols);
+        let (_, area) = ui.allocate_space(vec2(w, rows as f32 * rh));
+        for (n, s) in items.iter().enumerate() {
+            let (cx, cy) = ((n % cols) as f32, (n / cols) as f32);
+            let row = Rect::from_min_size(pos2(l + cx * (cw + cgap), area.min.y + cy * rh), vec2(cw, rh));
+            let hit = press(ui, ("recent", n), row);
+            let p = ui.painter().clone();
+            if hit.hovered() {
+                p.rect_filled(row, rad(10.), t.s2);
+            }
+            let xr = Rect::from_center_size(pos2(row.max.x - 22., row.center().y), vec2(32., 32.));
+            let rm = press(ui, ("recent-x", n), xr);
+            icon(ui, icon!("hist"), pos2(row.min.x + 20., row.center().y), 18., t.tm);
+            let tx = (xr.min.x - 10.) - (row.min.x + 40.);
+            trunc(&p, pos2(row.min.x + 40., row.center().y), tx.max(0.), s, font(14.), t.tx);
+            icon(ui, icon!("x"), xr.center(), 15., if rm.hovered() { t.tx } else { t.tm });
+            if rm.clicked() {
+                gone = Some(n);
+            } else if hit.clicked() {
+                run = Some(s.to_string());
+            }
+        }
+        (run, gone, clear)
     }
 
     /// The top album card with the top artist's strip under it, from `at` down, `w` wide.

@@ -5,7 +5,8 @@ members = ["login", "potoken", "egui-app"]
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-ureq = { version = "2", features = ["json"] }
+# socks-proxy: the audio fetcher must leave through the daemon's proxy (including SOCKS), see audio::agent.
+ureq = { version = "2", features = ["json", "socks-proxy"] }
 
 # egui layout and image decoding are unusably slow at opt-level 0; optimize dependencies, keep our crates incremental.
 [profile.dev.package."*"]
