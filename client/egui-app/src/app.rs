@@ -408,7 +408,7 @@ fn visuals(ctx: &Context, t: &Theme) {
     let mut v = if t.dark { egui::Visuals::dark() } else { egui::Visuals::light() };
     v.override_text_color = Some(t.tx);
     v.selection.bg_fill = t.ax.gamma_multiply(0.35);
-    v.selection.stroke = egui::Stroke::NONE;
+    v.selection.stroke = egui::Stroke::new(0., t.on_ax);
     v.text_cursor.stroke.color = t.ax;
     v.panel_fill = t.s0;
     v.window_fill = t.s2;
@@ -1703,19 +1703,23 @@ impl App {
         }
         let (ctrl, alt) = (Modifiers::COMMAND, Modifiers::ALT);
         let hit = |m, k| ctx.input_mut(|i| i.consume_key(m, k));
-        if hit(Modifiers::NONE, Key::Slash) {
+        // The Search page takes bare keys as text (see search_page_typing), so global
+        // unmodified shortcuts must not steal them from the search field.
+        let on_search = self.route == Route::Search;
+        let bare = |k| !on_search && hit(Modifiers::NONE, k);
+        if bare(Key::Slash) {
             // The slash is also a text event; drop it so it doesn't land in the box the palette is about to focus.
             ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Text(s) if s == "/")));
             self.open_palette(ctx, crate::palette::Mode::Search);
         }
-        if hit(Modifiers::NONE, Key::F) {
+        if bare(Key::F) {
             self.set_immersive(ctx, !self.im.on);
         }
         // Escape closes whatever floats on top first; only then does it leave fullscreen.
         if self.im.on && self.ctx_menu.is_none() && self.palette.is_none() && self.party_open.is_none() && self.pl_pick.is_none() && self.name_ask.is_none() && self.delete_ask.is_none() && hit(Modifiers::NONE, Key::Escape) {
             self.set_immersive(ctx, false);
         }
-        if hit(Modifiers::NONE, Key::Space) {
+        if bare(Key::Space) {
             self.pl.toggle(ctx);
         }
         if hit(ctrl, Key::ArrowRight) {
@@ -1733,7 +1737,7 @@ impl App {
         }
         let step = self.opts.seek_step as f32;
         for (k, by) in [(Key::ArrowRight, step), (Key::ArrowLeft, -step)] {
-            if hit(Modifiers::NONE, k) {
+            if bare(k) {
                 let end = self.pl.dur();
                 let now = ctx.input(|i| i.time);
                 let (dir, at, n) = self.seek_run;
