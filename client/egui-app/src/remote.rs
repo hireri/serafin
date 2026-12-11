@@ -21,6 +21,8 @@ const MOVE_WAIT: Duration = Duration::from_secs(5);
 const PULL_WAIT: Duration = Duration::from_millis(2000);
 /// How long to wait before asking a speaker for its queue again.
 const RESYNC: Duration = Duration::from_secs(2);
+/// How long a local volume change wins over the speaker's frames, so a drag is not snapped back while it is in flight.
+const VOL_HOLD: Duration = Duration::from_secs(2);
 /// Starts closer than this are a race, settled by device id.
 const TIE_MS: i64 = 500;
 const POP_W: f32 = 300.;
@@ -63,7 +65,9 @@ pub struct Devices {
     /// The volume to give back when mirroring ends; while it is set `App::volume` is the speaker's.
     pub saved_volume: Option<f32>,
     vol_seen: f32,
-    vol_remote: f32,
+    /// The last local slider value and when it moved, so the speaker's older frames do not fight a drag.
+    vol_local: f32,
+    vol_local_at: Option<Instant>,
     vol_at: Option<Instant>,
     /// Popover: when it opened, and the button it hangs from.
     pub open: Option<f64>,
@@ -190,6 +194,7 @@ impl App {
             volume: self.volume,
             shuffle: self.pl.shuffle,
             repeat: self.pl.repeat,
+            endless: self.pl.endless,
             heard: None,
         }
     }
@@ -215,11 +220,16 @@ impl App {
         if fresh {
             self.devs.saved_volume = Some(self.volume);
         }
-        if fresh || (now.volume - self.devs.vol_remote).abs() > 0.004 {
+        let same = (now.volume - self.volume).abs() <= 0.004;
+        let dragging = self.devs.vol_local_at.is_some_and(|t| t.elapsed() < VOL_HOLD);
+        // A frame from before the speaker applied a drag must not yank the slider back under the finger.
+        if fresh || same || !dragging {
+            if !same {
+                self.devs.vol_local_at = None;
+            }
             self.volume = now.volume;
-            self.devs.vol_seen = now.volume;
+            (self.devs.vol_seen, self.devs.vol_local) = (now.volume, now.volume);
         }
-        self.devs.vol_remote = now.volume;
         true
     }
 
@@ -277,6 +287,9 @@ impl App {
                 self.push_volume();
             }
             "jump" => self.pl.play_index(ctx, arg as usize),
+            "shuffle" => self.pl.toggle_shuffle(),
+            "repeat" => self.pl.toggle_repeat(),
+            "endless" => self.pl.toggle_endless(),
             _ => {}
         }
     }
@@ -292,7 +305,7 @@ impl App {
         if let (Some(s), Some(h)) = (self.pl.song(), now.heard) {
             self.history.resume(s, h);
         }
-        (self.pl.shuffle, self.pl.repeat) = (now.shuffle, now.repeat.min(2));
+        (self.pl.shuffle, self.pl.repeat, self.pl.endless) = (now.shuffle, now.repeat.min(2), now.endless);
         self.devs.started_ms = sync::epoch_ms();
         self.devs.announce = true;
     }
@@ -374,7 +387,7 @@ impl App {
         }
         let qkey = self.pl.queue_key();
         let mut h = DefaultHasher::new();
-        (self.pl.playing, self.pl.seeks, (self.volume * 255.) as u8, self.pl.shuffle, self.pl.repeat, self.pl.shared_index(), qkey, self.devs.acked).hash(&mut h);
+        (self.pl.playing, self.pl.seeks, (self.volume * 255.) as u8, self.pl.shuffle, self.pl.repeat, self.pl.endless, self.pl.shared_index(), qkey, self.devs.acked).hash(&mut h);
         let key = h.finish().max(1);
         let since = self.devs.sent_at.map(|t| t.elapsed());
         let beat = self.pl.playing && since.is_none_or(|s| s >= HEARTBEAT);
@@ -396,6 +409,10 @@ impl App {
 
     /// The volume slider drives the speaker while mirroring.
     fn mirror_volume(&mut self, ctx: &Context) {
+        if (self.volume - self.devs.vol_local).abs() > 0.004 {
+            self.devs.vol_local = self.volume;
+            self.devs.vol_local_at = Some(Instant::now());
+        }
         if (self.volume - self.devs.vol_seen).abs() <= 0.004 {
             return;
         }
@@ -551,7 +568,7 @@ mod tests {
     use crate::sync::epoch_ms;
 
     fn now() -> Now {
-        Now { track: Some(Track { id: "a".into(), title: "T".into(), artists: vec!["X".into(), "Y".into()], ..Default::default() }), queue: vec![Track { id: "a".into(), ..Default::default() }], cur_index: 4, playing: true, pos_ms: 12_500, at_ms: 99, volume: 0.5, shuffle: true, repeat: 2, qkey: 7, ack: 3, heard: Some((31., true)) }
+        Now { track: Some(Track { id: "a".into(), title: "T".into(), artists: vec!["X".into(), "Y".into()], ..Default::default() }), queue: vec![Track { id: "a".into(), ..Default::default() }], cur_index: 4, playing: true, pos_ms: 12_500, at_ms: 99, volume: 0.5, shuffle: true, repeat: 2, endless: true, qkey: 7, ack: 3, heard: Some((31., true)) }
     }
 
     #[test]
@@ -569,7 +586,7 @@ mod tests {
             assert_eq!(serde_json::to_value(&back).unwrap(), a);
         }
         let Msg::Now { now: n, .. } = serde_json::from_str(&serde_json::to_string(&Msg::Now { dev: "d".into(), now: now() }).unwrap()).unwrap() else { panic!() };
-        assert_eq!((n.cur_index, n.pos_ms, n.repeat, n.queue.len(), n.heard, n.qkey, n.ack), (4, 12_500, 2, 1, Some((31., true)), 7, 3));
+        assert_eq!((n.cur_index, n.pos_ms, n.repeat, n.endless, n.queue.len(), n.heard, n.qkey, n.ack), (4, 12_500, 2, true, 1, Some((31., true)), 7, 3));
     }
 
     #[test]

@@ -539,6 +539,9 @@ impl Session {
     /// Seeks the source and rebases the ring to the actual landing time.
     /// Returns the ring epoch the decode thread should use from now on.
     fn seek(&mut self, shared: &Shared, secs: f32) -> Result<u64, String> {
+        // A playhead past the song's end (one carried over from another device or an earlier run) is the end of it,
+        // and one before the start is the start: symphonia refuses either outright, which would fail the whole song.
+        let secs = self.duration.map_or(secs, |d| secs.clamp(0., (d - 0.25).max(0.)));
         let base = match &mut self.source {
             Source::Spotify { from, conn, .. } => {
                 (*from, *conn) = (secs, None);

@@ -253,6 +253,8 @@ pub struct Player {
     sent: std::cell::Cell<u64>,
     /// Mirror mode: what a command changed here before the speaker confirmed it; frames that disagree are stale until then.
     hold: Option<Hold>,
+    /// Mirror mode: shuffle, repeat and endless as the user just set them here, until the speaker shows the same.
+    mode_hold: Option<ModeHold>,
     /// Playhead in seconds. Read from the engine while a stream is loaded; while resolving, where playback will start.
     pub pos: f32,
     /// True when the engine holds the current song's stream.
@@ -380,6 +382,15 @@ struct Queued {
     dur: u32,
 }
 
+/// A mode changed here while mirroring, shown at once and kept until the speaker's frame carries it.
+struct ModeHold {
+    /// `Player::modes()` as the user left it.
+    modes: u32,
+    /// The command it was sent as; the speaker acknowledges it in `Now::ack`.
+    cmd: u64,
+    until: Instant,
+}
+
 /// A time-seeded xorshift64: `below(n)` is a number under `n`.
 pub(crate) fn rng() -> impl FnMut(usize) -> usize {
     let mut x = SystemTime::now().duration_since(UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64) | 1;
@@ -457,7 +468,7 @@ fn own_copy(t: &Track) -> Option<audio::StreamInfo> {
 
 impl Player {
     pub fn new(engine: audio::Engine) -> Self {
-        Player { engine, touches: 0, quality: None, queue: vec![], cur: 0, hist: false, played: Default::default(), played_t: f64::NEG_INFINITY, #[cfg(feature = "testctl")] halted: false, tab_t: f64::NEG_INFINITY, cleared: None, playing: false, remote: None, mpos: (0., 0), sent: Default::default(), hold: None, pos: 0., loaded: false, scrub: false, seeks: 0, ends: 0, pending: None, req: 0, retried: false, error: None, shuffle: false, repeat: 0, endless: false, radio_off: false, no_dupes: false, skip_on_error: false, off: vec![], alts: Default::default(), alt_job: None, alt_wait: None, fails: 0, qdrag: None, qgen: 0, starts: 0, qgrab: 26., qjump: None, qsettle: None, more: None, seeded: String::new(), radio_job: None, liked: false, like: None, like_event: None, scroll: 0., qscroll: 0., lyr_warm: 0, lyr_anim: LyrAnim::default(), card_scroll: 0., lyr: Lyr::Idle, lyr_alts: vec![], lyr_rx: None, lyr_touched: false, lyr_best: false, lyr_pick: Default::default(), romaji: false, lyr_size: 1., shown: (PlayerView::Art, f64::NEG_INFINITY), ahead: None, queued: None }
+        Player { engine, touches: 0, quality: None, queue: vec![], cur: 0, hist: false, played: Default::default(), played_t: f64::NEG_INFINITY, #[cfg(feature = "testctl")] halted: false, tab_t: f64::NEG_INFINITY, cleared: None, playing: false, remote: None, mpos: (0., 0), sent: Default::default(), hold: None, mode_hold: None, pos: 0., loaded: false, scrub: false, seeks: 0, ends: 0, pending: None, req: 0, retried: false, error: None, shuffle: false, repeat: 0, endless: false, radio_off: false, no_dupes: false, skip_on_error: false, off: vec![], alts: Default::default(), alt_job: None, alt_wait: None, fails: 0, qdrag: None, qgen: 0, starts: 0, qgrab: 26., qjump: None, qsettle: None, more: None, seeded: String::new(), radio_job: None, liked: false, like: None, like_event: None, scroll: 0., qscroll: 0., lyr_warm: 0, lyr_anim: LyrAnim::default(), card_scroll: 0., lyr: Lyr::Idle, lyr_alts: vec![], lyr_rx: None, lyr_touched: false, lyr_best: false, lyr_pick: Default::default(), romaji: false, lyr_size: 1., shown: (PlayerView::Art, f64::NEG_INFINITY), ahead: None, queued: None }
     }
 
     /// Drops every stored egui timestamp. A new window's `Context` restarts its clock near zero, so times taken from the
@@ -549,7 +560,13 @@ impl Player {
         }
         self.cur = cur;
         self.playing = n.playing;
-        (self.shuffle, self.repeat) = (n.shuffle, n.repeat.min(2));
+        // A mode changed here shows at once: an older frame from the speaker must not flip it back before its answer lands.
+        let shown = n.shuffle as u32 | (n.repeat.min(2) as u32) << 1 | (n.endless as u32) << 3;
+        let held = self.mode_hold.as_ref().filter(|h| h.until > Instant::now() && n.ack < h.cmd).map(|h| h.modes);
+        if held.is_none_or(|m| m == shown) {
+            self.mode_hold = None;
+            self.set_modes(shown);
+        }
         self.mpos = (n.pos_ms as f32 / 1000., n.at_ms);
         self.pos = self.mirror_pos();
         true
@@ -581,6 +598,7 @@ impl Player {
     /// Stops mirroring and keeps the queue, paused, at the last known playhead.
     pub fn leave_remote(&mut self) {
         self.hold = None;
+        self.mode_hold = None;
         if self.remote.take().is_some() {
             self.playing = false;
         }
@@ -592,6 +610,7 @@ impl Player {
         self.playing = false;
         // The hold describes a command sent to the speaker; nothing is answering it any more.
         self.hold = None;
+        self.mode_hold = None;
     }
 
     /// Becomes the speaker again from the mirrored song and playhead, without asking the other device.
@@ -960,13 +979,38 @@ impl Player {
         if songs.is_empty() {
             return;
         }
-        self.unmirror();
         let start = if shuffle {
             shuffle_in_place(&mut songs);
             0
         } else {
             start
         };
+        // A mirror does not play: the speaker takes the new queue and this device keeps following it.
+        if let Some(to) = self.remote.clone() {
+            if start >= songs.len() {
+                return;
+            }
+            let from = window_start(start);
+            let queue: Vec<Track> = songs.iter().skip(from).take(QUEUE_MAX).map(Song::track).collect();
+            let now = crate::sync::Now {
+                track: Some(songs[start].track()),
+                queue,
+                cur_index: start - from,
+                playing: true,
+                pos_ms: 0,
+                at_ms: crate::sync::epoch_ms(),
+                volume: 0.,
+                shuffle: self.shuffle,
+                repeat: self.repeat,
+                endless: self.endless,
+                qkey: 0,
+                ack: 0,
+                heard: None,
+            };
+            crate::sync::send_msg(crate::sync::Msg::Transfer { to, now });
+            return;
+        }
+        self.unmirror();
         self.starts += 1;
         self.retire(ctx, songs.get(start).map(|s| s.id.clone()));
         self.queue = songs;
@@ -1270,27 +1314,32 @@ impl Player {
 
     /// Turning shuffle on reorders the songs after the current one; the current song keeps its place.
     pub fn toggle_shuffle(&mut self) {
-        if self.remote.is_some() {
-            return;
-        }
         self.shuffle = !self.shuffle;
+        if self.ask("shuffle", 0.) {
+            return self.hold_modes();
+        }
         if self.shuffle && self.cur + 1 < self.queue.len() {
             shuffle_in_place(&mut self.queue[self.cur + 1..]);
         }
     }
 
     pub fn toggle_repeat(&mut self) {
-        if self.remote.is_some() {
-            return;
-        }
         self.repeat = (self.repeat + 1) % 3;
+        if self.ask("repeat", 0.) {
+            self.hold_modes();
+        }
     }
 
     pub fn toggle_endless(&mut self) {
-        if self.remote.is_some() {
-            return;
-        }
         self.endless = !self.endless;
+        if self.ask("endless", 0.) {
+            self.hold_modes();
+        }
+    }
+
+    /// Keeps a mode changed here on screen (and off the speaker's older frames) until it confirms the command.
+    fn hold_modes(&mut self) {
+        self.mode_hold = Some(ModeHold { modes: self.modes(), cmd: self.sent.get(), until: Instant::now() + HOLD });
     }
 
     /// Shuffle, repeat and endless as a party shares them: bit 0, bits 1-2, bit 3.

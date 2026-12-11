@@ -92,6 +92,9 @@ pub struct Now {
     pub volume: f32,
     pub shuffle: bool,
     pub repeat: u8,
+    /// Endless mode: when the queue runs out, the radio keeps it going.
+    #[serde(default)]
+    pub endless: bool,
     /// Hash of the sender's queue (`Player::queue_key`). `queue` is left empty while the receivers already hold that queue.
     #[serde(default)]
     pub qkey: u64,
@@ -128,7 +131,8 @@ pub(crate) enum Msg {
     Now { dev: String, now: Now },
     /// The sender is closing, so the others can stop counting it as online at once.
     Bye { dev: String },
-    /// `op` is play, pause, toggle, next, prev, seek (`arg` seconds), volume (`arg` 0..1) or jump (`arg` queue index).
+    /// `op` is play, pause, toggle, next, prev, seek (`arg` seconds), volume (`arg` 0..1), jump (`arg` queue index),
+    /// shuffle, repeat or endless.
     Cmd { to: String, op: String, #[serde(default)] arg: f64, #[serde(default)] id: u64 },
     Transfer { to: String, now: Now },
     /// Asks the playing device to `Transfer` its queue to `from`.
