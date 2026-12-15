@@ -31,6 +31,10 @@ func stillLoadingLocked(room *Room) []string {
 // room.syncMu and room.mu; room.mu is released.
 func (s *Server) startLocked(room *Room) {
 	room.waiting = nil
+	if room.State == nil || room.State.CurrentTrack == nil {
+		room.mu.Unlock()
+		return
+	}
 	nowMs := serverNowMs()
 	room.State.LastUpdate = nowMs
 	trackID, revision := room.State.CurrentTrack.ID, room.State.Revision

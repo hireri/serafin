@@ -98,6 +98,10 @@ pub struct State {
     peek: bool,
 }
 
+fn has_detail_header(searching: bool, route: crate::app::Route, has_sel: bool) -> bool {
+    !searching && matches!(route, crate::app::Route::Album | crate::app::Route::Artist) && has_sel
+}
+
 impl App {
     /// The whole phone screen. `window` is the whole window rect, system bars included.
     pub(crate) fn phone_ui(&mut self, ui: &mut egui::Ui, window: Rect) {
@@ -169,11 +173,6 @@ impl App {
             scroll::block(&ctx, full, false);
         }
         scroll::block(&ctx, Rect::from_min_max(full.min, pos2(full.max.x, top + shell::TOP_H)), false);
-        // Opaque band behind the top bar, so pages scroll under it.
-        let bar = Rect::from_min_size(pos2(full.min.x, top), vec2(full.width(), shell::TOP_H));
-        ui.painter().rect_filled(Rect::from_min_max(full.min, bar.max), 0., t.s0);
-        crate::gfx::fade_up(ui.painter(), Rect::from_min_size(pos2(full.min.x, bar.max.y), vec2(full.width(), 10.)), t.s0);
-        self.phone_top_bar(ui, bar);
 
         // Dock, mini player, expanded player.
         player::dev_open(self);
@@ -334,12 +333,12 @@ impl App {
                     self.phone_draw(ui, page, under_dx, &below);
                 }
                 let under = morph::between(&ctx);
-                ui.painter().rect_filled(page, 0., nav::shade(x));
-                let r = page.translate(vec2(x * w, 0.));
-                ui.painter().with_clip_rect(page).rect_filled(r, 0., self.t.s0);
+                let full = page.with_min_y(layout::screen(&ctx).min.y);
+                ui.painter().rect_filled(full, 0., nav::shade(x));
+                let r = full.translate(vec2(x * w, 0.));
+                ui.painter().with_clip_rect(full).rect_filled(r, 0., self.t.s0);
                 self.phone_draw(ui, page, x * w, &top);
-                let view = page.with_min_y(page.min.y + shell::TOP_H);
-                self.morph_fly(ui, view, under, top.origin(), x, under_dx, x * w);
+                self.morph_fly(ui, full, under, top.origin(), x, under_dx, x * w);
                 scroll::set_inert(&ctx, was);
                 return;
             }
@@ -372,7 +371,10 @@ impl App {
             self.phone_draw(ui, page, 0., &here);
             1. - crate::gfx::ease_out(((at - OUT) / IN).min(1.) as f32)
         };
-        ui.painter().rect_filled(page, 0., self.t.s0.gamma_multiply(hidden));
+        let full = page.with_min_y(layout::screen(&ctx).min.y);
+        let same_bar = !has_detail_header(from == 3, loc.route(), loc.id().is_some()) && !has_detail_header(here.search(), here.route(), here.id().is_some());
+        let fade_r = if same_bar { page.with_min_y(page.min.y + shell::TOP_H) } else { full };
+        ui.painter().rect_filled(fade_r, 0., self.t.s0.gamma_multiply(hidden));
     }
 
     /// Draws the page `loc`, `dx` to the side of where it rests.
@@ -383,8 +385,10 @@ impl App {
 
     fn phone_draw_as(&mut self, ui: &mut egui::Ui, page: Rect, dx: f32, loc: &crate::app::Loc, key: usize, tab: shell::Tab) {
         let r = page.translate(vec2(dx, 0.));
-        let mut c = ui.new_child(egui::UiBuilder::new().id_salt(("phone-page", key == 3, tab.index(), loc.salt())).max_rect(r));
-        c.set_clip_rect(r.intersect(page));
+        let full = page.with_min_y(layout::screen(ui.ctx()).min.y);
+        let r_full = full.translate(vec2(dx, 0.));
+        let mut c = ui.new_child(egui::UiBuilder::new().id_salt(("phone-page", key == 3, tab.index(), loc.salt())).max_rect(r_full));
+        c.set_clip_rect(r_full.intersect(full));
         // Swapped only for another page: a tap on the current one must change the real location.
         let mut other = (!self.here().same(loc)).then(|| loc.clone());
         if let Some(l) = other.as_mut() {
@@ -400,11 +404,12 @@ impl App {
         }
     }
 
-    /// One top-level page: `key` is a tab index, or 3 for the search results.
+    /// One top-level page: `key` is a tab index, or 3 for the search results. Each page draws its own header so slides carry it along.
     fn phone_content_of(&mut self, ui: &mut egui::Ui, page: Rect, key: usize) {
         use shell::Tab;
         if key == 3 {
-            return self.phone_search(ui, page);
+            self.phone_search(ui, page);
+            return self.phone_page_top_bar(ui, page);
         }
         if self.route == crate::app::Route::Settings {
             // Settings is sliding in over the page it was opened from; once it covers the screen nothing below is drawn.
@@ -418,11 +423,23 @@ impl App {
         }
         let root = matches!(self.route, crate::app::Route::Home | crate::app::Route::History);
         if root && Tab::at(key) == Tab::Library {
-            return self.phone_library(ui, page);
+            self.phone_library(ui, page);
+            return self.phone_page_top_bar(ui, page);
         }
         if !self.phone_page(ui, page) {
             self.page(ui, Rect::from_min_max(page.min + vec2(0., shell::TOP_H), page.max));
         }
+        if !has_detail_header(false, self.route, self.sel.is_some()) {
+            self.phone_page_top_bar(ui, page);
+        }
+    }
+
+    fn phone_page_top_bar(&mut self, ui: &mut egui::Ui, page: Rect) {
+        let status_top = layout::screen(ui.ctx()).min.y;
+        let bar = Rect::from_min_size(page.min, vec2(page.width(), shell::TOP_H));
+        ui.painter().rect_filled(bar.with_min_y(status_top), 0., self.t.s0);
+        crate::gfx::fade_up(ui.painter(), Rect::from_min_size(pos2(page.min.x, bar.max.y), vec2(page.width(), 10.)), self.t.s0);
+        self.phone_top_bar(ui, bar);
     }
 
     /// Android back / Esc: closes a sheet or dialog, then search, the player, then goes back a page.

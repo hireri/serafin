@@ -107,7 +107,7 @@ fn listen(tx: std::sync::mpsc::Sender<String>, ctx: eframe::egui::Context, me: A
                     3 => drop(c.send(v, 4)),
                     _ if v["evt"] == "ACTIVITY_JOIN" => {
                         let code = v["data"]["secret"].as_str().unwrap_or("");
-                        if !code.is_empty() && code.len() <= 16 && code.bytes().all(|b| b.is_ascii_alphanumeric()) {
+                        if crate::party::parse_invite(code).is_some() {
                             if tx.send(code.into()).is_err() {
                                 return;
                             }
@@ -123,40 +123,48 @@ fn listen(tx: std::sync::mpsc::Sender<String>, ctx: eframe::egui::Context, me: A
     }
 }
 
-/// Discord offers an app in the invite picker only if it can launch it through a `discord-<id>://` handler, as it does for games.
-/// A launch carries no party code (that arrives as ACTIVITY_JOIN once running), so the instance lock just shows the window.
+/// Registers both `discord-<id>://` (so Discord offers Serafin in the invite picker) and `serafin://` (so party/pair links open directly).
 #[cfg(target_os = "linux")]
 fn register_launch() {
     let Some(data) = std::env::var_os("XDG_DATA_HOME").map(std::path::PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(".local/share"))) else { return };
     let Some(exe) = std::env::var_os("APPIMAGE").map(std::path::PathBuf::from).or_else(|| std::env::current_exe().ok()) else { return };
-    let scheme = format!("discord-{APP_ID}");
     let exec = exe.display().to_string().replace('\\', "\\\\").replace('"', "\\\"");
-    let entry = format!("[Desktop Entry]\nName=Serafin\nExec=\"{exec}\" %u\nType=Application\nNoDisplay=true\nCategories=Discord;\nMimeType=x-scheme-handler/{scheme};\n");
-    let file = data.join("applications").join(format!("{scheme}.desktop"));
-    if std::fs::read_to_string(&file).is_ok_and(|old| old == entry) {
-        return;
+    let apps = data.join("applications");
+    let mut changed = false;
+    for (file_stem, scheme, cat) in [(format!("discord-{APP_ID}"), format!("discord-{APP_ID}"), "Discord"), ("serafin-uri".into(), "serafin".into(), "AudioVideo")] {
+        let entry = format!("[Desktop Entry]\nName=Serafin\nExec=\"{exec}\" %u\nType=Application\nNoDisplay=true\nCategories={cat};\nMimeType=x-scheme-handler/{scheme};\n");
+        let file = apps.join(format!("{file_stem}.desktop"));
+        if std::fs::read_to_string(&file).is_ok_and(|old| old == entry) {
+            continue;
+        }
+        if std::fs::create_dir_all(&apps).and_then(|_| std::fs::write(&file, entry)).is_ok() {
+            let _ = std::process::Command::new("xdg-mime").args(["default", &format!("{file_stem}.desktop"), &format!("x-scheme-handler/{scheme}")]).output();
+            changed = true;
+        }
     }
-    if std::fs::create_dir_all(file.parent().unwrap()).and_then(|_| std::fs::write(&file, entry)).is_ok() {
-        let _ = std::process::Command::new("xdg-mime").args(["default", &format!("{scheme}.desktop"), &format!("x-scheme-handler/{scheme}")]).output();
-        let _ = std::process::Command::new("update-desktop-database").arg(file.parent().unwrap()).output();
+    if changed {
+        let _ = std::process::Command::new("update-desktop-database").arg(&apps).output();
     }
 }
 
-/// Same for Windows: the per-user URL protocol key Discord's own SDK writes. `reg add` overwrites, so it just runs each start.
+/// Same for Windows: registers `discord-<id>://` and `serafin://` under HKCU\Software\Classes.
 #[cfg(windows)]
 fn register_launch() {
     use std::os::windows::process::CommandExt;
     let Ok(exe) = std::env::current_exe() else { return };
-    let key = format!("HKCU\\Software\\Classes\\discord-{APP_ID}");
-    let reg = |sub: &str, name: &str, val: &str| {
-        let mut c = std::process::Command::new("reg");
-        c.args(["add", &format!("{key}{sub}")]);
-        if name.is_empty() { c.arg("/ve"); } else { c.args(["/v", name]); }
-        let _ = c.args(["/d", val, "/f"]).creation_flags(0x0800_0000).output();
-    };
-    reg("", "", &format!("URL:Run game {APP_ID} protocol"));
-    reg("", "URL Protocol", "");
-    reg("\\shell\\open\\command", "", &format!("\"{}\" \"%1\"", exe.display()));
+    let cmd = format!("\"{}\" \"%1\"", exe.display());
+    for (scheme, label) in [(format!("discord-{APP_ID}"), format!("URL:Run game {APP_ID} protocol")), ("serafin".into(), "URL:Serafin Protocol".into())] {
+        let key = format!("HKCU\\Software\\Classes\\{scheme}");
+        let reg = |sub: &str, name: &str, val: &str| {
+            let mut c = std::process::Command::new("reg");
+            c.args(["add", &format!("{key}{sub}")]);
+            if name.is_empty() { c.arg("/ve"); } else { c.args(["/v", name]); }
+            let _ = c.args(["/d", val, "/f"]).creation_flags(0x0800_0000).output();
+        };
+        reg("", "", &label);
+        reg("", "URL Protocol", "");
+        reg("\\shell\\open\\command", "", &cmd);
+    }
 }
 
 #[cfg(not(any(target_os = "linux", windows, target_os = "android")))]
@@ -226,6 +234,8 @@ pub fn status_text<'a>(status: u8, title: &'a str, artist: &'a str, album: &'a s
 #[cfg(not(target_os = "android"))]
 impl Discord {
     pub fn new() -> Self {
+        #[cfg(any(target_os = "linux", windows))]
+        std::thread::spawn(register_launch);
         Discord {
             client: DiscordIpcClient::new(APP_ID),
             connected: false,
@@ -263,7 +273,6 @@ impl Discord {
     /// Starts the listener (join requests and the user's profile) once; it keeps reconnecting by itself.
     pub fn start(&mut self, ctx: &eframe::egui::Context) {
         if self.joins.is_none() {
-            std::thread::spawn(register_launch);
             let (tx, rx) = channel();
             let (ctx, me) = (ctx.clone(), self.profile.clone());
             std::thread::spawn(move || listen(tx, ctx, me));
@@ -335,13 +344,17 @@ impl Discord {
             // No timestamps, so nothing ticks while paused.
             act = act.state(field(&if artist.is_empty() { "Paused".to_string() } else { format!("{artist} · Paused") }));
         }
+        let joinable = want.party.as_ref().is_some_and(|(_, _, j)| *j);
         if let Some((code, n, joinable)) = &want.party {
-            act = act.party(Party::new().id(format!("serafin-{code}")).size([(*n).clamp(1, crate::party::MAX), crate::party::MAX]));
+            // Never broadcast the raw E2EE invite secret in public `party.id`: derive a non-secret public identifier.
+            let pub_id = crate::sync::hex(&crate::sync::derive("serafin-discord-party-id", code.as_bytes()));
+            act = act.party(Party::new().id(format!("serafin-{}", &pub_id[..16])).size([(*n).clamp(1, crate::party::MAX), crate::party::MAX]));
             if *joinable {
                 act = act.secrets(Secrets::new().join(code));
             }
         }
-        if !want.links.is_empty() {
+        // Discord rejects SET_ACTIVITY when both `secrets` and `buttons` are set; prefer the Join button when joinable.
+        if !want.links.is_empty() && !joinable {
             act = act.buttons(want.links.iter().map(|(label, url)| Button::new(*label, url.as_str())).collect());
         }
         let mut assets = Assets::new();

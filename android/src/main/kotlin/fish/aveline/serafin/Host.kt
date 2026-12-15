@@ -10,6 +10,7 @@ import android.app.Service
 import android.bluetooth.BluetoothDevice
 import android.content.BroadcastReceiver
 import android.content.ComponentCallbacks2
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -56,6 +57,37 @@ private const val PAUSE = 1
 private const val NEXT = 3
 private const val PREV = 4
 private const val SEEK = 5
+
+/** Launcher aliases in `AndroidManifest.xml`, in the same order as the icon choices in settings. */
+private val ICON_ALIASES = arrayOf("LauncherFlat", "LauncherMetal", "LauncherFuzzy")
+/** The one `android:enabled="true"` in the manifest, i.e. what a still-`DEFAULT` alias resolves to. */
+private const val ICON_DEFAULT = 1
+private const val PREFS = "serafin"
+private const val APP_ICON = "app_icon"
+
+/**
+ * Enables the launcher alias for `which` and hides the others, so the home screen and app switcher use that icon.
+ *
+ * Disabling an alias the running task was started from makes Android finish that task and kill the process, so callers
+ * persist the choice first (both `prefs.json` and [setAppIcon]'s own preference). Nothing is written when it is right.
+ */
+private fun applyAppIcon(context: Context, which: Int) {
+    val pm = context.packageManager
+    fun component(name: String) = ComponentName(context, "${context.packageName}.$name")
+    fun isOn(i: Int) = when (pm.getComponentEnabledSetting(component(ICON_ALIASES[i]))) {
+        PackageManager.COMPONENT_ENABLED_STATE_ENABLED -> true
+        PackageManager.COMPONENT_ENABLED_STATE_DEFAULT -> i == ICON_DEFAULT
+        else -> false
+    }
+    if (!isOn(which)) {
+        pm.setComponentEnabledSetting(component(ICON_ALIASES[which]), PackageManager.COMPONENT_ENABLED_STATE_ENABLED, PackageManager.DONT_KILL_APP)
+    }
+    ICON_ALIASES.forEachIndexed { i, name ->
+        if (i != which && isOn(i)) {
+            pm.setComponentEnabledSetting(component(name), PackageManager.COMPONENT_ENABLED_STATE_DISABLED, PackageManager.DONT_KILL_APP)
+        }
+    }
+}
 
 /**
  * Tells every part of the process (Rust, the daemon) where the bundled Spotify helper lives. It also takes the calls Rust makes while no
@@ -150,6 +182,7 @@ class SerafinActivity : NativeActivity() {
         registerOutputObserver()
         registerVolumeObserver()
         handlePairLink(intent)
+        applyAppIcon(this, getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(APP_ICON, ICON_DEFAULT))
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -159,7 +192,11 @@ class SerafinActivity : NativeActivity() {
     }
 
     private fun handlePairLink(intent: Intent?) {
-        intent?.data?.takeIf { it.scheme == "serafin" }?.let { Playback.nativePairLink(it.toString()) }
+        val uri = intent?.data ?: return
+        val ok = uri.scheme == "serafin" ||
+            (uri.scheme == "https" && uri.host.equals("party.aveline.fish", ignoreCase = true) &&
+                (uri.path?.startsWith("/join") == true || uri.path?.startsWith("/pair") == true))
+        if (ok) Playback.nativePairLink(uri.toString())
     }
 
     private val outputHandler = Handler(Looper.getMainLooper())
@@ -238,6 +275,9 @@ class SerafinActivity : NativeActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (Playback.service == null) {
+            runCatching { startForegroundService(Intent(this, DaemonService::class.java)) }
+        }
         Playback.nativeOutputsChanged()
         pushSystemVolume()
     }
@@ -300,6 +340,13 @@ class SerafinActivity : NativeActivity() {
                 null
             }
         }
+    }
+
+    /** Rust: the app icon picked in settings (0 flat, 1 metal, 2 fuzzy). Saved so the next launch starts with it. */
+    fun setAppIcon(which: Int) {
+        // commit, not apply: disabling the launching alias stops the process before an async write would land.
+        getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(APP_ICON, which).commit()
+        applyAppIcon(this, which)
     }
 
     /** Rust, when BACK has nothing left to close: send the task to the background like a launcher-started app would. */
@@ -424,7 +471,8 @@ class SerafinActivity : NativeActivity() {
     }
 
     override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, results: IntArray) {
-        if (code == 1) asking?.complete(results.firstOrNull() == PackageManager.PERMISSION_GRANTED)
+        if (code == 0) Playback.republish()
+        else if (code == 1) asking?.complete(results.firstOrNull() == PackageManager.PERMISSION_GRANTED)
         else if (code == 2) Playback.nativeOutputsChanged()
         else super.onRequestPermissionsResult(code, perms, results)
     }
@@ -577,7 +625,7 @@ object Playback {
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
             var sample = 1
             val longest = maxOf(opts.outWidth, opts.outHeight)
-            while (longest / sample > 512) sample *= 2
+            while (longest / sample > 256) sample *= 2
             opts.inJustDecodeBounds = false
             opts.inSampleSize = sample
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
@@ -617,7 +665,8 @@ object Playback {
                     if (resumeOnGain) { resumeOnGain = false; nativeCommand(PLAY, 0f) }
                 }
                 AudioManager.AUDIOFOCUS_LOSS -> { held = false; resumeOnGain = false; nativeCommand(PAUSE, 0f) }
-                else -> { held = false; resumeOnGain = state == PlaybackState.STATE_PLAYING; nativeCommand(PAUSE, 0f) }
+                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> { held = false; resumeOnGain = state == PlaybackState.STATE_PLAYING; nativeCommand(PAUSE, 0f) }
+                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {}
             }
         }
     }
@@ -629,8 +678,9 @@ object Playback {
         val req = focus ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
             .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
             .setOnAudioFocusChangeListener(onFocus).build().also { focus = it }
-        held = svc.getSystemService(AudioManager::class.java).requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
-        if (!held) nativeCommand(PAUSE, 0f) // e.g. during a call
+        val res = svc.getSystemService(AudioManager::class.java).requestAudioFocus(req)
+        held = res == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        if (res == AudioManager.AUDIOFOCUS_REQUEST_FAILED) nativeCommand(PAUSE, 0f) // e.g. during a call
     }
 
     private fun dropFocus() {
@@ -640,16 +690,46 @@ object Playback {
         service?.getSystemService(AudioManager::class.java)?.abandonAudioFocusRequest(req)
     }
 
+    @Synchronized fun attach(svc: DaemonService) {
+        service = svc
+        runCatching {
+            svc.getSystemService(NotificationManager::class.java)
+                ?.createNotificationChannel(NotificationChannel("playback", "Playback", NotificationManager.IMPORTANCE_LOW))
+        }
+        if (title.isNotEmpty() || (state != PlaybackState.STATE_NONE && state != PlaybackState.STATE_STOPPED)) {
+            publish()
+        }
+    }
+
+    @Synchronized fun detach(svc: DaemonService) {
+        if (service === svc) service = null
+    }
+
+    @Synchronized fun currentNotification(svc: DaemonService): Notification =
+        svc.notification(title, artist, art, state == PlaybackState.STATE_PLAYING)
+
+    @Synchronized fun republish() {
+        publish()
+    }
+
     private fun publish() {
         val svc = service ?: return
-        val s = svc.session
-        s.setMetadata(MediaMetadata.Builder()
-            .putString(MediaMetadata.METADATA_KEY_TITLE, title).putString(MediaMetadata.METADATA_KEY_ARTIST, artist).putString(MediaMetadata.METADATA_KEY_ALBUM, album)
-            .putLong(MediaMetadata.METADATA_KEY_DURATION, durationMs).putBitmap(MediaMetadata.METADATA_KEY_ART, art).build())
-        s.setPlaybackState(PlaybackState.Builder().setState(state, posMs, if (state == PlaybackState.STATE_PLAYING) 1f else 0f)
-            .setActions(PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_SKIP_TO_NEXT or PlaybackState.ACTION_SKIP_TO_PREVIOUS or PlaybackState.ACTION_SEEK_TO).build())
-        s.isActive = state != PlaybackState.STATE_NONE && state != PlaybackState.STATE_STOPPED
-        svc.getSystemService(NotificationManager::class.java).notify(1, svc.notification(title, artist, art, state == PlaybackState.STATE_PLAYING))
+        runCatching {
+            val s = svc.session
+            s.setMetadata(MediaMetadata.Builder()
+                .putString(MediaMetadata.METADATA_KEY_TITLE, title).putString(MediaMetadata.METADATA_KEY_ARTIST, artist).putString(MediaMetadata.METADATA_KEY_ALBUM, album)
+                .putLong(MediaMetadata.METADATA_KEY_DURATION, durationMs).putBitmap(MediaMetadata.METADATA_KEY_ART, art).build())
+            s.setPlaybackState(PlaybackState.Builder().setState(state, posMs, if (state == PlaybackState.STATE_PLAYING) 1f else 0f)
+                .setActions(PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_SKIP_TO_NEXT or PlaybackState.ACTION_SKIP_TO_PREVIOUS or PlaybackState.ACTION_SEEK_TO).build())
+            s.isActive = state != PlaybackState.STATE_NONE && state != PlaybackState.STATE_STOPPED
+        }
+        runCatching {
+            val nm = svc.getSystemService(NotificationManager::class.java)
+            nm?.createNotificationChannel(NotificationChannel("playback", "Playback", NotificationManager.IMPORTANCE_LOW))
+            val notif = svc.notification(title, artist, art, state == PlaybackState.STATE_PLAYING)
+            if (state == PlaybackState.STATE_PLAYING) svc.ensureForeground(notif)
+            nm?.notify(1, notif)
+        }
     }
 }
 
@@ -690,14 +770,24 @@ class DaemonService : Service() {
                 override fun onSeekTo(pos: Long) = Playback.nativeCommand(SEEK, pos / 1000f)
             })
         }
-        Playback.service = this
+        Playback.attach(this)
     }
 
     override fun onDestroy() {
         setWakeLock(false)
-        Playback.service = null
+        Playback.detach(this)
         session.release()
         super.onDestroy()
+    }
+
+    fun ensureForeground(notif: Notification) {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= 29) {
+                startForeground(1, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+            } else {
+                startForeground(1, notif)
+            }
+        }
     }
 
     private fun action(icon: Int, label: String, code: Int): Notification.Action {
@@ -718,12 +808,8 @@ class DaemonService : Service() {
         if (intent?.action == "cmd") Playback.nativeCommand(intent.getIntExtra("code", PAUSE), 0f)
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel("playback", "Playback", NotificationManager.IMPORTANCE_LOW))
-        val notif = notification("", "", null, false)
-        if (Build.VERSION.SDK_INT >= 29) {
-            startForeground(1, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
-        } else {
-            startForeground(1, notif)
-        }
+        val notif = Playback.currentNotification(this)
+        ensureForeground(notif)
         if (!started) {
             started = true
             thread(name = "daemon") {

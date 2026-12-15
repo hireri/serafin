@@ -75,27 +75,46 @@ fn parse_cmd(name: &str) -> Option<Cmd> {
     })
 }
 
-/// Takes the instance lock. If another instance holds it, asks that one to show its window (or, with `--cmd <name>`, to run
-/// that command) and exits.
+fn is_app_uri(s: &str) -> bool {
+    s.starts_with("serafin://") || s.starts_with("https://party.aveline.fish/join#") || s.starts_with("https://party.aveline.fish/pair#")
+}
+
+fn dispatch_uri(uri: &str) {
+    let uri = uri.trim();
+    if uri.starts_with("serafin://join") || uri.contains("/join#") || uri.contains("/join/") {
+        crate::party::set_pending_invite(uri);
+    } else if uri.starts_with("serafin://pair") || uri.contains("/pair#") || uri.contains("/pair/") {
+        crate::sync::set_pending_link(uri);
+    }
+}
+
+/// Takes the instance lock. If another instance holds it, asks that one to show its window (or, with `--cmd <name>` or a
+/// `serafin://` link, forwards that to it) and exits.
 pub fn acquire() -> Option<TcpListener> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let msg = match args.as_slice() {
+    let uri_arg = args.iter().find(|a| is_app_uri(a)).map(String::as_str);
+    let (msg, require_running) = match args.as_slice() {
         [flag, name] if flag == "--cmd" => {
             if parse_cmd(name).is_none() {
                 eprintln!("unknown command {name:?}; try toggle, play, pause, next, prev, like, volup, voldown");
                 std::process::exit(2);
             }
-            name.as_str()
+            (name.as_str(), true)
         }
-        _ => "show",
+        _ => (uri_arg.unwrap_or("show"), false),
     };
     match TcpListener::bind(LOCK_ADDR) {
-        Ok(l) if msg != "show" => {
+        Ok(l) if require_running => {
             drop(l);
             eprintln!("Serafin isn't running");
             std::process::exit(1);
         }
-        Ok(l) => Some(l),
+        Ok(l) => {
+            if let Some(u) = uri_arg {
+                dispatch_uri(u);
+            }
+            Some(l)
+        }
         Err(_) => {
             if let Ok(mut s) = TcpStream::connect(LOCK_ADDR) {
                 let _ = s.write_all(msg.as_bytes());
@@ -106,14 +125,19 @@ pub fn acquire() -> Option<TcpListener> {
     }
 }
 
-/// Handles one connection to the lock port: a command name, or anything else (including nothing) to show the window.
+/// Handles one connection to the lock port: a command name, a `serafin://` URI, or anything else to show the window.
 fn handle(mut s: TcpStream) {
     let mut buf = String::new();
     let _ = s.set_read_timeout(Some(std::time::Duration::from_millis(200)));
-    let _ = std::io::Read::take(&mut s, 32).read_to_string(&mut buf);
-    match parse_cmd(buf.trim()) {
-        Some(c) => send(c),
-        None => show(),
+    let _ = std::io::Read::take(&mut s, 256).read_to_string(&mut buf);
+    let msg = buf.trim();
+    if is_app_uri(msg) {
+        dispatch_uri(msg);
+        show();
+    } else if let Some(c) = parse_cmd(msg) {
+        send(c);
+    } else {
+        show();
     }
 }
 

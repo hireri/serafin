@@ -39,6 +39,33 @@ func sanitizeAvatarURL(raw string) string {
 	return ""
 }
 
+// sanitizeThumbnailURL keeps only https URLs on trusted image hosts so members
+// do not fetch arbitrary third-party URLs supplied in track metadata.
+func sanitizeThumbnailURL(raw string) string {
+	raw = sanitizeString(raw, MaxTrackURLLength+4)
+	if raw == "" || len(raw) > MaxTrackURLLength {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.User != nil {
+		return ""
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "" || strings.HasPrefix(host, ".") {
+		return ""
+	}
+	switch host {
+	case "i.ytimg.com", "lh3.googleusercontent.com":
+		return raw
+	}
+	for _, suffix := range []string{".ytimg.com", ".ggpht.com", ".googleusercontent.com"} {
+		if strings.HasSuffix(host, suffix) {
+			return raw
+		}
+	}
+	return ""
+}
+
 func sanitizeString(s string, maxLen int) string {
 	// Remove null bytes and other control characters
 	s = strings.Map(func(r rune) rune {
@@ -76,11 +103,15 @@ func sanitizeString(s string, maxLen int) string {
 // validTrackID reports whether id can be used as an opaque track identifier.
 // IDs are compared byte-for-byte everywhere, so they are validated, not cleaned.
 func validTrackID(id string) bool {
-	if id == "" || len(id) > MaxTrackIDLength || !utf8.ValidString(id) {
+	if len(id) == 0 || len(id) > 64 {
 		return false
 	}
-	for _, r := range id {
-		if r < 32 || r == 127 {
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		isUpper := c >= 'A' && c <= 'Z'
+		isLower := c >= 'a' && c <= 'z'
+		isDigit := c >= '0' && c <= '9'
+		if !isUpper && !isLower && !isDigit && c != '_' && c != '-' {
 			return false
 		}
 	}
@@ -99,7 +130,7 @@ func sanitizeTrackInfo(track *TrackInfo) bool {
 	track.Title = sanitizeString(track.Title, MaxTrackTitleLength)
 	track.Artist = sanitizeString(track.Artist, MaxTrackArtistLength)
 	track.Album = sanitizeString(track.Album, MaxTrackArtistLength)
-	track.Thumbnail = sanitizeString(track.Thumbnail, MaxTrackURLLength)
+	track.Thumbnail = sanitizeThumbnailURL(track.Thumbnail)
 	track.SuggestedBy = sanitizeString(track.SuggestedBy, MaxUsernameLength)
 
 	if track.Title == "" {

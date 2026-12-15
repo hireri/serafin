@@ -22,18 +22,78 @@ const SERVER: &str = "wss://party.aveline.fish/ws";
 pub(crate) fn server() -> String {
     std::env::var("SERAFIN_PARTY_SERVER").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| SERVER.into())
 }
+const B64URL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+/// Encodes a 16-byte (128-bit) party invite secret as 22 base64url characters (no padding).
+pub(crate) fn encode_invite(b: &[u8; 16]) -> String {
+    let mut out = String::with_capacity(22);
+    for c in b[..15].chunks_exact(3) {
+        let v = ((c[0] as u32) << 16) | ((c[1] as u32) << 8) | (c[2] as u32);
+        out.push(B64URL[((v >> 18) & 63) as usize] as char);
+        out.push(B64URL[((v >> 12) & 63) as usize] as char);
+        out.push(B64URL[((v >> 6) & 63) as usize] as char);
+        out.push(B64URL[(v & 63) as usize] as char);
+    }
+    out.push(B64URL[(b[15] >> 2) as usize] as char);
+    out.push(B64URL[((b[15] & 3) << 4) as usize] as char);
+    out
+}
+
+/// Decodes a 22-char base64url (16-byte) or legacy 64-char hex (32-byte) party invite secret.
+pub(crate) fn decode_invite(s: &str) -> Option<Vec<u8>> {
+    if s.len() == 22 {
+        let val = |c: u8| match c {
+            b'A'..=b'Z' => Some(c - b'A'),
+            b'a'..=b'z' => Some(c - b'a' + 26),
+            b'0'..=b'9' => Some(c - b'0' + 52),
+            b'-' => Some(62),
+            b'_' => Some(63),
+            _ => None,
+        };
+        let b = s.as_bytes();
+        let mut out = Vec::with_capacity(16);
+        for c in b[..20].chunks_exact(4) {
+            let v = ((val(c[0])? as u32) << 18) | ((val(c[1])? as u32) << 12) | ((val(c[2])? as u32) << 6) | (val(c[3])? as u32);
+            out.push((v >> 16) as u8);
+            out.push((v >> 8) as u8);
+            out.push(v as u8);
+        }
+        let (a, z) = (val(b[20])?, val(b[21])?);
+        if z & 0x0f != 0 {
+            return None;
+        }
+        out.push((a << 2) | (z >> 4));
+        return Some(out);
+    }
+    if s.len() == 64 {
+        return crate::sync::unhex(&s.to_ascii_lowercase());
+    }
+    None
+}
+
+/// Pulls a 22-char base64url (or legacy 64-hex) party invite out of a bare code, invite link, or `serafin://join/` URI.
+pub(crate) fn parse_invite(s: &str) -> Option<String> {
+    let c = s.trim().rsplit(['#', '/']).next()?;
+    if c.len() == 22 && decode_invite(c).is_some() {
+        Some(c.to_string())
+    } else if c.len() == 64 {
+        crate::sync::parse_code(c)
+    } else {
+        None
+    }
+}
+
 /// The link that opens an invite: the server's page sends it on to the app.
 pub(crate) fn invite_url(invite: &str) -> String {
     let s = server().replacen("wss://", "https://", 1).replacen("ws://", "http://", 1);
     format!("{}/join#{invite}", s.strip_suffix("/ws").unwrap_or(&s))
 }
 
-/// An invite link opened on this device (Android deep link), until the UI joins it.
+/// An invite link opened on this device (Android deep link or desktop URI), until the UI joins it.
 static PENDING: Mutex<Option<String>> = Mutex::new(None);
 
-#[cfg(target_os = "android")]
 pub(crate) fn set_pending_invite(uri: &str) {
-    *PENDING.lock().unwrap() = crate::sync::parse_code(uri);
+    *PENDING.lock().unwrap() = parse_invite(uri);
 }
 
 /// In (or joining) a party with the stand-in option on; read by the stream workers.
@@ -319,6 +379,11 @@ pub(crate) mod pb {
     }
 
     pub fn track(t: &crate::data::Track, vid: &str) -> TrackInfo {
+        let thumb = match t.thumbnail.as_deref() {
+            Some(u) if u.starts_with("file://") => crate::downloads::remote_cover(t).unwrap_or_default(),
+            Some(u) => u.to_string(),
+            None => String::new(),
+        };
         TrackInfo {
             id: vid.into(),
             title: t.title.clone(),
@@ -326,19 +391,21 @@ pub(crate) mod pb {
             album: t.album.clone().unwrap_or_default(),
             // Upstream sends 3 minutes when the length is unknown.
             duration: t.duration_sec.filter(|d| *d > 0).map_or(180_000, |d| d as i64 * 1000),
-            thumbnail: t.thumbnail.clone().unwrap_or_default(),
+            thumbnail: crate::room_engine::thumbnail(&thumb),
             suggested_by: String::new(),
         }
     }
 
     pub fn to_track(t: &TrackInfo) -> crate::data::Track {
+        let id = if crate::room_engine::valid_track_id(&t.id) { t.id.clone() } else { String::new() };
+        let thumb = crate::room_engine::thumbnail(&t.thumbnail);
         crate::data::Track {
-            id: t.id.clone(),
+            id,
             title: t.title.clone(),
             artists: t.artist.split(", ").filter(|a| !a.is_empty()).map(String::from).collect(),
             album: Some(t.album.clone()).filter(|a| !a.is_empty()),
             duration_sec: Some((t.duration / 1000) as u32).filter(|d| *d > 0),
-            thumbnail: Some(t.thumbnail.clone()).filter(|u| !u.is_empty()),
+            thumbnail: Some(thumb).filter(|u| !u.is_empty()),
             source: "youtube".into(),
             ..Default::default()
         }
@@ -447,16 +514,13 @@ impl Room {
 
     fn from_state(code: String, me: String, s: Option<&pb::RoomState>) -> Room {
         let (host_id, members) = s.map_or_else(Default::default, |s| {
-            (s.host_id.clone(), s.users.iter().map(|u| Member { id: u.user_id.clone(), name: u.username.clone(), avatar: u.avatar_url.clone(), host: u.is_host, connected: u.is_connected }).collect())
+            (
+                s.host_id.clone(),
+                s.users.iter().map(|u| Member { id: u.user_id.clone(), name: u.username.clone(), avatar: crate::room_engine::avatar(&u.avatar_url), host: u.is_host, connected: u.is_connected }).collect(),
+            )
         });
         Room { code, me, host_id, members, requests: vec![], waiting: vec![], drifting: vec![] }
     }
-}
-
-/// Whether a join request is from someone the room still lists as offline.
-fn returning(members: &[Member], name: &str) -> bool {
-    // ponytail: matched by name, as the room does; an invite holder could borrow an offline member's name.
-    members.iter().any(|m| !m.connected && m.name == name)
 }
 
 /// Where the room says playback should be, for us to reach once the stream loads.
@@ -631,12 +695,12 @@ impl Party {
     }
 
     pub fn create(&mut self, ctx: &Context, name: &str, avatar: &str) {
-        self.enter(ctx, crate::sync::hex(&crate::sync::random::<32>()), None, true, name, avatar);
+        self.enter(ctx, encode_invite(&crate::sync::random::<16>()), None, true, name, avatar);
     }
 
     /// Takes a bare invite, a pasted invite link or a `serafin://join/` uri.
     pub fn join(&mut self, ctx: &Context, code: &str, name: &str, avatar: &str) {
-        match crate::sync::parse_code(code) {
+        match parse_invite(code) {
             Some(invite) => self.enter(ctx, invite, None, false, name, avatar),
             None => crate::toast::error("That is not a party invite"),
         }
@@ -787,7 +851,7 @@ impl App {
 
     /// Who we are in a party: the profile name, else the signed-in account's name (the last known one while it loads), else the stored "Guest 1234".
     pub(crate) fn party_name(&self) -> String {
-        Some(crate::profile::name()).filter(|n| !n.is_empty()).or_else(|| self.user_name()).or_else(|| Some(self.me.0.clone()).filter(|n| !n.is_empty())).unwrap_or_else(|| self.guest.clone())
+        self.profile_name().or_else(|| (!self.me.0.is_empty()).then(|| self.me.0.clone())).unwrap_or_else(|| self.guest.clone())
     }
 
     /// Back into the party the app was in when it last closed.
@@ -854,7 +918,7 @@ impl App {
     }
 
     pub(crate) fn my_avatar(&self) -> String {
-        crate::profile::picture_uri().or_else(|| self.youtube_user().and_then(|u| u.0)).unwrap_or_else(|| self.me.1.clone())
+        crate::profile::picture_uri().unwrap_or_default()
     }
 
     /// The player as the room would see it.
@@ -962,13 +1026,9 @@ impl App {
             "join_request" => {
                 let u = user();
                 let Some(room) = &mut self.party.room else { return };
-                // Someone listed as offline is coming back under a new identity: already let in once.
-                if returning(&room.members, &u.username) {
-                    return self.party.answer_join(&u.user_id, true);
-                }
                 crate::toast::info(format!("{} wants to join the party", u.username));
                 let name = u.username.clone();
-                room.requests.push((u.user_id, u.username, u.avatar_url));
+                room.requests.push((u.user_id, u.username, crate::room_engine::avatar(&u.avatar_url)));
                 self.party_alert(ctx, self.opts.notify_requests && !self.opts.party_auto_accept, "Join request", &format!("{name} wants to join your party"));
             }
             // Someone who was waiting gave up or dropped: take their request off the host's list.
@@ -1001,7 +1061,7 @@ impl App {
                 let name = u.username.clone();
                 match room.members.iter_mut().find(|m| m.id == u.user_id) {
                     Some(m) => m.connected = true,
-                    None => room.members.push(Member { id: u.user_id, name: u.username, avatar: u.avatar_url, host: false, connected: true }),
+                    None => room.members.push(Member { id: u.user_id, name: u.username, avatar: crate::room_engine::avatar(&u.avatar_url), host: false, connected: true }),
                 }
                 if kind == "user_joined" {
                     self.party_alert(ctx, self.opts.notify_people, "Listening party", &format!("{name} joined"));
@@ -1036,7 +1096,7 @@ impl App {
             "join_pending" => {
                 let p = pb::JoinPending::decode(b).unwrap_or_default();
                 let host = if p.host_name.is_empty() { "the host".to_string() } else { p.host_name };
-                (self.party.pending, self.party.busy) = (Some((host, p.position, p.host_avatar_url)), None);
+                (self.party.pending, self.party.busy) = (Some((host, p.position, crate::room_engine::avatar(&p.host_avatar_url))), None);
             }
             "buffer_wait" => {
                 if let Some(room) = &mut self.party.room {
@@ -1071,10 +1131,12 @@ impl App {
             "error" => {
                 let e = pb::Error::decode(b).unwrap_or_default();
                 let expired = matches!(e.code.as_str(), "session_not_found" | "session_expired");
-                if let Some(code) = self.party.rejoining.clone().filter(|_| self.party.room.is_none()) {
+                if let Some(code) = self.party.rejoining.take().filter(|_| self.party.room.is_none()) {
                     if expired {
-                        // Too long away for the old seat; the party may well still be there.
-                        return self.party_rejoin(ctx, (code, String::new()));
+                        // Too long away for the old seat; attempt anonymous rejoin at most once.
+                        self.party_rejoin(ctx, (code, String::new()));
+                        self.party.rejoining = None;
+                        return;
                     }
                     if e.code == "room_not_found" {
                         return self.party.leave();
@@ -1136,7 +1198,7 @@ impl App {
         match a.action.as_str() {
             "queue_add" | "queue_remove" | "queue_clear" | "sync_queue" => {
                 // Already on the room's next song: don't queue it a second time.
-                let ahead = self.party.held.is_some() && a.queue.first().map(|t| &t.id) == self.current_shared().map(|t| t.id).as_ref();
+                let ahead = self.party.held.is_some() && a.queue.first().zip(self.current_shared().as_ref()).is_some_and(|(q, c)| q.id == c.id);
                 self.party_set_queue(&a.queue[usize::from(ahead)..]);
             }
             // Everyone's player moves on at the end of a song: if we got there ourselves, leave it playing.
@@ -1928,14 +1990,6 @@ mod tests {
             p.matches.insert(t.id.clone(), Some(Track { id: "abc".into(), source: "youtube".into(), ..Default::default() }));
             assert_eq!(p.stand_in(&t).map(|s| s.id), Some("abc".into()), "{source}");
         }
-    }
-
-    #[test]
-    fn only_offline_members_return_unasked() {
-        let member = |name: &str, connected| Member { id: name.into(), name: name.into(), avatar: String::new(), host: false, connected };
-        let room = [member("Ann", true), member("Bo", false)];
-        assert!(returning(&room, "Bo"));
-        assert!(!returning(&room, "Ann") && !returning(&room, "Cy"));
     }
 
     #[test]

@@ -64,6 +64,8 @@ pub struct StreamInfo {
     /// Measured loudness (LUFS) from the player response; None = unknown, no gain.
     #[serde(default)]
     pub loudness_lufs: Option<f32>,
+    #[serde(default)]
+    pub cache_key: String,
 }
 
 #[derive(Debug, Clone)]
@@ -216,7 +218,7 @@ impl Fetcher {
     }
 
     fn request(&self, idx: u64, total: Option<u64>) -> io::Result<(Vec<u8>, Option<u64>)> {
-        if let Some((body, t)) = crate::cache::read(&self.info.url, self.chunk, idx) {
+        if let Some((body, t)) = crate::cache::read(self.info.cache_key(), self.chunk, idx) {
             return Ok((body, Some(t)));
         }
         let (start, end) = chunk_range(idx * self.chunk, self.chunk, total);
@@ -237,7 +239,7 @@ impl Fetcher {
         let len = end - start + 1;
         let mut body = Vec::with_capacity(len as usize);
         resp.into_reader().take(len).read_to_end(&mut body)?;
-        crate::cache::write(&self.info.url, self.chunk, idx, total, &body);
+        crate::cache::write(self.info.cache_key(), self.chunk, idx, total, &body);
         Ok((body, total))
     }
 }
@@ -362,7 +364,7 @@ pub fn download(info: &StreamInfo, out: &mut impl io::Write, on: impl Fn(f32)) -
     if total.is_some_and(|t| t != n) {
         return Err(io::Error::other("the download stopped early"));
     }
-    crate::cache::forget(&info.url);
+    crate::cache::forget(info.cache_key());
     Ok(n)
 }
 
@@ -440,6 +442,10 @@ impl Codec {
 }
 
 impl StreamInfo {
+    pub fn cache_key(&self) -> &str {
+        if self.cache_key.is_empty() { &self.url } else { &self.cache_key }
+    }
+
     /// A file on disk: a download or local music.
     pub fn file(path: &std::path::Path, duration_sec: Option<u32>) -> StreamInfo {
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
@@ -453,12 +459,12 @@ impl StreamInfo {
             "webm" => "audio/webm",
             _ => "",
         };
-        StreamInfo { url: format!("file://{}", path.display()), headers: HashMap::new(), mime_type: mime_type.into(), expires_in_seconds: 0, client: "file".into(), require_bounded_range: false, range_chunk_size_bytes: 0, use_range_chunks: false, duration_sec, bitrate: None, loudness_lufs: None }
+        StreamInfo { url: format!("file://{}", path.display()), headers: HashMap::new(), mime_type: mime_type.into(), expires_in_seconds: 0, client: "file".into(), require_bounded_range: false, range_chunk_size_bytes: 0, use_range_chunks: false, duration_sec, bitrate: None, loudness_lufs: None, cache_key: String::new() }
     }
 
     /// A track the Spotify helper decodes (see `spotify.rs`); there is no URL to fetch.
     pub fn spotify(id: &str, duration_sec: Option<u32>) -> StreamInfo {
-        StreamInfo { url: format!("spotify:{}", id.trim_start_matches("spotify:")), headers: HashMap::new(), mime_type: "audio/vorbis".into(), expires_in_seconds: 0, client: "spotify".into(), require_bounded_range: false, range_chunk_size_bytes: 0, use_range_chunks: false, duration_sec, bitrate: Some(320_000), loudness_lufs: None }
+        StreamInfo { url: format!("spotify:{}", id.trim_start_matches("spotify:")), headers: HashMap::new(), mime_type: "audio/vorbis".into(), expires_in_seconds: 0, client: "spotify".into(), require_bounded_range: false, range_chunk_size_bytes: 0, use_range_chunks: false, duration_sec, bitrate: Some(320_000), loudness_lufs: None, cache_key: String::new() }
     }
 }
 
@@ -784,8 +790,8 @@ impl Shared {
         self.emit(Event::Ended);
     }
 
-    fn fail(&self, epoch: u64, msg: String) {
-        if self.ring.lock().unwrap().epoch != epoch {
+    fn fail(&self, load: u64, msg: String) {
+        if self.ring.lock().unwrap().loads != load {
             return;
         }
         self.playing.store(false, Relaxed);
@@ -1104,7 +1110,7 @@ impl Engine {
         let shared = self.shared.clone();
         thread::spawn(move || {
             if let Err(e) = run(&shared, &rx, &s, epoch, load) {
-                shared.fail(epoch, e);
+                shared.fail(load, e);
             }
         });
         (self.shared.wake)();
@@ -1193,6 +1199,22 @@ impl Engine {
             let _ = tx.send(secs);
         }
         (self.shared.wake)();
+    }
+
+    /// Seeks the active decode thread back to 0 and resumes playback; returns false if no decode thread is alive.
+    pub fn restart(&self) -> bool {
+        if self.tx.lock().unwrap().is_none() {
+            return false;
+        }
+        self.shared.ring.lock().unwrap().restart(0.0);
+        self.shared.events.lock().unwrap().retain(|e| !matches!(e, Event::Ended));
+        if self.tx.lock().unwrap().as_ref().is_none_or(|tx| tx.send(0.0).is_err()) {
+            return false;
+        }
+        self.shared.playing.store(true, Relaxed);
+        self.resume_stream();
+        (self.shared.wake)();
+        true
     }
 
     /// Slider position 0..=1. Loudness is heard logarithmically, so the gain is its cube (the curve PulseAudio uses):

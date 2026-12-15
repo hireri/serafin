@@ -348,7 +348,12 @@ func (s *Server) handleCreateRoom(c *Client, payload []byte) {
 
 	clientID := c.clientID()
 	username := p.Username
-	sessionToken := s.generateSessionToken()
+	sessionToken, err := s.newSessionToken()
+	if err != nil {
+		s.logger.Error("Failed to generate session token", zap.Error(err))
+		c.sendError(s.logger, "server_error", "Failed to create room")
+		return
+	}
 
 	room := &Room{
 		Code:              code,
@@ -591,6 +596,13 @@ func (s *Server) handleApproveJoin(c *Client, payload []byte) {
 		c.sendError(s.logger, "room_full", fmt.Sprintf("This party is full (%d of %d)", MaxClientsPerRoom, MaxClientsPerRoom))
 		return
 	}
+	joiningToken, err := s.newSessionToken()
+	if err != nil {
+		room.mu.Unlock()
+		s.logger.Error("Failed to generate session token", zap.Error(err))
+		c.sendError(s.logger, "server_error", "Failed to approve join request")
+		return
+	}
 	if !joiningClient.trySetRoom(room) {
 		delete(room.PendingJoins, p.UserID)
 		joiningClient.clearPendingRoom(room)
@@ -601,7 +613,6 @@ func (s *Server) handleApproveJoin(c *Client, payload []byte) {
 
 	joiningID := joiningClient.clientID()
 	joiningUsername := joiningClient.userName()
-	joiningToken := s.generateSessionToken()
 
 	// Remove from pending and add to room
 	delete(room.PendingJoins, p.UserID)

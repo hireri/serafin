@@ -52,6 +52,11 @@ Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdi
 Name: "{autoprograms}\Serafin"; Filename: "{app}\serafin.exe"
 Name: "{autodesktop}\Serafin"; Filename: "{app}\serafin.exe"; Tasks: desktopicon
 
+[Registry]
+Root: HKCU; Subkey: "Software\Classes\serafin"; ValueType: string; ValueName: ""; ValueData: "URL:Serafin Protocol"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\serafin"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
+Root: HKCU; Subkey: "Software\Classes\serafin\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\serafin.exe"" ""%1"""
+
 [Run]
 ; No skipifsilent: the in-app updater runs this setup silently and expects Serafin to come back.
 Filename: "{app}\serafin.exe"; Description: "{cm:LaunchProgram,Serafin}"; Flags: nowait postinstall

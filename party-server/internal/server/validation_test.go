@@ -74,7 +74,7 @@ func TestSanitizeTrackInfo(t *testing.T) {
 
 	t.Run("sanitizes fields and defaults duration", func(t *testing.T) {
 		track := &TrackInfo{
-			ID:          " track-id ",
+			ID:          "track-id",
 			Title:       "  title\x00  ",
 			Artist:      "  artist  ",
 			Duration:    0,
@@ -83,7 +83,7 @@ func TestSanitizeTrackInfo(t *testing.T) {
 		if !sanitizeTrackInfo(track) {
 			t.Fatal("valid track was rejected")
 		}
-		if track.ID != " track-id " || track.Title != "title" || track.Artist != "artist" || track.SuggestedBy != "guest" {
+		if track.ID != "track-id" || track.Title != "title" || track.Artist != "artist" || track.SuggestedBy != "guest" {
 			t.Fatalf("track fields were not sanitized: %#v", track)
 		}
 		if track.Duration != 0 {

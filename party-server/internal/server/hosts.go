@@ -144,6 +144,7 @@ func (s *Server) closeRoom(room *Room, reason string) {
 	room.PendingJoins = make(map[string]*Client)
 	room.DisconnectedUsers = make(map[string]*Session)
 	room.Host = nil
+	room.waiting = nil
 	room.mu.Unlock()
 	s.mu.Unlock()
 	s.logger.Info("Closed room", zap.String("room_code", room.Code), zap.String("reason", reason))

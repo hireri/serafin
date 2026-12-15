@@ -65,7 +65,7 @@ pub fn open_room_sheet(app: &mut App) {
 
 /// A pasted party invite: the link or the bare 64-hex secret.
 pub fn is_code(s: &str) -> bool {
-    crate::sync::parse_code(s).is_some()
+    crate::party::parse_invite(s).is_some()
 }
 
 /// "Seen twice, then gone": whether the "Listen together" nudge still shows.

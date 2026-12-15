@@ -9,6 +9,7 @@ import (
 	mathrand "math/rand"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -152,7 +153,15 @@ func NewServer(logger *zap.Logger) *Server {
 		clients:  make(map[*Client]bool),
 		upgrader: websocket.Upgrader{
 			CheckOrigin: func(r *http.Request) bool {
-				return true
+				origin := r.Header.Get("Origin")
+				if origin == "" {
+					return true
+				}
+				u, err := url.Parse(origin)
+				if err != nil {
+					return false
+				}
+				return u.Host != "" && strings.EqualFold(u.Host, r.Host)
 			},
 			ReadBufferSize:  4096,
 			WriteBufferSize: 4096,
@@ -222,18 +231,22 @@ func (s *Server) generateUserID() string {
 	return fmt.Sprintf("user_%d_%d", time.Now().UnixNano(), randNum)
 }
 
-func (s *Server) generateSessionToken() string {
+func (s *Server) newSessionToken() (string, error) {
 	// Use crypto/rand for secure token generation
 	b := make([]byte, 32)
 	if _, err := rand.Read(b); err != nil {
-		s.logger.Error("Failed to generate secure token", zap.Error(err))
-		// Fallback to less secure but functional token
-		s.rngMu.Lock()
-		tokenNum := s.rng.Intn(1000000)
-		s.rngMu.Unlock()
-		return fmt.Sprintf("token_%d_%d", time.Now().UnixNano(), tokenNum)
+		return "", err
 	}
-	return hex.EncodeToString(b)
+	return hex.EncodeToString(b), nil
+}
+
+func (s *Server) generateSessionToken() string {
+	token, err := s.newSessionToken()
+	if err != nil {
+		s.logger.Error("Failed to generate secure token", zap.Error(err))
+		panic(fmt.Errorf("failed to generate secure token: %w", err))
+	}
+	return token
 }
 
 func (s *Server) tryAcquireConnectionSlot() bool {
@@ -257,12 +270,16 @@ func (s *Server) releaseConnectionSlot() {
 // requestSource identifies where a connection comes from. Production runs
 // behind Cloudflare Tunnel, which reports the real client in CF-Connecting-IP.
 func requestSource(r *http.Request) string {
-	if ip := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); ip != "" {
-		return ip
-	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
-		return r.RemoteAddr
+		host = r.RemoteAddr
+	}
+	if remoteIP := net.ParseIP(host); remoteIP != nil && (remoteIP.IsLoopback() || remoteIP.IsPrivate()) {
+		if cfIP := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); cfIP != "" {
+			if parsed := net.ParseIP(cfIP); parsed != nil {
+				return parsed.String()
+			}
+		}
 	}
 	return host
 }
@@ -353,11 +370,11 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 	client := newClient(s.generateUserID(), conn)
 
 	userAgent := r.Header.Get("User-Agent")
-	policy := s.policy()
-	tier := policy.resolve(userAgent)
 	if err := s.database.recordUserAgent(userAgent); err != nil {
 		s.logger.Warn("Failed to record User-Agent", zap.Error(err))
 	}
+	policy := s.policy()
+	tier := policy.resolve(userAgent)
 	client.uaTier = tier
 	client.policy = policy
 	client.source = source
@@ -597,6 +614,7 @@ func (s *Server) closeAllClients() {
 		_ = client.Conn.Close()
 		client.closeSend()
 	}
+	s.relay.closeAll()
 }
 
 // announceRestart tells capable clients the server is restarting and how long

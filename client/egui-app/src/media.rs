@@ -237,6 +237,7 @@ impl Media {
     pub fn set_volume(&mut self, _v: f32) {}
 
     pub fn set_stopped(&mut self) {
+        self.meta = None;
         if self.progress.take().is_some() {
             crate::android::set_playback(0, 0);
         }

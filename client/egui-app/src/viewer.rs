@@ -28,6 +28,10 @@ fn anim_id() -> Id {
     Id::NULL.with("viewer-anim")
 }
 
+fn base_id() -> Id {
+    Id::NULL.with("viewer-base")
+}
+
 /// The largest version of a cover worth showing or saving.
 fn full_url(url: &str) -> String {
     // SoundCloud names its sizes instead of taking dimensions.
@@ -99,8 +103,12 @@ fn save(url: String, title: String) {
 impl App {
     pub fn open_viewer(&mut self, ctx: &Context, url: &str, title: &str, from: Rect, radius: f32) {
         // Seed the tween at 0 so the first frame starts on the hero.
-        ctx.data_mut(|d| d.remove::<(f32, f32, f64)>(anim_id()));
+        ctx.data_mut(|d| {
+            d.remove::<(f32, f32, f64)>(anim_id());
+            d.remove::<(f32, f32, f64)>(base_id());
+        });
         tween(ctx, anim_id(), 0., 1., ease_out_soft);
+        tween(ctx, base_id(), 0., 1., ease_out_soft);
         self.ctx_menu = None;
         self.viewer = Some(Viewer { url: url.into(), title: title.into(), page: (self.route, self.sel.clone()), from, radius, closing: false, menu: None });
     }
@@ -113,9 +121,24 @@ impl App {
             self.viewer = None;
             return;
         }
+        let esc = ctx.input(|i| i.key_pressed(Key::Escape));
+        if esc && v.menu.is_none() && !v.closing {
+            v.closing = true;
+            ctx.request_repaint();
+        }
+        let peek = crate::phone::scroll::peek(ctx);
         let secs = if reduced_motion() { 0.001 } else if v.closing { 0.22 } else { 0.3 };
-        let k = tween(ctx, anim_id(), if v.closing { 0. } else { 1. }, secs, ease_out_soft);
-        let k = k * (1. - 0.25 * crate::phone::scroll::peek(ctx));
+        let k = if !v.closing && peek > 0. {
+            let base = tween(ctx, base_id(), 1., secs, ease_out_soft);
+            let k = base * (1. - 0.25 * peek);
+            // Seed the close/cancel tween at the peeked progress so releasing back doesn't snap to 1.
+            ctx.data_mut(|d| d.insert_temp(anim_id(), (k, k, f64::NEG_INFINITY)));
+            k
+        } else {
+            let k = tween(ctx, anim_id(), if v.closing { 0. } else { 1. }, secs, ease_out_soft);
+            ctx.data_mut(|d| d.insert_temp(base_id(), (k, k, f64::NEG_INFINITY)));
+            k
+        };
         // Dropped after this frame's overlay is drawn: the page skipped its own art while the viewer was up, so dropping it here
         // first would leave one frame with neither on screen.
         let done = v.closing && k <= 0.001;
@@ -201,17 +224,16 @@ impl App {
 
         // A press outside the menu, or Esc, only closes the menu.
         let had_menu = v.menu.is_some();
-        let esc = ctx.input(|i| i.key_pressed(Key::Escape));
         if let Some(pos) = v.menu {
             let mut open = true;
             picked = show_sized(ctx, &t, "viewer-menu", &mut open, pos, Rect::NOTHING, &[Item::Action(COPY, "Copy image", Some(icon!("mlink"))), Item::Action(SAVE, "Save image…", Some(icon!("msave")))], 160.);
-            if !open || picked.is_some() {
+            if !open || picked.is_some() || esc {
                 v.menu = None;
             }
         }
         if right.is_some() && !v.closing {
             v.menu = right;
-        } else if !had_menu && (dismiss || esc) {
+        } else if !had_menu && dismiss {
             v.closing = true;
             ctx.request_repaint();
         }

@@ -10,16 +10,12 @@
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
-    <application android:name=".SerafinApp" android:label="Serafin" android:icon="@mipmap/ic_launcher" android:appCategory="audio" android:usesCleartextTraffic="true">
+    <application android:name=".SerafinApp" android:label="Serafin" android:icon="@mipmap/ic_launcher_metal" android:appCategory="audio" android:usesCleartextTraffic="true">
         <activity android:name=".SerafinActivity" android:exported="true"
             android:configChanges="orientation|keyboardHidden|screenSize|screenLayout|uiMode|density"
             android:launchMode="singleTask"
             android:enableOnBackInvokedCallback="true">
             <meta-data android:name="android.app.lib_name" android:value="serafin_app" />
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -27,7 +23,38 @@
                 <data android:scheme="serafin" android:host="pair" />
                 <data android:scheme="serafin" android:host="join" />
             </intent-filter>
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="party.aveline.fish" android:pathPrefix="/join" />
+                <data android:scheme="https" android:host="party.aveline.fish" android:pathPrefix="/pair" />
+            </intent-filter>
         </activity>
+        <activity-alias android:name=".LauncherFlat" android:targetActivity=".SerafinActivity"
+            android:exported="true" android:label="Serafin" android:icon="@mipmap/ic_launcher_flat" android:enabled="false">
+            <meta-data android:name="android.app.lib_name" android:value="serafin_app" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias android:name=".LauncherMetal" android:targetActivity=".SerafinActivity"
+            android:exported="true" android:label="Serafin" android:icon="@mipmap/ic_launcher_metal" android:enabled="true">
+            <meta-data android:name="android.app.lib_name" android:value="serafin_app" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias android:name=".LauncherFuzzy" android:targetActivity=".SerafinActivity"
+            android:exported="true" android:label="Serafin" android:icon="@mipmap/ic_launcher_fuzzy" android:enabled="false">
+            <meta-data android:name="android.app.lib_name" android:value="serafin_app" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
         <activity android:name=".LoginActivity" android:exported="false" android:configChanges="orientation|keyboardHidden|screenSize|screenLayout|uiMode|density" />
         <service android:name=".DaemonService" android:exported="false" android:foregroundServiceType="mediaPlayback" android:stopWithTask="false" />
         <provider android:name=".ImageProvider" android:authorities="${applicationId}.images" android:exported="false" android:grantUriPermissions="true" />

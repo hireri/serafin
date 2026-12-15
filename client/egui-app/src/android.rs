@@ -44,7 +44,13 @@ fn with_host<T>(f: impl FnOnce(&mut jni::JNIEnv, &jni::objects::JObject) -> jni:
     let host = HOST.get().ok_or(jni::errors::Error::NullPtr("no host"))?;
     let vm = unsafe { jni::JavaVM::from_raw(VM.load(Ordering::Relaxed) as *mut _)? };
     let mut env = vm.attach_current_thread()?;
-    env.with_local_frame(16, |env| f(env, host.as_obj()))
+    env.with_local_frame(16, |env| {
+        let res = f(env, host.as_obj());
+        if res.is_err() {
+            let _ = env.exception_clear();
+        }
+        res
+    })
 }
 
 fn app() -> Option<AndroidApp> {
@@ -383,7 +389,13 @@ fn call_activity(name: &str, sig: &str, args: &[jni::objects::JValue]) {
 
 /// Like `call_activity` but on the `Application` object, which exists while the UI does not.
 fn call_host(name: &str, sig: &str, args: &[jni::objects::JValue]) {
-    if let Err(e) = with_host(|env, host| { env.call_method(host, name, sig, args)?; Ok(()) }) {
+    if let Err(e) = with_host(|env, host| {
+        if let Err(e) = env.call_method(host, name, sig, args) {
+            let _ = env.exception_clear();
+            return Err(e);
+        }
+        Ok(())
+    }) {
         if !matches!(e, jni::errors::Error::NullPtr(_)) {
             eprintln!("android: {name} failed: {e}");
         }
@@ -411,7 +423,10 @@ fn set_metadata_now(title: &str, artist: &str, album: &str, cover: &str, duratio
     use jni::objects::JValue;
     if let Err(e) = with_host(|env, host| {
         let (t, a, al, c) = (env.new_string(title)?, env.new_string(artist)?, env.new_string(album)?, env.new_string(cover)?);
-        env.call_method(host, "setMetadata", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;J)V", &[JValue::Object(&t), JValue::Object(&a), JValue::Object(&al), JValue::Object(&c), JValue::Long(duration_ms)])?;
+        if let Err(e) = env.call_method(host, "setMetadata", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;J)V", &[JValue::Object(&t), JValue::Object(&a), JValue::Object(&al), JValue::Object(&c), JValue::Long(duration_ms)]) {
+            let _ = env.exception_clear();
+            return Err(e);
+        }
         Ok(())
     }) {
         if !matches!(e, jni::errors::Error::NullPtr(_)) {
@@ -426,6 +441,12 @@ pub fn set_playback(state: i32, pos_ms: i64) {
     PLAYING.store(state == 2, Ordering::Relaxed);
     wake_parked();
     offload(move || call_host("setPlayback", "(IJ)V", &[JValue::Int(state), JValue::Long(pos_ms)]));
+}
+
+/// The launcher icon picked in settings: 0 flat, 1 metal, 2 fuzzy.
+pub fn set_app_icon(which: u8) {
+    use jni::objects::JValue;
+    call_activity("setAppIcon", "(I)V", &[JValue::Int(which as i32)]);
 }
 
 static START: OnceLock<Instant> = OnceLock::new();
@@ -564,12 +585,13 @@ pub fn haptic(kind: i32) {
     call_activity("performHaptic", "(I)V", &[jni::objects::JValue::Int(kind)]);
 }
 
-/// Kotlin's `SerafinActivity` when opened by a `serafin://pair/<code>` link (the UI asks before pairing) or a `serafin://join/<invite>` one (asks the host to join).
+/// Kotlin's `SerafinActivity` when opened by a `serafin://pair/<code>` / `https://party.aveline.fish/pair#<code>` link
+/// (the UI asks before pairing) or a `serafin://join/<invite>` / `https://party.aveline.fish/join#<invite>` one (asks the host to join).
 #[no_mangle]
 pub extern "system" fn Java_fish_aveline_serafin_Playback_nativePairLink(mut env: jni::JNIEnv, _class: jni::objects::JClass, uri: jni::objects::JString) {
     if let Ok(uri) = env.get_string(&uri) {
         let uri = String::from(uri);
-        if uri.starts_with("serafin://join") {
+        if uri.starts_with("serafin://join") || uri.contains("/join#") || uri.contains("/join/") {
             crate::party::set_pending_invite(&uri);
         } else {
             crate::sync::set_pending_link(&uri);
@@ -696,7 +718,13 @@ pub fn set_system_volume(v: f32) {
     PENDING_VOL_WRITES.fetch_add(1, Ordering::AcqRel);
     offload(move || {
         let packed = with_host(|env, host| {
-            env.call_method(host, "setSystemVolume", "(F)I", &[jni::objects::JValue::Float(v)])?.i()
+            match env.call_method(host, "setSystemVolume", "(F)I", &[jni::objects::JValue::Float(v)]) {
+                Ok(val) => val.i(),
+                Err(e) => {
+                    let _ = env.exception_clear();
+                    Err(e)
+                }
+            }
         })
         .unwrap_or(-1);
         if PENDING_VOL_WRITES.fetch_sub(1, Ordering::AcqRel) == 1 {

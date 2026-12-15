@@ -296,7 +296,7 @@ fn clean(s: &str, max: usize) -> String {
 
 /// A picture sent along by the transport (`bytes://avatar/<hex>.png`), or an https one on Google's image hosts: members
 /// fetch the URL themselves.
-fn avatar(raw: &str) -> String {
+pub(crate) fn avatar(raw: &str) -> String {
     let s = clean(raw, 300);
     if let Some(h) = s.strip_prefix("bytes://avatar/").and_then(|r| r.strip_suffix(".png")) {
         return if !h.is_empty() && h.chars().all(|c| c.is_ascii_hexdigit()) { s } else { String::new() };
@@ -310,15 +310,33 @@ fn avatar(raw: &str) -> String {
     s
 }
 
+/// Only trusted YouTube/Google HTTPS CDN hosts are allowed for remote track thumbnails (prevents IP leaks, SSRF, and `file://` loads).
+pub(crate) fn thumbnail(raw: &str) -> String {
+    let s = clean(raw, 2048);
+    let Some(rest) = s.strip_prefix("https://") else { return String::new() };
+    let auth = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = auth.split(':').next().unwrap_or("").to_ascii_lowercase();
+    let ok = host == "ytimg.com" || host.ends_with(".ytimg.com") || host.ends_with(".ggpht.com") || host.ends_with(".googleusercontent.com");
+    if auth.contains('@') || !ok {
+        return String::new();
+    }
+    s
+}
+
+/// Strict YouTube video ID character allowlist (blocks path traversal and cross-source `:` prefixes).
+pub(crate) fn valid_track_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
 /// A usable track, cleaned in place (an id is compared byte for byte, so it is checked rather than rewritten).
 fn track_ok(t: &mut pb::TrackInfo) -> bool {
-    if t.id.is_empty() || t.id.len() > 200 || t.id.chars().any(|c| c < ' ' || c == '\u{7f}') {
+    if !valid_track_id(&t.id) {
         return false;
     }
     t.title = clean(&t.title, 200);
     t.artist = clean(&t.artist, 200);
     t.album = clean(&t.album, 200);
-    t.thumbnail = clean(&t.thumbnail, 2048);
+    t.thumbnail = thumbnail(&t.thumbnail);
     t.suggested_by = clean(&t.suggested_by, 50);
     if t.title.is_empty() {
         t.title = clean(&t.id, 200);
@@ -431,14 +449,24 @@ impl Engine {
     pub fn from_state(host_id: &str, st: pb::RoomState, now_ms: i64) -> (Engine, Out) {
         let mut e = Engine::blank(host_id);
         e.now = now_ms;
-        for u in st.users {
-            let me = u.user_id == host_id;
-            e.members.push(Mem { id: u.user_id, name: u.username, avatar: u.avatar_url, connected: me, since: now_ms, seq: 0, off_sync: false, last_sync: None });
+        for u in st.users.into_iter().take(MAX_MEMBERS) {
+            let id = clean(&u.user_id, 128);
+            if id.is_empty() || e.members.iter().any(|m| m.id == id) {
+                continue;
+            }
+            let me = id == host_id;
+            e.members.push(Mem { id, name: clean(&u.username, 50), avatar: avatar(&u.avatar_url), connected: me, since: now_ms, seq: 0, off_sync: false, last_sync: None });
         }
         if !e.members.iter().any(|m| m.id == host_id) {
             e.members.push(Mem { id: host_id.into(), name: String::new(), avatar: String::new(), connected: true, since: now_ms, seq: 0, off_sync: false, last_sync: None });
         }
-        (e.track, e.playing, e.position, e.last_update, e.queue, e.modes) = (st.current_track, st.is_playing, st.position, st.last_update, st.queue, st.modes);
+        let track = st.current_track.and_then(|mut t| track_ok(&mut t).then_some(t));
+        let mut queue = sanitize_queue(&st.queue);
+        while queue_bytes(&queue) > MAX_QUEUE_BYTES {
+            queue.pop();
+        }
+        let pos = clamp_pos(st.position);
+        (e.track, e.playing, e.position, e.last_update, e.queue, e.modes) = (track, st.is_playing, pos, st.last_update.clamp(0, now_ms), queue, st.modes);
         (e, vec![])
     }
 
@@ -531,7 +559,7 @@ impl Engine {
     fn position_at(&self, now: i64) -> i64 {
         let mut p = self.position.max(0);
         if self.playing && self.last_update > 0 && now > self.last_update {
-            p += now - self.last_update;
+            p = p.saturating_add(now - self.last_update);
         }
         p.min(MAX_DURATION)
     }

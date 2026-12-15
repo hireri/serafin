@@ -432,10 +432,13 @@ pub fn stream(vid: &str, track: &Track, off: Option<Option<Track>>) -> Result<(S
         return Ok((vid, audio::StreamInfo::spotify(&track.id, track.duration_sec)));
     }
     let vid = if vid.is_empty() { crate::data::youtube_match(track)? } else { vid.to_string() };
-    let info = backend::get(&format!("/music/stream/{vid}")).or_else(|e| match track.source.as_str() {
+    let mut info: audio::StreamInfo = backend::get(&format!("/music/stream/{}", backend::enc(&vid))).or_else(|e| match track.source.as_str() {
         "youtube" if crate::party::fallback() => own_copy(track).ok_or(e),
         _ => Err(e),
     })?;
+    if info.cache_key.is_empty() {
+        info.cache_key = format!("{vid}-{}-{}", info.bitrate.unwrap_or(0), info.mime_type);
+    }
     Ok((vid, info))
 }
 
@@ -455,7 +458,11 @@ fn copy_stream(m: &Track) -> Result<audio::StreamInfo, String> {
     if m.source == "spotify" {
         return Ok(audio::StreamInfo::spotify(&m.id, m.duration_sec));
     }
-    backend::get(&format!("/music/stream/{}", backend::enc(&m.id)))
+    let mut info: audio::StreamInfo = backend::get(&format!("/music/stream/{}", backend::enc(&m.id)))?;
+    if info.cache_key.is_empty() {
+        info.cache_key = format!("{}-{}-{}", m.id, info.bitrate.unwrap_or(0), info.mime_type);
+    }
+    Ok(info)
 }
 
 /// A party's song that YouTube failed to play, from elsewhere. The YouTube id stays, so the room still knows it.
@@ -1323,10 +1330,22 @@ impl Player {
         }
     }
 
+    fn restart_current(&mut self) -> bool {
+        if !self.loaded || !self.engine.restart() {
+            return false;
+        }
+        self.pos = 0.;
+        self.playing = true;
+        true
+    }
+
     pub fn toggle_repeat(&mut self) {
         self.repeat = (self.repeat + 1) % 3;
         if self.ask("repeat", 0.) {
             self.hold_modes();
+        }
+        if self.loaded {
+            self.chain_next();
         }
     }
 
@@ -1352,6 +1371,9 @@ impl Player {
         self.shuffle = m & 1 != 0;
         self.repeat = ((m >> 1 & 3).min(2)) as _;
         self.endless = m & 8 != 0;
+        if self.remote.is_none() && self.loaded {
+            self.chain_next();
+        }
     }
 
     /// Plays `t` (or leaves it playing) and replaces what is up next with its radio.
@@ -1437,7 +1459,7 @@ impl Player {
         if !near_end {
             self.seeded.clear();
         }
-        let wanted = near_end && self.endless && !self.radio_off && self.repeat != 2 && self.radio_job.is_none();
+        let wanted = near_end && self.endless && !self.radio_off && self.repeat == 0 && self.radio_job.is_none();
         let Some((seed, title, artist)) = self.queue.last().map(|s| (seed_id(&s.source, &s.id, &s.vid), s.title.clone(), s.artist.clone())).filter(|(id, ..)| !id.is_empty() && wanted) else { return };
         if self.seeded == seed {
             return;
@@ -1475,7 +1497,7 @@ impl Player {
         let (tx, rx) = channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(backend::post(&format!("/music/like/{vid}?on={on}")));
+            let _ = tx.send(backend::post(&format!("/music/like/{}?on={on}", backend::enc(&vid))));
             ctx.request_repaint();
         });
         self.like = Some((on, track, rx));
@@ -1520,6 +1542,14 @@ impl Player {
                 self.ends = self.ends.wrapping_add(1);
             }
             match ev {
+                // Repeat One: don't advance into a pre-chained track; stay on the current one.
+                audio::Event::Advanced if self.repeat == 2 => {
+                    let same = self.queued.take().is_some_and(|q| self.song().is_some_and(|s| s.id == q.id));
+                    self.retried = false;
+                    if !same || !self.restart_current() {
+                        self.resolve(ctx, 0.);
+                    }
+                }
                 // The engine chained into `queued` before a song was added or moved ahead of it: only follow it if it is still next.
                 audio::Event::Advanced => match self.queued.take().and_then(|q| (self.cur + 1..self.queue.len()).find(|&i| self.off_of(&self.queue[i]).is_none()).filter(|&i| self.queue[i].id == q.id).map(|i| (i, q))) {
                     Some((i, q)) => {
@@ -1535,7 +1565,12 @@ impl Player {
                     // The song left the queue after the engine had already moved on: reload what should play.
                     None => self.auto_next(ctx),
                 },
-                audio::Event::Ended if self.repeat == 2 => self.resolve(ctx, 0.),
+                audio::Event::Ended if self.repeat == 2 || (self.repeat == 1 && self.neighbour_step(1) == Some(self.cur)) => {
+                    self.retried = false;
+                    if !self.restart_current() {
+                        self.resolve(ctx, 0.);
+                    }
+                }
                 audio::Event::Ended => self.auto_next(ctx),
                 // Stream URLs expire mid-track; a fresh lookup of the same song usually fixes it.
                 audio::Event::Error(_) if !self.retried => {
@@ -2150,7 +2185,7 @@ impl App {
         // `va` morphs the art view (0) into the compact header (1) so the cover and title travel between them.
         // On a phone the controls are for thumbs: bigger and further apart, pinned to the bottom of the screen, with the info cards below the fold.
         let phone = ph.is_some();
-        let user = phone.then(|| self.user_name()).flatten();
+        let user = phone.then(|| self.profile_name()).flatten();
         let s = |d: f32, p: f32| if phone { p } else { d };
         // Phone controls keep fixed distances from the bottom edge, drawn together a little on short screens.
         let g = ((c.height() - pt - pb) / 840.).clamp(0.78, 1.);

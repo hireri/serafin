@@ -399,6 +399,25 @@ const BAR_H: f32 = 44.;
 /// Room kept free left of a row's text for its control.
 const CONTROL_W: f32 = 320.;
 
+/// The three launcher icons, decoded once; 0 flat, 1 metal, 2 fuzzy.
+#[cfg(target_os = "android")]
+fn app_icon_texture(ctx: &egui::Context, n: u8) -> egui::TextureHandle {
+    let id = egui::Id::NULL.with(("settings-app-icon", n));
+    if let Some(t) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
+        return t;
+    }
+    let bytes: &[u8] = match n {
+        0 => include_bytes!("../assets/logo/serafin-app-icon.png"),
+        1 => include_bytes!("../assets/logo/serafin-app-icon-metal-256.png"),
+        _ => include_bytes!("../assets/logo/serafin-app-icon-fuzzy-256.png"),
+    };
+    let img = image::load_from_memory(bytes).expect("bundled app icon").into_rgba8();
+    let size = [img.width() as usize, img.height() as usize];
+    let tex = ctx.load_texture(format!("settings-app-icon-{n}"), egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw()), egui::TextureOptions::LINEAR);
+    ctx.data_mut(|d| d.insert_temp(id, tex.clone()));
+    tex
+}
+
 /// Layout cursor for one pass over the settings: sections are rounded cards of rows under a small title.
 /// While `q` (the lowercased search text) is set, only rows whose title or description contain it are laid out.
 struct Page {
@@ -531,6 +550,7 @@ pub enum Cat {
     Notifications,
     Privacy,
     About,
+    Import,
 }
 
 impl Cat {
@@ -547,6 +567,7 @@ impl Cat {
             Cat::Notifications => "Notifications",
             Cat::Privacy => "Privacy & history",
             Cat::About => "About & updates",
+            Cat::Import => "Import playlists",
         }
     }
 }
@@ -554,6 +575,9 @@ impl Cat {
 impl App {
     /// The rows of one phone settings page (or, with `cat` unset, every searchable one) from `x0..x1` down from `y`; returns the height used.
     pub(crate) fn phone_body(&mut self, ui: &mut egui::Ui, (x0, x1): (f32, f32), y: f32, cat: Option<Cat>, q: &str) -> f32 {
+        if cat == Some(Cat::Import) {
+            return self.import_phone_body(ui, (x0, x1), y);
+        }
         let mut pg = Page { x0, x1, y, q: q.trim().to_lowercase(), tab: "", head: None, card: None, rows: 0, card_rows: 0, last_row: None, pad: 0., mark: Default::default(), narrow: true };
         for c in Cat::ALL.into_iter().filter(|c| cat.is_none_or(|k| k == *c)) {
             pg.tab = c.title();
@@ -572,6 +596,7 @@ impl App {
                 Cat::Notifications => self.party_notifications(ui, &mut pg),
                 Cat::Privacy => self.privacy_tab(ui, &mut pg),
                 Cat::About => self.about(ui, &mut pg),
+                Cat::Import => {}
             }
         }
         if pg.q.is_empty() && cat == Some(Cat::Content) {
@@ -1281,9 +1306,12 @@ impl App {
             self.revert(ui, pg, |o, d| o.viz_logo = d.viz_logo);
             toggle(ui, &self.t, "viz-logo", right, cy, &mut self.opts.viz_logo);
         }
-        if let Some(cy) = self.row(ui, pg, "Logo", "Metal is a 3D logo you can drag") {
-            self.revert(ui, pg, |o, d| o.logo = d.logo);
-            self.opts.logo = segmented(ui, &self.t, "logo", right, cy, &["Flat", "Metal", "Fuzzy"], (self.opts.logo as usize).min(2)) as u8;
+        // On Android the icon picker above covers this; the titlebar logo follows the same choice.
+        if !cfg!(target_os = "android") {
+            if let Some(cy) = self.row(ui, pg, "Logo", "Metal is a 3D logo you can drag") {
+                self.revert(ui, pg, |o, d| o.logo = d.logo);
+                self.opts.logo = segmented(ui, &self.t, "logo", right, cy, &["Flat", "Metal", "Fuzzy"], (self.opts.logo as usize).min(2)) as u8;
+            }
         }
         if let Some(cy) = self.row(ui, pg, "Ambient glow", "Soft glow behind album covers") {
             self.revert(ui, pg, |o, d| o.viz_ambient = d.viz_ambient);
@@ -1356,6 +1384,8 @@ impl App {
     }
     #[allow(unused_variables)]
     fn appearance(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
+        #[cfg(target_os = "android")]
+        self.app_icon_section(ui, pg);
         self.appearance_theme(ui, pg);
         self.appearance_density(ui, pg);
         self.appearance_player(ui, pg);
@@ -1637,6 +1667,47 @@ impl App {
         }
     }
     #[allow(unused_variables)]
+    /// The launcher icon as three live previews; picking one re-themes it on the home screen and in the titlebar.
+    #[cfg(target_os = "android")]
+    fn app_icon_section(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
+        self.sec(ui, pg, "App");
+        let Some((_, body)) = self.block(ui, pg, "App icon", "Shown on your home screen and in the app", 100.) else { return };
+        self.revert(ui, pg, |o, d| o.logo = d.logo);
+        let t = self.t;
+        let (gap, tile_h) = (12., 92.);
+        let tile_w = ((body.width() - gap * 2.) / 3.).min(140.);
+        let x0 = body.min.x + ((body.width() - (tile_w * 3. + gap * 2.)) / 2.).max(0.);
+        let y0 = body.center().y - tile_h / 2.;
+        for (i, name) in ["Flat", "Metal", "Fuzzy"].into_iter().enumerate() {
+            let r = Rect::from_min_size(pos2(x0 + i as f32 * (tile_w + gap), y0), vec2(tile_w, tile_h));
+            let hit = press(ui, ("app-icon", i), r);
+            let on = self.opts.logo as usize == i;
+            let k = ui.ctx().calm_bool_ease(ui.scope_id().with(("app-icon-on", i)), on, 0.18, ease_out);
+            let h = ui.ctx().calm_bool_ease(ui.scope_id().with(("app-icon-hot", i)), hit.hovered(), 0.12, ease_out);
+            let p = ui.painter();
+            p.rect_filled(r, rad(14.), t.s1.lerp_to_gamma(t.s3, h).lerp_to_gamma(t.axc, k));
+            if k > 0. {
+                p.rect_stroke(r, rad(14.), egui::Stroke::new(2., t.ax.gamma_multiply(k)), egui::StrokeKind::Inside);
+            }
+            let img = Rect::from_center_size(pos2(r.center().x, r.min.y + 37.), vec2(54., 54.));
+            p.image(app_icon_texture(ui.ctx(), i as u8).id(), img, Rect::from_min_max(egui::Pos2::ZERO, pos2(1., 1.)), Color32::WHITE);
+            p.text(pos2(r.center().x, r.max.y - 16.), Align2::CENTER_CENTER, name, font_w(12., if on { Weight::Semi } else { Weight::Medium }), t.tm.lerp_to_gamma(t.tx, k.max(h * 0.4)));
+            if k > 0.5 {
+                let c = pos2(img.max.x - 2., img.min.y + 2.);
+                p.circle_filled(c, 9., t.ax);
+                icon(ui, icon!("check"), c, 11., t.on_ax);
+            }
+            if hit.clicked() {
+                self.opts.logo = i as u8;
+                // Switching the alias stops this process (its task came from the alias being disabled), so the choice
+                // has to be on disk before the switch; the next start would otherwise read the old one back.
+                #[cfg(target_os = "android")]
+                crate::android::save_prefs(self);
+                crate::logo3d::install_launcher_icon(i as u8);
+            }
+        }
+    }
+
     fn playback(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
         self.playback_sound(ui, pg);
         self.playback_transitions(ui, pg);
@@ -3202,6 +3273,8 @@ impl App {
         (self.video_on, self.video_h) = (o.video, if VIDEO_HEIGHTS.contains(&o.video_h) { o.video_h } else { VIDEO_HEIGHTS[0] });
         crate::tray::set_autostart(o.autostart);
         let swap = o.output != self.opts.output;
+        #[cfg(target_os = "android")]
+        let old_logo = self.opts.logo;
         self.opts = o;
         self.apply_volume();
         if swap {
@@ -3209,6 +3282,12 @@ impl App {
         }
         self.data.refilter();
         self.reload_custom();
+        // Only a change needs the switch, and only after the prefs are safe: it stops this process.
+        #[cfg(target_os = "android")]
+        if self.opts.logo != old_logo {
+            crate::android::save_prefs(self);
+            crate::logo3d::install_launcher_icon(self.opts.logo);
+        }
     }
 }
 

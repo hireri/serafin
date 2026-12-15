@@ -217,12 +217,16 @@ pub(crate) fn seal(key: &[u8; 32], plain: &[u8]) -> Vec<u8> {
     [nonce.as_slice(), &ct].concat()
 }
 
-pub(crate) fn open(key: &[u8; 32], frame: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn open_bounded(key: &[u8; 32], frame: &[u8], max_plain: u64) -> Option<Vec<u8>> {
     let (nonce, ct) = frame.split_at_checked(24)?;
     let gz = XChaCha20Poly1305::new(key.into()).decrypt(XNonce::from_slice(nonce), ct).ok()?;
     let mut out = Vec::new();
-    flate2::read::GzDecoder::new(gz.as_slice()).take(MAX_PLAIN).read_to_end(&mut out).ok()?;
-    Some(out)
+    flate2::read::GzDecoder::new(gz.as_slice()).take(max_plain + 1).read_to_end(&mut out).ok()?;
+    (out.len() as u64 <= max_plain).then_some(out)
+}
+
+pub(crate) fn open(key: &[u8; 32], frame: &[u8]) -> Option<Vec<u8>> {
+    open_bounded(key, frame, MAX_PLAIN)
 }
 
 /// Pulls the 64-hex secret out of a bare code, a pairing link or a `serafin://pair/` uri.
@@ -478,7 +482,6 @@ pub fn take_pending_link() -> Option<String> {
 }
 
 /// A pairing link opened on this device (Android deep link); the UI asks before using it.
-#[cfg(target_os = "android")]
 pub(crate) fn set_pending_link(uri: &str) {
     *PENDING.lock().unwrap() = parse_code(uri);
 }

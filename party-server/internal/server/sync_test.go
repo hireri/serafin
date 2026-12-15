@@ -197,12 +197,9 @@ func TestChangeTrackQueueSemantics(t *testing.T) {
 func TestQueueByteBudget(t *testing.T) {
 	server, host, _, room := playbackTestRoom()
 	huge := make([]TrackInfo, 0, MaxQueueSize)
-	thumbnail := make([]byte, MaxTrackURLLength)
-	for i := range thumbnail {
-		thumbnail[i] = 'x'
-	}
+	thumbnail := "https://i.ytimg.com/" + strings.Repeat("x", MaxTrackURLLength-len("https://i.ytimg.com/"))
 	for i := 0; i < 200; i++ {
-		huge = append(huge, TrackInfo{ID: string(rune('a'+i%26)) + string(rune('a'+i/26)), Title: "T", Thumbnail: string(thumbnail)})
+		huge = append(huge, TrackInfo{ID: string(rune('a'+i%26)) + string(rune('a'+i/26)), Title: "T", Thumbnail: thumbnail})
 	}
 	server.handlePlaybackAction(host, encodeTestPayload(t, MsgTypePlaybackAction, &PlaybackActionPayload{Action: ActionSyncQueue, Queue: huge}))
 	requireTestError(t, host, "queue_too_large")
@@ -448,9 +445,16 @@ func TestRoomCreateRateLimitPerSource(t *testing.T) {
 		t.Fatal("rate limit leaked across sources or windows")
 	}
 	request := httptest.NewRequest(http.MethodGet, "/ws", nil)
+	request.RemoteAddr = "127.0.0.1:1234"
 	request.Header.Set("CF-Connecting-IP", "9.9.9.9")
 	if got := requestSource(request); got != "9.9.9.9" {
 		t.Fatalf("source = %q", got)
+	}
+	direct := httptest.NewRequest(http.MethodGet, "/ws", nil)
+	direct.RemoteAddr = "192.0.2.1:1234"
+	direct.Header.Set("CF-Connecting-IP", "9.9.9.9")
+	if got := requestSource(direct); got != "192.0.2.1" {
+		t.Fatalf("direct source = %q, want 192.0.2.1", got)
 	}
 }
 

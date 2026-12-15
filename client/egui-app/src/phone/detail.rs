@@ -10,6 +10,8 @@ use crate::menu::Target;
 use eframe::egui::{self, pos2, vec2, Align2, Rect, ScrollArea, Sense, Ui};
 
 const ROW: f32 = 60.;
+const BAR_H: f32 = TOP;
+const HERO_H: f32 = 308.;
 
 impl App {
     /// The round back button, an optional title, and an optional overflow (`...`) button, in the row under the top bar.
@@ -52,6 +54,23 @@ impl App {
         hit.clicked()
     }
 
+    /// Plain pinned back bar shown on error or empty states.
+    fn pinned_back_bar(&mut self, ui: &mut Ui, rect: Rect) {
+        let t = self.t;
+        let status_top = super::layout::screen(ui.ctx()).min.y;
+        let hdr = Rect::from_min_size(rect.min, vec2(rect.width(), BAR_H));
+        ui.painter().rect_filled(hdr.with_min_y(status_top), 0., t.s0);
+        let c = pos2(rect.min.x + 8. + 22., rect.min.y + BAR_H / 2.);
+        let hit = ui.interact(Rect::from_center_size(c, vec2(48., 48.)), ui.scope_id().with("detail-back"), Sense::click());
+        if hit.is_pointer_button_down_on() {
+            ui.painter().circle_filled(c, 22., t.s2);
+        }
+        icon(ui, icon!("back"), c, 24., t.tx);
+        if hit.clicked() {
+            self.back();
+        }
+    }
+
     /// Album, playlist or artist `id` of `kind` ("albums", "playlists", "artists", "spotify").
     pub(crate) fn phone_detail(&mut self, ui: &mut Ui, rect: Rect, kind: &'static str, id: &str) {
         let d = self.data.detail(ui.ctx(), kind, id);
@@ -61,26 +80,55 @@ impl App {
             State::Failed(e) => Err(Some(e.clone())),
             _ => Err(None),
         };
+        let loaded = state.as_ref().ok().map(|p| {
+            let h = self.detail_head(kind, id, p);
+            let own = Self::detail_playable(ui.ctx(), kind, id, p);
+            (p, h, own)
+        });
         let area = dev_scroll(ScrollArea::vertical().id_salt(("phone-detail", id)).auto_shrink(false).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden));
         let peek = self.peek.clone().filter(|i| i.id == id);
         let (area, pend) = super::scroll::pre(ui, ("phone-detail", id), area, false, false);
-        let po = area.show_viewport(&mut App::region(ui, rect), |ui, vp| {
+        let status_top = super::layout::screen(ui.ctx()).min.y;
+        let status_h = (rect.min.y - status_top).max(0.);
+        let scroll_rect = rect.with_min_y(status_top);
+        let po = area.show_viewport(&mut App::region(ui, scroll_rect), |ui, vp| {
             ui.spacing_mut().item_spacing = vec2(0., 0.);
-            self.back_row(ui, rect, None, state.as_ref().ok().map(|p| Target::Item(p.item.clone())));
-            match &state {
-                Ok(p) => self.detail_body(ui, rect, vp, kind, id, p),
-                Err(Some(e)) => {
-                    let (_, r) = ui.allocate_space(vec2(rect.width(), 80.));
-                    trunc(ui.painter(), pos2(rect.min.x + PAD, r.center().y), rect.width() - 2. * PAD, e, font(13.), self.t.tf);
+            match &loaded {
+                Some((p, h, own)) => {
+                    let playable = own.as_deref().map_or(&p.tracks[..], Vec::as_slice);
+                    let by = h.by.as_ref().map(|(a, b)| (a.as_str(), b.as_deref()));
+                    let banner = (kind == "artists" && self.opts.artist_banner).then(|| p.item.banner.as_deref()).flatten();
+                    let one = if p.item.r#type == "playlist" { p.item.id.as_str() } else { "" };
+                    self.detail_hero(ui, rect, status_h, h.round, &p.item.title, p.item.thumbnail.as_deref(), banner, &h.sub, by, p.item.author_avatar.as_deref(), one, false);
+                    self.detail_body(ui, rect, vp, kind, id, p, h, playable);
                 }
-                Err(None) => {
-                    let (title, cover) = peek.as_ref().map_or(("", None), |i| (i.title.as_str(), i.thumbnail.as_deref().filter(|_| !(kind == "artists" && id.starts_with("UC")))));
-                    self.detail_head_block(ui, rect, kind == "artists", title, cover, "", None, "", true);
-                }
+                None => match &state {
+                    Err(Some(e)) => {
+                        ui.add_space(status_h + BAR_H);
+                        let (_, r) = ui.allocate_space(vec2(rect.width(), 80.));
+                        trunc(ui.painter(), pos2(rect.min.x + PAD, r.center().y), rect.width() - 2. * PAD, e, font(13.), self.t.tf);
+                    }
+                    _ => {
+                        let (title, cover) = peek.as_ref().map_or(("", None), |i| (i.title.as_str(), i.thumbnail.as_deref().filter(|_| !(kind == "artists" && id.starts_with("UC")))));
+                        self.detail_hero(ui, rect, status_h, kind == "artists", title, cover, None, "", None, None, "", true);
+                    }
+                },
             }
             ui.add_space(BOTTOM);
         });
+        let off = po.state.clamped_offset().y;
         super::scroll::post(ui.ctx(), pend, &po);
+        match &loaded {
+            Some((p, h, own)) => {
+                let playable = own.as_deref().map_or(&p.tracks[..], Vec::as_slice);
+                let one = if p.item.r#type == "playlist" { p.item.id.as_str() } else { "" };
+                self.detail_bar(ui, rect, off, h.round, &p.item.title, p.item.thumbnail.as_deref(), one, false, Some(Target::Item(p.item.clone())), playable);
+            }
+            None => match &state {
+                Err(Some(_)) => self.pinned_back_bar(ui, rect),
+                _ => self.detail_bar(ui, rect, 0., kind == "artists", "", None, "", true, None, &[]),
+            },
+        }
     }
 
     /// A song or video with no album, shown like a one-track album page.
@@ -90,12 +138,13 @@ impl App {
             let (area, pend) = super::scroll::pre(ui, ("phone-detail", id), area, false, false);
             let po = area.show_viewport(&mut App::region(ui, rect), |ui, _| {
                 ui.spacing_mut().item_spacing = vec2(0., 0.);
-                self.back_row(ui, rect, None, None);
+                ui.add_space(BAR_H);
                 let (_, r) = ui.allocate_space(vec2(rect.width(), 80.));
                 trunc(ui.painter(), pos2(rect.min.x + PAD, r.center().y), rect.width() - 2. * PAD, "Pick a song", font(13.), self.t.tf);
                 ui.add_space(BOTTOM);
             });
             super::scroll::post(ui.ctx(), pend, &po);
+            self.pinned_back_bar(ui, rect);
             return;
         };
         let mut artist_id = track.artist_id.clone();
@@ -120,63 +169,91 @@ impl App {
                 _ => loading = true,
             }
         }
+        let one = std::slice::from_ref(&track);
+        let by = Some(track.artists.first().map_or((crate::data::UNKNOWN_ARTIST, None), |n| (n.as_str(), artist_id.as_deref())));
+        let sub = if loading { String::new() } else { crate::live::summary(one) };
         let area = dev_scroll(ScrollArea::vertical().id_salt(("phone-detail", id)).auto_shrink(false).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden));
         let (area, pend) = super::scroll::pre(ui, ("phone-detail", id), area, false, false);
-        let po = area.show_viewport(&mut App::region(ui, rect), |ui, vp| {
+        let status_top = super::layout::screen(ui.ctx()).min.y;
+        let status_h = (rect.min.y - status_top).max(0.);
+        let scroll_rect = rect.with_min_y(status_top);
+        let po = area.show_viewport(&mut App::region(ui, scroll_rect), |ui, vp| {
             ui.spacing_mut().item_spacing = vec2(0., 0.);
-            self.back_row(ui, rect, None, (!loading).then(|| Target::Track(track.clone())));
             if loading {
-                self.detail_head_block(ui, rect, false, &track.title, track.thumbnail.as_deref(), "", None, "", true);
+                self.detail_hero(ui, rect, status_h, false, &track.title, track.thumbnail.as_deref(), None, "", None, None, "", true);
             } else {
-                let one = std::slice::from_ref(&track);
-                let by = Some(track.artists.first().map_or((crate::data::UNKNOWN_ARTIST, None), |n| (n.as_str(), artist_id.as_deref())));
-                let sub = crate::live::summary(one);
-                self.detail_head_block(ui, rect, false, &track.title, track.thumbnail.as_deref(), &sub, by, "", false);
+                self.detail_hero(ui, rect, status_h, false, &track.title, track.thumbnail.as_deref(), None, &sub, by, None, "", false);
                 self.detail_actions(ui, rect, one, None, None);
                 ui.add_space(12.);
                 self.track_block(ui, rect, vp, one, "tracks", Some(by.map_or("", |b| b.0)));
             }
             ui.add_space(BOTTOM);
         });
+        let off = po.state.clamped_offset().y;
         super::scroll::post(ui.ctx(), pend, &po);
+        if loading {
+            self.detail_bar(ui, rect, 0., false, &track.title, track.thumbnail.as_deref(), "", true, None, &[]);
+        } else {
+            self.detail_bar(ui, rect, off, false, &track.title, track.thumbnail.as_deref(), "", false, Some(Target::Track(track.clone())), one);
+        }
     }
 
-    /// Cover, title, who it is by and the subtitle, stacked vertically and centred so the cover can be bigger.
-    /// `bones` draws the placeholder lines of a page still loading.
+    /// Scrollable hero block (wash/banner, cover art, title, artist, subtitle), drawn inside the page's `ScrollArea`.
     #[allow(clippy::too_many_arguments)]
-    fn detail_head_block(&mut self, ui: &mut Ui, rect: Rect, round: bool, title: &str, cover: Option<&str>, sub: &str, by: Option<(&str, Option<&str>)>, one: &str, bones: bool) {
+    fn detail_hero(
+        &mut self,
+        ui: &mut Ui,
+        rect: Rect,
+        status_h: f32,
+        round: bool,
+        title: &str,
+        cover: Option<&str>,
+        banner: Option<&str>,
+        sub: &str,
+        by: Option<(&str, Option<&str>)>,
+        author_avatar: Option<&str>,
+        one: &str,
+        bones: bool,
+    ) {
         let t = self.t;
-        let side = (rect.width() - 96.).clamp(160., 260.);
-        let cx = rect.center().x;
-        let w = rect.width() - 2. * PAD;
-        let mut job = egui::text::LayoutJob::single_section(title.to_owned(), egui::TextFormat { font_id: font_w(26., Weight::Bold), color: t.tx, ..Default::default() });
-        (job.wrap.max_width, job.wrap.max_rows, job.halign) = (w, 2, egui::Align::Center);
-        job.wrap.overflow_character = Some('…');
-        let g = ui.painter().layout_job(job);
-        let gh = g.size().y;
-        let text_h = if bones {
-            22. + 14. + 14.
-        } else {
-            gh + if by.is_some() { 10. + 22. } else { 0. } + if !sub.is_empty() { 8. + 18. } else { 0. }
-        };
-        // A video's wide thumbnail keeps its shape instead of being cropped square.
-        let wide = cover.filter(|_| !round).and_then(|u| wide_aspect(ui.ctx(), u, vec2(side, side))).filter(|a| *a > 1.3);
-        let art_size = match wide {
-            Some(a) => {
-                let aw = (side * a).min(w);
-                vec2(aw, aw / a)
-            }
-            None => vec2(side, side),
-        };
-        let (_, r) = ui.allocate_space(vec2(rect.width(), art_size.y + 18. + text_h + 10.));
-        let art = Rect::from_center_size(pos2(cx, r.min.y + art_size.y / 2.), art_size);
-        let ar = if round { side / 2. } else { 14. };
+        let (_, hero_full) = ui.allocate_space(vec2(rect.width(), status_h + HERO_H));
+        if hero_full.max.y <= rect.min.y - status_h {
+            return;
+        }
+        let y0 = hero_full.min.y + status_h;
         let badge = if one.is_empty() { None } else { crate::live::list_badge(one) };
+        let below_bar = Rect::from_min_max(pos2(rect.min.x, rect.min.y + BAR_H), rect.max);
+
+        ui.painter().rect_filled(hero_full, 0., t.s0);
+        if let Some(url) = banner.filter(|_| self.opts.artist_banner) {
+            paint_cover(ui, url, hero_full, rad(0.), egui::Color32::WHITE);
+            fade_down(ui.painter(), hero_full, t.s0);
+        } else if self.opts.tint {
+            let wash_tex = self.g.wash(ui.ctx(), &t, cover);
+            egui::Image::new(sized(wash_tex, 1.)).fit_to_exact_size(hero_full.size()).paint_at(ui, hero_full);
+            fade_down(ui.painter(), hero_full, t.s0);
+        }
+
+        // Cover artwork.
+        let side = 184.;
+        let wide = cover.filter(|_| !round).and_then(|u| wide_aspect(ui.ctx(), u, vec2(side, side))).filter(|a| *a > 1.3);
+        let (art_w, art_h) = match wide {
+            Some(a) => {
+                let w = (side * a).min(rect.width() - 2. * PAD);
+                (w, w / a)
+            }
+            None => (side, side),
+        };
+        let art = Rect::from_min_size(
+            pos2(rect.center().x - art_w / 2., y0 + 38. + (side - art_h) / 2.),
+            vec2(art_w, art_h),
+        );
+        let ar = if round { side / 2. } else { 16. };
+
         // While the picture is enlarged it has left its slot; the viewer flies back to wherever the slot is now.
         if let Some(v) = self.viewer.as_mut().filter(|v| Some(v.url.as_str()) == cover) {
             (v.from, v.radius) = (art, ar);
         } else {
-            // The picture tapped to get here stays under the page's own until that has loaded, so the swap never blinks.
             let from = self.origin.as_ref().and_then(|o| o.url.clone()).filter(|u| badge.is_none() && Some(u.as_str()) != cover);
             let over = from.as_ref().and(cover).map(|u| {
                 let loaded = cover_texture(ui.ctx(), u, art.size()).is_some();
@@ -196,41 +273,165 @@ impl App {
             });
         }
         if !bones {
-            if let Some(u) = cover.filter(|u| badge.is_none() && cover_aspect(ui.ctx(), u, art.size()).is_some()) {
-                let hit = press(ui, "detail-art", art);
-                if hit.clicked() {
-                    self.open_viewer(ui.ctx(), u, title, art, ar);
+            let art_hit = art.intersect(below_bar);
+            if art_hit.is_positive() {
+                if let Some(u) = cover.filter(|u| badge.is_none() && cover_aspect(ui.ctx(), u, art.size()).is_some()) {
+                    if press(ui, "detail-art", art_hit).clicked() {
+                        self.open_viewer(ui.ctx(), u, title, art, ar);
+                    }
                 }
             }
         }
-        let mut y = art.max.y + 18.;
+
+        // Title & metadata (or loading skeleton).
+        let cx = rect.center().x;
+        let w = rect.width() - 2. * PAD;
         if bones {
+            let mut y = y0 + 38. + side + 16.;
             for (bw, bh) in [(w * 0.6, 22.), (w * 0.35, 14.)] {
                 ui.painter().rect_filled(Rect::from_center_size(pos2(cx, y + bh / 2.), vec2(bw, bh)), rad(bh / 2.), t.s2);
                 y += bh + 14.;
             }
-            return;
+        } else {
+            let title_y = y0 + 38. + side + 24.;
+            let title_font = font_w(24., Weight::Bold);
+            let tw = text_w(ui.painter(), title, title_font.clone()).min(w);
+            trunc(ui.painter(), pos2(cx - tw / 2., title_y), w, title, title_font, t.tx);
+
+            let mut my = title_y + 24.;
+            if let Some((name, aid)) = by {
+                let f = font_w(15., Weight::Semi);
+                let av_gap = 27.;
+                let max_nw = (w - av_gap).max(40.);
+                let nw = text_w(ui.painter(), name, f.clone()).min(max_nw);
+                let total_w = av_gap + nw;
+                let start_x = cx - total_w / 2.;
+                let pic = author_avatar
+                    .map(str::to_owned)
+                    .or_else(|| self.data.detail(ui.ctx(), "artists", aid?).ready().and_then(|d| d.item.thumbnail.clone()));
+                self.avatar(ui, pic.as_deref(), pos2(start_x + 10., my), 10., Some(name));
+                trunc(ui.painter(), pos2(start_x + av_gap, my), max_nw, name, f, t.tx);
+                if let Some(id) = aid {
+                    let b = Rect::from_center_size(pos2(cx, my), vec2(total_w + 8., 28.)).intersect(below_bar);
+                    if b.is_positive() && ui.interact(b, ui.scope_id().with("detail-by"), Sense::click()).clicked() {
+                        self.open_artist(id);
+                    }
+                }
+                my += 21.;
+            }
+            if !sub.is_empty() {
+                let sw = text_w(ui.painter(), sub, font(13.)).min(w);
+                trunc(ui.painter(), pos2(cx - sw / 2., my), w, sub, font(13.), t.tm);
+            }
         }
-        ui.painter().galley(pos2(cx, y), g, t.tx);
-        y += gh;
-        if let Some((name, aid)) = by {
-            y += 10.;
-            let f = font_w(15., Weight::Semi);
-            let nw = text_w(ui.painter(), name, f.clone()).min(w);
-            let line = y + 11.;
-            trunc(ui.painter(), pos2(cx - nw / 2., line), w, name, f, t.tx);
-            if let Some(id) = aid {
-                let b = Rect::from_center_size(pos2(cx, line), vec2(nw + 8., 28.));
-                if ui.interact(b, ui.scope_id().with("detail-by"), Sense::click()).clicked() {
-                    self.open_artist(id);
+    }
+
+    /// Pinned top bar (Back, More) plus the solid sticky strip (mini cover, title, Play) that fades in as one unit once scrolled past the hero.
+    #[allow(clippy::too_many_arguments)]
+    fn detail_bar(
+        &mut self,
+        ui: &mut Ui,
+        rect: Rect,
+        off: f32,
+        round: bool,
+        title: &str,
+        cover: Option<&str>,
+        one: &str,
+        bones: bool,
+        more: Option<Target>,
+        playable: &[Track],
+    ) {
+        let t = self.t;
+        let status_top = super::layout::screen(ui.ctx()).min.y;
+        let status_h = (rect.min.y - status_top).max(0.);
+        let ease = |x: f32| bezier(0.22, 1., 0.36, 1., x);
+        let dur = if reduced_motion() { 0. } else { 0.22 };
+        let bar_k = if bones { 0. } else { tween(ui.ctx(), ui.scope_id().with("phone-bar"), if off > HERO_H - BAR_H { 1. } else { 0. }, dur, ease) };
+        let bar_rect = Rect::from_min_size(rect.min, vec2(rect.width(), BAR_H));
+        let bar_cy = rect.min.y + BAR_H / 2.;
+        let badge = if one.is_empty() { None } else { crate::live::list_badge(one) };
+        let has_play = !bones && !playable.is_empty();
+        let right_base = if more.is_some() { 54. } else { PAD };
+
+        if status_h > 0. && bar_k < 0.99 {
+            let scrim = Rect::from_min_max(pos2(rect.min.x, status_top), pos2(rect.max.x, rect.min.y + 12.));
+            fade_up(ui.painter(), scrim, t.s0.gamma_multiply(0.55 * (1. - bar_k)));
+        }
+
+        if bar_k > 0.01 {
+            let [r, g, b, _] = t.s0.to_srgba_unmultiplied();
+            ui.painter().rect_filled(bar_rect.with_min_y(status_top), 0., egui::Color32::from_rgba_unmultiplied(r, g, b, (255. * bar_k).round() as u8));
+            ui.painter().hline(bar_rect.x_range(), bar_rect.max.y, egui::Stroke::new(1., t.edge().gamma_multiply(bar_k)));
+
+            let dy = -5. * (1. - bar_k);
+            let mut bui = ui.new_child(egui::UiBuilder::new().id_salt("phone-bar-content").max_rect(bar_rect));
+            bui.set_clip_rect(bar_rect.intersect(ui.clip_rect()));
+            bui.set_opacity(bar_k);
+
+            let mini = Rect::from_min_size(pos2(rect.min.x + 54., bar_cy - 16. + dy), vec2(32., 32.));
+            let mr = if round { 16. } else { 6. };
+            if bar_k > 0.5 {
+                let over = self
+                    .origin
+                    .as_ref()
+                    .and_then(|o| o.url.as_deref())
+                    .filter(|u| badge.is_none() && Some(*u) != cover)
+                    .and(cover)
+                    .map(|u| (u.to_owned(), 1.));
+                super::morph::hero(&bui, mini, rad(mr), over, || {
+                    self.thumb_l(&bui, cover, mini, mr, false, badge);
+                });
+            } else {
+                self.thumb_l(&bui, cover, mini, mr, false, badge);
+            }
+
+            let tx = mini.max.x + 10.;
+            let right_pad = right_base + if has_play { 44. } else { 0. };
+            let max_w = (rect.max.x - right_pad - tx).max(40.);
+            trunc(bui.painter(), pos2(tx, bar_cy + dy), max_w, title, font_w(16., Weight::Bold), t.tx);
+
+            if has_play {
+                let pc = pos2(rect.max.x - right_base - 16., bar_cy + dy);
+                let phit = if bar_k > 0.5 {
+                    Some(bui.interact(Rect::from_center_size(pc, vec2(44., 44.)), bui.scope_id().with("detail-compact-play"), Sense::click()))
+                } else {
+                    None
+                };
+                let fill = if phit.as_ref().is_some_and(|h| h.is_pointer_button_down_on()) { t.ax.gamma_multiply(0.85) } else { t.ax };
+                bui.painter().circle_filled(pc, 16., fill);
+                icon(&bui, icon!("play"), pc, 17., t.on_ax);
+                if phit.is_some_and(|h| h.clicked()) {
+                    self.touch_page();
+                    self.pl.play_tracks(ui.ctx(), playable, 0, false);
                 }
             }
-            y += 22.;
         }
-        if !sub.is_empty() {
-            y += 8.;
-            let sw = text_w(ui.painter(), sub, font(13.)).min(w);
-            trunc(ui.painter(), pos2(cx - sw / 2., y + 9.), w, sub, font(13.), t.tm);
+
+        // Pinned Back and More buttons.
+        let back_c = pos2(rect.min.x + 8. + 22., bar_cy);
+        let back_hit = ui.interact(Rect::from_center_size(back_c, vec2(48., 48.)), ui.scope_id().with("detail-back"), Sense::click());
+        if back_hit.is_pointer_button_down_on() {
+            ui.painter().circle_filled(back_c, 22., t.s2);
+        } else if bar_k < 0.99 {
+            ui.painter().circle_filled(back_c, 20., t.s0.gamma_multiply(0.35 * (1. - bar_k)));
+        }
+        icon(ui, icon!("back"), back_c, 24., t.tx);
+        if back_hit.clicked() {
+            self.back();
+        }
+
+        if let Some(target) = more {
+            let mc = pos2(rect.max.x - 8. - 22., bar_cy);
+            let mhit = ui.interact(Rect::from_center_size(mc, vec2(48., 48.)), ui.scope_id().with("detail-more"), Sense::click());
+            if mhit.is_pointer_button_down_on() {
+                ui.painter().circle_filled(mc, 22., t.s2);
+            } else if bar_k < 0.99 {
+                ui.painter().circle_filled(mc, 20., t.s0.gamma_multiply(0.35 * (1. - bar_k)));
+            }
+            icon(ui, icon!("more"), mc, 24., t.tx);
+            if mhit.clicked() {
+                self.ctx_menu = Some((pos2(mc.x, rect.min.y + BAR_H), target));
+            }
         }
     }
 
@@ -271,14 +472,11 @@ impl App {
         }
     }
 
-    fn detail_body(&mut self, ui: &mut Ui, rect: Rect, vp: Rect, kind: &'static str, id: &str, p: &std::sync::Arc<Detail>) {
+    #[allow(clippy::too_many_arguments)]
+    fn detail_body(&mut self, ui: &mut Ui, rect: Rect, vp: Rect, kind: &'static str, id: &str, p: &std::sync::Arc<Detail>, h: &crate::live::Head, playable: &[Track]) {
         let t = self.t;
-        let h = self.detail_head(kind, id, p);
-        let own = Self::detail_playable(ui.ctx(), kind, id, p);
-        let playable = own.as_deref().map_or(&p.tracks[..], Vec::as_slice);
         let by = h.by.as_ref().map(|(a, b)| (a.as_str(), b.as_deref()));
         self.pl_ctx = (kind == "playlists" && p.item.editable).then(|| id.to_string());
-        self.detail_head_block(ui, rect, h.round, &p.item.title, p.item.thumbnail.as_deref(), &h.sub, by, if p.item.r#type == "playlist" { &p.item.id } else { "" }, false);
         let save = h.save.as_ref().map(|(k, sid, on)| (*k, sid.as_str(), *on));
         self.detail_actions(ui, rect, playable, save, (kind == "artists").then_some(id));
         // Page-specific actions not in the overflow menu

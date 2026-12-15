@@ -605,14 +605,6 @@ impl App {
         child
     }
 
-    /// The signed-in YouTube Music profile as (avatar, name).
-    pub(crate) fn youtube_user(&self) -> Option<(Option<String>, String)> {
-        match &*self.data.status.lock() {
-            State::Ready(s) if s.youtube.logged_in => s.youtube.user.as_ref().map(|u| (crate::backend::avatar_for("youtube", u.avatar_url.as_deref()), u.name.clone())),
-            _ => None,
-        }
-    }
-
     /// Software gain applied by the audio engine before the sleep fade.
     /// On Android, system media volume controls loudness unless Independent volume is enabled.
     pub(crate) fn engine_volume(&self) -> f32 {
@@ -633,6 +625,12 @@ impl App {
             State::Ready(s) => [&s.youtube, &s.spotify].into_iter().filter(|s| s.logged_in).find_map(|s| s.user.as_ref().map(|u| u.name.clone())),
             _ => None,
         }
+    }
+
+    /// Global profile display name, falling back to the signed-in provider account name.
+    pub fn profile_name(&self) -> Option<String> {
+        let n = crate::profile::name();
+        if !n.is_empty() { Some(n) } else { self.user_name() }
     }
 
     /// Drag area, minimize/maximize/close and the edge resize grips for the borderless window. Returns the width the buttons take.
@@ -725,9 +723,8 @@ impl App {
 
         // Right cluster, laid out from the right edge: status island, then the profile.
         self.data.status.ensure(&ctx, || crate::backend::get("/auth/status"));
-        let user = self.youtube_user();
         if matches!(&*self.data.status.lock(), State::Ready(_)) {
-            let me = (self.user_name().unwrap_or_default(), user.as_ref().and_then(|u| u.0.clone()).unwrap_or_default());
+            let me = (self.profile_name().unwrap_or_default(), crate::profile::picture_uri().unwrap_or_default());
             if self.me != me {
                 self.me = me;
             }
@@ -765,8 +762,7 @@ impl App {
             p.rect_filled(eqb, rad(16.), t.s2);
         }
         icon(ui, icon!("eq"), eqb.center(), 18., if self.opts.eq.neutral() { t.tm } else { t.ax });
-        let party_w = self.party_button(ui, eqb.min.x - 6., cy, false);
-        self.island(ui, eqb.min.x - 6. - party_w - 4., cy);
+        self.island(ui, eqb.min.x - 6., cy);
 
         // Middle: a search pill and the commands button, centred as one on the window whatever the clusters beside it do.
         let w = (tb.width() - 680. - 2. * off - 40.).clamp(140., 260.);
@@ -953,7 +949,7 @@ impl App {
             shadow(&p, rect, 14., 16, 40, 102);
             p.rect_filled(rect, rad(14.), t.s2);
             p.rect_stroke(rect, rad(14.), egui::Stroke::new(1., t.edge()), egui::StrokeKind::Inside);
-            let name = self.user_name().unwrap_or_else(|| "Not signed in".into());
+            let name = self.profile_name().unwrap_or_else(|| "Not signed in".into());
             trunc(&p, pos2(rect.min.x + 16., rect.min.y + 6. + 16.), rect.width() - 32., &name, font_w(13., Weight::Bold), t.tx);
             trunc(&p, pos2(rect.min.x + 16., rect.min.y + 6. + 34.), rect.width() - 32., "YouTube Music · Spotify", font(12.), t.tm);
             for (i, (label, ic)) in ITEMS.iter().enumerate() {

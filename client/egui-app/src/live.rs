@@ -435,7 +435,7 @@ impl App {
     /// Titled carousels, one per section, under the collapsible hero; returns the scroll offset.
     pub fn sections(&mut self, ui: &mut egui::Ui, card: Rect, secs: &[Section]) -> f32 {
         let (l, w) = (card.min.x + 14., card.width() - 28.);
-        let area = Rect::from_min_max(pos2(card.min.x, card.min.y + HERO_MIN), card.max);
+        let area = card;
         let mut lui = App::region(ui, area);
         let sa = ScrollArea::vertical().id_salt(("sections", &self.sel)).auto_shrink(false).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
         let sa = match crate::gfx::page_bar_set(&lui) {
@@ -444,7 +444,7 @@ impl App {
         };
         let out = sa.show(&mut lui, |ui| {
             ui.spacing_mut().item_spacing = vec2(0., 0.);
-            ui.add_space(HERO_H - HERO_MIN);
+            ui.add_space(HERO_H);
             for (si, s) in secs.iter().enumerate() {
                 if self.route == Route::Artist && s.title == "Top songs" && s.items.iter().all(|i| i.r#type == "song") {
                     self.top_songs(ui, (l, w, area.width()), card, &s.items);
@@ -457,7 +457,7 @@ impl App {
         });
         scroll_fades(&lui, &out, self.t.s1);
         let off = out.state.clamped_offset().y;
-        crate::gfx::page_bar(&lui, out.id, &out, card.min.y + HERO_H - off.min(HERO_H - HERO_MIN), self.t.tf);
+        crate::gfx::page_bar(&lui, out.id, &out, card.min.y + (HERO_H - off).max(HERO_MIN), self.t.tf);
         off
     }
 
@@ -675,7 +675,7 @@ impl App {
                 let hw = text_w(ui.painter(), &hi, f.clone());
                 trunc(ui.painter(), pos2(x, y + 38.), w, &hi, f.clone(), t.tx);
                 let av = Rect::from_center_size(pos2(x + hw + 12. + 16., y + 38.), vec2(32., 32.));
-                self.thumb(ui, u.avatar_url.as_deref(), av, 16.);
+                self.avatar(ui, u.avatar_url.as_deref(), av.center(), 16., Some(&u.name));
                 trunc(ui.painter(), pos2(av.max.x + 10., y + 38.), (w - hw - 12. - 32. - 10.).max(0.), &u.name, f, t.tx);
             }
             None => { trunc(ui.painter(), pos2(x, y + 38.), w, Self::greeting(), f, t.tx); }
@@ -713,20 +713,30 @@ impl App {
     pub(crate) fn home_prep(&mut self, ui: &egui::Ui) -> Option<backend::User> {
         let d = self.data.clone();
         d.status.ensure(ui.ctx(), || backend::get("/auth/status"));
-        // The greeting names the account of the topmost enabled source.
-        let user = match self.sources.top() {
-            Some(s) if !s.builtin => {
-                // Name and picture come from a connection test, which the daemon forgets on restart and on sign-in.
-                if s.secret_set && s.status == "unchecked" && !self.sources.checking(&s.id) {
-                    self.sources.test(ui.ctx(), &s.id);
+        let pname = crate::profile::name();
+        let ppic = crate::profile::picture_uri();
+        let user = if !pname.is_empty() || ppic.is_some() {
+            Some(backend::User {
+                name: if !pname.is_empty() { pname } else { self.user_name().unwrap_or_default() },
+                subtitle: None,
+                avatar_url: ppic,
+            })
+        } else {
+            // The greeting names the account of the topmost enabled source.
+            match self.sources.top() {
+                Some(s) if !s.builtin => {
+                    // Name and picture come from a connection test, which the daemon forgets on restart and on sign-in.
+                    if s.secret_set && s.status == "unchecked" && !self.sources.checking(&s.id) {
+                        self.sources.test(ui.ctx(), &s.id);
+                    }
+                    s.detail.as_deref().and_then(|d| d.strip_prefix("Signed in as ")).map(str::to_string).or(s.username.clone().filter(|_| s.secret_set))
+                        .map(|name| backend::User { name, subtitle: None, avatar_url: s.avatar_url.clone() })
                 }
-                s.detail.as_deref().and_then(|d| d.strip_prefix("Signed in as ")).map(str::to_string).or(s.username.clone().filter(|_| s.secret_set))
-                    .map(|name| backend::User { name, subtitle: None, avatar_url: s.avatar_url.clone() })
+                _ => match &*d.status.lock() {
+                    State::Ready(s) => s.youtube.user.clone().filter(|_| s.youtube.logged_in),
+                    _ => None,
+                },
             }
-            _ => match &*d.status.lock() {
-                State::Ready(s) => s.youtube.user.clone().filter(|_| s.youtube.logged_in),
-                _ => None,
-            },
         };
         d.home.ensure_cached(ui.ctx(), &format!("home-{}", self.opts.home_layout), self.home_loader());
         user
@@ -1243,22 +1253,77 @@ impl App {
         }
     }
 
-    pub fn import_page(&mut self, ui: &mut egui::Ui, card: Rect, top: f32) {
+    fn spotify_state(&self, ctx: &egui::Context) -> Result<Vec<Item>, Option<String>> {
         let d = self.data.clone();
-        d.load_spotify(ui.ctx());
-        let state = {
-            let g = d.spotify.lock();
-            match &*g {
-                State::Ready(v) => Ok(v.clone()),
-                State::Failed(e) => Err(Some(e.clone())),
-                _ => Err(None),
-            }
-        };
-        match state {
+        d.load_spotify(ctx);
+        let g = d.spotify.lock();
+        match &*g {
+            State::Ready(v) => Ok(v.to_vec()),
+            State::Failed(e) => Err(Some(e.clone())),
+            _ => Err(None),
+        }
+    }
+
+    pub fn import_page(&mut self, ui: &mut egui::Ui, card: Rect, top: f32) {
+        match self.spotify_state(ui.ctx()) {
             Ok(v) if v.is_empty() => self.note(ui, card, top, "No Spotify playlists."),
             Ok(v) => self.wall(ui, card, top, &v.iter().collect::<Vec<_>>(), "import"),
             Err(Some(e)) => self.note(ui, card, top, &format!("{e} — sign in to Spotify under Settings.")),
             Err(None) => self.wall_skeleton(ui, card, top),
+        }
+    }
+
+    /// Phone Import Playlists body inside `(x0..x1)` starting at `y`; returns the height used.
+    pub(crate) fn import_phone_body(&mut self, ui: &mut egui::Ui, (x0, x1): (f32, f32), y: f32) -> f32 {
+        let (t, w, gap) = (self.t, x1 - x0, self.gap());
+        let note = |msg: String| {
+            let g = ui.painter().layout(msg, font(14.), t.tm, (w - 32.).max(40.));
+            let h = (g.size().y + 32.).max(56.);
+            ui.painter().rect_filled(Rect::from_min_size(pos2(x0, y), vec2(w, h)), rad(20.), t.s1);
+            ui.painter().galley(pos2(x0 + 16., y + 16.), g, t.tm);
+            h
+        };
+        match self.spotify_state(ui.ctx()) {
+            Ok(v) if v.is_empty() => note("No Spotify playlists.".into()),
+            Ok(v) => {
+                let items: Vec<&Item> = v.iter().collect();
+                let (_, cw) = grid(w, 150., gap);
+                let rh = cw + 48.;
+                let rows = flow(&items, w, cw, gap);
+                let badge = crate::sources::mixed(items.iter().map(|i| i.src()));
+                let vis = ui.clip_rect();
+                let preload = vis.expand(rh);
+                for (r, row) in rows.iter().enumerate() {
+                    let ry = y + r as f32 * rh;
+                    for &(i, x, c) in row {
+                        let cell = Rect::from_min_size(pos2(x0 + x, ry), vec2(c, cw + 40.));
+                        if cell.intersects(preload) {
+                            if let Some(u) = &items[i].thumbnail {
+                                crate::gfx::preload_cover(ui.ctx(), u, vec2(c - 16., cw - 16.));
+                            }
+                        }
+                        if cell.intersects(vis) {
+                            self.item_card(ui, cell, items[i], &items, (0, i), badge);
+                        }
+                    }
+                }
+                rows.len() as f32 * rh
+            }
+            Err(Some(e)) => note(format!("{e} — sign in to Spotify under Accounts.")),
+            Err(None) => {
+                let (_, cw) = grid(w, 150., gap);
+                let rh = cw + 48.;
+                for r in 0..3 {
+                    let ry = y + r as f32 * rh;
+                    for col in 0..2 {
+                        let cx = x0 + col as f32 * (cw + gap);
+                        ui.painter().rect_filled(Rect::from_min_size(pos2(cx + 8., ry + 8.), vec2(cw - 16., cw - 16.)), rad(6.), t.s2);
+                        ui.painter().rect_filled(Rect::from_min_size(pos2(cx + 8., ry + cw + 4.), vec2((cw - 16.) * 0.7, 12.)), rad(6.), t.s2);
+                        ui.painter().rect_filled(Rect::from_min_size(pos2(cx + 8., ry + cw + 22.), vec2((cw - 16.) * 0.45, 10.)), rad(5.), t.s2);
+                    }
+                }
+                3. * rh
+            }
         }
     }
 
@@ -1311,7 +1376,11 @@ impl App {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
                 if ir.clicked() {
-                    self.go(Route::Import);
+                    if crate::phone::is_phone() {
+                        crate::phone::settings::push(crate::settings::Cat::Import);
+                    } else {
+                        self.go(Route::Import);
+                    }
                 }
             }
             let primary = !s.logged_in;

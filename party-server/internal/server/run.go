@@ -58,6 +58,9 @@ func Run() {
 	mux.HandleFunc("/relay", server.handleRelay)
 	mux.HandleFunc("/pair", server.handlePair)
 	mux.HandleFunc("/join", server.handleJoin)
+	mux.HandleFunc("/icon.png", server.handleIcon)
+	mux.HandleFunc("/og-party.png", server.handleOGParty)
+	mux.HandleFunc("/.well-known/assetlinks.json", assetLinksHandler(os.Getenv("ANDROID_APP_LINK_PACKAGE"), os.Getenv("ANDROID_APP_LINK_FINGERPRINTS")))
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)

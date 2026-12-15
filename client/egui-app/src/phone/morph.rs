@@ -142,17 +142,20 @@ impl App {
         let (a, b) = (hero.corners, card.corners);
         let corners = CornerRadius { nw: mix(a.nw, b.nw), ne: mix(a.ne, b.ne), sw: mix(a.sw, b.sw), se: mix(a.se, b.se) };
         let fly = App::region(ui, view);
-        shadow(fly.painter(), rect, corners, 8, 24, (80. * (1. - k)) as u8);
+        if to.width() >= 64. {
+            shadow(fly.painter(), rect, corners, 8, 24, (80. * (1. - k)) as u8);
+        }
         if o.badge.is_some() {
             self.thumb_l(&fly, o.url.as_deref(), rect, corners.nw as f32, false, o.badge);
             return;
         }
+        let pic_size = to.size().max(from.size());
         self.thumb(&fly, None, rect, corners.nw as f32);
         if let Some(u) = &o.url {
-            picture(&fly, u, rect, corners, to.size(), 1.);
+            picture(&fly, u, rect, corners, pic_size, 1.);
         }
         if let Some((u, alpha)) = &hero.over {
-            picture(&fly, u, rect, corners, to.size(), alpha * (1. - k));
+            picture(&fly, u, rect, corners, pic_size, alpha * (1. - k));
         }
     }
 }

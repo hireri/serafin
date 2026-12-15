@@ -63,9 +63,13 @@ func (s *Server) dropStaleSessions(room *Room, userID, username string) {
 	room.mu.RLock()
 	var stale []*Session
 	for id, session := range room.DisconnectedUsers {
-		if session != nil && id != userID && session.Username == username {
-			stale = append(stale, session)
+		if session == nil || id == userID || session.Username != username {
+			continue
 		}
+		if session.IsHost || (room.State != nil && id == room.State.HostID) || id == room.OwnerID {
+			continue
+		}
+		stale = append(stale, session)
 	}
 	room.mu.RUnlock()
 	if len(stale) == 0 {

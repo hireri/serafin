@@ -41,6 +41,11 @@ thread_local! {
     static ST: RefCell<St> = RefCell::new(St::default());
 }
 
+/// Pushes a settings category onto the phone settings navigation stack.
+pub fn push(cat: Cat) {
+    ST.with(|s| s.borrow_mut().go = Some(cat));
+}
+
 /// Android back: closes the reset sheet, then pops a page. False when settings itself should close.
 pub fn back(app: &mut App) -> bool {
     let _ = app;
@@ -102,8 +107,8 @@ impl App {
             let all = view.with_min_y(screen(&ctx).min.y);
             ui.set_clip_rect(all);
             ui.painter().rect_filled(all, 0., super::nav::shade(x));
+            ui.painter().rect_filled(rect.with_min_y(all.min.y), 0., t.s0);
             ui.set_clip_rect(view);
-            ui.painter().rect_filled(rect, 0., t.s0);
             if on {
                 ui.allocate_rect(rect, Sense::click_and_drag());
             }
@@ -118,8 +123,9 @@ impl App {
             st.nav = nav;
             scroll::set_inert(&ctx, was);
         });
-        if let Some(c) = st.go.take() {
+        if let Some(c) = ST.with(|s| s.borrow_mut().go.take()).or_else(|| st.go.take()) {
             st.nav.push(c);
+            ctx.request_repaint();
         }
         if pop {
             st.nav.pop();

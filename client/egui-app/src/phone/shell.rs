@@ -178,8 +178,8 @@ impl App {
         // Profile, 44 wide hit area with the picture inside.
         let me = Rect::from_center_size(pos2(bar.max.x - 30., cy), vec2(44., 44.));
         let r = ui.interact(me, ui.scope_id().with("me"), Sense::click());
-        let pic = self.youtube_user().and_then(|u| u.0);
-        let name = self.user_name().unwrap_or_else(|| self.me.0.clone());
+        let pic = crate::profile::picture_uri();
+        let name = self.profile_name().unwrap_or_else(|| self.me.0.clone());
         self.avatar(ui, pic.as_deref(), me.center(), 17., Some(&name));
         if self.private.is_some() {
             let c = me.center() + vec2(12., 12.);

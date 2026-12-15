@@ -379,7 +379,7 @@ pub fn show(ctx: &Context, t: &Theme, app: &mut App) {
         return;
     }
     let sheet_open = open;
-    let user = app.user_name();
+    let user = app.profile_name();
     let quality = app.pl.quality_label().map(|q| q.1);
     let eq_sub = super::eq_ui::summary(&app.opts.eq, &app.opts.eq_presets);
     let (mut volume, mut picked, mut cast, mut eq_open) = (None, None, false, false);

@@ -10,21 +10,43 @@ use std::time::{Duration, Instant, SystemTime};
 
 static LIMIT: AtomicU64 = AtomicU64::new(0);
 static USAGE: Mutex<Option<(Instant, u64)>> = Mutex::new(None);
+static TRIM_LOCK: Mutex<()> = Mutex::new(());
 
 pub fn set_limit_mb(mb: u16) {
-    LIMIT.store((mb as u64) << 20, Relaxed);
+    let next = (mb as u64) << 20;
+    let prev = LIMIT.swap(next, Relaxed);
+    if mb == 0 {
+        clear();
+    } else if next < prev {
+        std::thread::spawn(move || trim(next));
+    }
 }
 
 fn root() -> PathBuf {
     crate::backend::data_dir().join("cache").join("audio")
 }
 
-/// Stable name of one format of one song, from the stream URL's `id`, `itag` and `clen` (the URL itself expires).
-fn dir(url: &str, chunk: u64) -> Option<PathBuf> {
-    let q = url.split_once('?')?.1;
-    let get = |k: &str| q.split('&').find_map(|p| p.strip_prefix(k)?.strip_prefix('='));
-    let name = format!("{}-{}-{}-{chunk}", get("id")?, get("itag")?, get("clen").unwrap_or("0"));
-    name.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)).then(|| root().join(name))
+fn fnv1a(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3))
+}
+
+fn is_chunk_file(p: &Path) -> bool {
+    p.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Stable directory for one stream key and chunk size.
+fn dir(key: &str, chunk: u64) -> Option<PathBuf> {
+    if key.is_empty() {
+        return None;
+    }
+    let safe = if key.len() <= 80 && key.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)) {
+        key.to_string()
+    } else {
+        format!("k{:016x}", fnv1a(key.as_bytes()))
+    };
+    Some(root().join(format!("{safe}-{chunk}")))
 }
 
 fn expected(idx: u64, chunk: u64, total: u64) -> u64 {
@@ -33,11 +55,11 @@ fn expected(idx: u64, chunk: u64, total: u64) -> u64 {
 }
 
 /// The cached chunk `idx` and the stream's total length, if both are on disk and the chunk is whole.
-pub fn read(url: &str, chunk: u64, idx: u64) -> Option<(Vec<u8>, u64)> {
+pub fn read(key: &str, chunk: u64, idx: u64) -> Option<(Vec<u8>, u64)> {
     if LIMIT.load(Relaxed) == 0 {
         return None;
     }
-    let d = dir(url, chunk)?;
+    let d = dir(key, chunk)?;
     let total: u64 = fs::read_to_string(d.join("total")).ok()?.trim().parse().ok()?;
     let f = d.join(idx.to_string());
     let body = fs::read(&f).ok().filter(|b| b.len() as u64 == expected(idx, chunk, total))?;
@@ -47,15 +69,27 @@ pub fn read(url: &str, chunk: u64, idx: u64) -> Option<(Vec<u8>, u64)> {
     Some((body, total))
 }
 
-pub fn write(url: &str, chunk: u64, idx: u64, total: Option<u64>, body: &[u8]) {
+pub fn write(key: &str, chunk: u64, idx: u64, total: Option<u64>, body: &[u8]) {
     let limit = LIMIT.load(Relaxed);
-    let (Some(total), Some(d)) = (total, dir(url, chunk)) else { return };
+    let (Some(total), Some(d)) = (total, dir(key, chunk)) else { return };
     if limit == 0 || body.len() as u64 != expected(idx, chunk, total) || fs::create_dir_all(&d).is_err() {
         return;
     }
+    let total_path = d.join("total");
+    if !total_path.exists() {
+        let tmp_total = d.join("total.part");
+        let ok = fs::write(&tmp_total, total.to_string()).is_ok()
+            && (fs::rename(&tmp_total, &total_path).is_ok() || total_path.exists());
+        let _ = fs::remove_file(&tmp_total);
+        if !ok {
+            return;
+        }
+    }
     let tmp = d.join(format!("{idx}.part"));
-    if fs::write(d.join("total"), total.to_string()).is_ok() && fs::write(&tmp, body).is_ok() && fs::rename(&tmp, d.join(idx.to_string())).is_ok() {
+    if fs::write(&tmp, body).is_ok() && fs::rename(&tmp, d.join(idx.to_string())).is_ok() {
         trim(limit);
+    } else {
+        let _ = fs::remove_file(&tmp);
     }
 }
 
@@ -72,8 +106,10 @@ fn files(dir: &Path, out: &mut Vec<(PathBuf, SystemTime, u64)>) {
 
 /// ponytail: rescans the tree on every write (a chunk is ~1 MB, so at most a few hundred files); index it if the limit grows to tens of GB.
 fn trim(limit: u64) {
+    let _lock = TRIM_LOCK.lock().unwrap();
     let mut all = vec![];
     files(&root(), &mut all);
+    all.retain(|(p, _, _)| is_chunk_file(p));
     let mut sum: u64 = all.iter().map(|f| f.2).sum();
     all.sort_by_key(|f| f.1);
     for (p, _, len) in all {
@@ -82,6 +118,16 @@ fn trim(limit: u64) {
         }
         if fs::remove_file(&p).is_ok() {
             sum -= len;
+            if let Some(parent) = p.parent() {
+                let has_chunks = fs::read_dir(parent)
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .any(|e| is_chunk_file(&e.path()));
+                if !has_chunks {
+                    let _ = fs::remove_dir_all(parent);
+                }
+            }
         }
     }
     *USAGE.lock().unwrap() = None;
@@ -103,10 +149,10 @@ pub fn usage() -> u64 {
 }
 
 /// Drops every cached chunk of one stream, whatever chunk size it was read with.
-pub fn forget(url: &str) {
-    let Some(prefix) = dir(url, 0).and_then(|d| Some(d.file_name()?.to_str()?.strip_suffix('0')?.to_string())) else { return };
+pub fn forget(key: &str) {
+    let Some(prefix) = dir(key, 0).and_then(|d| Some(d.file_name()?.to_str()?.strip_suffix('0')?.to_string())) else { return };
     for e in fs::read_dir(root()).into_iter().flatten().flatten() {
-        if e.file_name().to_str().is_some_and(|n| n.strip_prefix(&prefix).is_some_and(|c| c.bytes().all(|b| b.is_ascii_digit()))) {
+        if e.file_name().to_str().is_some_and(|n| n.strip_prefix(&prefix).is_some_and(|c| !c.is_empty() && c.bytes().all(|b| b.is_ascii_digit()))) {
             let _ = fs::remove_dir_all(e.path());
         }
     }
@@ -118,6 +164,7 @@ pub fn limit_mb() -> u64 {
 }
 
 pub fn clear() {
+    let _lock = TRIM_LOCK.lock().unwrap();
     let _ = fs::remove_dir_all(root());
     *USAGE.lock().unwrap() = None;
 }
@@ -170,13 +217,17 @@ mod tests {
         assert_eq!(super::read(url, 1000, 0).unwrap(), (vec![1; 1000], 2500));
         assert_eq!(super::read(url, 1000, 2).unwrap().0.len(), 500);
         assert!(super::read(url, 1000, 1).is_none());
-        assert!(super::dir("https://x/y?nope=1", 1).is_none());
-        super::write("https://x.googlevideo.com/videoplayback?id=o-CD&itag=251&clen=10", 1000, 0, Some(10), &[4; 10]);
-        super::forget("https://x.googlevideo.com/videoplayback?id=o-CD&itag=251&clen=10&other=1");
-        assert!(super::read("https://x.googlevideo.com/videoplayback?id=o-CD&itag=251&clen=10", 1000, 0).is_none());
+        assert!(super::dir("", 1).is_none());
+        assert!(super::dir("https://x/y?nope=1", 1).is_some());
+        let key2 = "sc-track-123-128000-audio/mpeg";
+        super::write(key2, 1000, 0, Some(10), &[4; 10]);
+        super::forget(key2);
+        assert!(super::read(key2, 1000, 0).is_none());
         assert!(super::read(url, 1000, 0).is_some());
         super::trim(1100); // drops the least recently read
         assert!(super::usage() <= 1100 + 8);
+        super::trim(0); // drops remaining chunk and removes the whole directory
+        assert_eq!(super::usage(), 0);
         super::clear();
         assert_eq!(super::usage(), 0);
         super::set_limit_mb(0);

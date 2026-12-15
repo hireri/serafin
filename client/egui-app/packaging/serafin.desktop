@@ -2,8 +2,9 @@
 Type=Application
 Name=Serafin
 Comment=YouTube Music client
-Exec=serafin
+Exec=serafin %u
 Icon=serafin
 Categories=AudioVideo;Audio;Player;
+MimeType=x-scheme-handler/serafin;
 StartupWMClass=serafin
 Terminal=false
