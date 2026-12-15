@@ -762,7 +762,8 @@ impl App {
             p.rect_filled(eqb, rad(16.), t.s2);
         }
         icon(ui, icon!("eq"), eqb.center(), 18., if self.opts.eq.neutral() { t.tm } else { t.ax });
-        self.island(ui, eqb.min.x - 6., cy);
+        let party_w = self.party_button(ui, eqb.min.x - 6., cy, false);
+        self.island(ui, eqb.min.x - 6. - party_w - 4., cy);
 
         // Middle: a search pill and the commands button, centred as one on the window whatever the clusters beside it do.
         let w = (tb.width() - 680. - 2. * off - 40.).clamp(140., 260.);

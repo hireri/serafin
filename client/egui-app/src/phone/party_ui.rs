@@ -1,5 +1,5 @@
-//! Phone UI: the party. Top-bar bubbles pill (the desktop's, via `App::party_button`), the room strip for the player, and the
-//! room / start / end sheets. Mockup: `roomSheet`, `startSheet`, `endSheet`, `.room`, `refreshParty`.
+//! Phone UI: the party. The room strip for the player and the room / start / end sheets.
+//! Mockup: `roomSheet`, `startSheet`, `endSheet`, `.room`, `refreshParty`.
 
 use super::sheet::{self, button, message, title};
 use crate::app::{App, PlayerView};
@@ -78,16 +78,6 @@ fn set_nudge(ctx: &Context, v: (u8, bool)) {
 }
 
 impl App {
-    /// The bubbles pill, or the party button while alone, with its right edge at `right`. A tap opens the sheet.
-    pub(crate) fn phone_party_pill(&mut self, ui: &mut Ui, right: f32, cy: f32) {
-        self.party_button(ui, right, cy, false);
-        self.party_open = None;
-        let hit = Rect::from_center_size(self.party_btn.center(), vec2(self.party_btn.width().max(48.) + 4., 48.));
-        if ui.interact(hit, ui.scope_id().with("party-hit"), Sense::click()).clicked() {
-            open_room_sheet(self);
-        }
-    }
-
     /// Join row at the top of the search results while the typed text is a party invite.
     pub(crate) fn phone_code_row(&mut self, ui: &mut Ui, rect: Rect) {
         let code = self.phone.dock.q.trim().to_string();
@@ -490,7 +480,7 @@ impl App {
                     icon(ui, icon!("x"), x_btn.center(), 16., t.tm);
                     if ui.interact(x_btn, ui.scope_id().with("nudge-x"), Sense::click()).clicked() {
                         set_nudge(&ctx, (seen, true));
-                        crate::toast::info("Hidden. You can still start a party from the top bar");
+                        crate::toast::info("Hidden. You can still start a party from the player menu");
                         dismissed = true;
                     }
                 });

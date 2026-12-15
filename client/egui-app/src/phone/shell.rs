@@ -169,7 +169,7 @@ impl App {
         }
     }
 
-    /// Fixed top bar: logo, party pill (or the Listen together button), profile.
+    /// Fixed top bar: logo, profile.
     pub(crate) fn phone_top_bar(&mut self, ui: &mut Ui, bar: Rect) {
         let t = self.t;
         let ui = &mut App::region(ui, bar);
@@ -191,7 +191,6 @@ impl App {
             (self.settings_tab, self.settings_q) = (crate::settings::Tab::General, String::new());
             self.go(Route::Settings);
         }
-        self.phone_party_pill(ui, me.min.x - 2., cy);
     }
 
     /// Dock and search bar. `e` is how open the player is (the dock sinks with it). Returns `(search_k, mini_dock_k)`.
