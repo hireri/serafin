@@ -226,11 +226,15 @@ pub struct Opts {
     pub sync_player_theme: bool,
     /// Videos' thumbnails are cropped square everywhere but the player, instead of shown 16:9.
     pub crop_videos: bool,
+    /// Phone: refracting liquid-glass bars, sheets, and droplet controls instead of plain frost.
+    pub liquid_glass: bool,
+    /// Phone: wrap skip, play/pause, and mode controls in circular liquid-glass buttons.
+    pub player_glass_buttons: bool,
 }
 
 impl Default for Opts {
     fn default() -> Self {
-        Opts { compact: false, hide_off: false, home_layout: 0, tint: true, mode: 0, colours: Colours::Artwork, custom: false, auto_theme: true, accent: 0, spotify_direct: false, spotify_connect: false, crossfade: 0, gapless: true, endless: true, video: true, video_h: VIDEO_HEIGHTS[0], discord: true, discord_paused: false, discord_party: true, discord_join: false, discord_type: 0, discord_status: 0, discord_link: 0, discord_link2: 0, party_auto_accept: false, party_auto_sync: true, party_fallback: true, notify_requests: true, notify_people: true, notify_ended: true, notify_background: true, cache_mb: 512, local_dirs: Vec::new(), shuffle_local: false, hide_explicit: false, hide_video: false, show_bio: true, show_subs: true, show_monthly: true, artist_banner: true, pure_black: false, normalize: true, independent_volume: false, font: String::new(), romaji: false, lyrics_best: true, lyrics_size: 100, lyrics_center: false, lyrics_follow: true, lyrics_tap_seek: true, reduce_motion: false, close_tray: true, start_minimized: false, autostart: false, seek_step: 5, vol_step: 5, no_dupes: true, add_top: false, keep_search: true, ui_scale: 100, opacity: 100, scroll_speed: 100, target_lufs: -14, eq: Default::default(), eq_presets: Vec::new(), remember_modes: true, sleep_fade: false, sleep_extend: true, sleep_auto: false, sleep_at: 23 * 60, sleep_wk: false, sleep_at_wk: 24 * 60 - 30, sleep_log: Vec::new(), sleep_told: 0, progressive_seek: false, image_cache: 96, hide_recents: false, hide_moods: false, hide_top_picks: false, hide_shorts: false, music_only: false, search_chips: true, search_recents: true, search_browse: true, search_top_played: true, auto_playlists: true, auto_update: true, restore_queue: true, skip_on_error: true, output: String::new(), viz_style: 1, viz_logo: true, logo: 1, viz_ambient: false, viz_wave: false, viz_fps: 60, cover_style: 0, immersive_style: 0, immersive_window: false, sync_player_theme: false, crop_videos: false, custom_titlebar: true }
+        Opts { compact: false, hide_off: false, home_layout: 0, tint: true, mode: 0, colours: Colours::Artwork, custom: false, auto_theme: true, accent: 0, spotify_direct: false, spotify_connect: false, crossfade: 0, gapless: true, endless: true, video: true, video_h: VIDEO_HEIGHTS[0], discord: true, discord_paused: false, discord_party: true, discord_join: false, discord_type: 0, discord_status: 0, discord_link: 0, discord_link2: 0, party_auto_accept: false, party_auto_sync: true, party_fallback: true, notify_requests: true, notify_people: true, notify_ended: true, notify_background: true, cache_mb: 512, local_dirs: Vec::new(), shuffle_local: false, hide_explicit: false, hide_video: false, show_bio: true, show_subs: true, show_monthly: true, artist_banner: true, pure_black: false, normalize: true, independent_volume: false, font: String::new(), romaji: false, lyrics_best: true, lyrics_size: 100, lyrics_center: false, lyrics_follow: true, lyrics_tap_seek: true, reduce_motion: false, close_tray: true, start_minimized: false, autostart: false, seek_step: 5, vol_step: 5, no_dupes: true, add_top: false, keep_search: true, ui_scale: 100, opacity: 100, scroll_speed: 100, target_lufs: -14, eq: Default::default(), eq_presets: Vec::new(), remember_modes: true, sleep_fade: false, sleep_extend: true, sleep_auto: false, sleep_at: 23 * 60, sleep_wk: false, sleep_at_wk: 24 * 60 - 30, sleep_log: Vec::new(), sleep_told: 0, progressive_seek: false, image_cache: 96, hide_recents: false, hide_moods: false, hide_top_picks: false, hide_shorts: false, music_only: false, search_chips: true, search_recents: true, search_browse: true, search_top_played: true, auto_playlists: true, auto_update: true, restore_queue: true, skip_on_error: true, output: String::new(), viz_style: 1, viz_logo: true, logo: 1, viz_ambient: false, viz_wave: false, viz_fps: 60, cover_style: 0, immersive_style: 0, immersive_window: false, sync_player_theme: false, crop_videos: false, liquid_glass: true, player_glass_buttons: false, custom_titlebar: true }
     }
 }
 
@@ -1289,6 +1293,20 @@ impl App {
             self.revert(ui, pg, |o, d| o.crop_videos = d.crop_videos);
             if toggle(ui, &self.t, "crop-videos", right, cy, &mut self.opts.crop_videos) {
                 self.opts.apply_globals();
+            }
+        }
+        if crate::phone::is_phone() {
+            if let Some(cy) = self.row(ui, pg, "Liquid glass", "Refracting glass bars, sheets, and droplet controls") {
+                self.revert(ui, pg, |o, d| o.liquid_glass = d.liquid_glass);
+                if toggle(ui, &self.t, "liquid-glass", right, cy, &mut self.opts.liquid_glass) {
+                    self.opts.apply_globals();
+                }
+            }
+            if self.opts.liquid_glass {
+                if let Some(cy) = self.row(ui, pg, "Glass player buttons", "Wrap skip, play/pause, and mode controls in glass circles") {
+                    self.revert(ui, pg, |o, d| o.player_glass_buttons = d.player_glass_buttons);
+                    toggle(ui, &self.t, "player-glass-buttons", right, cy, &mut self.opts.player_glass_buttons);
+                }
             }
         }
     }
@@ -3314,6 +3332,7 @@ impl Opts {
         crate::gfx::set_cover_limit(self.image_cache);
         crate::viz::set_fps(self.viz_fps);
         crate::gfx::CROP_VIDEOS.store(self.crop_videos, std::sync::atomic::Ordering::Relaxed);
+        crate::glass::set_liquid(self.liquid_glass);
         let m = [self.hide_recents, self.hide_moods, self.hide_top_picks, self.hide_shorts, self.music_only].iter().enumerate().fold(0, |m, (i, on)| m | (*on as u8) << i);
         crate::data::HOME_HIDE.store(m, std::sync::atomic::Ordering::Relaxed);
     }

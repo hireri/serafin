@@ -95,9 +95,8 @@ impl App {
         trunc(p, pos2(tx, row.center().y - 9.), row.max.x - tx - 90., "Join this party", font_w(15., Weight::Semi), t.tx);
         trunc(p, pos2(tx, row.center().y + 10.), row.max.x - tx - 90., if self.party.room.is_some() { "Leaves your current party" } else { "Listen together" }, font(13.), t.tm);
         let jb = Rect::from_center_size(pos2(row.max.x - 30., row.center().y), vec2(60., 36.));
-        p.rect_filled(jb, 18., CREAM);
-        p.text(jb.center(), Align2::CENTER_CENTER, "Join", font_w(14., Weight::Semi), INK);
-        if hit.clicked() {
+        let join_hit = super::liquid::pill_button(ui, &t, "code-row-join", jb, "Join", super::liquid::MaterialKind::Regular, Some(CREAM), INK, 14.);
+        if hit.clicked() || join_hit.clicked() {
             let (name, av, ctx) = (self.party_name(), self.party_avatar(), ui.ctx().clone());
             if self.party.room.is_some() {
                 self.party.leave();
@@ -193,14 +192,15 @@ impl App {
         let t = self.t;
         let ctx = ui.ctx().clone();
         let hit = interactive.then(|| ui.interact(r, ui.scope_id().with("lyrics-peek"), Sense::click()));
-        let down = hit.as_ref().is_some_and(|h| h.is_pointer_button_down_on());
+        let gel = hit.as_ref().map(|h| super::liquid::PressEffect::update(ui, h, 1.0));
+        let body = gel.as_ref().map_or(r, |g| g.rect);
         let base_op = ui.opacity();
         let steady_avail = (steady_w - (ROOM_H - 4.) - 14.).max(8.);
         ui.scope(|ui| {
             ui.set_opacity(base_op * vis);
             let from_pill = if solo && vis < 0.999 { Some(crate::gfx::mark(ui)) } else { None };
             let p = ui.painter().clone();
-            paint_pill(&p, r, down);
+            paint_pill(&p, &t, body, ui.opacity(), gel.as_ref());
             let cy = r.center().y;
             if r.width() >= ROOM_H * 0.55 {
                 icon(ui, icon!("mnote"), pos2(r.min.x + ROOM_H * 0.5, cy), 18., t.tx);
@@ -380,8 +380,10 @@ impl App {
         let ctx = ui.ctx().clone();
         let (seen, off) = nudge(&ctx);
         let hit = ui.interact(r, ui.scope_id().with("room-strip"), Sense::click());
+        let gel = super::liquid::PressEffect::update(ui, &hit, 1.0);
+        let body = gel.rect;
         let p = ui.painter().clone();
-        paint_pill(&p, r, hit.is_pointer_button_down_on());
+        paint_pill(&p, &t, body, ui.opacity(), Some(&gel));
         let cy = r.center().y;
         let content_a = ((exp - 0.35) / 0.65).clamp(0., 1.);
         let mut dismissed = false;
@@ -445,7 +447,7 @@ impl App {
                     });
                 }
             });
-            p.rect_stroke(r, r.height() / 2., egui::Stroke::new(1., Color32::from_white_alpha(28)), egui::StrokeKind::Inside);
+            p.rect_stroke(body, body.height() / 2., egui::Stroke::new(1., Color32::from_white_alpha(28)), egui::StrokeKind::Inside);
 
             if content_a > 0.01 {
                 let clip = r.shrink2(vec2(4., 0.));
@@ -555,7 +557,7 @@ impl App {
             p.text(c.min + vec2(16., 20.), Align2::LEFT_CENTER, if left == 0 { "INVITE LINK · FULL".to_string() } else { format!("INVITE LINK · {left} LEFT") }, font_w(11., Weight::Semi), t.tm);
             trunc(p, c.min + vec2(16., 46.), c.width() - 32. - 100., link.split_once("://").map_or(link.as_str(), |s| s.1), egui::FontId::monospace(13.), t.tx);
             let copy = Rect::from_center_size(pos2(c.max.x - 12. - 45., c.center().y), vec2(90., 38.));
-            if button_small(ui, "Copy link", btn_bg, t.tx, copy) {
+            if button_small(ui, t, "Copy link", btn_bg, t.tx, copy) {
                 ctx.copy_text(link);
                 crate::toast::info("Invite link copied");
             }
@@ -568,7 +570,7 @@ impl App {
                     let (yes, no) = (Rect::from_center_size(pos2(r.max.x - 30. - 22. - 6., r.center().y), vec2(78., 36.)), Rect::from_center_size(pos2(r.max.x - 22., r.center().y), vec2(44., 44.)));
                     trunc(ui.painter(), pos2(r.min.x + 56., r.center().y - 9.), yes.min.x - r.min.x - 62., who, font_w(16., Weight::Medium), t.tx);
                     trunc(ui.painter(), pos2(r.min.x + 56., r.center().y + 10.), yes.min.x - r.min.x - 62., "Asked to join", font(13.), t.tm);
-                    if button_small(ui, "Let in", CREAM, INK, yes) {
+                    if button_small(ui, t, "Let in", CREAM, INK, yes) {
                         let id = id.clone();
                         act = Some(Box::new(move |a: &mut App| a.party.answer_join(&id, true)));
                     }
@@ -733,17 +735,26 @@ fn label(ui: &mut Ui, t: &Theme, text: &str) {
 }
 
 /// Small pill button (the sheet's own are 52 high).
-fn button_small(ui: &mut Ui, text: &str, bg: Color32, fg: Color32, r: Rect) -> bool {
-    let hit = crate::gfx::press(ui, ("pbtn", text, r.min.x as i32), r);
-    ui.painter().rect_filled(r, r.height() / 2., bg);
-    ui.painter().text(r.center(), Align2::CENTER_CENTER, text, font_w(13., Weight::Semi), fg);
+fn button_small(ui: &mut Ui, t: &Theme, text: &str, bg: Color32, fg: Color32, r: Rect) -> bool {
+    let (hit, gel) = super::liquid::plain_press_button(ui, t, ("pbtn", text, r.min.x as i32), r, r.height() / 2., bg, super::player::has_backdrop(ui.ctx()));
+    ui.painter().text(gel.rect.center(), Align2::CENTER_CENTER, text, font_w(13. * gel.scale, Weight::Semi), fg);
     hit.clicked()
 }
 
-fn paint_pill(p: &egui::Painter, r: Rect, down: bool) {
-    let rad = r.height() / 2.;
-    p.rect_filled(r, rad, Color32::from_black_alpha(if down { 0x58 } else { 0x38 }));
-    p.rect_stroke(r, rad, egui::Stroke::new(1., Color32::from_white_alpha(28)), egui::StrokeKind::Inside);
+fn paint_pill(p: &egui::Painter, t: &Theme, r: Rect, alpha: f32, press: Option<&super::liquid::PressEffect>) {
+    let corner = crate::glass::capsule((r.width(), r.height()));
+    let radius = r.width().min(r.height()) * 0.5;
+    super::liquid::surface(
+        p,
+        t,
+        r,
+        corner,
+        radius,
+        super::liquid::MaterialKind::Clear,
+        alpha,
+        press,
+        Some((Color32::from_black_alpha(72), 0.5)),
+    );
 }
 
 fn word_head_x(g: &egui::Galley, from: usize, to: usize, frac: f32) -> f32 {

@@ -2,8 +2,10 @@
 //! Immediate-mode like `settings.rs`: every control is placed by rect or edge and returns what changed. Springs are `motion::tick`s keyed by the control's id,
 //! so a thumb that is mid-glide when the state flips turns around instead of jumping.
 
+use super::liquid::{self, MaterialKind, PressEffect};
 use super::motion;
 use crate::gfx::{ease_out, font, font_w, held, icon, press, rad, text_w, trunc, Calm, Weight};
+use crate::glass::liquid_on;
 use crate::theme::Theme;
 use eframe::egui::{self, pos2, vec2, Align2, Color32, Id, Pos2, Rect, Response, Sense, Ui};
 use std::fmt::Debug;
@@ -18,14 +20,21 @@ fn key(ui: &Ui, id: &(impl Hash + Debug), what: &str) -> Id {
     ui.scope_id().with((id, what))
 }
 
-/// 52x32 switch whose right edge is `right`, centred on `cy`. The thumb grows from 16 to 24 as it slides across.
+/// 60x27 liquid switch (or 52x32 Material switch when liquid glass is off) whose right edge is `right`, centred on `cy`.
 pub fn switch(ui: &Ui, t: &Theme, id: impl Hash + Debug, right: f32, cy: f32, on: &mut bool) -> bool {
-    let r = Rect::from_min_size(pos2(right - 52., cy - 16.), vec2(52., 32.));
+    let r = if liquid_on() {
+        Rect::from_min_size(pos2(right - 60., cy - 13.5), vec2(60., 27.))
+    } else {
+        Rect::from_min_size(pos2(right - 52., cy - 16.), vec2(52., 32.))
+    };
     switch_in_rect(ui, t, id, r.expand2(vec2(0., 8.)), right, cy, on).0
 }
 
 /// Like [`switch`], but uses `hit_rect` for touch interaction and returns `(changed, held_k)`.
 pub fn switch_in_rect(ui: &Ui, t: &Theme, id: impl Hash + Debug, hit_rect: Rect, right: f32, cy: f32, on: &mut bool) -> (bool, f32) {
+    if liquid_on() {
+        return liquid::switch(ui, t, id, hit_rect, right, cy, on);
+    }
     let r = Rect::from_min_size(pos2(right - 52., cy - 16.), vec2(52., 32.));
     let hit = press(ui, &id, hit_rect);
     let hold = held(ui, &hit);
@@ -46,8 +55,11 @@ pub fn switch_in_rect(ui: &Ui, t: &Theme, id: impl Hash + Debug, hit_rect: Rect,
     (clicked, hold)
 }
 
-/// Equal-width options in a track of `rect` (48 high in the mockup: 3 padding, 42 buttons); a light thumb slides to the selection. True when `sel` changed.
+/// Equal-width options in a track of `rect` (48 high in the mockup); a thumb slides to the selection. True when `sel` changed.
 pub fn segmented(ui: &Ui, t: &Theme, id: impl Hash + Debug, rect: Rect, opts: &[&str], sel: &mut usize) -> bool {
+    if liquid_on() {
+        return liquid::segmented(ui, t, id, rect, opts, sel);
+    }
     let n = opts.len().max(1);
     let inner = rect.shrink(3.);
     let w = (inner.width() - 2. * (n - 1) as f32) / n as f32;
@@ -82,8 +94,11 @@ pub fn segmented(ui: &Ui, t: &Theme, id: impl Hash + Debug, rect: Rect, opts: &[
     changed
 }
 
-/// Range slider over `rect` (36 high in the mockup): a 6 px track, light fill and a 26 px thumb that stays inside the rect. True when the value changed.
+/// Range slider over `rect` (36 high in the mockup): a 6 px track, fill and thumb. True when the value changed.
 pub fn slider(ui: &Ui, t: &Theme, id: impl Hash + Debug, rect: Rect, v: &mut f32, min: f32, max: f32, step: f32) -> bool {
+    if liquid_on() {
+        return liquid::slider(ui, t, id, rect, v, min, max, step);
+    }
     let touch = rect.expand2(vec2(0., ((48. - rect.height()) / 2.).max(0.)));
     super::scroll::keep(ui.ctx(), touch);
     let hit = ui.interact(touch, key(ui, &id, "rng"), Sense::click_and_drag());
@@ -116,14 +131,35 @@ pub fn chip(ui: &Ui, t: &Theme, id: impl Hash + Debug, min: Pos2, label: &str, o
     let w = text_w(ui.painter(), label, font_w(size, Weight::Semi)) + 2. * pad;
     let r = Rect::from_min_size(min, vec2(w, h));
     let hit = press(ui, &id, r);
-    let shown = r;
-    let p = ui.painter();
-    if on {
-        p.rect_filled(shown, rad(22.), t.tx);
-    } else if !bar {
-        p.rect_filled(shown, rad(22.), t.s2);
+    if !liquid_on() {
+        let p = ui.painter();
+        if on {
+            p.rect_filled(r, rad(22.), t.tx);
+        } else if !bar {
+            p.rect_filled(r, rad(22.), t.s2);
+        }
+        p.text(r.center(), Align2::CENTER_CENTER, label, font_w(size, if on { Weight::Semi } else { Weight::Medium }), if on { ink(t) } else { t.tx });
+        return (r, hit);
     }
-    p.text(shown.center(), Align2::CENTER_CENTER, label, font_w(size, if on { Weight::Semi } else { Weight::Medium }), if on { ink(t) } else { t.tx });
+    let pe = PressEffect::update(ui, &hit, 1.0);
+    let body = pe.rect;
+    let p = ui.painter();
+    if bar {
+        let rd = rad(body.height() * 0.5);
+        if on {
+            p.rect_filled(body, rd, t.tx);
+        } else {
+            let hi = t.tx.gamma_multiply(0.05 * pe.hover + 0.08 * pe.amount.max(0.0));
+            if hi.a() > 0 {
+                p.rect_filled(body, rd, hi);
+            }
+        }
+    } else {
+        let corner = crate::glass::capsule((body.width(), body.height()));
+        let radius = body.width().min(body.height()) * 0.5;
+        liquid::surface(p, t, body, corner, radius, MaterialKind::Regular, 1.0, Some(&pe), on.then_some((t.tx, 0.85)));
+    }
+    p.text(body.center(), Align2::CENTER_CENTER, label, font_w(size * pe.scale, if on { Weight::Semi } else { Weight::Medium }), if on { ink(t) } else { t.tx });
     (r, hit)
 }
 
@@ -133,11 +169,34 @@ pub fn srcchip(ui: &Ui, t: &Theme, id: impl Hash + Debug, min: Pos2, logo: impl 
     let tw = text_w(p, name, font_w(14., Weight::Semi)).max(text_w(p, sub, font(12.)));
     let r = Rect::from_min_size(min, vec2((14. + 22. + 10. + tw + 14.).max(132.), 52.));
     let hit = press(ui, &id, r);
-    p.rect_filled(r, rad(14.), if on { t.tx } else { t.s2 });
-    logo(ui, pos2(r.min.x + 14. + 11., r.center().y), 22.);
-    let (x, sub_c) = (r.min.x + 14. + 22. + 10., if on { ink(t).gamma_multiply(0.75) } else { t.tm });
-    p.text(pos2(x, r.center().y - 8.), Align2::LEFT_CENTER, name, font_w(14., Weight::Semi), if on { ink(t) } else { t.tx });
-    p.text(pos2(x, r.center().y + 9.), Align2::LEFT_CENTER, sub, font(12.), sub_c);
+    if !liquid_on() {
+        p.rect_filled(r, rad(14.), if on { t.tx } else { t.s2 });
+        logo(ui, pos2(r.min.x + 14. + 11., r.center().y), 22.);
+        let (x, sub_c) = (r.min.x + 14. + 22. + 10., if on { ink(t).gamma_multiply(0.75) } else { t.tm });
+        p.text(pos2(x, r.center().y - 8.), Align2::LEFT_CENTER, name, font_w(14., Weight::Semi), if on { ink(t) } else { t.tx });
+        p.text(pos2(x, r.center().y + 9.), Align2::LEFT_CENTER, sub, font(12.), sub_c);
+        return (r, hit);
+    }
+    let pe = PressEffect::update(ui, &hit, 1.0);
+    let body = pe.rect;
+    liquid::surface(
+        p,
+        t,
+        body,
+        crate::glass::rounded((body.width(), body.height()), 14.0),
+        14.0,
+        MaterialKind::Regular,
+        1.0,
+        Some(&pe),
+        on.then_some((t.tx, 0.85)),
+    );
+    let k = pe.scale;
+    let dx = body.center().x - r.center().x;
+    logo(ui, pos2(r.min.x + dx + 14. + 11., body.center().y), 22. * k);
+    let (x, sub_c) = (r.min.x + dx + 14. + 22. + 10., if on { ink(t).gamma_multiply(0.75) } else { t.tm });
+    let p = ui.painter();
+    p.text(pos2(x, body.center().y - 8. * k), Align2::LEFT_CENTER, name, font_w(14. * k, Weight::Semi), if on { ink(t) } else { t.tx });
+    p.text(pos2(x, body.center().y + 9. * k), Align2::LEFT_CENTER, sub, font(12. * k), sub_c);
     (r, hit)
 }
 
@@ -175,6 +234,38 @@ pub fn gallery(ui: &mut Ui, t: &Theme, full: Rect) {
     let id = Id::NULL.with("controls-gallery");
     let mut st = ctx.data(|d| d.get_temp::<([bool; 2], usize, f32, usize, usize, f32)>(id)).unwrap_or(([true, false], 1, 60., 0, 0, 0.));
     let (x0, x1, mut y) = (full.min.x + 16., full.max.x - 16., full.min.y + 60.);
+    // Subtle colorful gradient/ambient backdrop strip behind the controls so liquid glass refraction and lens droplets are visible.
+    {
+        let p = ui.painter().with_clip_rect(full);
+        let strip = Rect::from_min_max(pos2(full.min.x, y - 20.), pos2(full.max.x, (y + 620.).min(full.max.y)));
+        let a = if t.dark { 0.22 } else { 0.18 };
+        let c0 = Color32::from_rgb(0x4a, 0x7c, 0xff).gamma_multiply(a);
+        let c1 = Color32::from_rgb(0xb8, 0x5c, 0xff).gamma_multiply(a);
+        let c2 = Color32::from_rgb(0xff, 0x6b, 0x8b).gamma_multiply(a);
+        let c3 = Color32::from_rgb(0x38, 0xc9, 0xa8).gamma_multiply(a);
+        let mut mesh = egui::Mesh::default();
+        let (mx, my) = (strip.center().x, strip.center().y);
+        mesh.colored_vertex(strip.left_top(), c0);
+        mesh.colored_vertex(pos2(mx, strip.min.y), c1);
+        mesh.colored_vertex(strip.right_top(), c2);
+        mesh.colored_vertex(pos2(strip.min.x, my), c3);
+        mesh.colored_vertex(pos2(mx, my), c1.lerp_to_gamma(c3, 0.5));
+        mesh.colored_vertex(pos2(strip.max.x, my), c0);
+        mesh.colored_vertex(strip.left_bottom(), c2);
+        mesh.colored_vertex(pos2(mx, strip.max.y), c3);
+        mesh.colored_vertex(strip.right_bottom(), c1);
+        for (r0, r1) in [(0, 3), (3, 6)] {
+            for col in 0..2 {
+                let (i, j) = (r0 + col, r1 + col);
+                mesh.add_triangle(i, i + 1, j + 1);
+                mesh.add_triangle(i, j + 1, j);
+            }
+        }
+        p.add(egui::Shape::mesh(mesh));
+        p.circle_filled(pos2(x0 + 64., y + 146.), 44., c1.gamma_multiply(1.4));
+        p.circle_filled(pos2(x1 - 52., y + 292.), 52., c3.gamma_multiply(1.4));
+        p.circle_filled(pos2(mx, y + 480.), 48., c2.gamma_multiply(1.4));
+    }
     let label = |ui: &Ui, y: f32, s: &str| {
         ui.painter().text(pos2(x0, y), Align2::LEFT_CENTER, s, font_w(12., Weight::Semi), t.tf);
     };

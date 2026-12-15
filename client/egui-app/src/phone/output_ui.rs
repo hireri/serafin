@@ -3,7 +3,7 @@
 use super::gesture::{haptic, Haptic};
 use super::sheet;
 use crate::app::App;
-use crate::gfx::{bezier, ease_out, font, font_w, icon, press, text_w, trunc, Calm, Weight};
+use crate::gfx::{bezier, ease_out, font, font_w, icon, icon_scaled, press, text_w, trunc, Calm, Weight};
 use crate::theme::Theme;
 use eframe::egui::{pos2, vec2, Context, Id, Pos2, Rect, Sense, Ui};
 
@@ -167,21 +167,39 @@ pub fn caption(ui: &mut Ui, t: &Theme, at: Pos2, max_w: f32, user: Option<&str>,
     let f = font(12.);
     let w = text_w(ui.painter(), &swap.cur.0, f.clone()).min(max_w - 40.);
     let hit = press(ui, "output-caption", Rect::from_center_size(at, vec2(w + 52., 32.)));
+    let gel = super::liquid::PressEffect::update(ui, &hit, 1.0);
+    let body = gel.rect;
+    let pill_a = gel.amount.max(if swap.cur.2 { 0.45 } else { 0.0 }).clamp(0.0, 1.0);
+    if pill_a > 0.01 {
+        let corner = crate::glass::capsule((body.width(), body.height()));
+        super::liquid::surface(
+            ui.painter(),
+            t,
+            body,
+            corner,
+            body.height() * 0.5,
+            super::liquid::MaterialKind::Clear,
+            pill_a,
+            Some(&gel),
+            None,
+        );
+    }
 
-    let clip = Rect::from_center_size(at, vec2(max_w, 24.));
+    let sf = font(12. * gel.scale);
+    let clip = Rect::from_center_size(body.center(), vec2(max_w * gel.scale, 24. * gel.scale));
     let mut draw_entry = |name: &str, ic: &'static str, other: bool, dy: f32, alpha: f32| {
         if alpha <= 0.01 {
             return;
         }
-        let ew = text_w(ui.painter(), name, f.clone()).min(max_w - 40.);
-        let x = at.x - (ew + 20.) / 2.;
-        let y = at.y + dy;
+        let ew = text_w(ui.painter(), name, sf.clone()).min((max_w - 40.) * gel.scale);
+        let x = body.center().x - (ew + 20. * gel.scale) / 2.;
+        let y = body.center().y + dy * gel.scale;
         let col = t.tm.gamma_multiply(alpha);
         let ic_col = if other { t.ax.gamma_multiply(alpha) } else { col };
         let prev_clip = ui.clip_rect();
         ui.set_clip_rect(prev_clip.intersect(clip));
-        icon(ui, ic, pos2(x + 7., y), 14., ic_col);
-        trunc(&ui.painter().with_clip_rect(prev_clip.intersect(clip)), pos2(x + 20., y), ew + 1., name, f.clone(), col);
+        icon_scaled(ui, ic, pos2(x + 7. * gel.scale, y), 14., gel.scale, ic_col);
+        trunc(&ui.painter().with_clip_rect(prev_clip.intersect(clip)), pos2(x + 20. * gel.scale, y), ew + 1., name, sf.clone(), col);
         ui.set_clip_rect(prev_clip);
     };
 
@@ -302,11 +320,19 @@ fn device_card(ui: &mut Ui, t: &Theme, id: Id, entry: &TrackedDevice, user: Opti
     let ctx = ui.ctx().clone();
     let slot_h = 64. * vis;
     let (slot, _) = ui.allocate_exact_size(vec2(ui.available_width(), slot_h), Sense::hover());
-    let r = Rect::from_center_size(slot.center(), vec2(slot.width(), 64.));
     let hit = entry.present.then(|| press(ui, ("out-dev", d.id), slot));
-    let k = if d.active || !entry.present { 0. } else { hit.as_ref().map_or(0., |h| crate::gfx::held(ui, h)) };
+    let gel = hit.as_ref().map(|h| super::liquid::PressEffect::update(ui, h, if d.active || !entry.present { 0.0 } else { 1.0 }));
     let a = ctx.calm_bool_ease(id.with(("a", d.id)), d.active, 0.16, ease_out);
     let content_a = ((vis - 0.15) / 0.85).clamp(0.0, 1.0);
+    let enter_scale = 0.94 + 0.06 * vis;
+    let base_slot = gel.map_or(slot, |g| g.rect);
+    let draw_slot = if vis < 0.999 {
+        Rect::from_center_size(base_slot.center(), base_slot.size() * enter_scale)
+    } else {
+        base_slot
+    };
+    let sc = gel.map_or(1.0, |g| g.scale) * enter_scale;
+    let r = Rect::from_center_size(draw_slot.center(), vec2(draw_slot.width(), 64. * enter_scale * gel.map_or(1.0, |g| g.scale)));
 
     let prev_clip = ui.clip_rect();
     if vis < 0.999 {
@@ -314,26 +340,34 @@ fn device_card(ui: &mut Ui, t: &Theme, id: Id, entry: &TrackedDevice, user: Opti
     }
     let p = ui.painter().with_clip_rect(ui.clip_rect());
 
-    let from = crate::gfx::mark(ui);
-    let corner = 16. * (slot.height() / 32.).min(1.);
-    p.rect_filled(slot, corner, t.tx.gamma_multiply((0.05 + 0.06 * a + 0.05 * k * (1. - a)) * vis));
-    if content_a > 0.01 {
-        let c = pos2(r.min.x + 34., r.center().y);
-        p.circle_filled(c, 20., t.tx.gamma_multiply((0.08 + 0.08 * a) * content_a));
-        icon(ui, icon_for(d), c, 19., t.tx.gamma_multiply((0.70 + 0.30 * a) * content_a));
-
-        let title = label_for(d, user);
-        let (x, w) = (r.min.x + 68., r.width() - 68. - 44.);
-        let title_y = r.center().y - 9. * a;
-        let title_font = if a > 0.5 { font_w(15., Weight::Semi) } else { font(15.) };
-        trunc(&p, pos2(x, title_y), w, &title, title_font, t.tx.gamma_multiply((0.85 + 0.15 * a) * content_a));
-        if a > 0.02 {
-            trunc(&p, pos2(x, r.center().y + 11.), w, "Playing here", font(12.), t.tm.gamma_multiply(a * content_a));
-            icon(ui, icon!("check"), pos2(r.max.x - 24., r.center().y), 16., t.tx.gamma_multiply(a * content_a));
+    let corner = 16. * (draw_slot.height() / 32.).min(1.);
+    p.rect_filled(draw_slot, corner, t.tx.gamma_multiply((0.05 + 0.06 * a) * vis));
+    if let Some(g) = gel {
+        let hi_base = if super::player::has_backdrop(ui.ctx()) {
+            if t.dark { eframe::egui::Color32::WHITE } else { eframe::egui::Color32::BLACK }
+        } else {
+            t.tx
+        };
+        let hi_a = (0.05 * g.hover + 0.08 * g.amount.max(0.0)) * (1. - a) * vis;
+        if hi_a > 0.001 {
+            p.rect_filled(draw_slot, corner, hi_base.gamma_multiply(hi_a));
         }
     }
-    let scale = (1. - 0.02 * k) * (0.94 + 0.06 * vis);
-    crate::gfx::squish(ui, from, slot.center(), scale);
+    if content_a > 0.01 {
+        let c = pos2(r.min.x + 34. * sc, r.center().y);
+        p.circle_filled(c, 20. * sc, t.tx.gamma_multiply((0.08 + 0.08 * a) * content_a));
+        icon_scaled(ui, icon_for(d), c, 19., sc, t.tx.gamma_multiply((0.70 + 0.30 * a) * content_a));
+
+        let title = label_for(d, user);
+        let (x, w) = (r.min.x + 68. * sc, r.width() - (68. + 44.) * sc);
+        let title_y = r.center().y - 9. * a * sc;
+        let title_font = if a > 0.5 { font_w(15. * sc, Weight::Semi) } else { font(15. * sc) };
+        trunc(&p, pos2(x, title_y), w, &title, title_font, t.tx.gamma_multiply((0.85 + 0.15 * a) * content_a));
+        if a > 0.02 {
+            trunc(&p, pos2(x, r.center().y + 11. * sc), w, "Playing here", font(12. * sc), t.tm.gamma_multiply(a * content_a));
+            icon_scaled(ui, icon!("check"), pos2(r.max.x - 24. * sc, r.center().y), 16., sc, t.tx.gamma_multiply(a * content_a));
+        }
+    }
     ui.set_clip_rect(prev_clip);
     ui.add_space(6. * vis);
     entry.present && !d.active && hit.is_some_and(|h| h.clicked())
@@ -342,21 +376,23 @@ fn device_card(ui: &mut Ui, t: &Theme, id: Id, entry: &TrackedDevice, user: Opti
 /// One 64 pt action/info card (Cast, Audio quality).
 fn card(ui: &mut Ui, t: &Theme, key: &str, ic: &'static str, title: &str, sub: &str, mark: Option<&'static str>, clickable: bool) -> bool {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 64.), Sense::hover());
-    let hit = clickable.then(|| press(ui, key, r));
-    let k = hit.as_ref().map_or(0., |h| crate::gfx::held(ui, h));
-    let from = crate::gfx::mark(ui);
-    ui.painter().rect_filled(r, 16., t.tx.gamma_multiply(0.05 + 0.05 * k));
-    let c = pos2(r.min.x + 34., r.center().y);
-    ui.painter().circle_filled(c, 20., t.tx.gamma_multiply(0.08));
-    icon(ui, ic, c, 19., t.tx.gamma_multiply(0.75));
-    let (x, w) = (r.min.x + 68., r.width() - 68. - if mark.is_some() { 44. } else { 16. });
-    trunc(ui.painter(), pos2(x, r.center().y - 9.), w, title, font(15.), t.tx.gamma_multiply(0.88));
-    trunc(ui.painter(), pos2(x, r.center().y + 11.), w, sub, font(12.), t.tm);
+    let (hit, gel) = if clickable {
+        let (h, g) = super::liquid::plain_press_button(ui, t, key, r, 16., t.tx.gamma_multiply(0.05), super::player::has_backdrop(ui.ctx()));
+        (Some(h), Some(g))
+    } else {
+        ui.painter().rect_filled(r, 16., t.tx.gamma_multiply(0.05));
+        (None, None)
+    };
+    let body = gel.map_or(r, |g| g.rect);
+    let sc = gel.map_or(1.0, |g| g.scale);
+    let c = pos2(body.min.x + 34. * sc, body.center().y);
+    ui.painter().circle_filled(c, 20. * sc, t.tx.gamma_multiply(0.08));
+    icon_scaled(ui, ic, c, 19., sc, t.tx.gamma_multiply(0.75));
+    let (x, w) = (body.min.x + 68. * sc, body.width() - (68. + if mark.is_some() { 44. } else { 16. }) * sc);
+    trunc(ui.painter(), pos2(x, body.center().y - 9. * sc), w, title, font(15. * sc), t.tx.gamma_multiply(0.88));
+    trunc(ui.painter(), pos2(x, body.center().y + 11. * sc), w, sub, font(12. * sc), t.tm);
     if let Some(m) = mark {
-        icon(ui, m, pos2(r.max.x - 24., r.center().y), 16., t.tm);
-    }
-    if clickable {
-        crate::gfx::squish(ui, from, r.center(), 1. - 0.02 * k);
+        icon_scaled(ui, m, pos2(body.max.x - 24. * sc, body.center().y), 16., sc, t.tm);
     }
     ui.add_space(6.);
     hit.is_some_and(|h| h.clicked())
@@ -429,8 +465,14 @@ pub fn show(ctx: &Context, t: &Theme, app: &mut App) {
         let shown_vol = app.volume;
         let vol_ic = if shown_vol > 0.01 { icon!("vhi") } else { icon!("vlo") };
         icon(ui, vol_ic, pos2(r.min.x + 24., r.center().y), 18., t.tm);
-        let track = Rect::from_min_max(pos2(r.min.x + 48., r.center().y - 3.5), pos2(r.max.x - 18., r.center().y + 3.5));
-        volume = crate::player::bar(ui, "out-vol", track, t.tx.gamma_multiply(0.22), t.tx, shown_vol, false, &[]);
+        volume = if crate::phone::is_phone() {
+            let mut v = shown_vol;
+            let slider_rect = Rect::from_min_max(pos2(r.min.x + 48., r.min.y + 8.), pos2(r.max.x - 18., r.max.y - 8.));
+            super::liquid::slider(ui, t, "out-vol", slider_rect, &mut v, 0.0, 1.0, 0.0).then_some(v)
+        } else {
+            let track = Rect::from_min_max(pos2(r.min.x + 48., r.center().y - 3.5), pos2(r.max.x - 18., r.center().y + 3.5));
+            crate::player::bar(ui, "out-vol", track, t.tx.gamma_multiply(0.22), t.tx, shown_vol, false, &[])
+        };
         ui.add_space(6.);
 
         eq_open = card(ui, t, "out-eq", icon!("eq"), "Equalizer", &eq_sub, Some(icon!("fwd")), true);

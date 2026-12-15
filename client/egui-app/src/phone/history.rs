@@ -2,6 +2,7 @@
 //! top artists and songs, then the play log by day. Same numbers and painters as the desktop page (`stats.rs`).
 
 use super::home::{BOTTOM, CHIP_H, PAD, TOP};
+use super::liquid::{self, MaterialKind, PressEffect};
 use crate::app::{App, Route};
 use crate::data::{Item, Range, State, Track};
 use crate::gfx::*;
@@ -81,7 +82,7 @@ impl App {
             let (fb, fs) = (font_w(14., Weight::Bold), font(12.));
             let ws: Vec<f32> = chips.iter().map(|(_, name, n)| (14. + 22. + 10. + text_w(ui.painter(), name, fb.clone()).max(text_w(ui.painter(), &plural(*n, "play"), fs.clone())) + 14.).max(132.)).collect();
             let off = super::home::hscroll(ui, ui.scope_id().with("hist-src"), sr, ws.iter().sum::<f32>() + 8. * ws.len() as f32 + PAD, false);
-            let sp = ui.painter().with_clip_rect(sr.intersect(ui.clip_rect()));
+            let sp = ui.painter().with_clip_rect(sr.expand2(vec2(0., 16.)).intersect(ui.clip_rect()));
             let mut x = sr.min.x + PAD - off;
             for (i, ((id, name, n), cw)) in chips.iter().zip(&ws).enumerate() {
                 let b = Rect::from_min_size(pos2(x, sr.min.y), vec2(*cw, 52.));
@@ -91,19 +92,29 @@ impl App {
                 }
                 let on = selected == *id;
                 let hit = ui.interact(b.intersect(sr), ui.scope_id().with(("hist-src-chip", i)), Sense::click());
-                sp.rect_filled(b, rad(14.), if on { t.tx } else if hit.is_pointer_button_down_on() { t.s3 } else { t.s2 });
+                if hit.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                let pe = PressEffect::update(ui, &hit, 1.0);
+                let body = Rect::from_center_size(
+                    b.center() + (pe.rect.center() - hit.rect.center()),
+                    (b.size() + (pe.rect.size() - hit.rect.size())).max(vec2(4., 4.)),
+                );
+                let corner = crate::glass::rounded((body.width(), body.height()), 14.0);
+                liquid::surface(&sp, &t, body, corner, 14.0, MaterialKind::Regular, 1.0, Some(&pe), on.then_some((t.tx, 0.85)));
                 let ink = if on { t.s0 } else { t.tx };
-                let ic = pos2(b.min.x + 14. + 11., b.center().y);
+                let s = pe.scale;
+                let ic = pos2(body.min.x + 25. * s, body.center().y);
                 match id.as_deref().and_then(crate::live::source_icon) {
-                    Some(uri) => icon(ui, uri, ic, 22., ink),
+                    Some(uri) => icon_scaled(ui, uri, ic, 22., s, ink),
                     None => {
                         for (dx, dy) in [(-5., -5.), (5., -5.), (-5., 5.), (5., 5.)] {
-                            sp.rect_filled(Rect::from_center_size(ic + vec2(dx, dy) * 0.9, vec2(8., 8.)), rad(2.), ink);
+                            sp.rect_filled(Rect::from_center_size(ic + vec2(dx, dy) * (0.9 * s), vec2(8., 8.) * s), rad(2. * s), ink);
                         }
                     }
                 }
-                sp.text(pos2(b.min.x + 14. + 22. + 10., b.center().y - 9.), Align2::LEFT_CENTER, name, fb.clone(), ink);
-                sp.text(pos2(b.min.x + 14. + 22. + 10., b.center().y + 10.), Align2::LEFT_CENTER, plural(*n, "play"), fs.clone(), if on { t.s2.gamma_multiply(1.) } else { t.tm });
+                sp.text(pos2(body.min.x + 46. * s, body.center().y - 9. * s), Align2::LEFT_CENTER, name, font_w(14. * s, Weight::Bold), ink);
+                sp.text(pos2(body.min.x + 46. * s, body.center().y + 10. * s), Align2::LEFT_CENTER, plural(*n, "play"), font(12. * s), if on { t.s2 } else { t.tm });
                 if hit.clicked() && !on {
                     pick = Some(id.clone());
                 }
@@ -296,11 +307,8 @@ impl App {
                 ui.add_space(12.);
                 let (_, r) = ui.allocate_space(vec2(w, 44.));
                 let label = format!("Show more · {} left", st.plays - shown_max);
-                let b = Rect::from_center_size(r.center(), vec2(text_w(&p, &label, font_w(14., Weight::Bold)) + 40., 40.));
-                let hit = ui.interact(b, ui.scope_id().with("hist-more"), Sense::click());
-                p.rect_filled(b, rad(20.), if hit.is_pointer_button_down_on() { t.s3 } else { t.s2 });
-                p.text(b.center(), Align2::CENTER_CENTER, label, font_w(14., Weight::Bold), t.tx);
-                more = hit.clicked();
+                let b = Rect::from_center_size(r.center(), vec2(text_w(&p, &label, font_w(14., Weight::Semi)) + 40., 40.));
+                more = liquid::pill_button(ui, &t, "hist-more", b, &label, MaterialKind::Regular, None, t.tx, 14.).clicked();
             }
             ui.add_space(BOTTOM);
         });

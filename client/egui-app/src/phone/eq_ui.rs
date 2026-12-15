@@ -107,16 +107,21 @@ pub fn show(ctx: &Context, t: &Theme, app: &mut App) {
         super::controls::switch(ui, t, "phone-eq-on", hdr.max.x, hdr.center().y, &mut eq.on);
 
         let reset_rect = Rect::from_min_size(pos2(hdr.max.x - 52. - 10. - 64., hdr.center().y - 16.), vec2(64., 32.));
-        let reset_hit = press(ui, "phone-eq-reset", reset_rect);
-        let reset_bg = if glass {
-            t.tx.gamma_multiply(if reset_hit.is_pointer_button_down_on() { 0.18 } else { 0.10 })
-        } else if reset_hit.is_pointer_button_down_on() {
-            t.s3.lerp_to_gamma(t.tx, 0.1)
+        let reset_hit = if crate::glass::liquid_on() {
+            super::liquid::pill_button(ui, t, "phone-eq-reset", reset_rect, "Reset", super::liquid::MaterialKind::Regular, None, t.tx, 13.)
         } else {
-            t.s3
+            let hit = press(ui, "phone-eq-reset", reset_rect);
+            let reset_bg = if glass {
+                t.tx.gamma_multiply(if hit.is_pointer_button_down_on() { 0.18 } else { 0.10 })
+            } else if hit.is_pointer_button_down_on() {
+                t.s3.lerp_to_gamma(t.tx, 0.1)
+            } else {
+                t.s3
+            };
+            ui.painter().rect_filled(reset_rect, rad(16.), reset_bg);
+            ui.painter().text(reset_rect.center(), Align2::CENTER_CENTER, "Reset", font_w(13., Weight::Semi), t.tx);
+            hit
         };
-        ui.painter().rect_filled(reset_rect, rad(16.), reset_bg);
-        ui.painter().text(reset_rect.center(), Align2::CENTER_CENTER, "Reset", font_w(13., Weight::Semi), t.tx);
         if reset_hit.clicked() {
             eq = Eq { on: eq.on, ..Eq::default() };
             haptic(Haptic::Confirm);
@@ -454,30 +459,94 @@ fn draw_fader_card(ui: &mut Ui, t: &Theme, w: f32, eq: &mut Eq, interactive: boo
     }
     cp.add(egui::epaint::PathShape::line(pts, Stroke::new(2., ink)));
 
-    // Fader caps and frequency labels.
+    // Fader caps (liquid lens droplets when lifted) and frequency labels.
     let cap_w = (pitch - 8.).clamp(16., 22.);
-    for i in 0..BANDS {
-        let (bx, v) = (cx(i as f32), eq.bands[i]);
-        let live = active_band == Some(i);
-        let c = pos2(bx, y_of(v));
-        let cap = Rect::from_center_size(c, vec2(cap_w, 18.));
-        p.rect_filled(cap, rad(6.), ink);
-        p.line_segment([c - vec2(cap_w * 0.28, 0.), c + vec2(cap_w * 0.28, 0.)], Stroke::new(2., if eq.on { t.on_ax } else { t.s1 }));
-        p.text(pos2(bx, faders.max.y + 13.), Align2::CENTER_CENTER, LABELS[i], font_w(11.5, if live { Weight::Bold } else { Weight::Medium }), if live { t.tx } else { t.tm });
-    }
+    if crate::glass::liquid_on() {
+        let rest = vec2(cap_w, 18.);
+        let lifted = vec2((cap_w + 8.).min(28.), 34.);
+        let mut frames = [(egui::Pos2::ZERO, super::liquid::ThumbFrame {
+            size: rest,
+            base: rest,
+            lift: 0.,
+            bend: 0.,
+            at_rest: true,
+        }); BANDS];
+        for i in 0..BANDS {
+            let (bx, v) = (cx(i as f32), eq.bands[i]);
+            let live = active_band == Some(i);
+            let tid = Id::NULL.with(("phone-eq-band-thumb", i));
+            let mut thumb: super::liquid::Thumb = ctx.data(|d| d.get_temp(tid)).unwrap_or_default();
+            let rel_y = y_of(v) - faders.min.y;
+            if !thumb.pos.started {
+                thumb.pos.set(rel_y);
+            }
+            let follow = if live {
+                super::liquid::Tuning::new(0.085, 0.92)
+            } else {
+                super::liquid::Tuning::new(0.30, 0.82)
+            };
+            let mut f = thumb.step(&ctx, rel_y, follow, live, vec2(rest.y, rest.x), vec2(lifted.y, lifted.x));
+            f.size = vec2(f.size.y, f.size.x);
+            f.base = vec2(f.base.y, f.base.x);
+            let c = pos2(bx, faders.min.y + thumb.pos.value);
+            ctx.data_mut(|d| d.insert_temp(tid, thumb));
+            frames[i] = (c, f);
+            p.text(pos2(bx, faders.max.y + 13.), Align2::CENTER_CENTER, LABELS[i], font_w(11.5, if live { Weight::Bold } else { Weight::Medium }), if live { t.tx } else { t.tm });
+        }
 
-    // Floating dB pill drawn above the active cap so the finger never obscures it.
-    if let Some(i) = active_band {
-        let (bx, v) = (cx(i as f32), eq.bands[i]);
-        let cy_cap = y_of(v);
-        let txt = format!("{v:+.1} dB");
-        let fnt = font_w(12., Weight::Semi);
-        let tw = text_w(p, &txt, fnt.clone()) + 16.;
-        let pill_x = bx.clamp(card.min.x + 8. + tw / 2., card.max.x - 8. - tw / 2.);
-        let pill_y = (cy_cap - 44.).max(card.min.y + 16.);
-        let tag = Rect::from_center_size(pos2(pill_x, pill_y), vec2(tw, 24.));
-        p.rect_filled(tag, rad(12.), t.tx);
-        p.text(tag.center(), Align2::CENTER_CENTER, txt, fnt, t.s0);
+        let draw_cap = |i: usize| {
+            let (c, f) = frames[i];
+            let cap = Rect::from_center_size(c, f.size);
+            super::liquid::draw_thumb_lens(p, t, cap, &f, ink, 1.0);
+            let line_a = (1.0 - f.lift * 1.4).clamp(0.0, 1.0);
+            if line_a > 0.01 {
+                let notch = (if eq.on { t.on_ax } else { t.s1 }).gamma_multiply(line_a);
+                p.line_segment([c - vec2(cap_w * 0.28, 0.), c + vec2(cap_w * 0.28, 0.)], Stroke::new(2., notch));
+            }
+        };
+        for i in 0..BANDS {
+            if active_band != Some(i) {
+                draw_cap(i);
+            }
+        }
+        if let Some(i) = active_band {
+            draw_cap(i);
+            let (bx, v) = (cx(i as f32), eq.bands[i]);
+            let cy_cap = frames[i].0.y;
+            let txt = format!("{v:+.1} dB");
+            let fnt = font_w(12., Weight::Semi);
+            let tw = text_w(p, &txt, fnt.clone()) + 16.;
+            let pill_x = bx.clamp(card.min.x + 8. + tw / 2., card.max.x - 8. - tw / 2.);
+            let pill_y = (cy_cap - 44.).max(card.min.y + 16.);
+            let tag = Rect::from_center_size(pos2(pill_x, pill_y), vec2(tw, 24.));
+            let corner = crate::glass::capsule((tag.width(), tag.height()));
+            super::liquid::surface(p, t, tag, corner, tag.height() * 0.5, super::liquid::MaterialKind::Thick, 1.0, None, None);
+            p.text(tag.center(), Align2::CENTER_CENTER, txt, fnt, t.tx);
+        }
+    } else {
+        for i in 0..BANDS {
+            let (bx, v) = (cx(i as f32), eq.bands[i]);
+            let live = active_band == Some(i);
+            let c = pos2(bx, y_of(v));
+            let cap = Rect::from_center_size(c, vec2(cap_w, 18.));
+            p.rect_filled(cap, rad(6.), ink);
+            p.line_segment([c - vec2(cap_w * 0.28, 0.), c + vec2(cap_w * 0.28, 0.)], Stroke::new(2., if eq.on { t.on_ax } else { t.s1 }));
+            p.text(pos2(bx, faders.max.y + 13.), Align2::CENTER_CENTER, LABELS[i], font_w(11.5, if live { Weight::Bold } else { Weight::Medium }), if live { t.tx } else { t.tm });
+        }
+
+        // Floating dB pill drawn above the active cap so the finger never obscures it.
+        if let Some(i) = active_band {
+            let (bx, v) = (cx(i as f32), eq.bands[i]);
+            let cy_cap = y_of(v);
+            let txt = format!("{v:+.1} dB");
+            let fnt = font_w(12., Weight::Semi);
+            let tw = text_w(p, &txt, fnt.clone()) + 16.;
+            let pill_x = bx.clamp(card.min.x + 8. + tw / 2., card.max.x - 8. - tw / 2.);
+            let pill_y = (cy_cap - 44.).max(card.min.y + 16.);
+            let tag = Rect::from_center_size(pos2(pill_x, pill_y), vec2(tw, 24.));
+            p.rect_filled(tag, rad(12.), t.tx);
+            p.text(tag.center(), Align2::CENTER_CENTER, txt, fnt, t.s0);
+        }
     }
 
     faders.intersect(ui.clip_rect())
@@ -669,10 +738,34 @@ fn draw_knob(ui: &mut Ui, t: &Theme, key: &str, c: egui::Pos2, name: &str, v: &m
 }
 
 fn draw_touch_slider(ui: &mut Ui, t: &Theme, key: &str, row: Rect, name: &str, v: &mut f32, hi: f32, step: f32, detent_step: f32, interactive: bool, glass: bool, show: &dyn Fn(f32) -> String) {
-    let ctx = ui.ctx().clone();
     let track_l = row.min.x + 88.;
     let track_r = row.max.x - 64.;
     let cy = row.center().y;
+    if crate::glass::liquid_on() {
+        let p = ui.painter();
+        p.text(pos2(row.min.x, cy), Align2::LEFT_CENTER, name, font_w(14., Weight::Medium), t.tx);
+        p.text(pos2(row.max.x, cy), Align2::RIGHT_CENTER, show(*v), font_w(13., Weight::Semi), t.tm);
+
+        let slider_rect = Rect::from_min_max(pos2(track_l, row.min.y), pos2(track_r, row.max.y));
+        if interactive && ui.is_enabled() {
+            let prev = *v;
+            if super::liquid::slider(ui, t, ("phone-eq-slider", key), slider_rect, v, 0.0, hi, step) && *v < hi * 0.03 {
+                *v = 0.0;
+                if prev != 0.0 {
+                    haptic(Haptic::Notch);
+                }
+            }
+        } else {
+            let mut dummy = *v;
+            ui.scope(|ui| {
+                ui.disable();
+                super::liquid::slider(ui, t, ("phone-eq-slider", key), slider_rect, &mut dummy, 0.0, hi, step);
+            });
+        }
+        return;
+    }
+
+    let ctx = ui.ctx().clone();
     let hit_rect = Rect::from_min_max(pos2(track_l - 12., row.min.y), pos2(track_r + 12., row.max.y));
     if interactive {
         let kr = hit_rect.intersect(ui.clip_rect());
@@ -754,11 +847,33 @@ fn draw_save_sheet(ctx: &Context, t: &Theme, app: &mut App, st: &mut St) {
         super::sheet::title(ui, t, "Save preset");
         let w = ui.available_width();
         let (field, _) = ui.allocate_exact_size(vec2(w, 48.), Sense::hover());
-        let field_bg = if super::player::has_backdrop(ui.ctx()) { t.tx.gamma_multiply(0.08) } else { t.s3 };
-        ui.painter().rect_filled(field, rad(14.), field_bg);
         let fid = ui.scope_id().with("eq-save-name");
-        if ui.memory(|m| m.has_focus(fid)) {
-            ui.painter().rect_stroke(field, rad(14.), Stroke::new(2., t.ax), egui::StrokeKind::Inside);
+        let focused = ui.memory(|m| m.has_focus(fid));
+        if crate::glass::liquid_on() {
+            let corner = crate::glass::rounded((field.width(), field.height()), 14.);
+            let field_tint = if t.dark { t.tx.gamma_multiply(0.07) } else { t.s3.gamma_multiply(0.65) };
+            super::liquid::surface(
+                ui.painter(),
+                t,
+                field,
+                corner,
+                14.,
+                super::liquid::MaterialKind::Regular,
+                0.85,
+                None,
+                Some((field_tint, 0.0)),
+            );
+            if focused {
+                ui.painter().rect_stroke(field, rad(14.), Stroke::new(2., t.ax), egui::StrokeKind::Inside);
+            } else {
+                ui.painter().rect_stroke(field, rad(14.), Stroke::new(1., t.tx.gamma_multiply(0.10)), egui::StrokeKind::Inside);
+            }
+        } else {
+            let field_bg = if super::player::has_backdrop(ui.ctx()) { t.tx.gamma_multiply(0.08) } else { t.s3 };
+            ui.painter().rect_filled(field, rad(14.), field_bg);
+            if focused {
+                ui.painter().rect_stroke(field, rad(14.), Stroke::new(2., t.ax), egui::StrokeKind::Inside);
+            }
         }
         let inner = field.shrink2(vec2(16., 0.));
         let te = ui.put(

@@ -1,6 +1,7 @@
 //! Phone Home: tiles, shelves, the endless mosaic of mixes and "Jump back in" rows, on the desktop's home feed (`App::home_prep`).
 //! Also the touch building blocks the other phone pages share: free horizontal strips, swipe-to-queue song rows, chip rows.
 
+use super::liquid::{self, MaterialKind, PressEffect};
 use crate::app::{App, Route};
 use crate::backend;
 use crate::data::{Item, Section, State};
@@ -116,7 +117,7 @@ impl App {
         let ws: Vec<f32> = labels.iter().map(|l| text_w(ui.painter(), l, font(14.)) + 36.).collect();
         let total = ws.iter().sum::<f32>() + 8. * labels.len().saturating_sub(1) as f32 + 2. * PAD;
         let off = hscroll(ui, ui.scope_id().with(("chips", key)), row, total, false);
-        let p = ui.painter().with_clip_rect(row.intersect(ui.clip_rect()));
+        let p = ui.painter().with_clip_rect(row.expand2(vec2(0., 16.)).intersect(ui.clip_rect()));
         let (mut x, mut sel) = (row.min.x + PAD - off, current);
         for (i, l) in labels.iter().enumerate() {
             let b = Rect::from_min_size(pos2(x, y), vec2(ws[i], 38.));
@@ -126,12 +127,22 @@ impl App {
             }
             let on = i == current;
             let r = ui.interact(b.intersect(row), ui.scope_id().with((key, "chip", i)), Sense::click());
+            if r.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
             if r.clicked() {
                 sel = i;
             }
-            let fill = if on { t.tx } else if r.is_pointer_button_down_on() { t.s3 } else { t.s2 };
-            p.rect_filled(b, rad(19.), fill);
-            p.text(b.center(), Align2::CENTER_CENTER, l, if on { font_w(14., Weight::Semi) } else { font(14.) }, if on { t.s0 } else { t.tx });
+            let pe = PressEffect::update(ui, &r, 1.0);
+            let body = Rect::from_center_size(
+                b.center() + (pe.rect.center() - r.rect.center()),
+                (b.size() + (pe.rect.size() - r.rect.size())).max(vec2(4., 4.)),
+            );
+            let corner = crate::glass::capsule((body.width(), body.height()));
+            let radius = body.width().min(body.height()) * 0.5;
+            liquid::surface(&p, &t, body, corner, radius, MaterialKind::Regular, 1.0, Some(&pe), on.then_some((t.tx, 0.85)));
+            let f = if on { font_w(14. * pe.scale, Weight::Semi) } else { font(14. * pe.scale) };
+            p.text(body.center(), Align2::CENTER_CENTER, l, f, if on { t.s0 } else { t.tx });
         }
         sel
     }
@@ -263,6 +274,9 @@ impl App {
 
     /// The infinite two-row mosaic of square covers: no labels, free scrolling, wraps around.
     fn mosaic(&mut self, ui: &mut Ui, rect: Rect, items: &[&Item]) {
+        if items.len() < 2 {
+            return;
+        }
         const S: f32 = 132.;
         const G: f32 = 8.;
         let t = self.t;
@@ -426,11 +440,13 @@ impl App {
                         let items: Vec<&Item> = s.items.iter().filter(ok).collect();
                         if Some(i) == mosaic {
                             let sq: Vec<&Item> = items.iter().copied().filter(|i| i.r#type != "song" && i.r#type != "artist" && !crate::live::is_wide_item(i)).collect();
-                            if self.section_head(ui, rect, &s.title, s.source.as_deref(), true) {
-                                let all: Vec<Item> = items.iter().map(|i| (*i).clone()).collect();
-                                self.open_shelf(&s.title, &all);
+                            if sq.len() >= 2 {
+                                if self.section_head(ui, rect, &s.title, s.source.as_deref(), true) {
+                                    let all: Vec<Item> = items.iter().map(|i| (*i).clone()).collect();
+                                    self.open_shelf(&s.title, &all);
+                                }
+                                self.mosaic(ui, rect, &sq);
                             }
-                            self.mosaic(ui, rect, &sq);
                         } else if Some(i) == jump {
                             if self.section_head(ui, rect, &s.title, s.source.as_deref(), true) {
                                 let all: Vec<Item> = items.iter().map(|i| (*i).clone()).collect();
@@ -464,10 +480,10 @@ impl App {
             let center = pos2(rect.center().x, rect.min.y + TOP - 8. + pr.disp);
             let alpha = (pr.disp / 18.).clamp(0., 1.);
             let r = 14. + 6. * alpha;
-            let bg = if pr.armed || pr.refreshing { self.t.axc } else { self.t.s3 };
-            p.circle_filled(center + vec2(0., 3.), r, Color32::from_black_alpha((60. * alpha) as u8));
-            p.circle_filled(center, r, bg.gamma_multiply(alpha));
-            p.circle_stroke(center, r, egui::Stroke::new(1., self.t.tx.gamma_multiply(0.10 * alpha)));
+            let bubble = Rect::from_center_size(center, vec2(r * 2., r * 2.));
+            let corner = crate::glass::capsule((bubble.width(), bubble.height()));
+            let tint = (pr.armed || pr.refreshing).then_some((self.t.axc, 0.65));
+            liquid::surface(&p, &self.t, bubble, corner, r, MaterialKind::Regular, alpha, None, tint);
             if pr.refreshing {
                 crate::page::spinner(&p, center, r * 0.55, ui.input(|i| i.time) as f32, self.t.ax.gamma_multiply(alpha));
             } else {

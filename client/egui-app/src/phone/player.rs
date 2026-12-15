@@ -88,6 +88,10 @@ pub(crate) fn has_backdrop(ctx: &Context) -> bool {
 /// Paints a modal/sheet surface using the expanded player's blurred backdrop (or blurred MilkDrop frame)
 /// when open on a phone, otherwise falls back to a solid `t.s2` fill.
 pub(crate) fn paint_modal_bg(ui: &egui::Ui, rect: Rect, corners: CornerRadius, t: &crate::theme::Theme) {
+    if crate::glass::liquid_on() {
+        super::liquid::sheet_bg(ui.painter(), t, rect, corners.nw.max(corners.ne) as f32, ui.opacity());
+        return;
+    }
     let b = super::is_phone()
         .then(|| ui.ctx().data(|d| d.get_temp::<Backdrop>(backdrop_id())))
         .flatten()

@@ -1877,6 +1877,11 @@ impl eframe::App for App {
             self.forward();
         }
         if crate::phone::is_phone() {
+            // Dev: flip the dock between liquid and plain frost without a relaunch.
+            if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::G)) {
+                let on = crate::glass::toggle_liquid();
+                crate::toast::info(if on { "Liquid glass" } else { "Frost glass" });
+            }
             return self.phone_ui(ui, ui.max_rect());
         }
         // Going somewhere from fullscreen (a menu's "Go to artist", say) shows it.

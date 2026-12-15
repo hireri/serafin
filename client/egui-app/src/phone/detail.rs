@@ -3,6 +3,7 @@
 //! actions, swipe-to-queue song rows and the page's shelves.
 
 use super::home::{dev_scroll, visible_rows, BOTTOM, PAD, TOP};
+use super::liquid::{self, MaterialKind, PressEffect};
 use crate::app::{App, Route};
 use crate::data::{Detail, Item, Section, State, Track};
 use crate::gfx::*;
@@ -19,22 +20,14 @@ impl App {
         let t = self.t;
         let (_, r) = ui.allocate_space(vec2(rect.width(), TOP + 52.));
         let c = pos2(rect.min.x + 8. + 22., r.max.y - 26.);
-        let hit = ui.interact(Rect::from_center_size(c, vec2(48., 48.)), ui.scope_id().with("detail-back"), Sense::click());
-        if hit.is_pointer_button_down_on() {
-            ui.painter().circle_filled(c, 22., t.s2);
-        }
-        icon(ui, icon!("back"), c, 24., t.tx);
+        let hit = liquid::icon_button(ui, &t, "detail-back", Rect::from_center_size(c, vec2(44., 44.)), icon!("back"), 24., MaterialKind::Regular, None, t.tx);
         if let Some(title) = title {
             let right = if more.is_some() { 60. } else { PAD };
             trunc(ui.painter(), pos2(c.x + 34., c.y), rect.max.x - right - c.x - 34., title, font_w(20., Weight::Bold), t.tx);
         }
         if let Some(target) = more {
             let mc = pos2(rect.max.x - 8. - 22., r.max.y - 26.);
-            let mhit = ui.interact(Rect::from_center_size(mc, vec2(48., 48.)), ui.scope_id().with("detail-more"), Sense::click());
-            if mhit.is_pointer_button_down_on() {
-                ui.painter().circle_filled(mc, 22., t.s2);
-            }
-            icon(ui, icon!("more"), mc, 24., t.tx);
+            let mhit = liquid::icon_button(ui, &t, "detail-more", Rect::from_center_size(mc, vec2(44., 44.)), icon!("more"), 24., MaterialKind::Regular, None, t.tx);
             if mhit.clicked() {
                 self.ctx_menu = Some((pos2(mc.x, r.max.y), target));
             }
@@ -47,11 +40,18 @@ impl App {
     /// A round 48px action button; true when tapped.
     fn round_btn(&self, ui: &Ui, key: &str, c: egui::Pos2, ic: &'static str, on: bool) -> bool {
         let t = self.t;
-        let hit = ui.interact(Rect::from_center_size(c, vec2(48., 48.)), ui.scope_id().with(("detail-btn", key)), Sense::click());
-        let fill = if on { t.axc } else if hit.is_pointer_button_down_on() { t.s3 } else { t.s2 };
-        ui.painter().circle_filled(c, 24., fill);
-        icon(ui, ic, c, 24., if on { t.tx } else { t.tm.lerp_to_gamma(t.tx, 0.4) });
-        hit.clicked()
+        liquid::icon_button(
+            ui,
+            &t,
+            ("detail-btn", key),
+            Rect::from_center_size(c, vec2(48., 48.)),
+            ic,
+            24.,
+            MaterialKind::Regular,
+            on.then_some(t.axc),
+            if on { t.ax } else { t.tx },
+        )
+        .clicked()
     }
 
     /// Plain pinned back bar shown on error or empty states.
@@ -61,11 +61,7 @@ impl App {
         let hdr = Rect::from_min_size(rect.min, vec2(rect.width(), BAR_H));
         ui.painter().rect_filled(hdr.with_min_y(status_top), 0., t.s0);
         let c = pos2(rect.min.x + 8. + 22., rect.min.y + BAR_H / 2.);
-        let hit = ui.interact(Rect::from_center_size(c, vec2(48., 48.)), ui.scope_id().with("detail-back"), Sense::click());
-        if hit.is_pointer_button_down_on() {
-            ui.painter().circle_filled(c, 22., t.s2);
-        }
-        icon(ui, icon!("back"), c, 24., t.tx);
+        let hit = liquid::icon_button(ui, &t, "detail-back", Rect::from_center_size(c, vec2(44., 44.)), icon!("back"), 24., MaterialKind::Regular, None, t.tx);
         if hit.clicked() {
             self.back();
         }
@@ -351,7 +347,11 @@ impl App {
         let bar_cy = rect.min.y + BAR_H / 2.;
         let badge = if one.is_empty() { None } else { crate::live::list_badge(one) };
         let has_play = !bones && !playable.is_empty();
-        let right_base = if more.is_some() { 54. } else { PAD };
+        let btn_s = if crate::glass::liquid_on() { 40. } else { 44. };
+        let btn_edge = if crate::glass::liquid_on() { 12. } else { 8. };
+        let play_s = if crate::glass::liquid_on() { 40. } else { 32. };
+        let btn_gap = if crate::glass::liquid_on() { 10. } else { 6. };
+        let right_base = if more.is_some() { btn_edge + btn_s + btn_gap } else { PAD };
 
         if status_h > 0. && bar_k < 0.99 {
             let scrim = Rect::from_min_max(pos2(rect.min.x, status_top), pos2(rect.max.x, rect.min.y + 12.));
@@ -365,10 +365,11 @@ impl App {
 
             let dy = -5. * (1. - bar_k);
             let mut bui = ui.new_child(egui::UiBuilder::new().id_salt("phone-bar-content").max_rect(bar_rect));
-            bui.set_clip_rect(bar_rect.intersect(ui.clip_rect()));
+            bui.set_clip_rect(bar_rect.expand2(vec2(0., 8.)).intersect(ui.clip_rect()));
             bui.set_opacity(bar_k);
 
-            let mini = Rect::from_min_size(pos2(rect.min.x + 54., bar_cy - 16. + dy), vec2(32., 32.));
+            let mini_x = rect.min.x + btn_edge + btn_s + btn_gap;
+            let mini = Rect::from_min_size(pos2(mini_x, bar_cy - 16. + dy), vec2(32., 32.));
             let mr = if round { 16. } else { 6. };
             if bar_k > 0.5 {
                 let over = self
@@ -386,49 +387,38 @@ impl App {
             }
 
             let tx = mini.max.x + 10.;
-            let right_pad = right_base + if has_play { 44. } else { 0. };
+            let right_pad = right_base + if has_play { play_s + 12. } else { 0. };
             let max_w = (rect.max.x - right_pad - tx).max(40.);
             trunc(bui.painter(), pos2(tx, bar_cy + dy), max_w, title, font_w(16., Weight::Bold), t.tx);
 
             if has_play {
-                let pc = pos2(rect.max.x - right_base - 16., bar_cy + dy);
-                let phit = if bar_k > 0.5 {
-                    Some(bui.interact(Rect::from_center_size(pc, vec2(44., 44.)), bui.scope_id().with("detail-compact-play"), Sense::click()))
+                let pc = pos2(rect.max.x - right_base - play_s * 0.5, bar_cy + dy);
+                let pr = Rect::from_center_size(pc, vec2(play_s, play_s));
+                let play_ic = if crate::glass::liquid_on() { 20. } else { 17. };
+                if bar_k > 0.5 {
+                    if liquid::icon_button(&bui, &t, "detail-compact-play", pr, icon!("play"), play_ic, MaterialKind::Regular, Some(t.ax), t.s0).clicked() {
+                        self.touch_page();
+                        self.pl.play_tracks(ui.ctx(), playable, 0, false);
+                    }
                 } else {
-                    None
-                };
-                let fill = if phit.as_ref().is_some_and(|h| h.is_pointer_button_down_on()) { t.ax.gamma_multiply(0.85) } else { t.ax };
-                bui.painter().circle_filled(pc, 16., fill);
-                icon(&bui, icon!("play"), pc, 17., t.on_ax);
-                if phit.is_some_and(|h| h.clicked()) {
-                    self.touch_page();
-                    self.pl.play_tracks(ui.ctx(), playable, 0, false);
+                    let corner = crate::glass::capsule((pr.width(), pr.height()));
+                    liquid::surface(bui.painter(), &t, pr, corner, play_s * 0.5, MaterialKind::Regular, bar_k, None, Some((t.ax.gamma_multiply(0.86), 0.0)));
+                    icon(&bui, icon!("play"), pc, play_ic, t.s0);
                 }
             }
         }
 
         // Pinned Back and More buttons.
-        let back_c = pos2(rect.min.x + 8. + 22., bar_cy);
-        let back_hit = ui.interact(Rect::from_center_size(back_c, vec2(48., 48.)), ui.scope_id().with("detail-back"), Sense::click());
-        if back_hit.is_pointer_button_down_on() {
-            ui.painter().circle_filled(back_c, 22., t.s2);
-        } else if bar_k < 0.99 {
-            ui.painter().circle_filled(back_c, 20., t.s0.gamma_multiply(0.35 * (1. - bar_k)));
-        }
-        icon(ui, icon!("back"), back_c, 24., t.tx);
+        let btn_kind = if bar_k < 0.5 { MaterialKind::Clear } else { MaterialKind::Regular };
+        let back_c = pos2(rect.min.x + btn_edge + btn_s * 0.5, bar_cy);
+        let back_hit = liquid::icon_button(ui, &t, "detail-back", Rect::from_center_size(back_c, vec2(btn_s, btn_s)), icon!("back"), 22., btn_kind, None, t.tx);
         if back_hit.clicked() {
             self.back();
         }
 
         if let Some(target) = more {
-            let mc = pos2(rect.max.x - 8. - 22., bar_cy);
-            let mhit = ui.interact(Rect::from_center_size(mc, vec2(48., 48.)), ui.scope_id().with("detail-more"), Sense::click());
-            if mhit.is_pointer_button_down_on() {
-                ui.painter().circle_filled(mc, 22., t.s2);
-            } else if bar_k < 0.99 {
-                ui.painter().circle_filled(mc, 20., t.s0.gamma_multiply(0.35 * (1. - bar_k)));
-            }
-            icon(ui, icon!("more"), mc, 24., t.tx);
+            let mc = pos2(rect.max.x - btn_edge - btn_s * 0.5, bar_cy);
+            let mhit = liquid::icon_button(ui, &t, "detail-more", Rect::from_center_size(mc, vec2(btn_s, btn_s)), icon!("more"), 22., btn_kind, None, t.tx);
             if mhit.clicked() {
                 self.ctx_menu = Some((pos2(mc.x, rect.min.y + BAR_H), target));
             }
@@ -451,11 +441,21 @@ impl App {
         x += 56.;
         let play = Rect::from_min_size(pos2(x, r.min.y), vec2(play_w, 48.));
         let hit = ui.interact(play, ui.scope_id().with("detail-play"), Sense::click());
-        ui.painter().rect_filled(play, rad(24.), if hit.is_pointer_button_down_on() { t.ax.gamma_multiply(0.85) } else { t.ax });
-        let label = font_w(16., Weight::Semi);
-        let lead = 20. + 8. + text_w(ui.painter(), "Play", label.clone());
-        icon(ui, icon!("play"), pos2(play.center().x - lead / 2. + 10., play.center().y), 20., t.on_ax);
-        ui.painter().text(pos2(play.center().x - lead / 2. + 28., play.center().y), Align2::LEFT_CENTER, "Play", label, t.on_ax);
+        if hit.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        let pe = PressEffect::update(ui, &hit, 1.0);
+        let body = pe.rect;
+        let corner = crate::glass::capsule((body.width(), body.height()));
+        let radius = body.width().min(body.height()) * 0.5;
+        liquid::surface(ui.painter(), &t, body, corner, radius, MaterialKind::Regular, 1.0, Some(&pe), Some((t.ax, 0.88)));
+        let label = font_w(16. * pe.scale, Weight::Semi);
+        let icon_s = 20. * pe.scale;
+        let gap = 8. * pe.scale;
+        let lead = icon_s + gap + text_w(ui.painter(), "Play", label.clone());
+        let left_x = body.center().x - lead * 0.5;
+        icon_scaled(ui, icon!("play"), pos2(left_x + icon_s * 0.5, body.center().y), 20., pe.scale, t.on_ax);
+        ui.painter().text(pos2(left_x + icon_s + gap, body.center().y), Align2::LEFT_CENTER, "Play", label, t.on_ax);
         if hit.clicked() {
             self.touch_page();
             self.pl.play_tracks(ui.ctx(), playable, 0, false);

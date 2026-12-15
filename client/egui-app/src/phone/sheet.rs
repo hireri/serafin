@@ -3,7 +3,7 @@
 use super::gesture::{haptic, Haptic};
 use super::layout::{metrics, PAD, ROW_H, SHEET_R};
 use super::motion::{self, Spring};
-use crate::gfx::{font, font_w, held, icon, mark, press, squish, trunc, Weight};
+use crate::gfx::{font, font_w, icon_scaled, press, trunc, Weight};
 use crate::theme::Theme;
 use eframe::egui::{self, pos2, vec2, Align2, Color32, Context, CornerRadius, Id, Key, Modifiers, Rect, Sense, Ui, UiBuilder};
 
@@ -226,15 +226,20 @@ pub fn quick(ui: &mut Ui, t: &Theme, items: &[(usize, &'static str, &str)]) -> O
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 68.), Sense::hover());
     let bw = (r.width() - 8. * (items.len() as f32 - 1.)) / items.len() as f32;
     let mut hit = None;
+    let hl_base = if t.dark { Color32::WHITE } else { Color32::BLACK };
     for (n, (id, ic, label)) in items.iter().enumerate() {
         let b = Rect::from_min_size(pos2(r.min.x + n as f32 * (bw + 8.), r.min.y), vec2(bw, r.height()));
         let resp = press(ui, ("sheet-quick", id), b);
-        let k = held(ui, &resp);
-        let from = mark(ui);
-        ui.painter().rect_filled(b, 16., t.tx.gamma_multiply(0.06 + 0.08 * k));
-        icon(ui, ic, pos2(b.center().x, b.center().y - 10.), 22., t.tx);
-        ui.painter().text(pos2(b.center().x, b.center().y + 16.), Align2::CENTER_CENTER, label, font(12.), t.tm);
-        squish(ui, from, b.center(), 1. - 0.05 * k);
+        let pe = super::liquid::PressEffect::update(ui, &resp, 0.8);
+        let body = pe.rect;
+        let p = ui.painter();
+        p.rect_filled(body, 16., t.tx.gamma_multiply(0.06));
+        let hl = hl_base.gamma_multiply(0.05 * pe.hover + 0.08 * pe.amount.max(0.0));
+        if hl.a() > 0 {
+            p.rect_filled(body, 16., hl);
+        }
+        icon_scaled(ui, ic, pos2(body.center().x, body.center().y - 10. * pe.scale), 22., pe.scale, t.tx);
+        ui.painter().text(pos2(body.center().x, body.center().y + 16. * pe.scale), Align2::CENTER_CENTER, label, font(12. * pe.scale), t.tm);
         if resp.clicked() {
             hit = Some(*id);
         }
@@ -251,45 +256,55 @@ pub fn message(ui: &mut Ui, t: &Theme, text: &str, size: f32) {
 
 /// One list row: 56 high, optional icon, label over description, check on the right when `checked`.
 pub fn row(ui: &mut Ui, t: &Theme, it: &Item, checked: bool) -> egui::Response {
-    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H.max(if it.desc.is_some() { 60. } else { 0. })), Sense::click());
-    let k = held(ui, &resp);
-    let from = mark(ui);
+    let (_, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H.max(if it.desc.is_some() { 60. } else { 0. })), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let pe = super::liquid::PressEffect::update(ui, &resp, 0.8);
+    let body = pe.rect;
     let p = ui.painter();
-    if k > 0. {
-        p.rect_filled(r, 16., Color32::from_white_alpha((18. * k) as u8));
+    let hl_base = if t.dark { Color32::WHITE } else { Color32::BLACK };
+    let hl = hl_base.gamma_multiply(0.05 * pe.hover + 0.08 * pe.amount.max(0.0));
+    if hl.a() > 0 {
+        p.rect_filled(body, 16., hl);
     }
     let col = if it.danger { DANGER } else { t.tx };
-    let mut x = r.min.x + 12.;
+    let mut x = body.min.x + 12.;
     // Icons and pictures share one centred column, so every label starts on the same line.
     if it.icon.is_some() || it.art.is_some() {
         match (it.art, it.icon) {
-            (Some(u), _) => picture(ui, t, u, Rect::from_center_size(pos2(x + 18., r.center().y), vec2(36., 36.)), it.round),
-            (None, Some(ic)) => icon(ui, ic, pos2(x + 18., r.center().y), 22., col),
+            (Some(u), _) => picture(ui, t, u, Rect::from_center_size(pos2(x + 18., body.center().y), vec2(36., 36.) * pe.scale), it.round),
+            (None, Some(ic)) => icon_scaled(ui, ic, pos2(x + 18., body.center().y), 22., pe.scale, col),
             _ => {}
         }
         x += 50.;
     }
-    let w = r.max.x - x - 12. - if checked { 34. } else { 0. };
+    let w = body.max.x - x - 12. - if checked { 34. } else { 0. };
     let dy = if it.desc.is_some() { 10. } else { 0. };
-    trunc(p, pos2(x, r.center().y - dy), w, it.label, font_w(16., Weight::Medium), col);
+    trunc(p, pos2(x, body.center().y - dy), w, it.label, font_w(16., Weight::Medium), col);
     if let Some(d) = it.desc {
-        trunc(p, pos2(x, r.center().y + dy + 1.), w, d, font(13.), t.tm);
+        trunc(p, pos2(x, body.center().y + dy + 1.), w, d, font(13.), t.tm);
     }
     if checked {
-        icon(ui, icon!("check"), pos2(r.max.x - 12. - 11., r.center().y), 22., t.tx);
+        icon_scaled(ui, icon!("check"), pos2(body.max.x - 12. - 11., body.center().y), 22., pe.scale, t.tx);
     }
-    squish(ui, from, r.center(), 1. - 0.02 * k);
     resp
 }
 
-/// Pill button (52 high) that shrinks to .96 while pressed.
+/// Pill button (52 high) that swells toward the pointer while pressed.
 pub fn button(ui: &mut Ui, label: &str, bg: Color32, fg: Color32, r: Rect) -> bool {
     let resp = press(ui, ("sheet-btn", label), r);
-    let k = held(ui, &resp);
-    let from = mark(ui);
-    ui.painter().rect_filled(r, 26., bg);
-    ui.painter().text(r.center(), Align2::CENTER_CENTER, label, font_w(15., Weight::Semi), fg);
-    squish(ui, from, r.center(), 1. - 0.04 * k);
+    let pe = super::liquid::PressEffect::update(ui, &resp, 0.8);
+    let body = pe.rect;
+    let radius = body.height() * 0.5;
+    let p = ui.painter();
+    p.rect_filled(body, radius, bg);
+    let hl_base = if (bg.r() as u16 * 3 + bg.g() as u16 * 6 + bg.b() as u16) < 1280 { Color32::WHITE } else { Color32::BLACK };
+    let hl = hl_base.gamma_multiply(0.05 * pe.hover + 0.08 * pe.amount.max(0.0));
+    if hl.a() > 0 {
+        p.rect_filled(body, radius, hl);
+    }
+    p.text(body.center(), Align2::CENTER_CENTER, label, font_w(15. * pe.scale, Weight::Semi), fg);
     resp.clicked()
 }
 

@@ -193,7 +193,9 @@ impl App {
         }
     }
 
-    /// Dock and search bar. `e` is how open the player is (the dock sinks with it). Returns `(search_k, mini_dock_k)`.
+    /// Dock: the rust-glass tab bar, the search bubble beside it, and the mini player that docks between them. Scrolling
+    /// down collapses the bar into a left circle (the player takes the middle); while searching the left circle closes
+    /// search and the bubble grows into the search field. Returns `(search_k, mini_dock_k)`.
     pub(crate) fn phone_dock(&mut self, ui: &mut Ui, full: Rect, lift: f32, e: f32, ime: f32) -> (f32, f32) {
         let (t, ctx) = (self.t, ui.ctx().clone());
         let now = ctx.input(|i| i.time);
@@ -235,147 +237,196 @@ impl App {
         crate::gfx::fade_down(&p, Rect::from_min_max(fade.min, pos2(fade.max.x, fade.min.y + fade_h * 0.62)), t.s0.gamma_multiply((1. - kv) * 0.6));
         p.rect_filled(Rect::from_min_max(pos2(fade.min.x, fade.min.y + fade_h * 0.62), fade.max), 0., t.s0.gamma_multiply((1. - kv) * 0.6));
 
-        for r in [nav, sb] {
-            crate::glass::bar(&p, r, h / 2., t.s2.gamma_multiply(0.6), t.tx.gamma_multiply(0.09), 1.);
-        }
-
-        // Tab pill: its own element. It glides to the tapped tab, follows a drag, and fades with collapse/search.
-        let s = h / DOCK_H;
-        let pad_x = mix(4., 6., nav_circle) * s;
-        let pad_y = 6. * s;
-        let inner = Rect::from_min_max(pos2(nav.min.x + pad_x, nav.min.y + pad_y), pos2(nav.max.x - pad_x, nav.max.y - pad_y));
-        let slot = inner.width() / 3.;
-        let normal_cx = |x: f32| inner.min.x + (x + 0.5) * slot;
-        let to_nav = |cx: f32| mix(cx, nav.center().x, nav_circle);
-        let cur = self.phone.dock.tab.index();
-        let held = self.phone.dock.drag.filter(|d| d.2).map(|d| d.1 as f32);
-        let nav_open = !searching && live;
-        let collapsed_circle = !searching && (self.phone.dock.collapsed && has || c_player > 0.35);
-        let nr = ui.interact(nav, ui.scope_id().with("nav"), Sense::click_and_drag());
-        let nr_on = nav_open || (searching && live);
-        let mut drag_x = None;
-        if nr_on && !searching && !collapsed_circle {
-            if nr.drag_started() {
-                self.phone.dock.collapsed = false;
-                self.phone.dock.scroll_acc = 0.;
-                // Grabbing the pill keeps the grab point under the finger; grabbing another tab brings the pill to the finger.
-                let o = ctx.input(|i| i.pointer.press_origin()).map_or(0., |o| o.x);
-                let s0 = (o - inner.min.x) / slot - 0.5;
-                let anchor = if (s0 - cur as f32).abs() <= 0.5 { cur as f32 - s0 } else { 0. };
-                self.phone.dock.drag = Some((anchor, cur, true, cur as f32));
-            }
-            if let (true, Some(mut d), Some(pos)) = (nr.dragged(), self.phone.dock.drag, nr.interact_pointer_pos()) {
-                let raw = (pos.x - inner.min.x) / slot - 0.5 + d.0;
-                // Past either end the pill resists instead of stopping dead.
-                d.3 = if raw < 0. { (raw * 0.3).max(-0.3) } else if raw > 2. { (2. + (raw - 2.) * 0.3).min(2.3) } else { raw };
-                drag_x = Some(d.3);
-                self.phone.dock.drag = Some(d);
-            }
-        }
-        let _ = held;
-        let hov = drag_x.map(|x| x.round().clamp(0., 2.) as usize);
-        if hov.is_some() && hov != self.phone.dock.hov {
-            if self.phone.dock.hov.is_some() {
-                haptic(Haptic::Tick);
-            }
-        }
-        self.phone.dock.hov = hov;
-        // The finger moves the pill one to one; on a tap or on release it glides with the mockup's .5s cubic-bezier(.32,.72,0,1).
-        let ind = {
-            let d = &mut self.phone.dock;
-            if let Some(x) = drag_x {
-                (d.ind, d.ind_from, d.ind_t0, d.ind_to) = (x, x, now, cur);
-            } else {
-                if d.ind_to != cur {
-                    (d.ind_from, d.ind_t0, d.ind_to) = (d.ind, now, cur);
-                }
-                let k = ((now - d.ind_t0) / 0.5).clamp(0., 1.) as f32;
-                d.ind = if crate::gfx::reduced_motion() { cur as f32 } else { d.ind_from + (cur as f32 - d.ind_from) * bezier(0.32, 0.72, 0., 1., k) };
-                if k < 1. {
-                    ctx.request_repaint();
-                }
-            }
-            d.ind
-        };
-        let pill_a = (1. - (nav_circle * 4.).min(1.)) * if live { 1. } else { 0. };
-        if pill_a > 0.01 {
-            let c = to_nav(normal_cx(ind));
-            let pw = mix(slot - 4. * s, inner.height(), nav_circle);
-            let pr = Rect::from_center_size(pos2(c, nav.center().y), vec2(pw, inner.height()));
-            // Grows the instant a finger lands on the pill or drags it, and settles back on release.
-            let on_pill = nr.is_pointer_button_down_on() && !collapsed_circle && !searching && (drag_x.is_some() || ctx.input(|i| i.pointer.interact_pos()).is_some_and(|q| (q.x - c).abs() < slot / 2.));
-            let grab = crate::gfx::Calm::calm_bool_ease(&ctx, Id::NULL.with("pill-grab"), on_pill, 0.14, crate::gfx::ease_out);
-            let scale = 1. + 0.09 * grab;
-            let pr = Rect::from_center_size(pr.center(), pr.size() * scale);
-            crate::glass::bar(&p, pr, pr.height() / 2., t.axc.gamma_multiply(0.62), t.tx.gamma_multiply(0.12), pill_a);
-        }
-        // Tabs: icon over label; the labels fold away and the other tabs fade as the bar becomes a circle.
-        let icon_k = mix(1., 0.88, c_eff);
-        let la = (1. - nav_circle * 2.).max(0.);
-        for (i, (label, off, on)) in TABS.into_iter().enumerate() {
-            let active = i == cur;
-            let cx = to_nav(normal_cx(i as f32));
-            let a = if active { 1. } else { 1. - (nav_circle * 3.).min(1.) };
-            if a < 0.01 {
-                continue;
-            }
-            let lit = active || hov == Some(i);
-            let ink = if lit { t.tx } else { t.tm }.gamma_multiply(a);
-            let dy = if active { mix(-8.5 * s, 0., nav_circle) } else { -8.5 * s };
-            let press = nr.is_pointer_button_down_on()
-                && drag_x.is_none()
-                && (if collapsed_circle { active } else { ctx.input(|i| i.pointer.interact_pos()).is_some_and(|q| (q.x - cx).abs() < slot / 2.) });
-            let down = crate::gfx::Calm::calm_bool_ease(&ctx, Id::NULL.with(("tab-press", i)), press, 0.1, crate::gfx::ease_out);
-            let from = crate::gfx::mark(ui);
-            crate::gfx::icon_scaled(ui, if active && kv < 0.5 { on } else { off }, pos2(cx, nav.center().y + dy), 24., icon_k, ink);
-            if la > 0. {
-                p.text(pos2(cx, nav.center().y + 13. * s), Align2::CENTER_CENTER, label, font_w(11. * mix(1., 0.9, c_wide), if lit { Weight::Semi } else { Weight::Medium }), ink.gamma_multiply(la));
-            }
-            crate::gfx::squish(ui, from, pos2(cx, nav.center().y), 1. - 0.08 * down);
-        }
-        if nr_on {
-            if searching {
-                if nr.clicked() {
-                    let tab = self.phone.dock.tab;
-                    self.phone_tab(tab);
-                }
-            } else if collapsed_circle {
-                if nr.clicked() {
+        if crate::glass::liquid_on() {
+            let cur = self.phone.dock.tab.index();
+            let bar_a = (1. - nav_circle * 2.).max(0.);
+            // The rust-glass tab bar, while there is room for it.
+            if bar_a > 0.01 {
+                let tabs = [(icon!("home"), "Home"), (icon!("lib"), "Library"), (icon!("hist"), "History")];
+                let mut sel = cur;
+                if super::tabbar::show(ui, &t, nav.center(), Id::NULL.with("phone-tabbar"), &tabs, &mut sel, live && bar_a > 0.99, bar_a) {
                     haptic(Haptic::Tick);
-                    self.phone.dock.collapsed = false;
-                    self.phone.dock.scroll_acc = 0.;
-                }
-            } else if nr.clicked() {
-                if let Some(pos) = nr.interact_pointer_pos() {
-                    let i = (((pos.x - inner.min.x) / slot).floor().max(0.) as usize).min(2);
-                    haptic(Haptic::Tick);
-                    self.phone.dock.collapsed = false;
-                    self.phone.dock.scroll_acc = 0.;
-                    self.phone_tab(Tab::at(i));
+                    self.phone_tab(Tab::at(sel));
                 }
             }
-            if nr.drag_stopped() {
-                if !collapsed_circle {
-                    if let Some((_, from, true, pos)) = self.phone.dock.drag {
-                        let to = pos.round() as usize;
-                        if to != from {
-                            self.phone_tab(Tab::at(to));
-                        }
+            // Collapsed bar: a glass circle on the left carrying the active tab's icon. It closes search, or opens the dock
+            // again after a scroll collapsed it.
+            if nav_circle > 0.01 {
+                let nr = ui.interact(nav, ui.scope_id().with("nav-circle"), Sense::click());
+                let pe = super::liquid::PressEffect::update(ui, &nr, 1.0);
+                let darkness = t.dark as u8 as f32;
+                let circ = pe.apply(
+                    crate::glass::Spec::regular(nav_circle)
+                        .corner(crate::glass::capsule((pe.rect.width(), pe.rect.height())))
+                        .dark(darkness),
+                    darkness,
+                );
+                crate::glass::glass(&p, pe.rect, pe.rect.width().min(pe.rect.height()) * 0.5, t.s2.gamma_multiply(0.22), t.edge(), circ);
+                let icon = if kv < 0.5 { TABS[cur].2 } else { TABS[cur].1 };
+                crate::gfx::icon_scaled(ui, icon, pe.rect.center(), 24., mix(1., 0.88, nav_circle) * pe.scale, t.tx.gamma_multiply(nav_circle));
+                if live && nr.clicked() {
+                    haptic(Haptic::Tick);
+                    if searching {
+                        let tab = self.phone.dock.tab;
+                        self.phone_tab(tab);
+                    } else {
+                        self.phone.dock.collapsed = false;
+                        self.phone.dock.scroll_acc = 0.;
                     }
                 }
-                self.phone.dock.drag = None;
+            }
+
+            // Search bubble: a circle at rest, growing into the search bar.
+            if super::tabbar::search_bubble(ui, &t, sb, Id::NULL.with("phone-search-bubble"), live && !searching, 1. - kv, 1.) {
+                haptic(Haptic::Tick);
+                self.phone_search_open(true);
+            }
+        } else {
+            let rd = crate::gfx::rad(h / 2.);
+            for r in [nav, sb] {
+                p.rect_filled(r, rd, t.s2);
+                p.rect_stroke(r, rd, egui::Stroke::new(1., t.tx.gamma_multiply(0.09)), egui::StrokeKind::Inside);
+            }
+
+            // Tab pill: its own element. It glides to the tapped tab, follows a drag, and fades with collapse/search.
+            let s = h / DOCK_H;
+            let pad_x = mix(4., 6., nav_circle) * s;
+            let pad_y = 6. * s;
+            let inner = Rect::from_min_max(pos2(nav.min.x + pad_x, nav.min.y + pad_y), pos2(nav.max.x - pad_x, nav.max.y - pad_y));
+            let slot = inner.width() / 3.;
+            let normal_cx = |x: f32| inner.min.x + (x + 0.5) * slot;
+            let to_nav = |cx: f32| mix(cx, nav.center().x, nav_circle);
+            let cur = self.phone.dock.tab.index();
+            let held = self.phone.dock.drag.filter(|d| d.2).map(|d| d.1 as f32);
+            let nav_open = !searching && live;
+            let collapsed_circle = !searching && (self.phone.dock.collapsed && has || c_player > 0.35);
+            let nr = ui.interact(nav, ui.scope_id().with("nav"), Sense::click_and_drag());
+            let nr_on = nav_open || (searching && live);
+            let mut drag_x = None;
+            if nr_on && !searching && !collapsed_circle {
+                if nr.drag_started() {
+                    self.phone.dock.collapsed = false;
+                    self.phone.dock.scroll_acc = 0.;
+                    // Grabbing the pill keeps the grab point under the finger; grabbing another tab brings the pill to the finger.
+                    let o = ctx.input(|i| i.pointer.press_origin()).map_or(0., |o| o.x);
+                    let s0 = (o - inner.min.x) / slot - 0.5;
+                    let anchor = if (s0 - cur as f32).abs() <= 0.5 { cur as f32 - s0 } else { 0. };
+                    self.phone.dock.drag = Some((anchor, cur, true, cur as f32));
+                }
+                if let (true, Some(mut d), Some(pos)) = (nr.dragged(), self.phone.dock.drag, nr.interact_pointer_pos()) {
+                    let raw = (pos.x - inner.min.x) / slot - 0.5 + d.0;
+                    // Past either end the pill resists instead of stopping dead.
+                    d.3 = if raw < 0. { (raw * 0.3).max(-0.3) } else if raw > 2. { (2. + (raw - 2.) * 0.3).min(2.3) } else { raw };
+                    drag_x = Some(d.3);
+                    self.phone.dock.drag = Some(d);
+                }
+            }
+            let _ = held;
+            let hov = drag_x.map(|x| x.round().clamp(0., 2.) as usize);
+            if hov.is_some() && hov != self.phone.dock.hov {
+                if self.phone.dock.hov.is_some() {
+                    haptic(Haptic::Tick);
+                }
+            }
+            self.phone.dock.hov = hov;
+            // The finger moves the pill one to one; on a tap or on release it glides with the mockup's .5s cubic-bezier(.32,.72,0,1).
+            let ind = {
+                let d = &mut self.phone.dock;
+                if let Some(x) = drag_x {
+                    (d.ind, d.ind_from, d.ind_t0, d.ind_to) = (x, x, now, cur);
+                } else {
+                    if d.ind_to != cur {
+                        (d.ind_from, d.ind_t0, d.ind_to) = (d.ind, now, cur);
+                    }
+                    let k = ((now - d.ind_t0) / 0.5).clamp(0., 1.) as f32;
+                    d.ind = if crate::gfx::reduced_motion() { cur as f32 } else { d.ind_from + (cur as f32 - d.ind_from) * bezier(0.32, 0.72, 0., 1., k) };
+                    if k < 1. {
+                        ctx.request_repaint();
+                    }
+                }
+                d.ind
+            };
+            let pill_a = (1. - (nav_circle * 4.).min(1.)) * if live { 1. } else { 0. };
+            if pill_a > 0.01 {
+                let c = to_nav(normal_cx(ind));
+                let pw = mix(slot - 4. * s, inner.height(), nav_circle);
+                let pr = Rect::from_center_size(pos2(c, nav.center().y), vec2(pw, inner.height()));
+                // Grows the instant a finger lands on the pill or drags it, and settles back on release.
+                let on_pill = nr.is_pointer_button_down_on() && !collapsed_circle && !searching && (drag_x.is_some() || ctx.input(|i| i.pointer.interact_pos()).is_some_and(|q| (q.x - c).abs() < slot / 2.));
+                let grab = crate::gfx::Calm::calm_bool_ease(&ctx, Id::NULL.with("pill-grab"), on_pill, 0.14, crate::gfx::ease_out);
+                let scale = 1. + 0.09 * grab;
+                let pr = Rect::from_center_size(pr.center(), pr.size() * scale);
+                let pr_rd = crate::gfx::rad(pr.height() / 2.);
+                p.rect_filled(pr, pr_rd, t.axc.gamma_multiply(0.62 * pill_a));
+                p.rect_stroke(pr, pr_rd, egui::Stroke::new(1., t.tx.gamma_multiply(0.12 * pill_a)), egui::StrokeKind::Inside);
+            }
+            // Tabs: icon over label; the labels fold away and the other tabs fade as the bar becomes a circle.
+            let icon_k = mix(1., 0.88, c_eff);
+            let la = (1. - nav_circle * 2.).max(0.);
+            for (i, (label, off, on)) in TABS.into_iter().enumerate() {
+                let active = i == cur;
+                let cx = to_nav(normal_cx(i as f32));
+                let a = if active { 1. } else { 1. - (nav_circle * 3.).min(1.) };
+                if a < 0.01 {
+                    continue;
+                }
+                let lit = active || hov == Some(i);
+                let ink = if lit { t.tx } else { t.tm }.gamma_multiply(a);
+                let dy = if active { mix(-8.5 * s, 0., nav_circle) } else { -8.5 * s };
+                let press = nr.is_pointer_button_down_on()
+                    && drag_x.is_none()
+                    && (if collapsed_circle { active } else { ctx.input(|i| i.pointer.interact_pos()).is_some_and(|q| (q.x - cx).abs() < slot / 2.) });
+                let down = crate::gfx::Calm::calm_bool_ease(&ctx, Id::NULL.with(("tab-press", i)), press, 0.1, crate::gfx::ease_out);
+                let from = crate::gfx::mark(ui);
+                crate::gfx::icon_scaled(ui, if active && kv < 0.5 { on } else { off }, pos2(cx, nav.center().y + dy), 24., icon_k, ink);
+                if la > 0. {
+                    p.text(pos2(cx, nav.center().y + 13. * s), Align2::CENTER_CENTER, label, font_w(11. * mix(1., 0.9, c_wide), if lit { Weight::Semi } else { Weight::Medium }), ink.gamma_multiply(la));
+                }
+                crate::gfx::squish(ui, from, pos2(cx, nav.center().y), 1. - 0.08 * down);
+            }
+            if nr_on {
+                if searching {
+                    if nr.clicked() {
+                        let tab = self.phone.dock.tab;
+                        self.phone_tab(tab);
+                    }
+                } else if collapsed_circle {
+                    if nr.clicked() {
+                        haptic(Haptic::Tick);
+                        self.phone.dock.collapsed = false;
+                        self.phone.dock.scroll_acc = 0.;
+                    }
+                } else if nr.clicked() {
+                    if let Some(pos) = nr.interact_pointer_pos() {
+                        let i = (((pos.x - inner.min.x) / slot).floor().max(0.) as usize).min(2);
+                        haptic(Haptic::Tick);
+                        self.phone.dock.collapsed = false;
+                        self.phone.dock.scroll_acc = 0.;
+                        self.phone_tab(Tab::at(i));
+                    }
+                }
+                if nr.drag_stopped() {
+                    if !collapsed_circle {
+                        if let Some((_, from, true, pos)) = self.phone.dock.drag {
+                            let to = pos.round() as usize;
+                            if to != from {
+                                self.phone_tab(Tab::at(to));
+                            }
+                        }
+                    }
+                    self.phone.dock.drag = None;
+                }
+            }
+
+            // Search button, growing into the bar.
+            let sr = ui.interact(sb, ui.scope_id().with("sbtn"), Sense::click());
+            let ink = if searching { t.tx } else { t.tm };
+            crate::gfx::icon_scaled(ui, icon!("search"), pos2(sb.min.x + sb_w_closed / 2., sb.center().y), 24., icon_k, ink);
+            if live && !searching && sr.clicked() {
+                self.phone_search_open(true);
             }
         }
-
-        // Search button, growing into the bar.
-        let sr = ui.interact(sb, ui.scope_id().with("sbtn"), Sense::click());
-        let ink = if searching { t.tx } else { t.tm };
-        crate::gfx::icon_scaled(ui, icon!("search"), pos2(sb.min.x + sb_w_closed / 2., sb.center().y), 24., icon_k, ink);
-        if live && !searching && sr.clicked() {
-            self.phone_search_open(true);
-        }
-        let (a, dim) = (((kv - 0.45) * 3.).clamp(0., 1.), 0.);
-        let _ = dim;
+        let a = ((kv - 0.45) * 3.).clamp(0., 1.);
         if a > 0.01 {
             let edit = Rect::from_min_max(pos2(sb.min.x + 20. + 24. + 10., sb.min.y + 10.), pos2(sb.max.x - 20. - 28., sb.max.y - 10.));
             ui.scope(|ui| {
@@ -400,8 +451,22 @@ impl App {
                 }
                 let clr = Rect::from_center_size(pos2(sb.max.x - 20. - 6., sb.center().y), vec2(44., 44.));
                 if !self.phone.dock.q.is_empty() {
-                    icon(ui, icon!("x"), clr.center(), 18., t.tm);
-                    if ui.interact(clr, id.with("clr"), Sense::click()).clicked() {
+                    let clr_r = ui.interact(clr, id.with("clr"), Sense::click());
+                    if crate::glass::liquid_on() {
+                        if clr_r.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        let pe = super::liquid::PressEffect::update(ui, &clr_r, 1.0);
+                        let base = if t.dark { Color32::WHITE } else { Color32::BLACK };
+                        let hl = base.gamma_multiply(0.05 * pe.hover + 0.08 * pe.amount.max(0.0));
+                        if hl.a() > 0 {
+                            ui.painter().circle_filled(pe.rect.center(), 18. * pe.scale, hl);
+                        }
+                        crate::gfx::icon_scaled(ui, icon!("x"), pe.rect.center(), 18., pe.scale, t.tm);
+                    } else {
+                        icon(ui, icon!("x"), clr.center(), 18., t.tm);
+                    }
+                    if clr_r.clicked() {
                         self.phone.dock.q.clear();
                         te.request_focus();
                     }

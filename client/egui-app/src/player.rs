@@ -1850,6 +1850,95 @@ fn paint_capsule_slice(p: &egui::Painter, full: Rect, x0: f32, x1: f32, color_at
     p.add(mesh);
 }
 
+#[inline]
+fn glass_active_tint(lt: &Theme) -> (Color32, f32) {
+    (lt.tx.gamma_multiply(if lt.dark { 0.38 } else { 0.26 }), 0.35)
+}
+
+#[inline]
+fn paint_glass_capsule(
+    ui: &egui::Ui,
+    lt: &Theme,
+    body: Rect,
+    kind: crate::phone::liquid::MaterialKind,
+    alpha: f32,
+    gel: &crate::phone::liquid::PressEffect,
+    tint: Option<(Color32, f32)>,
+) {
+    if alpha <= 0.05 {
+        return;
+    }
+    let corner = crate::glass::capsule((body.width(), body.height()));
+    let radius = body.width().min(body.height()) * 0.5;
+    crate::phone::liquid::surface(ui.painter(), lt, body, corner, radius, kind, alpha, Some(gel), tint);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn glass_circle_button(
+    ui: &egui::Ui,
+    lt: &Theme,
+    key: impl std::hash::Hash + std::fmt::Debug,
+    center: egui::Pos2,
+    size: f32,
+    uri: &'static str,
+    glyph: f32,
+    ink: Color32,
+    tint: Option<(Color32, f32)>,
+    alpha: f32,
+    enabled: bool,
+) -> egui::Response {
+    let rect = Rect::from_center_size(center, vec2(size, size));
+    let resp = press(ui, key, rect);
+    let gel = crate::phone::liquid::PressEffect::update(ui, &resp, if enabled { 1.0 } else { 0.0 });
+    let body = gel.rect;
+    paint_glass_capsule(ui, lt, body, crate::phone::liquid::MaterialKind::Clear, alpha, &gel, tint);
+    icon_scaled(ui, uri, body.center(), glyph, gel.scale, ink);
+    resp
+}
+
+#[allow(clippy::too_many_arguments)]
+fn glass_play_button(
+    ui: &egui::Ui,
+    lt: &Theme,
+    key: impl std::hash::Hash + std::fmt::Debug,
+    center: egui::Pos2,
+    size: f32,
+    glyph: f32,
+    fill: Color32,
+    ink: Color32,
+    playing: bool,
+    buffering: bool,
+    enabled: bool,
+) -> egui::Response {
+    let rect = Rect::from_center_size(center, vec2(size, size));
+    let resp = press(ui, key, rect);
+    let gel = crate::phone::liquid::PressEffect::update(ui, &resp, if enabled { 1.0 } else { 0.0 });
+    let body = gel.rect;
+    paint_glass_capsule(
+        ui,
+        lt,
+        body,
+        crate::phone::liquid::MaterialKind::Regular,
+        ui.opacity(),
+        &gel,
+        Some((fill.gamma_multiply(0.86), 0.0)),
+    );
+    if buffering {
+        crate::page::spinner(ui.painter(), body.center(), 20. * gel.scale, ui.input(|i| i.time) as f32, ink);
+    } else {
+        let k = tween(ui.ctx(), resp.id.with("pp"), playing as u8 as f32, if reduced_motion() { 0. } else { 0.34 }, |t| t);
+        let (sharp, soft) = if k < 0.5 { (icon!("play"), icon!("playblur")) } else { (icon!("pause"), icon!("pauseblur")) };
+        let out = (1. - (2. * k - 1.).abs()).powi(2);
+        let scale = (1. - 0.45 * out) * gel.scale;
+        for (uri, a) in [(sharp, (1. - out) * (1. - out)), (soft, out * (1. - out) * 2.)] {
+            if a > 0. {
+                icon_scaled(ui, uri, body.center(), glyph, scale, ink.gamma_multiply(a));
+            }
+        }
+    }
+    resp
+}
+
 /// [`bar_hit`] whose track and fill colours follow the local backdrop at each x coordinate.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn bar_hit_grad(
@@ -2318,6 +2407,8 @@ impl App {
         let bright = !milk && st.shown.as_deref().is_some_and(|u| self.g.card_light(u, force));
         let light = ctx.calm_value(ui_id.with("pl-ink"), if bright { 1. } else { 0. }, 0.4);
         let mut it = card_ink(t, tone, light, phone);
+        // Non-additive theme for `liquid::surface` tints and fallbacks (`blended` uses premultiplied alpha=0 on dark backdrops).
+        let lt = if milk { Theme::new(0., 0., 0., true) } else { card_ink(t, tone, light, false) };
         // Over MilkDrop, ink is neutral grey (additive on phone, plain on desktop) so the preset colours it rather than the cover.
         if milk {
             if phone {
@@ -2560,22 +2651,46 @@ impl App {
         // Spread across the width like the mode row below, so resizing the player keeps them evenly spaced.
         let tr_x = [x0 + w * 0.15, x0 + w * 0.5, x0 + w * 0.85];
         let buffering = pl.buffering();
-        for (i, (ic, sz)) in [(icon!("rw"), s(34., 42.)), ("", s(46., 70.)), (icon!("ff"), s(34., 42.))].into_iter().enumerate() {
-            let col = if i == 1 && buffering { Color32::TRANSPARENT } else if empty { it.tf } else { it.tx };
-            if i == 1 && buffering {
-                crate::page::spinner(ui.painter(), pos2(tr_x[i], tr_y), s(14., 20.), ui.input(|i| i.time) as f32, it.tx);
+        let glass_buttons = phone && self.opts.player_glass_buttons && crate::glass::liquid_on();
+        if glass_buttons {
+            let alpha = ui.opacity();
+            for (i, ic) in [(0usize, icon!("rw")), (2usize, icon!("ff"))] {
+                let at = pos2(tr_x[i], tr_y);
+                let disabled = empty || (i == 0 && pl.neighbour(1.).is_none()) || (i == 2 && pl.neighbour(-1.).is_none());
+                let ink = if disabled { it.tf.gamma_multiply(0.5) } else { it.tx };
+                let hit = glass_circle_button(ui, &lt, ("tr", i), at, 64., ic, 36., ink, None, alpha * if disabled { 0.5 } else { 1.0 }, !disabled);
+                if !disabled && hit.clicked() {
+                    if i == 0 {
+                        pl.prev(ui.ctx());
+                    } else {
+                        pl.next(ui.ctx());
+                    }
+                }
             }
-            let at = pos2(tr_x[i], tr_y);
-            if (i == 0 && pl.neighbour(1.).is_none()) || (i == 2 && pl.neighbour(-1.).is_none()) {
-                icon(ui, ic, at, sz, it.tf.gamma_multiply(0.5));
-                continue;
+            let at = pos2(tr_x[1], tr_y);
+            let fill = if empty { lt.tf } else { lt.tx };
+            let ink = if empty { lt.s0.gamma_multiply(0.5) } else { lt.s0 };
+            if glass_play_button(ui, &lt, ("tr", 1usize), at, 80., 70., fill, ink, pl.playing, buffering, !empty).clicked() && !empty {
+                pl.toggle(ui.ctx());
             }
-            let hit = if i == 1 { play_button(ui, ("tr", i), at, s(52., 80.), sz, col, pl.playing) } else { glyph_button(ui, ("tr", i), at, s(52., 72.), ic, sz, col) };
-            if hit.clicked() {
-                match i {
-                    0 => pl.prev(ui.ctx()),
-                    1 => pl.toggle(ui.ctx()),
-                    _ => pl.next(ui.ctx()),
+        } else {
+            for (i, (ic, sz)) in [(icon!("rw"), s(34., 42.)), ("", s(46., 70.)), (icon!("ff"), s(34., 42.))].into_iter().enumerate() {
+                let col = if i == 1 && buffering { Color32::TRANSPARENT } else if empty { it.tf } else { it.tx };
+                if i == 1 && buffering {
+                    crate::page::spinner(ui.painter(), pos2(tr_x[i], tr_y), s(14., 20.), ui.input(|i| i.time) as f32, it.tx);
+                }
+                let at = pos2(tr_x[i], tr_y);
+                if (i == 0 && pl.neighbour(1.).is_none()) || (i == 2 && pl.neighbour(-1.).is_none()) {
+                    icon(ui, ic, at, sz, it.tf.gamma_multiply(0.5));
+                    continue;
+                }
+                let hit = if i == 1 { play_button(ui, ("tr", i), at, s(52., 80.), sz, col, pl.playing) } else { glyph_button(ui, ("tr", i), at, s(52., 72.), ic, sz, col) };
+                if hit.clicked() {
+                    match i {
+                        0 => pl.prev(ui.ctx()),
+                        1 => pl.toggle(ui.ctx()),
+                        _ => pl.next(ui.ctx()),
+                    }
                 }
             }
         }
@@ -2670,37 +2785,64 @@ impl App {
             pl.engine.set_volume(v * fade);
         }
 
-        // Mode row: lyrics | shuffle, repeat pill | queue.
-        for (i, (v, ic, icf, cx)) in [(PlayerView::Lyrics, icon!("lyr"), icon!("lyrtile"), x0 + w * 0.07), (PlayerView::Queue, icon!("que"), icon!("quetile"), x1 - w * 0.07)].into_iter().enumerate() {
-            let r = Rect::from_center_size(pos2(cx, modes_y), vec2(s(44., 56.), s(38., 48.)));
-            let on = view == v;
-            let col = dodge_at(r.center(), if on { 0.72 } else { 0.67 }, on);
-            if glyph_button(ui, ("mode", i), r.center(), s(44., 56.), if on { icf } else { ic }, s(18., 22.) / if on { 0.68 } else { 1. }, col).clicked() {
-                self.view = if on { PlayerView::Art } else { v };
-                pl.scroll = 0.;
-                pl.qscroll = 0.;
+        // Mode row: lyrics | shuffle, repeat, endless | queue.
+        if glass_buttons {
+            let alpha = ui.opacity();
+            let active_tint = glass_active_tint(&lt);
+            let (left_cx, right_cx) = (x0 + w * 0.07, x1 - w * 0.07);
+            for (i, (v, ic, cx)) in [(PlayerView::Lyrics, icon!("lyr"), left_cx), (PlayerView::Queue, icon!("que"), right_cx)].into_iter().enumerate() {
+                let on = view == v;
+                let col = if on { it.tx } else { dodge_at(pos2(cx, modes_y), 0.67, false) };
+                if glass_circle_button(ui, &lt, ("mode", i), pos2(cx, modes_y), 44., ic, 22., col, on.then_some(active_tint), alpha, true).clicked() {
+                    self.view = if on { PlayerView::Art } else { v };
+                    pl.scroll = 0.;
+                    pl.qscroll = 0.;
+                }
             }
-        }
-        let pw = (tr_x[2] - tr_x[0] - s(44., 56.) - s(24., 8.)).min(s(150., 184.));
-        let pill = Rect::from_center_size(pos2(tr_x[1], modes_y), vec2(pw, s(38., 40.)));
-        let seg_w = pill.width() / 3.;
-        let pr = (pill.height() / 2.) as u8;
-        p.rect_filled(pill, rad(pr as f32), it.s2.gamma_multiply(GLASS));
-        let modes = [(icon!("shuf"), pl.shuffle), (if pl.repeat == 2 { icon!("rep1") } else { icon!("rep") }, pl.repeat != 0), (icon!("inf"), pl.endless)];
-        for (i, (ic, on)) in modes.into_iter().enumerate() {
-            let r = Rect::from_min_size(pos2(pill.min.x + i as f32 * seg_w, pill.min.y), vec2(seg_w, pill.height()));
-            let cr = CornerRadius { nw: if i == 0 { pr } else { 0 }, sw: if i == 0 { pr } else { 0 }, ne: if i == 2 { pr } else { 0 }, se: if i == 2 { pr } else { 0 } };
-            if on {
-                p.rect_filled(r, cr, it.tx.gamma_multiply(0.24));
+            let step = ((right_cx - left_cx) / 4.).clamp(46., 60.);
+            let modes = [(icon!("shuf"), pl.shuffle), (if pl.repeat == 2 { icon!("rep1") } else { icon!("rep") }, pl.repeat != 0), (icon!("inf"), pl.endless)];
+            for (i, (ic, on)) in modes.into_iter().enumerate() {
+                let cx = tr_x[1] + (i as f32 - 1.0) * step;
+                if glass_circle_button(ui, &lt, ("pm", i), pos2(cx, modes_y), 44., ic, 22., if on { it.tx } else { it.tm }, on.then_some(active_tint), alpha, true).clicked() {
+                    match i {
+                        0 => pl.toggle_shuffle(),
+                        1 => pl.toggle_repeat(),
+                        _ => pl.toggle_endless(),
+                    }
+                }
             }
-            if i > 0 {
-                p.rect_filled(Rect::from_min_size(r.min, vec2(1., r.height())), 0., if phone { it.tx.gamma_multiply(0.12) } else { it.s0.gamma_multiply(GLASS) });
+        } else {
+            for (i, (v, ic, icf, cx)) in [(PlayerView::Lyrics, icon!("lyr"), icon!("lyrtile"), x0 + w * 0.07), (PlayerView::Queue, icon!("que"), icon!("quetile"), x1 - w * 0.07)].into_iter().enumerate() {
+                let r = Rect::from_center_size(pos2(cx, modes_y), vec2(s(44., 56.), s(38., 48.)));
+                let on = view == v;
+                let col = dodge_at(r.center(), if on { 0.72 } else { 0.67 }, on);
+                if glyph_button(ui, ("mode", i), r.center(), s(44., 56.), if on { icf } else { ic }, s(18., 22.) / if on { 0.68 } else { 1. }, col).clicked() {
+                    self.view = if on { PlayerView::Art } else { v };
+                    pl.scroll = 0.;
+                    pl.qscroll = 0.;
+                }
             }
-            if glyph_button(ui, ("pm", i), r.center(), r.height().min(seg_w), ic, s(20., 24.), if on { it.tx } else { it.tm }).clicked() {
-                match i {
-                    0 => pl.toggle_shuffle(),
-                    1 => pl.toggle_repeat(),
-                    _ => pl.toggle_endless(),
+            let pw = (tr_x[2] - tr_x[0] - s(44., 56.) - s(24., 8.)).min(s(150., 184.));
+            let pill = Rect::from_center_size(pos2(tr_x[1], modes_y), vec2(pw, s(38., 40.)));
+            let seg_w = pill.width() / 3.;
+            let pr = (pill.height() / 2.) as u8;
+            p.rect_filled(pill, rad(pr as f32), it.s2.gamma_multiply(GLASS));
+            let modes = [(icon!("shuf"), pl.shuffle), (if pl.repeat == 2 { icon!("rep1") } else { icon!("rep") }, pl.repeat != 0), (icon!("inf"), pl.endless)];
+            for (i, (ic, on)) in modes.into_iter().enumerate() {
+                let r = Rect::from_min_size(pos2(pill.min.x + i as f32 * seg_w, pill.min.y), vec2(seg_w, pill.height()));
+                let cr = CornerRadius { nw: if i == 0 { pr } else { 0 }, sw: if i == 0 { pr } else { 0 }, ne: if i == 2 { pr } else { 0 }, se: if i == 2 { pr } else { 0 } };
+                if on {
+                    p.rect_filled(r, cr, it.tx.gamma_multiply(0.24));
+                }
+                if i > 0 {
+                    p.rect_filled(Rect::from_min_size(r.min, vec2(1., r.height())), 0., if phone { it.tx.gamma_multiply(0.12) } else { it.s0.gamma_multiply(GLASS) });
+                }
+                if glyph_button(ui, ("pm", i), r.center(), r.height().min(seg_w), ic, s(20., 24.), if on { it.tx } else { it.tm }).clicked() {
+                    match i {
+                        0 => pl.toggle_shuffle(),
+                        1 => pl.toggle_repeat(),
+                        _ => pl.toggle_endless(),
+                    }
                 }
             }
         }
@@ -2835,32 +2977,54 @@ impl App {
             pl.set_like(ui.ctx());
         }
         if phone && !empty {
-            // Round buttons beside the title: menu, like, visualizer. The disc is a plain wash of the ink, a good deal stronger
-            // when the button is on, so "liked" and "visualizer on" read at a glance on any cover.
             let (more_at, fav_at, viz_at) = (pos2(x1 - 15., cy), pos2(x1 - 53., cy), pos2(x1 - 91., cy));
             let viz_on = view == PlayerView::Viz;
-            let disc = |at: egui::Pos2, on: bool| p.circle_filled(at, 15., it.tx.gamma_multiply(if on { 0.34 } else { 0.12 }));
-            disc(more_at, false);
-            disc(fav_at, pl.liked);
-            if viz_btn {
-                disc(viz_at, viz_on);
-            }
-            let disc_glyph_col = it.tx;
-            if glyph_button(ui, "pl-more", more_at, 40., icon!("more"), 18., disc_glyph_col).clicked() {
-                if let Some(tr) = pl.song().map(Song::track) {
-                    pending_menu = Some((more_at, Target::Track(tr)));
-                    menu_btn = Some(Rect::from_center_size(more_at, vec2(34., 34.)));
+            if crate::glass::liquid_on() {
+                // Round liquid-glass buttons beside the title: menu, like, visualizer.
+                let alpha = ui.opacity();
+                let active_tint = glass_active_tint(&lt);
+                if glass_circle_button(ui, &lt, "pl-more", more_at, 32., icon!("more"), 18., it.tx, None, alpha, true).clicked() {
+                    if let Some(tr) = pl.song().map(Song::track) {
+                        pending_menu = Some((more_at, Target::Track(tr)));
+                        menu_btn = Some(Rect::from_center_size(more_at, vec2(34., 34.)));
+                    }
                 }
-            }
-            if glyph_button(ui, "fav", fav_at, 40., if pl.liked { icon!("starf") } else { icon!("star") }, 18., disc_glyph_col).clicked() {
-                pl.set_like(ui.ctx());
-            }
-            if viz_btn
-                && glyph_button(ui, "viz", viz_at, 40., icon!("viz"), 18., disc_glyph_col).clicked()
-            {
-                self.view = if viz_on { PlayerView::Art } else { PlayerView::Viz };
-                pl.scroll = 0.;
-                pl.qscroll = 0.;
+                if glass_circle_button(ui, &lt, "fav", fav_at, 32., if pl.liked { icon!("starf") } else { icon!("star") }, 18., it.tx, pl.liked.then_some(active_tint), alpha, true).clicked() {
+                    pl.set_like(ui.ctx());
+                }
+                if viz_btn
+                    && glass_circle_button(ui, &lt, "viz", viz_at, 32., icon!("viz"), 18., it.tx, viz_on.then_some(active_tint), alpha, true).clicked()
+                {
+                    self.view = if viz_on { PlayerView::Art } else { PlayerView::Viz };
+                    pl.scroll = 0.;
+                    pl.qscroll = 0.;
+                }
+            } else {
+                // Round buttons beside the title: menu, like, visualizer. The disc is a plain wash of the ink, a good deal stronger
+                // when the button is on, so "liked" and "visualizer on" read at a glance on any cover.
+                let disc = |at: egui::Pos2, on: bool| p.circle_filled(at, 15., it.tx.gamma_multiply(if on { 0.34 } else { 0.12 }));
+                disc(more_at, false);
+                disc(fav_at, pl.liked);
+                if viz_btn {
+                    disc(viz_at, viz_on);
+                }
+                let disc_glyph_col = it.tx;
+                if glyph_button(ui, "pl-more", more_at, 40., icon!("more"), 18., disc_glyph_col).clicked() {
+                    if let Some(tr) = pl.song().map(Song::track) {
+                        pending_menu = Some((more_at, Target::Track(tr)));
+                        menu_btn = Some(Rect::from_center_size(more_at, vec2(34., 34.)));
+                    }
+                }
+                if glyph_button(ui, "fav", fav_at, 40., if pl.liked { icon!("starf") } else { icon!("star") }, 18., disc_glyph_col).clicked() {
+                    pl.set_like(ui.ctx());
+                }
+                if viz_btn
+                    && glyph_button(ui, "viz", viz_at, 40., icon!("viz"), 18., disc_glyph_col).clicked()
+                {
+                    self.view = if viz_on { PlayerView::Art } else { PlayerView::Viz };
+                    pl.scroll = 0.;
+                    pl.qscroll = 0.;
+                }
             }
         }
         let more = Rect::from_center_size(pos2(x1 - 16., cy), vec2(32., 32.));
@@ -3758,34 +3922,54 @@ impl App {
             return;
         }
         // On a full-bleed cover the corner holds the like and menu buttons, so the controls sit above them.
-            let at = if floats { pos2(cr.max.x - 24., cr.max.y - 24.) } else { pos2(cr.max.x - 24., (body_bottom - 27.).min(cr.max.y) - 48.) };
+        let at = if floats { pos2(cr.max.x - 24., cr.max.y - 24.) } else { pos2(cr.max.x - 24., (body_bottom - 27.).min(cr.max.y) - 48.) };
+        let missing = crate::app::ffmpeg_missing();
+        let (ic, tip) = match (missing, self.video_on) {
+            (true, _) => (icon!("vid"), "Videos are disabled: ffmpeg was not found. Install it and restart"),
+            (false, true) => (icon!("vidoff"), "Hide the video"),
+            (false, false) => (icon!("vid"), "Play the video"),
+        };
+        let dim = if missing { 0.4 } else { 1. };
+        if crate::phone::is_phone() && crate::glass::liquid_on() {
+            let alpha = a * ui.opacity();
+            let vt = Theme::new(0., 0., 0., true);
+            let active_tint = (self.video_on && !missing).then_some((Color32::WHITE.gamma_multiply(0.35), 0.35));
+            if glass_circle_button(ui, &vt, "pl-video", at, 32., ic, 16., Color32::WHITE.gamma_multiply(a * dim), active_tint, alpha, !missing).tip(&self.t, tip).clicked() && !missing {
+                self.video_on = !self.video_on;
+            }
+        } else {
             p.circle_filled(at, 16., Color32::from_black_alpha(140).gamma_multiply(a));
-            let missing = crate::app::ffmpeg_missing();
-            let (ic, tip) = match (missing, self.video_on) {
-                (true, _) => (icon!("vid"), "Videos are disabled: ffmpeg was not found. Install it and restart"),
-                (false, true) => (icon!("vidoff"), "Hide the video"),
-                (false, false) => (icon!("vid"), "Play the video"),
-            };
-            let dim = if missing { 0.4 } else { 1. };
             if glyph_button(ui, "pl-video", at, 32., ic, 16., Color32::WHITE.gamma_multiply(a * dim)).tip(&self.t, tip).clicked() && !missing {
                 self.video_on = !self.video_on;
             }
-            if self.video_on && !missing {
-                // Quality: a pill left of the toggle; click steps up through the offered heights, right-click steps down.
-                let label = format!("{}p", self.video_h);
-                let w = text_w(&p, &label, font_w(11., Weight::Semi)) + 16.;
-                let pill = Rect::from_center_size(pos2(at.x - 16. - 6. - w / 2., at.y), vec2(w, 24.));
+        }
+        if self.video_on && !missing {
+            // Quality: a pill left of the toggle; click steps up through the offered heights, right-click steps down.
+            let label = format!("{}p", self.video_h);
+            let w = text_w(&p, &label, font_w(11., Weight::Semi)) + 16.;
+            let pill = Rect::from_center_size(pos2(at.x - 16. - 6. - w / 2., at.y), vec2(w, 24.));
+            let r = if crate::phone::is_phone() && crate::glass::liquid_on() {
+                let alpha = a * ui.opacity();
+                let vt = Theme::new(0., 0., 0., true);
+                let r = press(ui, "pl-vq", pill).tip(&self.t, "Video quality (right-click for lower)");
+                let gel = crate::phone::liquid::PressEffect::update(ui, &r, 1.0);
+                let body = gel.rect;
+                paint_glass_capsule(ui, &vt, body, crate::phone::liquid::MaterialKind::Clear, alpha, &gel, None);
+                ui.painter().text(body.center(), Align2::CENTER_CENTER, &label, font_w(11. * gel.scale, Weight::Semi), Color32::WHITE.gamma_multiply(a));
+                r
+            } else {
                 p.rect_filled(pill, rad(12.), Color32::from_black_alpha(140).gamma_multiply(a));
                 p.text(pill.center(), Align2::CENTER_CENTER, &label, font_w(11., Weight::Semi), Color32::WHITE.gamma_multiply(a));
-                let r = press(ui, "pl-vq", pill).tip(&self.t, "Video quality (right-click for lower)");
-                let hs = crate::app::VIDEO_HEIGHTS;
-                let i = hs.iter().position(|h| *h == self.video_h).unwrap_or(0);
-                if r.clicked() {
-                    self.video_h = hs[(i + 1) % hs.len()];
-                } else if r.secondary_clicked() {
-                    self.video_h = hs[(i + hs.len() - 1) % hs.len()];
-                }
+                press(ui, "pl-vq", pill).tip(&self.t, "Video quality (right-click for lower)")
+            };
+            let hs = crate::app::VIDEO_HEIGHTS;
+            let i = hs.iter().position(|h| *h == self.video_h).unwrap_or(0);
+            if r.clicked() {
+                self.video_h = hs[(i + 1) % hs.len()];
+            } else if r.secondary_clicked() {
+                self.video_h = hs[(i + hs.len() - 1) % hs.len()];
             }
+        }
     }
 }
 

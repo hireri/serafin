@@ -2,7 +2,7 @@
 
 use super::sheet::{self, Item};
 use crate::app::App;
-use crate::gfx::{font, font_w, icon, press, Weight};
+use crate::gfx::{font, font_w, icon_scaled, press, Weight};
 use crate::sleep::Sleep;
 use crate::theme::Theme;
 use eframe::egui::{pos2, vec2, Align2, Color32, Context, Id, Pos2, Rect, Sense, Ui};
@@ -28,9 +28,17 @@ pub fn sleep_chip(ui: &mut Ui, sleep: &Sleep, at: Pos2, ink: Color32) {
     ui.ctx().request_repaint_after(Duration::from_secs(1));
     let rect = Rect::from_min_size(at, vec2(39. + crate::gfx::text_w(ui.painter(), &text, font(12.)), 26.));
     let hit = press(ui, "sleep-chip", rect);
-    ui.painter().rect_filled(rect, rect.height() / 2., ink.gamma_multiply(if hit.is_pointer_button_down_on() { 0.22 } else { 0.12 }));
-    icon(ui, icon!("moon"), pos2(rect.min.x + 17., rect.center().y), 14., ink);
-    ui.painter().text(pos2(rect.min.x + 29., rect.center().y), Align2::LEFT_CENTER, text, font(12.), ink);
+    let gel = super::liquid::PressEffect::update(ui, &hit, 1.0);
+    let body = gel.rect;
+    let dark = (0.299 * ink.r() as f32 + 0.587 * ink.g() as f32 + 0.114 * ink.b() as f32) > 128.0;
+    let t = Theme::new(265., 0.13, 0.012, dark);
+    let corner = crate::glass::capsule((body.width(), body.height()));
+    let radius = body.width().min(body.height()) * 0.5;
+    super::liquid::surface(ui.painter(), &t, body, corner, radius, super::liquid::MaterialKind::Clear, 1.0, Some(&gel), None);
+    let ix = body.center().x + (rect.min.x + 17. - rect.center().x) * gel.scale;
+    let tx = body.center().x + (rect.min.x + 29. - rect.center().x) * gel.scale;
+    icon_scaled(ui, icon!("moon"), pos2(ix, body.center().y), 14., gel.scale, ink);
+    ui.painter().text(pos2(tx, body.center().y), Align2::LEFT_CENTER, text, font(12. * gel.scale), ink);
     if hit.clicked() {
         open(ui.ctx());
     }

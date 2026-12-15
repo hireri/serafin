@@ -3,6 +3,7 @@
 //! pages on); a second row, only with several providers, narrows by source. Recent searches show while nothing is typed.
 
 use super::home::{cover_at, BOTTOM, PAD, TOP};
+use super::liquid::{self, MaterialKind, PressEffect};
 use crate::app::App;
 use crate::data::{Item, State, Track};
 use crate::gfx::*;
@@ -100,10 +101,18 @@ impl App {
                 if bw > 0. {
                     let b = Rect::from_min_size(pos2(rect.max.x - bw, cr.min.y), vec2(bw - PAD + 8., 38.));
                     let hit = ui.interact(b, ui.scope_id().with("search-src-btn"), Sense::click());
-                    ui.painter().rect_filled(b, rad(19.), if hit.is_pointer_button_down_on() { t.s3 } else { t.s2 });
-                    ui.painter().text(pos2(b.min.x + 14., b.center().y), egui::Align2::LEFT_CENTER, if src == 0 { "Everywhere" } else { &names[src - 1] }, font(14.), t.tx);
-                    let c = pos2(b.max.x - 18., b.center().y);
-                    ui.painter().add(egui::Shape::line(vec![c + vec2(-4.5, -2.), c + vec2(0., 2.5), c + vec2(4.5, -2.)], egui::Stroke::new(1.8, t.tm)));
+                    if hit.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    let pe = PressEffect::update(ui, &hit, 1.0);
+                    let body = pe.rect;
+                    let corner = crate::glass::capsule((body.width(), body.height()));
+                    let radius = body.width().min(body.height()) * 0.5;
+                    liquid::surface(ui.painter(), &t, body, corner, radius, MaterialKind::Regular, 1.0, Some(&pe), None);
+                    let s = pe.scale;
+                    ui.painter().text(pos2(body.min.x + 14. * s, body.center().y), egui::Align2::LEFT_CENTER, if src == 0 { "Everywhere" } else { &names[src - 1] }, font(14. * s), t.tx);
+                    let c = pos2(body.max.x - 18. * s, body.center().y);
+                    ui.painter().add(egui::Shape::line(vec![c + vec2(-4.5 * s, -2. * s), c + vec2(0., 2.5 * s), c + vec2(4.5 * s, -2. * s)], egui::Stroke::new(1.8, t.tm)));
                     if hit.clicked() {
                         src_sheet = true;
                     }
@@ -240,10 +249,8 @@ impl App {
         let sub = [kind, it.sub()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
         trunc(ui.painter(), pos2(x, card.center().y - 11.), w, &it.title, font_w(17., Weight::Bold), t.tx);
         trunc(ui.painter(), pos2(x, card.center().y + 11.), w, &sub, font(13.), t.tm);
-        let pb = ui.interact(play, ui.scope_id().with("search-top-play"), Sense::click());
-        ui.painter().circle_filled(play.center(), 22., if pb.is_pointer_button_down_on() { t.tx.gamma_multiply(0.8) } else { t.tx });
-        icon(ui, icon!("play"), play.center(), 22., t.s0);
         squish(ui, from, card.center(), 1. - 0.02 * k);
+        let pb = liquid::icon_button(ui, &t, "search-top-play", play, icon!("play"), 22., MaterialKind::Regular, Some(t.tx), t.s0);
         if pb.clicked() {
             self.phone_commit_search();
             self.play_item(ui.ctx(), it, &[]);
@@ -292,8 +299,9 @@ impl App {
                 let (_, r) = ui.allocate_space(vec2(w, 32.));
                 trunc(ui.painter(), pos2(rect.min.x + PAD, r.center().y), w - 2. * PAD, "RECENT", font_w(11., Weight::Semi), t.tm);
                 let clear = Rect::from_center_size(pos2(rect.max.x - PAD - 28., r.center().y), vec2(72., 44.));
-                let hit = ui.interact(clear, ui.scope_id().with("recent-clear"), Sense::click());
-                ui.painter().text(pos2(rect.max.x - PAD, r.center().y), egui::Align2::RIGHT_CENTER, "Clear", font(13.), if hit.is_pointer_button_down_on() { t.tx } else { t.tm });
+                let (hit, pe) = liquid::plain_press_button(ui, &t, "recent-clear", clear, 22., egui::Color32::TRANSPARENT, false);
+                let col = t.tm.lerp_to_gamma(t.tx, pe.amount.clamp(0., 1.));
+                ui.painter().text(pos2(rect.max.x - PAD, r.center().y) + (pe.rect.center() - clear.center()), egui::Align2::RIGHT_CENTER, "Clear", font(13. * pe.scale), col);
                 if hit.clicked() {
                     self.recents.clear();
                 }
@@ -304,13 +312,13 @@ impl App {
                 let row = Rect::from_min_max(pos2(rect.min.x + 8., r.min.y), pos2(rect.max.x - 8., r.max.y));
                 let x = Rect::from_center_size(pos2(row.max.x - 24., row.center().y), vec2(44., 44.));
                 let hit = ui.interact(row, ui.scope_id().with(("recent", n)), Sense::click());
-                let rm = ui.interact(x, ui.scope_id().with(("recent-x", n)), Sense::click());
+                let (rm, pe) = liquid::plain_press_button(ui, &t, ("recent-x", n), x, 22., egui::Color32::TRANSPARENT, false);
                 if hit.is_pointer_button_down_on() && !rm.is_pointer_button_down_on() {
                     ui.painter().rect_filled(row, 16., egui::Color32::from_white_alpha(18));
                 }
                 icon(ui, icon!("hist"), pos2(row.min.x + 26., row.center().y), 20., t.tm);
                 trunc(ui.painter(), pos2(row.min.x + 52., row.center().y), row.width() - 52. - 48., s, font_w(16., Weight::Medium), t.tx);
-                icon(ui, icon!("x"), x.center(), 18., t.tm);
+                icon_scaled(ui, icon!("x"), pe.rect.center(), 18., pe.scale, t.tm.lerp_to_gamma(t.tx, pe.amount.clamp(0., 1.)));
                 if rm.clicked() {
                     gone = Some(n);
                 } else if hit.clicked() {

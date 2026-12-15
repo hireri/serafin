@@ -2,6 +2,7 @@
 //! playlists, albums and artists. Same model as the desktop sidebar (`App::sync_library` / `lib_order`).
 
 use super::home::{BOTTOM, CHIP_H, PAD, TOP};
+use super::liquid::{self, MaterialKind, PressEffect};
 use super::sheet;
 use crate::app::{App, Route};
 use crate::gfx::*;
@@ -43,16 +44,16 @@ impl App {
             // Title with + and shuffle
             let (_, r) = ui.allocate_space(vec2(w, TOP + 2. + 44. + 14.));
             let cy = r.min.y + TOP + 2. + 22.;
-            trunc(ui.painter(), pos2(rect.min.x + PAD, cy), w - 2. * PAD - 88., "Your library", font_w(30., Weight::Bold), t.tx);
-            let mut bx = rect.max.x - 8. - 22.;
+            trunc(ui.painter(), pos2(rect.min.x + PAD, cy), w - 2. * PAD - 96., "Your library", font_w(30., Weight::Bold), t.tx);
+            let mut bx = rect.max.x - PAD - 20.;
             let busy = self.lib_shuffle.is_some();
-            let shuf = glyph_button(ui, "lib-shuffle", pos2(bx, cy), 44., icon!("shuf"), 24., if busy { t.tf } else { t.tx });
+            let shuf = liquid::icon_button(ui, &t, "lib-shuffle", Rect::from_center_size(pos2(bx, cy), vec2(40., 40.)), icon!("shuf"), 22., MaterialKind::Regular, None, if busy { t.tf } else { t.tx });
             if shuf.clicked() {
                 self.shuffle_library(ui.ctx());
             }
-            bx -= 44.;
+            bx -= 48.;
             if !self.sources.with_cap("playlist_write").is_empty() {
-                if glyph_button(ui, "lib-new", pos2(bx, cy), 44., icon!("plus"), 24., t.tx).clicked() {
+                if liquid::icon_button(ui, &t, "lib-new", Rect::from_center_size(pos2(bx, cy), vec2(40., 40.)), icon!("plus"), 22., MaterialKind::Regular, None, t.tx).clicked() {
                     self.new_playlist(pos2(bx, cy + 22.), vec![]);
                 }
             }
@@ -75,15 +76,22 @@ impl App {
             ui.add_space(14.);
             let (_, r) = ui.allocate_space(vec2(w, 46.));
             let field = Rect::from_min_max(pos2(rect.min.x + PAD, r.min.y), pos2(rect.max.x - PAD - 46. - 8., r.max.y));
-            ui.painter().rect_filled(field, rad(23.), t.s2);
+            let corner = crate::glass::capsule((field.width(), field.height()));
+            liquid::surface(ui.painter(), &t, field, corner, 23., MaterialKind::Regular, 1.0, None, None);
             icon(ui, icon!("search"), pos2(field.min.x + 26., field.center().y), 20., t.tm);
             let edit = Rect::from_min_max(pos2(field.min.x + 46., field.min.y), pos2(field.max.x - 14., field.max.y));
             let te = ui.put(edit, egui::TextEdit::singleline(&mut self.lib_search).id(egui::Id::NULL.with("phone-lib-search")).frame(egui::Frame::NONE).align(Align2::LEFT_CENTER).font(font(16.)).hint_text(egui::RichText::new("Search your library").color(t.tm)).desired_width(edit.width()));
             super::ime::bind(ui.ctx(), &te, &mut self.lib_search);
             let sq = Rect::from_min_size(pos2(rect.max.x - PAD - 46., r.min.y), vec2(46., 46.));
             let hit = ui.interact(sq, ui.scope_id().with("lib-sort"), Sense::click());
-            ui.painter().rect_filled(sq, rad(14.), if hit.is_pointer_button_down_on() { t.s3 } else { t.s2 });
-            icon(ui, icon!("que"), sq.center(), 22., t.tx);
+            if hit.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            let pe = PressEffect::update(ui, &hit, 1.0);
+            let body = pe.rect;
+            let corner = crate::glass::rounded((body.width(), body.height()), 14.0);
+            liquid::surface(ui.painter(), &t, body, corner, 14.0, MaterialKind::Regular, 1.0, Some(&pe), None);
+            icon_scaled(ui, icon!("que"), body.center(), 22., pe.scale, t.tx);
             if hit.clicked() {
                 sort_sheet = true;
             }

@@ -173,11 +173,15 @@ impl PlayerAnim {
         Rect::from_min_max(pos2(lerp(a.min.x..=b.min.x, e), lerp(a.min.y..=b.min.y, e)), pos2(lerp(a.max.x..=b.max.x, e), lerp(a.max.y..=b.max.y, e)))
     }
 
-    /// Corners of [`rect`](Self::rect): 32 as a pill (28 when docked); open, the top is 44 (the phone's own screen corners) and the bottom is square.
+    /// Continuous corner radius in points for [`rect`](Self::rect): `H_MINI * 0.5` (`32.0`, or `28.0` when docked) at `e = 0`, morphing smoothly to `0.0` at full screen (`e = 1`).
+    pub fn radius_f32(&self) -> f32 {
+        let r0 = lerp((H_MINI * 0.5)..=(super::shell::DOCK_H_MINI * 0.5), self.dock_k);
+        lerp(r0..=0., self.e())
+    }
+
+    /// Corners of [`rect`](Self::rect).
     pub fn radius(&self) -> CornerRadius {
-        let r0 = lerp(32.0..=(super::shell::DOCK_H_MINI / 2.), self.dock_k);
-        let (top, bottom) = (lerp(r0..=44., self.e()) as u8, lerp(r0..=0., self.e()) as u8);
-        CornerRadius { nw: top, ne: top, sw: bottom, se: bottom }
+        rad(self.radius_f32())
     }
 
     /// Steps the springs not held by a finger; asks for frames until all rest. Call once per frame, before drawing.
@@ -382,8 +386,6 @@ impl App {
             return true;
         }
         super::scroll::block(&ctx, base.expand(4.), false);
-        let pressed = a.drag.is_some_and(|d| d.mode == 0) && e < 0.02;
-        let press = tween(&ctx, Id::NULL.with("mini-press"), pressed as u8 as f32, 0.15, |x| x);
         if e < 0.02 {
             rect = rect.translate(vec2(0., drop));
         }
@@ -392,22 +394,46 @@ impl App {
         let ui = &mut App::region(ui, Rect::from_min_max(full.min, full.max));
         ui.set_opacity(op);
         let p = ui.painter().clone();
-        let rd = self.phone.anim.radius();
-        let from = crate::gfx::mark(ui);
-        shadow(&p, rect, rd, 6, 24, lerp(160.0..=110., dk) as u8);
-        // Frosted while closed; the glass thickens into the player's solid surface as it opens, so the fill never snaps.
+        let r = self.phone.anim.radius_f32();
+        let rd = rad(r);
+        // Registered under the buttons: swallows presses on the pill's background so the page below never sees them.
+        let pill_hit = ui.interact(rect, ui.scope_id().with("mini-block"), egui::Sense::click());
+        let pe = (e < 0.05).then(|| super::liquid::PressEffect::update(ui, &pill_hit, 0.7 * (1.0 - e / 0.05)));
+        let rest_rect = rect;
+        let rect = pe.map_or(rect, |p| p.rect);
+        // The shader draws its own tinted shadow under the glass, so the egui one is only for the frost pass and for
+        // the solid player surface the glass fades into (its shadow scales with the glass presence, so this one takes
+        // over as the presence goes to zero).
         let solid = (e / 0.3).clamp(0., 1.);
-        crate::glass::paint(&p, rect, rd.nw as f32, op * (1. - solid));
-        p.rect_filled(rect, rd, t.s2.gamma_multiply(lerp(0.62..=1., solid) * op));
-        p.rect_stroke(rect, rd, egui::Stroke::new(1., t.tx.gamma_multiply(0.09 * (1. - solid) * op)), egui::StrokeKind::Inside);
+        let alpha = lerp(160.0..=110., dk);
+        if !crate::glass::liquid_on() {
+            shadow(&p, rect, rd, 6, 24, alpha as u8);
+        } else if solid > 0.01 {
+            shadow(&p, rect, rd, 6, 24, (alpha * solid) as u8);
+        }
+        // Frosted while closed; the glass thickens into the player's solid surface as it opens, so the fill never snaps.
+        let darkness = t.dark as u8 as f32;
+        let size = (rect.width(), rect.height());
+        let ((cx, cy), cp) = crate::glass::capsule(size);
+        let ((rx, ry), rp) = crate::glass::rounded(size, r);
+        let corner_k = (e / 0.15).clamp(0., 1.);
+        let corner = ((lerp(cx..=rx, corner_k), lerp(cy..=ry, corner_k)), lerp(cp..=rp, corner_k));
+        let spec = crate::glass::Spec::regular(op * (1. - solid))
+            .corner(corner)
+            .dark(darkness);
+        let spec = if let Some(pe) = pe { pe.apply(spec, darkness) } else { spec };
+        let tint = if crate::glass::liquid_on() { t.s2.gamma_multiply(0.22) } else { t.s2 };
+        crate::glass::glass(&p, rect, r, tint, t.tx.gamma_multiply(0.09), spec);
+        if solid > 0.01 {
+            p.rect_filled(rect, rd, t.s2.gamma_multiply(solid * op));
+        }
 
         let pause_inset = lerp(36.0..=28., dk);
-        let pause = egui::Rect::from_center_size(pos2(base.max.x - pause_inset, base.center().y + drop), vec2(46., 46.));
+        let delta = rect.center() - rest_rect.center();
+        let pause = egui::Rect::from_center_size(pos2(base.max.x - pause_inset, base.center().y + drop) + delta, vec2(46., 46.));
         // Beside the pause button once another device is there to play on (or is playing).
         let show_devs = self.devices_shown() && (self.pl.remote.is_some() || !self.dev_cards().is_empty());
         let devs_r = egui::Rect::from_center_size(pause.center() - vec2(44., 0.), vec2(44., 46.));
-        // Registered under the buttons: swallows presses on the pill's background so the page below never sees them.
-        ui.interact(rect, ui.scope_id().with("mini-block"), egui::Sense::click());
         if e < 0.25 {
             let h = rect.height();
             let s = h / H_MINI;
@@ -472,16 +498,21 @@ impl App {
         let bo = (1. - e * 4.).clamp(0., 1.);
         if bo > 0. {
             ui.set_opacity(op * bo);
-            let (c, buf) = (pause.center(), self.pl.buffering());
-            if buf {
-                crate::page::spinner(&p, c, 11., ctx.input(|i| i.time) as f32, t.tx);
-            }
+            let buf = self.pl.buffering();
             let hit = ui.interact(pause, ui.scope_id().with("mini-pause"), egui::Sense::click());
-            if hit.is_pointer_button_down_on() {
-                p.circle_filled(c, lerp(22.0..=19., dk), t.tx.gamma_multiply(0.1));
+            if hit.hovered() {
+                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
             }
-            if !buf {
-                crate::gfx::icon_scaled(ui, if self.pl.playing { icon!("pause") } else { icon!("play") }, c, 24., lerp(1.0..=21. / 24., dk), t.tx);
+            let pfx = super::liquid::PressEffect::update(ui, &hit, 1.0);
+            let hl_base = if t.dark { egui::Color32::WHITE } else { egui::Color32::BLACK };
+            let hl = hl_base.gamma_multiply(0.05 * pfx.hover + 0.09 * pfx.amount.max(0.0));
+            if hl.a() > 0 {
+                ui.painter().circle_filled(pfx.rect.center(), lerp(22.0..=19., dk) * pfx.scale, hl);
+            }
+            if buf {
+                crate::page::spinner(ui.painter(), pfx.rect.center(), 11., ctx.input(|i| i.time) as f32, t.tx);
+            } else {
+                crate::gfx::icon_scaled(ui, if self.pl.playing { icon!("pause") } else { icon!("play") }, pfx.rect.center(), 24., lerp(1.0..=21. / 24., dk) * pfx.scale, t.tx);
             }
             if hit.clicked() {
                 self.pl.toggle(&ctx);
@@ -489,21 +520,23 @@ impl App {
             if show_devs {
                 let on = self.pl.remote.is_some();
                 let hit = ui.interact(devs_r, ui.scope_id().with("mini-devices"), egui::Sense::click());
-                if hit.is_pointer_button_down_on() {
-                    p.circle_filled(devs_r.center(), lerp(22.0..=19., dk), t.tx.gamma_multiply(0.1));
+                if hit.hovered() {
+                    ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
-                crate::gfx::icon_scaled(ui, icon!("speaker"), devs_r.center(), 22., lerp(1.0..=20. / 22., dk), if on { t.ax } else { t.tx });
+                let dfx = super::liquid::PressEffect::update(ui, &hit, 1.0);
+                let hl = hl_base.gamma_multiply(0.05 * dfx.hover + 0.09 * dfx.amount.max(0.0));
+                if hl.a() > 0 {
+                    ui.painter().circle_filled(dfx.rect.center(), lerp(22.0..=19., dk) * dfx.scale, hl);
+                }
+                crate::gfx::icon_scaled(ui, icon!("speaker"), dfx.rect.center(), 22., lerp(1.0..=20. / 22., dk) * dfx.scale, if on { t.ax } else { t.tx });
                 if hit.clicked() {
                     super::output_ui::open(&ctx);
                 }
             }
             ui.set_opacity(op);
         }
-        if e < 0.02 {
-            crate::gfx::squish(ui, from, rect.center(), 1. - 0.018 * press);
-        }
         let fall = base.min.y - full.min.y;
-        self.phone_mini_gesture(&ctx, rect, if show_devs { pause.union(devs_r) } else { pause }, e, fall);
+        self.phone_mini_gesture(&ctx, rest_rect, if show_devs { pause.union(devs_r) } else { pause }, e, fall);
         true
     }
 

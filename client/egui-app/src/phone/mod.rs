@@ -9,16 +9,19 @@ pub mod controls;
 pub mod detail;
 pub mod eq_ui;
 pub mod gesture;
+pub mod glasslab;
 pub mod history;
 pub mod ime;
 pub mod home;
 pub mod layout;
 pub mod library;
+pub mod liquid;
 pub mod motion;
 pub mod scroll;
 pub mod search;
 pub mod settings;
 pub mod shell;
+pub mod tabbar;
 pub mod party_ui;
 pub mod mini;
 pub mod morph;
@@ -115,6 +118,8 @@ impl App {
             Some("layout") => return layout::gallery(ui, &t, full),
             Some("motion") => return motion::gallery(ui, &t, full),
             Some("controls") => return controls::gallery(ui, &t, full),
+            Some("glasslab") => return glasslab::gallery(ui, &t, full),
+            Some("glassbench") => return glasslab::bench(ui, &t, full),
             _ => {}
         }
         // Dev: SERAFIN_PHONE_SEARCH=text opens search with that text, SERAFIN_PHONE_TAB=lib|hist picks the tab, SERAFIN_PHONE_OPEN=1 opens the player.
@@ -166,7 +171,6 @@ impl App {
         let page = Rect::from_min_max(pos2(full.min.x, top), full.max);
         self.phone_search_tick(&ctx);
         self.phone_content(ui, page, swipe);
-        self.phone_settings_layer(ui, page, swipe);
         self.phone_dock_scroll(&ctx);
         let e0 = self.phone.anim.e();
         if e0 > 0.01 {
@@ -181,18 +185,13 @@ impl App {
         if e <= 0.05 {
             player::set_backdrop(&ctx, None);
         }
+        crate::glass::new_layer(&ctx);
         let (k, dk) = self.phone_dock(ui, full, lift, e, ime);
         self.phone.anim.dock_k = dk;
+        crate::glass::new_layer(&ctx);
         self.phone_mini(ui, full, 0., shell::lift_for_ime(full, ime, lift) * k);
+        crate::glass::new_layer(&ctx);
         self.phone_player(ui, full);
-        if self.route == crate::app::Route::Settings {
-            scroll::clear_non_modal_blocks(&ctx);
-        }
-
-        // Everything drawn so far shifts aside as settings slides over it. A layer transform, so taps land where things show.
-        let sx = Self::settings_slide(&ctx);
-        let dx = if sx < 0.999 { nav::under_dx(sx, full.width()) } else { 0. };
-        ctx.set_transform_layer(ui.layer_id(), egui::emath::TSTransform::from_translation(vec2(dx, 0.)));
 
         // What the desktop frame draws after the layout: sheets, popups, toasts.
         self.island_tick(&ctx);
@@ -239,14 +238,12 @@ impl App {
 
     /// A drag to the right that goes back, or the system's back gesture (`system`). Returns how far it has dragged the top page; releasing it far enough goes back here.
     fn phone_back_swipe(&mut self, ctx: &egui::Context, full: Rect, system: Option<f32>) -> Option<f32> {
-        let settings = self.route == crate::app::Route::Settings;
-        let can = settings || (!self.here().is_root() && !self.back.is_empty());
+        let can = (!self.here().is_root() && !self.back.is_empty()) || (self.route == crate::app::Route::Settings && settings::in_category());
         let busy = self.phone.dock.searching || self.phone.anim.p.to > 0.5 || self.phone.anim.e() > 0.01 || self.viewer.is_some() || self.ctx_menu.is_some();
         scroll::allow_back(ctx, can && !busy);
-        let page = egui::Id::unique("phone-settings");
         let swipe = scroll::back_swipe(ctx, full, |o| {
             // Sheets and dialogs sit on layers of their own and keep their drags.
-            can && !busy && ctx.layer_id_at(o).is_none_or(|l| l.order == egui::Order::Background || (settings && l.id == page))
+            can && !busy && ctx.layer_id_at(o).is_none_or(|l| l.order == egui::Order::Background)
         });
         let Some(swipe) = swipe else {
             return system.filter(|_| can && !busy && !scroll::modal(ctx));
@@ -278,7 +275,6 @@ impl App {
         let (ctx, now) = (ui.ctx().clone(), ui.ctx().input(|i| i.time));
         let here = self.here();
         let depth = self.back.len();
-        let settings = crate::app::Route::Settings;
         let sp = egui::Id::unique("phone-page-slide");
         let under = self.back.last().cloned();
         let d = &mut self.phone.dock;
@@ -286,12 +282,12 @@ impl App {
         let last = d.last.replace(here.clone());
         let was_depth = std::mem::replace(&mut d.depth, depth);
 
-        // Settings has its own layer; search and tab switches fade.
+        // Search and tab switches fade.
         if let Some(last) = last.as_ref().filter(|l| !l.same(&here)) {
             d.scroll_acc = 0.;
             // Only going somewhere slides: opening or closing search, or leaving it for a tab, leaves the history as long as it was
             // or lands on a root.
-            let slides = depth != was_depth && last.route() != settings && here.route() != settings && !((last.is_root() || last.search()) && here.is_root());
+            let slides = depth != was_depth && !((last.is_root() || last.search()) && here.is_root());
             if slides {
                 let pop = (here.is_root() && !last.is_root()) || depth < was_depth;
                 let (top, below) = if pop { (last.clone(), here.clone()) } else { (here.clone(), last.clone()) };
@@ -309,7 +305,9 @@ impl App {
                 d.slide = None;
             }
         }
-        let swipe = swipe.filter(|_| here.route() != settings);
+        let deep = here.route() == crate::app::Route::Settings && settings::in_category();
+        settings::set_swipe(swipe.filter(|_| deep));
+        let swipe = swipe.filter(|_| !deep);
         // A swipe during a slide that is not about the page shown (back again while still going back) starts its own.
         if swipe.is_some() && d.slide.as_ref().is_some_and(|s| !s.0.same(&here)) {
             d.slide = None;
@@ -337,6 +335,7 @@ impl App {
                 ui.painter().rect_filled(full, 0., nav::shade(x));
                 let r = full.translate(vec2(x * w, 0.));
                 ui.painter().with_clip_rect(full).rect_filled(r, 0., self.t.s0);
+                crate::glass::new_layer(&ctx);
                 self.phone_draw(ui, page, x * w, &top);
                 self.morph_fly(ui, full, under, top.origin(), x, under_dx, x * w);
                 scroll::set_inert(&ctx, was);
@@ -412,14 +411,7 @@ impl App {
             return self.phone_page_top_bar(ui, page);
         }
         if self.route == crate::app::Route::Settings {
-            // Settings is sliding in over the page it was opened from; once it covers the screen nothing below is drawn.
-            if Self::settings_slide(ui.ctx()) > 0.001 {
-                // Not when that is Settings too: it would recurse.
-                if let Some(under) = self.back.last().cloned().filter(|u| u.route() != crate::app::Route::Settings) {
-                    self.phone_draw(ui, page, 0., &under);
-                }
-            }
-            return;
+            return self.phone_settings_page(ui, page);
         }
         let root = matches!(self.route, crate::app::Route::Home | crate::app::Route::History);
         if root && Tab::at(key) == Tab::Library {

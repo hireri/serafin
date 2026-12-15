@@ -159,6 +159,9 @@ class SerafinApp : android.app.Application() {
 /** The Rust UI is a NativeActivity; this starts the daemon service and relays what the player shows to the media session. */
 class SerafinActivity : NativeActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
+        intent?.getStringExtra("gallery")?.takeIf { it.isNotEmpty() }?.let {
+            android.system.Os.setenv("SERAFIN_PHONE_GALLERY", it, true)
+        } ?: android.system.Os.unsetenv("SERAFIN_PHONE_GALLERY")
         // A stale file would point the UI at a dead port, but the daemon outlives the activity: deleting its live handshake would hang the reopened UI.
         if (!Playback.daemonUp) handshake(filesDir).delete()
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
