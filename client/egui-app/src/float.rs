@@ -833,7 +833,7 @@ fn draw(app: &mut App, st: &mut State, ui: &mut Ui) -> (bool, bool) {
     if st.spin > 1. || playing || st.drag.is_some() || (st.arm - want_arm).abs() > 0.05 || msg.is_some() || open > 0.001 && open < 0.999 {
         ctx.request_repaint();
     } else {
-        ctx.request_repaint_after(std::time::Duration::from_millis(90));
+        ctx.request_repaint_after(std::time::Duration::from_millis(500));
     }
     (expand, close)
 }

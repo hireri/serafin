@@ -68,6 +68,39 @@ use std::{cell::{Cell, RefCell}, rc::Rc, time::Duration};
 
 type Shared = Rc<RefCell<Option<app::App>>>;
 
+/// Every size text is ever drawn at adds its glyphs to the atlas, and a press or a swipe draws a new size each frame. egui starts
+/// over only at 80% of a square: at 8192 wide that is 256 MB, held once by egui and once by the GPU. A changed width starts it
+/// over too; it only ever changes by one.
+#[derive(Clone, Copy)]
+struct AtlasReset {
+    /// What the GPU allows, sent with the first frame only.
+    side: usize,
+    narrower: bool,
+    /// Rows the atlas may have: 32 MB at first, doubled when what is on screen needs more than that.
+    limit: usize,
+    at: f64,
+}
+
+impl Default for AtlasReset {
+    fn default() -> Self {
+        Self { side: 0, narrower: false, limit: 512, at: f64::NEG_INFINITY }
+    }
+}
+
+impl AtlasReset {
+    fn narrower(&mut self, rows: usize, now: f64) -> bool {
+        if rows > self.limit {
+            if now - self.at < 0.5 {
+                self.limit *= 2;
+            } else {
+                self.narrower = !self.narrower;
+                self.at = now;
+            }
+        }
+        self.narrower
+    }
+}
+
 /// Lends the one long-lived `App` to each window eframe creates; eframe drops what it is given when a window closes.
 struct Carry(Shared);
 
@@ -91,7 +124,15 @@ impl eframe::App for Carry {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         // egui makes the font atlas this wide, and uploads and copies it by whole rows: at a phone GPU's 16384 that is 16 MB
         // for 256 rows of glyphs.
-        raw.max_texture_side = raw.max_texture_side.map(|s| s.min(8192));
+        let rows = if ctx.cumulative_pass_nr() > 0 { ctx.fonts(|f| f.font_image_size()[1]) } else { 0 };
+        let now = raw.time.unwrap_or(0.);
+        let sent = raw.max_texture_side;
+        raw.max_texture_side = ctx.data_mut(|d| {
+            let a = d.get_temp_mut_or_default::<AtlasReset>(egui::Id::NULL);
+            a.side = sent.map_or(a.side, |s| s.min(8192));
+            let narrower = a.narrower(rows, now);
+            (a.side > 0).then(|| a.side - narrower as usize)
+        });
         if phone::is_phone() {
             hover_before_tap(ctx, raw);
         }
@@ -142,6 +183,21 @@ fn hover_before_tap(ctx: &egui::Context, raw: &mut egui::RawInput) {
 }
 
 pub fn run() -> eframe::Result {
+    // glibc keeps freed blocks of up to 32 MB for itself once a few that size have come and gone, which every decoded cover
+    // is. Fixed thresholds hand them back: about 50 MB less after some browsing. Not lower: at 256 KB / 1 MB the buffers
+    // egui frees every frame went back and forth too, for a third more CPU.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        unsafe extern "C" {
+            fn mallopt(param: i32, value: i32) -> i32;
+        }
+        const M_TRIM_THRESHOLD: i32 = -1;
+        const M_MMAP_THRESHOLD: i32 = -3;
+        unsafe {
+            mallopt(M_MMAP_THRESHOLD, 1 << 20);
+            mallopt(M_TRIM_THRESHOLD, 8 << 20);
+        }
+    }
     tray::start(if cfg!(feature = "testctl") { None } else { tray::acquire() });
     let app: Shared = Rc::default();
     let icon = image::load_from_memory(include_bytes!("../assets/logo/serafin-app-icon.png")).expect("bundled app icon").into_rgba8();
@@ -237,5 +293,19 @@ mod rfd {
         pub fn pick_file(self) -> Option<PathBuf> { crate::android::pick("image") }
         pub fn pick_folder(self) -> Option<PathBuf> { crate::android::pick("folder") }
         pub fn save_file(self) -> Option<PathBuf> { None }
+    }
+}
+
+#[cfg(test)]
+mod atlas_tests {
+    #[test]
+    fn atlas_starts_over_but_never_in_a_loop() {
+        let mut a = super::AtlasReset::default();
+        assert!(!a.narrower(512, 0.));
+        assert!(a.narrower(1024, 1.));
+        assert!(a.narrower(32, 1.1)); // the new width stays
+        assert!(a.narrower(1024, 1.3)); // full again at once: it needs the room
+        assert!(a.narrower(1024, 60.));
+        assert!(!a.narrower(2048, 61.));
     }
 }

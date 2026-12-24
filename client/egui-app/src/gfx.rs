@@ -366,7 +366,7 @@ fn apply_delta(atlas: &mut Option<AlphaAtlas>, pos: Option<[usize; 2]>, size: [u
 
 /// Blurring a big line takes several milliseconds, so it happens off the UI thread. The thread follows the font atlas from
 /// egui's texture updates: copying the whole atlas out of egui took 14 ms on a phone.
-fn blur_thread(ctx: Context) -> (std::sync::mpsc::Sender<ToBlur>, std::sync::mpsc::Receiver<BlurDone>) {
+fn blur_thread() -> (std::sync::mpsc::Sender<ToBlur>, std::sync::mpsc::Receiver<BlurDone>) {
     let (jobs, rx) = std::sync::mpsc::channel::<ToBlur>();
     let (tx, done) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -379,7 +379,8 @@ fn blur_thread(ctx: Context) -> (std::sync::mpsc::Sender<ToBlur>, std::sync::mps
                     if tx.send((key, full, made)).is_err() {
                         break;
                     }
-                    ctx.request_repaint();
+                    // Not a `Context` of its own: that one owns this thread's channel, and neither would ever be freed.
+                    crate::tray::wake();
                 }
             }
         }
@@ -403,7 +404,7 @@ impl egui::Plugin for BlurFeed {
         if now % 120 == 0 && !lines.is_empty() {
             lines.retain(|_, e| now.saturating_sub(e.used) < 600);
         }
-        let (jobs, _) = thread.get_or_insert_with(|| blur_thread(ctx.clone()));
+        let (jobs, _) = thread.get_or_insert_with(blur_thread);
         for (id, deltas) in output.textures_delta.set.iter() {
             if *id == TextureId::default() {
                 for d in deltas {
@@ -1191,8 +1192,12 @@ fn fade_shapes(ctx: &Context, layer: egui::LayerId, start: usize, wanted: impl F
 /// Alpha only changes at vertices, so a tall shape needs some wherever the gradient bends. Without them a row cut off by
 /// the list's edge stays visible there, ending in a hard line.
 fn mask(m: &mut egui::Mesh, lines: &[(usize, f32)], alpha: impl Fn(egui::Pos2) -> f32) {
+    // Most shapes reach only a few of the lines, and cutting never moves these bounds.
+    let b = m.calc_bounds();
     for &(axis, at) in lines {
-        split_at(m, axis, at);
+        if b.min[axis] < at && at <= b.max[axis] {
+            split_at(m, axis, at);
+        }
     }
     for v in &mut m.vertices {
         v.color = v.color.gamma_multiply(alpha(v.pos));
@@ -1201,9 +1206,15 @@ fn mask(m: &mut egui::Mesh, lines: &[(usize, f32)], alpha: impl Fn(egui::Pos2) -
 
 /// Cuts every triangle crossing the line at `at` on `axis` (0: x, 1: y) along it, leaving the picture as it was but with vertices on that line.
 fn split_at(m: &mut egui::Mesh, axis: usize, at: f32) {
-    for t in std::mem::take(&mut m.indices).chunks_exact(3) {
-        let above = [0, 1, 2].map(|k| m.vertices[t[k] as usize].pos[axis] < at);
-        if above[0] == above[1] && above[1] == above[2] {
+    let sides = |m: &egui::Mesh, t: &[u32]| [0, 1, 2].map(|k| m.vertices[t[k] as usize].pos[axis] < at);
+    let whole = |s: [bool; 3]| s[0] == s[1] && s[1] == s[2];
+    // The triangles before the first one cut stay where they are.
+    let Some(first) = m.indices.chunks_exact(3).position(|t| !whole(sides(m, t))) else { return };
+    let rest = m.indices.split_off(first * 3);
+    m.indices.reserve(rest.len() + rest.len() / 2);
+    for t in rest.chunks_exact(3) {
+        let above = sides(m, t);
+        if whole(above) {
             m.indices.extend_from_slice(t);
             continue;
         }
