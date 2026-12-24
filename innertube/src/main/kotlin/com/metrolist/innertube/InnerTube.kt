@@ -21,12 +21,14 @@ import io.ktor.client.request.header
 import io.ktor.client.request.url
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsChannel
+import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.Url
 import io.ktor.http.contentType
 import io.ktor.http.isSuccess
 import io.ktor.serialization.kotlinx.json.json
 import io.ktor.utils.io.jvm.javaio.toByteReadChannel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -238,25 +240,27 @@ class InnerTube(
         poToken: String? = null,
     ) = innerTubeX.player(client, videoId, playlistId, signatureTimestamp, poToken)
 
+    @Volatile
     private var stsCache: Pair<Long, Int>? = null
 
     /**
      * WEB_REMIX proves it runs YouTube's current player by quoting its signatureTimestamp; without one the player
      * answers UNPLAYABLE and omits playbackTracking, so no play is ever registered. Android gets it from NewPipe.
-     * ponytail: plain URL fetch, ignores the proxy setting; route it through the HttpClient if proxy users need it.
      */
     private suspend fun signatureTimestamp(): Int? {
         stsCache?.takeIf { System.currentTimeMillis() - it.first < 6 * 3_600_000L }?.let { return it.second }
-        return withContext(Dispatchers.IO) {
-            fun fetch(url: String) = java.net.URL(url).openConnection().run {
-                connectTimeout = 10_000
-                readTimeout = 15_000
-                getInputStream().bufferedReader().use { it.readText() }
-            }
-            runCatching {
-                val id = Regex("""player\\?/([0-9a-f]{8})""").find(fetch("https://www.youtube.com/iframe_api"))!!.groupValues[1]
-                Regex("""signatureTimestamp:(\d+)""").find(fetch("https://www.youtube.com/s/player/$id/player_ias.vflset/en_US/base.js"))!!.groupValues[1].toInt()
-            }.getOrNull()?.also { stsCache = System.currentTimeMillis() to it }
+        suspend fun fetch(url: String): String =
+            httpClient.get(url) { header("Accept", "*/*") }
+                .requireSuccess("signatureTimestamp")
+                .bodyAsText()
+        return try {
+            val id = Regex("""player\\?/([0-9a-f]{8})""").find(fetch("https://www.youtube.com/iframe_api"))!!.groupValues[1]
+            Regex("""signatureTimestamp:(\d+)""").find(fetch("https://www.youtube.com/s/player/$id/player_ias.vflset/en_US/base.js"))!!.groupValues[1].toInt()
+                .also { stsCache = System.currentTimeMillis() to it }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
         }
     }
 

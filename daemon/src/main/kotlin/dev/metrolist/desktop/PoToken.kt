@@ -1,5 +1,6 @@
 package dev.metrolist.desktop
 
+import com.metrolist.innertube.YouTube
 import com.metrolist.music.utils.potoken.PoTokenGenerator
 import com.metrolist.music.utils.potoken.PoTokenResult
 import kotlinx.coroutines.CompletableDeferred
@@ -34,7 +35,6 @@ import kotlin.coroutines.cancellation.CancellationException
  * BotGuard PoTokens for WEB_REMIX and friends, which have no WebView here: the `serafin-potoken` helper
  * (path in SERAFIN_POTOKEN_HELPER, set by the client) hosts the page, this does the network calls.
  * One page per visitor data, reused until its integrity token expires or it sits unused for [idleMs].
- * ponytail: no proxy support on the two botguard calls, add it if proxied users report init failures.
  */
 object PoToken {
     private const val TAG = "PoToken"
@@ -233,7 +233,12 @@ object PoToken {
                     .header("x-user-agent", "grpc-web-javascript/0.1")
                     .post(body.toByteArray().toRequestBody("application/json+protobuf".toMediaType()))
                     .build()
-                http.newCall(req).execute().use { res ->
+                val client = http.newBuilder().proxy(YouTube.proxy).apply {
+                    YouTube.proxyAuth?.let { auth ->
+                        proxyAuthenticator { _, response -> response.request.newBuilder().header("Proxy-Authorization", auth).build() }
+                    }
+                }.build()
+                client.newCall(req).execute().use { res ->
                     val text = res.body.string()
                     check(res.code == 200 && text.isNotEmpty()) { "botguard ${url.substringAfterLast('/')} failed (code=${res.code})" }
                     text

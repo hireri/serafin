@@ -13,7 +13,7 @@ application {
 // Only loaded for Kotlin reflection nothing here uses; on the classpath it costs ~15-20 MB of metaspace and heap at startup.
 listOf("runtimeClasspath", "compileClasspath").forEach { configurations.named(it) { exclude(group = "org.jetbrains.kotlin", module = "kotlin-reflect") } }
 
-val ktor = libs.versions.ktor.get()
+val ktor = "3.6.3" // 3.6.0 spins a core when a socket is full (KTOR-9959)
 
 dependencies {
     implementation(project(":upstream"))

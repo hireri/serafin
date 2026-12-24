@@ -53,6 +53,8 @@ object InnerTubeXPlayer {
 
     suspend fun prewarm() = bundle().extractor.prewarm()
 
+    suspend fun extractor(): InnerTubeExtractor = bundle().extractor
+
     suspend fun playerResponseForPlayback(
         videoId: String,
         playlistId: String? = null,

@@ -423,27 +423,28 @@ object YouTube {
                                 ?.thumbnails
                                 ?.lastOrNull()!!
                                 .url,
-                        explicit = false, // TODO: Extract explicit badge for albums from YouTube response
+                        explicit = false,
                     )
+                val songs =
+                    response.contents
+                        ?.singleColumnBrowseResultsRenderer
+                        ?.tabs
+                        ?.firstOrNull()
+                        ?.tabRenderer
+                        ?.content
+                        ?.sectionListRenderer
+                        ?.contents
+                        ?.firstOrNull()
+                        ?.musicShelfRenderer
+                        ?.contents
+                        ?.getItems()
+                        ?.mapNotNull {
+                            AlbumPage.getSong(it, albumItem)
+                        }!!
+                        .toMutableList()
                 return@runCatching AlbumPage(
-                    album = albumItem,
-                    songs =
-                        response.contents
-                            ?.singleColumnBrowseResultsRenderer
-                            ?.tabs
-                            ?.firstOrNull()
-                            ?.tabRenderer
-                            ?.content
-                            ?.sectionListRenderer
-                            ?.contents
-                            ?.firstOrNull()
-                            ?.musicShelfRenderer
-                            ?.contents
-                            ?.getItems()
-                            ?.mapNotNull {
-                                AlbumPage.getSong(it, albumItem)
-                            }!!
-                            .toMutableList(),
+                    album = albumItem.copy(explicit = songs.any { it.explicit }),
+                    songs = songs,
                     otherVersions = emptyList(),
                 )
             } else {
@@ -513,7 +514,7 @@ object YouTube {
                                 ?.thumbnails
                                 ?.lastOrNull()
                                 ?.url!!,
-                        explicit = false, // TODO: Extract explicit badge for albums from YouTube response
+                        explicit = false,
                     )
                 val albumSongsList =
                     if (withSongs) {
@@ -532,12 +533,17 @@ object YouTube {
                         first.name.isNotBlank() &&
                             albumSongsList.all { it.artists.firstOrNull()?.name == first.name }
                     }
-                val resolvedAlbum =
+                val resolvedArtists =
                     if (performer != null && albumItem.artists?.any { it.name == performer.name } != true) {
-                        albumItem.copy(artists = listOf(performer))
+                        listOf(performer)
                     } else {
-                        albumItem
+                        albumItem.artists
                     }
+                val resolvedAlbum =
+                    albumItem.copy(
+                        artists = resolvedArtists,
+                        explicit = albumSongsList.any { it.explicit },
+                    )
                 return@runCatching AlbumPage(
                     album = resolvedAlbum,
                     songs = albumSongsList,

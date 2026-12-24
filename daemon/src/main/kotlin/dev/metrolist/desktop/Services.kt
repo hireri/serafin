@@ -23,7 +23,6 @@ import com.metrolist.music.lyrics.LyricsUtils
 import com.metrolist.music.utils.InnerTubeXPlayer
 import com.metrolist.innertubex.extraction.AudioQuality as InnerTubeXAudioQuality
 import com.metrolist.innertubex.extraction.ContentHints
-import com.metrolist.innertubex.extraction.InnerTubeExtractor
 import com.metrolist.innertubex.extraction.generateClientPlaybackNonce
 import com.metrolist.innertubex.sabr.SabrBootstrap
 import com.metrolist.innertubex.sabr.SabrVideoStream
@@ -250,8 +249,6 @@ object Services {
     /**
      * SABR session for a song's video track, cached ten minutes per song so seeks and quality changes don't re-extract (~3-10 s).
      * YouTube serves video only over SABR here.
-     * Upstream's `InnerTubeXPlayer` keeps its extractor private and drops video, so it is read by reflection after `prewarm()` builds it.
-     * ponytail: reflection on upstream internals; breaks loudly if they are renamed, swap for an upstream API if one appears.
      */
     suspend fun videoBootstrap(videoId: String, maxHeight: Int): SabrBootstrap {
         val b = videoBootstraps[videoId]?.takeIf { System.currentTimeMillis() - it.first < 10 * 60_000 }?.second
@@ -267,9 +264,7 @@ object Services {
 
     private suspend fun extractVideo(videoId: String): SabrBootstrap {
         InnerTubeXPlayer.prewarm()
-        val bundle = InnerTubeXPlayer::class.java.getDeclaredField("currentBundle").apply { isAccessible = true }.get(InnerTubeXPlayer)
-            ?: error("extractor not ready")
-        val extractor = bundle.javaClass.getDeclaredField("extractor").apply { isAccessible = true }.get(bundle) as InnerTubeExtractor
+        val extractor = InnerTubeXPlayer.extractor()
         // The client's tallest choice, so every quality it offers is among the variants.
         val hints = ContentHints(wantVideo = true, maxVideoHeight = 1080).withStreamCapabilities(allowHls = false, allowSabr = true, allowBoundedRange = true)
         val s = extractor.extract(videoId, hints, emptySet(), InnerTubeXAudioQuality.LOW, generateClientPlaybackNonce()) ?: error("no stream for $videoId")
@@ -379,8 +374,15 @@ object Services {
     private suspend fun topResults(query: String) = YouTube.searchSummary(query).getOrThrow().summaries
         .firstOrNull { it.title == YouTubeConstants.DEFAULT_TOP_RESULT }?.items.orEmpty()
 
-    /** "type/page/query" to the continuation that fetches that page. ponytail: never evicted, a few short strings per search. */
-    private val searchTokens = ConcurrentHashMap<String, String>()
+    private const val MAX_SEARCH_TOKENS = 256
+
+    /** "type/page/query" to the continuation that fetches that page (LRU-capped). */
+    private val searchTokens = java.util.Collections.synchronizedMap(
+        object : LinkedHashMap<String, String>(MAX_SEARCH_TOKENS, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean =
+                size > MAX_SEARCH_TOKENS
+        },
+    )
 
     private suspend fun ytSearch(query: String, type: String, page: Int): List<YTItem> {
         val f = when (type) {
