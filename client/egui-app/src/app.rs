@@ -671,25 +671,10 @@ impl App {
         // The player card's 10pt inset plus its buttons' 10pt margin.
         let edge = 20.;
         let wc_pill = Rect::from_min_size(pos2(tb.max.x - edge - 102., cy - 16.), vec2(102., 32.));
-        let drag = ui.interact(drag_rect, ui.scope_id().with("tb-drag"), egui::Sense::click_and_drag());
-        if drag.double_clicked() {
-            ctx.send_viewport_cmd(Cmd::Maximized(!max));
-        } else if drag.drag_started_by(PointerButton::Primary) {
-            // The bar sits under its own buttons and search pill; a press that began on one of them is theirs, not a window drag.
-            let nav_zone = ctx.data(|d| d.get_temp::<Rect>(Id::NULL.with("tb-nav-rect"))).unwrap_or(Rect::from_min_size(tb.min, vec2(136., tb.height())));
-            let wc_zone = if liquid { wc_pill } else { Rect::from_min_max(pos2(tb.max.x - 3. * 34. - 10., tb.min.y), tb.max) };
-            let held = [
-                self.search_bar,
-                self.me_btn,
-                self.eq_btn,
-                self.party_btn,
-                nav_zone,
-                wc_zone,
-            ];
-            if !ctx.input(|i| i.pointer.press_origin()).is_some_and(|o| held.iter().any(|r| r.contains(o))) {
-                ctx.send_viewport_cmd(Cmd::StartDrag);
-            }
-        }
+        let nav_zone = ctx.data(|d| d.get_temp::<Rect>(Id::NULL.with("tb-nav-rect"))).unwrap_or(Rect::from_min_size(tb.min, vec2(136., tb.height())));
+        let wc_zone = if liquid { wc_pill } else { Rect::from_min_max(pos2(tb.max.x - 3. * 34. - 10., tb.min.y), tb.max) };
+        // The bar sits under its own buttons and search pill.
+        window_drag(ui, drag_rect, "tb-drag", &[self.search_bar, self.me_btn, self.eq_btn, self.party_btn, nav_zone, wc_zone]);
         if liquid {
             let card = ctx.data(|d| d.get_temp::<Theme>(crate::player::head_theme_id())).filter(|_| over > 0.5);
             let kind = if card.is_some() { crate::liquid::MaterialKind::Clear } else { crate::liquid::MaterialKind::Regular };
@@ -2209,6 +2194,13 @@ impl eframe::App for App {
                     self.lib_pref = LIB_OPEN;
                 }
             }
+            if liquid && self.opts.custom_titlebar && pl_t > 0.005 {
+                // The title bar's strip over the player. Registered before it, so whatever the card puts up there wins.
+                let strip = Rect::from_min_max(pos2(pl_r.min.x, tb.min.y), pos2(pl_r.max.x, tb.max.y));
+                let head = ctx.data(|d| d.get_temp::<Rect>(Id::NULL.with("tb-player-rect"))).unwrap_or(Rect::NOTHING);
+                let wc = Rect::from_min_size(pos2(tb.max.x - 122., tb.min.y + BAR_Y - 16.), vec2(102., 32.));
+                window_drag(ui, strip, "tb-drag-player", &[head, wc]);
+            }
             if !liquid || pl_t > 0.005 {
                 self.player(ui, pl_r, pl_t);
             }
@@ -2265,6 +2257,19 @@ impl eframe::App for App {
         }
         crate::finish::snap_rounds(&ctx);
         crate::finish::window_alpha(&ctx);
+    }
+}
+
+/// An empty stretch of our own title bar: drag moves the window, double-click maximizes. A press that began on one of the
+/// `held` controls is theirs, not a window drag.
+fn window_drag(ui: &Ui, rect: Rect, key: &str, held: &[Rect]) {
+    let ctx = ui.ctx();
+    let drag = ui.interact(rect, ui.scope_id().with(key), egui::Sense::click_and_drag());
+    if drag.double_clicked() {
+        let max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!max));
+    } else if drag.drag_started_by(PointerButton::Primary) && !ctx.input(|i| i.pointer.press_origin()).is_some_and(|o| held.iter().any(|r| r.contains(o))) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
     }
 }
 

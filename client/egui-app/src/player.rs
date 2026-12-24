@@ -3166,6 +3166,12 @@ impl App {
             }
             crate::remote::devices_button(ui, &self.t, &mut self.devs, mirror.is_some(), at, devs_ink);
         }
+        if left_cluster {
+            // The header buttons' row, so a drag that starts on one doesn't move the window.
+            let n = slot_i + if show_devs { 1. } else { 0. };
+            let row = Rect::from_min_size(hide_at - vec2(16., 16.), vec2((n - 1.) * step_x + 32., 32.));
+            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::NULL.with("tb-player-rect"), row));
+        }
         // Identity row; in the art view it sits on the cover's lower edge. Title and artist are links.
         let cy = lerp(art_bottom - 27.0..=ident_top + thumb / 2., va);
         let tx = lerp(x0..=small.max.x + 10., va);
