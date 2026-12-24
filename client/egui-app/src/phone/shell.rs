@@ -43,13 +43,15 @@ pub struct Dock {
     pub q: String,
     /// When `q` last changed; the search runs once typing pauses.
     pub q_at: f64,
+    /// The link in `q` last sent to be looked up, so it is asked for once.
+    pub asked: String,
     /// Selected source chip on the search page (0 = everywhere), and the selected kind of result.
     pub src: usize,
     pub src_menu: bool,
     pub ty: usize,
     /// Pill drag: (press x, tab index at the press, drag started).
     drag: Option<(f32, usize, bool, f32)>,
-    focus: bool,
+    pub(crate) focus: bool,
     /// How far the dock has become the search bar, last frame (0..1).
     pub search_k: f32,
     pub collapsed: bool,
@@ -499,6 +501,16 @@ impl App {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
             return;
         }
+        // A link stays in the bar until it has been turned into a search.
+        if crate::openlink::is_music_link(&d.q) {
+            if d.asked != d.q {
+                d.asked = d.q.clone();
+                crate::openlink::set_pending(&d.q, false);
+                ctx.request_repaint();
+            }
+            return;
+        }
+        d.asked.clear();
         self.submitted = d.q.trim().to_owned();
     }
 }

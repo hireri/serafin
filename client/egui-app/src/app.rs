@@ -222,6 +222,7 @@ pub struct App {
     pub song: Option<Track>,
     /// An album/playlist/artist whose hover-play was clicked before its page had loaded: (endpoint segment, browse id).
     pub want_play: Option<(&'static str, String)>,
+    pub(crate) opening: crate::openlink::Opening,
     /// The library being gathered to shuffle: `Player::starts` as of the click (or of our own start), whether it is
     /// playing yet, and where the batches of songs arrive.
     pub lib_shuffle: Option<(u32, bool, std::sync::mpsc::Receiver<Result<Vec<Track>, String>>)>,
@@ -522,7 +523,7 @@ impl App {
             data: Arc::new(Data::new()),
             sel: None,
             song: None,
-            want_play: None, lib_shuffle: None,
+            want_play: None, opening: None, lib_shuffle: None,
             peek: None,
             origin: None,
             next_origin: None,
@@ -2233,6 +2234,8 @@ impl eframe::App for App {
             self.opts.liquid_glass = on;
             crate::toast::info(if on { "Liquid glass" } else { "Frost glass" });
         }
+        // Ahead of the phone branch, which returns early.
+        self.link_tick(&ctx);
         if crate::phone::is_phone() {
             self.phone_ui(ui, ui.max_rect());
             return crate::finish::snap_rounds(&ctx);

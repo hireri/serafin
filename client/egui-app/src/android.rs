@@ -604,6 +604,8 @@ pub extern "system" fn Java_fish_aveline_serafin_Playback_nativePairLink(mut env
         let uri = String::from(uri);
         if uri.starts_with("serafin://join") || uri.contains("/join#") || uri.contains("/join/") {
             crate::party::set_pending_invite(&uri);
+        } else if crate::openlink::is_music_link(&uri) {
+            crate::openlink::set_pending(&uri, true);
         } else {
             crate::sync::set_pending_link(&uri);
         }

@@ -30,6 +30,32 @@
                 <data android:scheme="https" android:host="party.aveline.fish" android:pathPrefix="/join" />
                 <data android:scheme="https" android:host="party.aveline.fish" android:pathPrefix="/pair" />
             </intent-filter>
+            <!-- Not our domains, so no autoVerify: the user turns these on under "Open by default". -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:scheme="http" />
+                <data android:host="open.spotify.com" />
+                <data android:host="music.apple.com" />
+                <data android:host="youtu.be" />
+                <data android:host="youtube.com" />
+                <data android:host="www.youtube.com" />
+                <data android:host="m.youtube.com" />
+                <data android:host="music.youtube.com" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="spotify" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
         </activity>
         <activity-alias android:name=".LauncherFlat" android:targetActivity=".SerafinActivity"
             android:exported="true" android:label="Serafin" android:icon="@mipmap/ic_launcher_flat" android:enabled="false">

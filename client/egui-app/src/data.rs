@@ -1031,6 +1031,8 @@ pub struct Data {
     pub lib_rev: AtomicUsize,
     /// Song search results by query.
     pub searches: Mutex<Cache<Arc<Remote<Vec<Track>>>>>,
+    /// The exact song behind a pasted link and the search it turned into: it leads those results.
+    pinned: Mutex<Option<(String, Item)>>,
     /// Album and artist search results by `type/query`.
     pub item_searches: Mutex<Cache<Arc<Remote<Vec<Item>>>>>,
     /// Artist discographies (each release with its tracks), by artist id.
@@ -1072,6 +1074,7 @@ impl Data {
             library: Remote::new(),
             lib_rev: AtomicUsize::new(0),
             searches: Mutex::new(Cache::new(if cfg!(target_os = "android") { 16 } else { 32 })),
+            pinned: Mutex::new(None),
             item_searches: Mutex::new(Cache::new(if cfg!(target_os = "android") { 16 } else { 64 })),
             discos: Mutex::new(Cache::new(if cfg!(target_os = "android") { 12 } else { 24 })),
             details: Mutex::new(Cache::new(if cfg!(target_os = "android") { 32 } else { 48 })),
@@ -1378,11 +1381,32 @@ impl Data {
     pub fn search(&self, ctx: &Context, q: &str) -> Arc<Remote<Vec<Track>>> {
         let r = self.searches.lock().unwrap().get_or_insert_with(q.to_string(), || Arc::new(Remote::new()));
         let path = format!("/mix/search?q={}", backend::enc(q));
+        let pin = self.pinned(q).map(|i| i.track());
         r.ensure(ctx, move || backend::get::<Vec<Track>>(&path).map(|mut v| {
             v.retain(|t| !hidden(t.explicit, t.video));
+            if let Some(p) = pin {
+                v.retain(|t| t.id != p.id);
+                v.insert(0, p);
+            }
             v
         }));
         r
+    }
+
+    fn pinned(&self, q: &str) -> Option<Item> {
+        self.pinned.lock().unwrap().as_ref().filter(|p| p.0 == q).map(|p| p.1.clone())
+    }
+
+    /// Makes `it` the top result and first song of the search for `q`.
+    pub fn pin(&self, q: &str, it: Item) {
+        // Results already fetched for either the old pin or the new one are asked for again.
+        let old = self.pinned.lock().unwrap().replace((q.to_string(), it));
+        for q in old.iter().map(|p| p.0.as_str()).chain([q]) {
+            self.searches.lock().unwrap().remove(q);
+            for kind in ["top", "song"] {
+                self.item_searches.lock().unwrap().remove(&format!("{kind}/0/{q}"));
+            }
+        }
     }
 
     pub fn suggest(&self, ctx: &Context, q: &str) -> Arc<Remote<Suggest>> {
@@ -1425,8 +1449,13 @@ impl Data {
         let path = format!("/mix/search/items?q={}&type={kind}&page={page}", backend::enc(q));
         // A Videos search is the user asking for videos, so "Hide video songs" must not empty it.
         let keep_video = kind == "video";
+        let pin = self.pinned(q).filter(|_| page == 0 && matches!(kind, "top" | "song"));
         r.ensure(ctx, move || backend::get::<Vec<Item>>(&path).map(move |mut v| {
             v.retain(|i| !hidden(i.explicit, i.video && !keep_video));
+            if let Some(p) = pin {
+                v.retain(|i| i.id != p.id);
+                v.insert(0, p);
+            }
             v
         }));
         r

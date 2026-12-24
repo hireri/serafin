@@ -213,12 +213,22 @@ class SerafinActivity : NativeActivity() {
     }
 
     private fun handlePairLink(intent: Intent?) {
-        val uri = intent?.data ?: return
-        val ok = uri.scheme == "serafin" ||
+        // Reopening from Recents redelivers the old intent; that must not open the link again.
+        if (intent == null || intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+        // Shared text is often "title + link", so pick the link out of it.
+        val shared = if (intent.action == Intent.ACTION_SEND) {
+            intent.getStringExtra(Intent.EXTRA_TEXT)?.let { Regex("(https?://|spotify:)\\S+").find(it)?.value }
+        } else null
+        val uri = shared?.let(android.net.Uri::parse) ?: intent.data ?: return
+        val ok = uri.scheme == "serafin" || uri.scheme == "spotify" || uri.host?.lowercase() in MUSIC_HOSTS ||
             (uri.scheme == "https" && uri.host.equals("party.aveline.fish", ignoreCase = true) &&
                 (uri.path?.startsWith("/join") == true || uri.path?.startsWith("/pair") == true))
         if (ok) Playback.nativePairLink(uri.toString())
+        // Handled once: a recreated activity gets the same intent again.
+        setIntent(Intent())
     }
+
+    private val MUSIC_HOSTS = setOf("open.spotify.com", "music.apple.com", "youtu.be", "youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com")
 
     private val outputHandler = Handler(Looper.getMainLooper())
     private var outputCallback: AudioDeviceCallback? = null

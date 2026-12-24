@@ -331,6 +331,11 @@ impl App {
         if q.is_empty() {
             return;
         }
+        if crate::openlink::is_music_link(q) {
+            // The bar holds the address until it has been turned into a search.
+            self.search_draft = q.to_string();
+            return crate::openlink::set_pending(q, false);
+        }
         self.remember_search(q);
         self.set_query(q);
     }
@@ -759,6 +764,14 @@ impl App {
         if enter && live && run.is_none() {
             let mut rows = lines.iter().filter_map(|l| if let Line::Row(k) = l { Some(k) } else { None });
             run = rows.nth(st.sel).cloned();
+        }
+        // A pasted link needs no Enter.
+        if live && run.is_none() && st.mode == Mode::Search && crate::openlink::is_music_link(&st.base) {
+            if now - st.typed >= 0.35 {
+                run = Some(Kind::Search(st.base.clone()));
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_millis(360));
+            }
         }
         if run.is_some() {
             close = true;

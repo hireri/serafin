@@ -82,6 +82,7 @@ fun Route.sourceRoutes() {
         call.respond(CoverArt.lookup(q["artist"].orEmpty(), q["album"].orEmpty(), q["title"].orEmpty()))
     }
     get("/mix/search") { call.respond(Mix.songs(call.request.queryParameters["q"] ?: "")) }
+    get("/mix/link") { call.respond(Links.resolve(call.request.queryParameters["url"].orEmpty())) }
     get("/mix/match") {
         val q = call.request.queryParameters
         val title = q["title"].orEmpty()

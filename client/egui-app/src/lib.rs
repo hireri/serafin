@@ -24,6 +24,7 @@ mod local_page;
 mod remux;
 mod discord;
 mod notify;
+mod openlink;
 mod live;
 mod library;
 mod link;
