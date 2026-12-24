@@ -460,7 +460,7 @@ class SerafinActivity : NativeActivity() {
     /** Rust: the Spotify helper finished, so close the sign-in page. */
     fun finishLogin(ok: Boolean) {
         Login.state = if (ok) 1 else 2
-        Login.current?.let { a -> a.runOnUiThread { a.finish() } }
+        Login.current?.let { a -> a.runOnUiThread { a.close() } }
     }
 
     /** Rust: tab-separated lines (`id\tkind\tform\tactive\tname`) of every available music output. */

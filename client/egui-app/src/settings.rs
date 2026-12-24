@@ -2961,23 +2961,10 @@ impl App {
         ui.data_mut(|d| d.insert_temp(open_id, open));
         match chosen {
             Some(Act::File) => {
-                std::thread::spawn(move || {
-                    let file = rfd::FileDialog::new().set_title("Choose a picture").add_filter("Image", &["jpg", "jpeg", "png", "webp"]).pick_file();
-                    if let Some(Err(e)) = file.map(crate::profile::set_avatar_from_file) {
-                        crate::toast::error(e);
-                    }
-                    ctx.request_repaint();
-                });
+                crate::profile::pick(&ctx);
             }
             Some(Act::Copy(url)) => {
-                std::thread::spawn(move || {
-                    let mut b = vec![];
-                    let got = ureq::get(&url).call().map_err(|e| e.to_string()).and_then(|r| std::io::Read::read_to_end(&mut std::io::Read::take(r.into_reader(), 8 << 20), &mut b).map_err(|e| e.to_string()));
-                    if let Err(e) = got.and_then(|_| crate::profile::set_avatar_from_bytes(&b)) {
-                        crate::toast::error(e);
-                    }
-                    ctx.request_repaint();
-                });
+                crate::profile::copy_from(&ctx, url);
             }
             Some(Act::Remove) => crate::profile::clear_avatar(),
             None => {}

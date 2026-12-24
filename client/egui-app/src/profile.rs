@@ -123,6 +123,33 @@ pub fn set_avatar_from_bytes(bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+/// Asks for a picture file and makes it the profile's.
+pub fn pick(ctx: &egui::Context) {
+    #[cfg(target_os = "android")]
+    use crate::rfd;
+    let ctx = ctx.clone();
+    std::thread::spawn(move || {
+        let file = rfd::FileDialog::new().set_title("Choose a picture").add_filter("Image", &["jpg", "jpeg", "png", "webp"]).pick_file();
+        if let Some(Err(e)) = file.map(set_avatar_from_file) {
+            crate::toast::error(e);
+        }
+        ctx.request_repaint();
+    });
+}
+
+/// Fetches the picture at `url` (an account's) and makes it the profile's.
+pub fn copy_from(ctx: &egui::Context, url: String) {
+    let ctx = ctx.clone();
+    std::thread::spawn(move || {
+        let mut b = vec![];
+        let got = ureq::get(&url).call().map_err(|e| e.to_string()).and_then(|r| std::io::Read::read_to_end(&mut std::io::Read::take(r.into_reader(), 8 << 20), &mut b).map_err(|e| e.to_string()));
+        if let Err(e) = got.and_then(|_| set_avatar_from_bytes(&b)) {
+            crate::toast::error(e);
+        }
+        ctx.request_repaint();
+    });
+}
+
 fn remove_avatar() {
     let _ = std::fs::remove_file(data_dir().join("profile.png"));
     current(|c| c.1 = None);

@@ -315,6 +315,8 @@ pub struct App {
     /// Songs copied with Ctrl C, and the text that went to the system clipboard with them (a pasted copy of that text means "paste these").
     pub clip: (Vec<Track>, String),
     pub lfm_buf: Option<[String; 2]>,
+    /// The one-time setup, until it is done.
+    pub(crate) setup: Option<crate::onboarding::Setup>,
     /// Phone shell state (tab, search, player animation); unused on desktop.
     pub(crate) phone: crate::phone::State,
     /// Last YouTube song whose missing artist/album ids were filled from `song_info`.
@@ -329,6 +331,8 @@ pub const VIDEO_HEIGHTS: [u32; 3] = [480, 720, 1080];
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Prefs {
+    /// Setup is done. True when missing: whoever has preferences from before it existed is no new user.
+    pub(crate) onboarded: bool,
     lib_open: bool,
     player_open: bool,
     lib_w: f32,
@@ -361,7 +365,7 @@ pub(crate) struct Prefs {
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { lib_open: true, player_open: true, lib_w: LIB_OPEN, player_w: PLAYER_W, lib_sort: LibSort::Recents, lib_view: LibView::List, view: PlayerView::Art, volume: if cfg!(target_os = "android") { 1.0 } else { 0.7 }, opts: Opts::default(), recents: Vec::new(), pin_flipped: Vec::new(), lib_played: Vec::new(), shuffle: false, repeat: 0, guest: String::new(), me: Default::default(), party: None, queue: Vec::new(), queue_cur: 0, played: Vec::new(), queue_pos: 0., lyr_pick: Default::default() }
+        Prefs { onboarded: true, lib_open: true, player_open: true, lib_w: LIB_OPEN, player_w: PLAYER_W, lib_sort: LibSort::Recents, lib_view: LibView::List, view: PlayerView::Art, volume: if cfg!(target_os = "android") { 1.0 } else { 0.7 }, opts: Opts::default(), recents: Vec::new(), pin_flipped: Vec::new(), lib_played: Vec::new(), shuffle: false, repeat: 0, guest: String::new(), me: Default::default(), party: None, queue: Vec::new(), queue_cur: 0, played: Vec::new(), queue_pos: 0., lyr_pick: Default::default() }
     }
 }
 
@@ -425,9 +429,11 @@ impl App {
         crate::sync::start();
         // eframe finds no data directory on Android, so the phone UI keeps its prefs in a file of its own (`android::saved_prefs`).
         #[cfg(target_os = "android")]
-        let mut prefs: Prefs = crate::android::saved_prefs().unwrap_or_default();
+        let saved_prefs: Option<Prefs> = crate::android::saved_prefs();
         #[cfg(not(target_os = "android"))]
-        let mut prefs: Prefs = cc.storage.and_then(|s| eframe::get_value(s, PREFS)).unwrap_or_default();
+        let saved_prefs: Option<Prefs> = cc.storage.and_then(|s| eframe::get_value(s, PREFS));
+        let setup = crate::onboarding::Setup::start(saved_prefs.as_ref().is_none_or(|p| !p.onboarded));
+        let mut prefs = saved_prefs.unwrap_or_default();
         prefs.opts.sanitize();
         let volume = prefs.volume.clamp(0., 1.);
         let mut pl = Player::new(audio::Engine::on(crate::tray::wake, &prefs.opts.output));
@@ -586,6 +592,7 @@ impl App {
             pick_scope: None,
             clip: Default::default(),
             lfm_buf: None,
+            setup,
             phone: Default::default(),
             filled_song: String::new(),
         };
@@ -780,13 +787,16 @@ impl App {
         }
         let ui = &mut owned;
         let ctx = ui.ctx().clone();
-        let p = ui.painter().clone();
         let cy = if liquid { tb.min.y + BAR_Y } else { tb.center().y };
 
         // Own title bar: the bar drags the window, double-click maximizes, and the buttons sit at the right edge.
         let csd = self.opts.custom_titlebar;
         let drag_tb = if liquid { Rect::from_min_max(pos2(page_r.min.x, tb.min.y), pos2(page_r.max.x, tb.max.y)) } else { tb };
-        let off = if csd { self.window_controls_in(ui, tb, drag_tb, if liquid { anim(&ctx, "player", self.player_open) } else { 0. }) } else { 0. };
+        let off = if csd { self.window_controls_in(ui, tb, drag_tb, if liquid { anim(&ctx, "player", self.player_open && self.has_song()) } else { 0. }) } else { 0. };
+
+        // Only the window's own buttons work during setup.
+        self.setup_mute(ui);
+        let p = ui.painter().clone();
 
         // Left: in liquid glass mode the logo lives in the floating sidebar rail, and the nav pill floats over the page's top-left.
         let nav_right = if liquid {
@@ -1896,7 +1906,7 @@ impl App {
             2 => true,
             _ => ctx.system_theme() != Some(egui::Theme::Light),
         };
-        let want = self.theme_for(dark);
+        let want = self.setup.as_ref().and_then(|s| s.theme(dark)).unwrap_or_else(|| self.theme_for(dark));
         let now = ctx.input(|i| i.time);
         if want != self.theme_anim.1 {
             // Light/dark flips are instant; everything else eases from what is on screen.
@@ -1996,8 +2006,17 @@ impl App {
         }
     }
 
-    /// `Some(view)` opens the player on that view; `None` hides it.
+    /// Whether there is anything for a player to show: a song loaded here, or another device's.
+    pub(crate) fn has_song(&self) -> bool {
+        (self.pl.song().is_some() || self.pl.remote.is_some()) && !self.in_setup()
+    }
+
+    /// `Some(view)` opens the player on that view; `None` hides it. Does nothing while no player shows, so a stray
+    /// shortcut can't change how it comes back.
     pub fn set_player(&mut self, open_on: Option<PlayerView>) {
+        if !self.has_song() {
+            return;
+        }
         if let Some(v) = open_on {
             self.view = v;
         }
@@ -2023,7 +2042,7 @@ impl App {
     pub(crate) fn prefs(&self) -> Prefs {
         let (queue, queue_cur) = if self.opts.restore_queue { self.pl.snapshot() } else { Default::default() };
         let played = if self.opts.restore_queue { self.pl.played_tracks() } else { Vec::new() };
-        Prefs { lib_open: self.lib_open || self.narrow.auto[0], player_open: self.player_open || self.narrow.auto[1], lib_w: self.lib_pref, player_w: self.player_pref, lib_sort: self.lib_sort, lib_view: self.lib_view, view: self.view, volume: self.devs.saved_volume.unwrap_or(self.volume), opts: self.opts.clone(), recents: self.recents.clone(), pin_flipped: self.pin_flipped.clone(), lib_played: self.lib_played.clone(), shuffle: self.opts.remember_modes && self.pl.shuffle, repeat: if self.opts.remember_modes { self.pl.repeat } else { 0 }, guest: self.guest.clone(), me: self.me.clone(), party: self.party.saved(), queue, queue_cur, played, queue_pos: self.pl.pos, lyr_pick: self.pl.lyr_pick.clone() }
+        Prefs { onboarded: !self.in_setup(), lib_open: self.lib_open || self.narrow.auto[0], player_open: self.player_open || self.narrow.auto[1], lib_w: self.lib_pref, player_w: self.player_pref, lib_sort: self.lib_sort, lib_view: self.lib_view, view: self.view, volume: self.devs.saved_volume.unwrap_or(self.volume), opts: self.opts.clone(), recents: self.recents.clone(), pin_flipped: self.pin_flipped.clone(), lib_played: self.lib_played.clone(), shuffle: self.opts.remember_modes && self.pl.shuffle, repeat: if self.opts.remember_modes { self.pl.repeat } else { 0 }, guest: self.guest.clone(), me: self.me.clone(), party: self.party.saved(), queue, queue_cur, played, queue_pos: self.pl.pos, lyr_pick: self.pl.lyr_pick.clone() }
     }
 }
 
@@ -2063,7 +2082,10 @@ impl eframe::App for App {
         if crate::phone::is_phone() {
             crate::phone::shot(&ctx);
         }
-        self.search_page_typing(&ctx);
+        let setup = self.in_setup();
+        if !setup {
+            self.search_page_typing(&ctx);
+        }
         crate::viz::pace(&ctx, self.im.on);
         if ctx.input(|i| i.viewport().close_requested()) && self.opts.close_tray && crate::tray::hide_on_close() {
             crate::tray::hide(&ctx);
@@ -2081,8 +2103,10 @@ impl eframe::App for App {
         #[cfg(feature = "testctl")]
         crate::testctl::poll(self, &ctx);
         self.follow_track(&ctx);
-        self.palette_toggle(&ctx);
-        self.keys(&ctx);
+        if !setup {
+            self.palette_toggle(&ctx);
+            self.keys(&ctx);
+        }
         let t = self.t;
         let opacity = if crate::phone::is_phone() { 1. } else { self.opts.opacity as f32 / 100. };
         crate::finish::begin(opacity, [t.s0, t.s1, t.s2, t.s3]);
@@ -2096,10 +2120,10 @@ impl eframe::App for App {
 
         // Mouse back/forward buttons work everywhere, also while a text field has focus.
         let (b4, b5) = ctx.input(|i| (i.pointer.button_pressed(PointerButton::Extra1), i.pointer.button_pressed(PointerButton::Extra2)));
-        if b4 {
+        if b4 && !setup {
             self.back();
         }
-        if b5 {
+        if b5 && !setup {
             self.forward();
         }
         // Dev: flip between liquid glass and frost glass without a relaunch.
@@ -2123,13 +2147,26 @@ impl eframe::App for App {
         let mirror = self.mirror_of();
         let unbarred = full;
         let full = if bar_t > 0. { crate::remote::remote_bar(ui, &t, &mut self.devs, mirror, full, bar_t) } else { full };
-        [self.lib_open, self.player_open] = self.narrow.fit(full.width(), [self.lib_open, self.player_open]);
+        // With nothing loaded there is no player at all, and `player_open` keeps saying how to show it once there is.
+        let has = self.has_song();
+        if !has {
+            self.player_open |= std::mem::take(&mut self.narrow.auto[1]);
+        }
+        let open = self.narrow.fit(full.width(), [self.lib_open, self.player_open && has]);
+        self.lib_open = open[0];
+        if has {
+            self.player_open = open[1];
+        }
         let lib_t = anim(&ctx, "lib", self.lib_open);
-        let pl_t = anim(&ctx, "player", self.player_open);
+        let pl_t = anim(&ctx, "player", open[1]);
+        let has_t = anim(&ctx, "has-song", has);
+        let mini_t = anim(&ctx, "mini", has && !open[1]);
+        // What the closed player leaves at the window's edge in classic mode: the page's margin, and the peek tab.
+        let sliver = lerp(10.0..=PEEK_W + 10.0, has_t);
         let liquid = crate::glass::liquid_on();
         let rail_pad = if liquid { 10. } else { 0. };
         // Squeeze to fit without overwriting the widths the user dragged to.
-        let beside = lerp(if liquid { 0.0 } else { PEEK_W + 10.0 }..=self.player_pref, pl_t);
+        let beside = lerp(if liquid { 0.0 } else { sliver }..=self.player_pref, pl_t);
         let lib_max = LIB_MAX.min(full.width() - beside - MAIN_MIN - rail_pad).max(LIB_MIN);
         self.lib_w = self.lib_pref.clamp(LIB_MIN, lib_max);
         let lw = lerp(LIB_SHUT..=self.lib_w, lib_t);
@@ -2148,7 +2185,7 @@ impl eframe::App for App {
         let pl_r = if liquid {
             Rect::from_min_size(pos2(body.max.x - self.player_w + (1. - pl_t) * self.player_w, pl_top), vec2(self.player_w, (full.max.y - pl_top).max(0.)))
         } else {
-            Rect::from_min_size(pos2(body.max.x - self.player_w + (1. - pl_t) * (self.player_w - PEEK_W - 10.), pl_top), vec2(self.player_w, (full.max.y - pl_top).max(0.)))
+            Rect::from_min_size(pos2(body.max.x - self.player_w + (1. - pl_t) * (self.player_w - sliver), pl_top), vec2(self.player_w, (full.max.y - pl_top).max(0.)))
         };
         let page_r = if liquid {
             Rect::from_min_max(pos2(lib_r.max.x, full.min.y), pos2(pl_r.min.x, full.max.y))
@@ -2160,7 +2197,7 @@ impl eframe::App for App {
             crate::finish::note_solid(unbarred);
         }
         if im_t < 1. {
-            if pl_t < 1. {
+            if mini_t > 0. {
                 // The floating player owns the wheel over itself (and its volume popup); keep it from scrolling the page underneath.
                 let (w, h) = ((full.width() - 32.).min(760.), 64.);
                 let bar = Rect::from_min_size(pos2(full.center().x - w / 2., full.max.y - 14. - h), vec2(w, h));
@@ -2170,7 +2207,18 @@ impl eframe::App for App {
                 }
             }
             // Draw full-bleed page (with window-wide hero washes) first, then capture for the floating glass sidebar and toolbar.
-            self.page(ui, page_r);
+            if setup {
+                // Home gets ready underneath, out of the wheel's reach.
+                ctx.input_mut(|i| i.smooth_scroll_delta = egui::Vec2::ZERO);
+                if self.setup.as_ref().is_some_and(|s| s.wants_home()) {
+                    let mut under = ui.new_child(UiBuilder::new().max_rect(full));
+                    under.disable();
+                    self.page(&mut under, page_r);
+                }
+            } else {
+                self.page(ui, page_r);
+            }
+            self.setup_desktop(ui, page_r, full);
             if full.min.y > unbarred.min.y {
                 // The page just marked the whole window as background; the remote bar is a control.
                 let mut m = egui::Mesh::default();
@@ -2180,8 +2228,12 @@ impl eframe::App for App {
             if liquid {
                 crate::glass::new_layer(&ctx);
             }
-            self.library(ui, lib_r, lib_t);
-            if self.lib_open && lib_t > 0.99 {
+            {
+                let mut side = ui.new_child(UiBuilder::new().max_rect(full));
+                self.setup_mute(&mut side);
+                self.library(&mut side, lib_r, lib_t);
+            }
+            if self.lib_open && lib_t > 0.99 && !setup {
                 // Grab zone straddling the library's right edge; double-click resets.
                 let grab = Rect::from_min_max(pos2(lib_r.max.x - 1., lib_r.min.y + 6.), pos2(lib_r.max.x + 6., lib_r.max.y - 10.));
                 let r = ui.interact(grab, ui.scope_id().with("lib-resize"), egui::Sense::click_and_drag());
@@ -2201,10 +2253,10 @@ impl eframe::App for App {
                 let wc = Rect::from_min_size(pos2(tb.max.x - 122., tb.min.y + BAR_Y - 16.), vec2(102., 32.));
                 window_drag(ui, strip, "tb-drag-player", &[head, wc]);
             }
-            if !liquid || pl_t > 0.005 {
+            if pl_t > 0.005 || !liquid && has_t > 0. {
                 self.player(ui, pl_r, pl_t);
             }
-            if self.player_open && pl_t > 0.99 {
+            if open[1] && pl_t > 0.99 {
                 // Grab zone straddling the card's left edge; double-click resets.
                 let grab = Rect::from_min_max(pos2(pl_r.min.x - 6., pl_r.min.y + 6.), pos2(pl_r.min.x + 8., pl_r.max.y - 10.));
                 let r = ui.interact(grab, ui.scope_id().with("player-resize"), egui::Sense::click_and_drag());
@@ -2221,12 +2273,12 @@ impl eframe::App for App {
                 crate::glass::new_layer(&ctx);
             }
             self.titlebar(ui, tb, page_r);
-            if pl_t < 1. {
-                self.peek(ui, pl_r, 1. - pl_t);
+            if mini_t > 0. {
+                self.peek(ui, pl_r, mini_t);
                 if liquid {
                     crate::glass::new_layer(&ctx);
                 }
-                self.mini(ui, full, 1. - pl_t);
+                self.mini(ui, full, mini_t);
             } else {
                 self.vol_open = false;
             }
@@ -2238,7 +2290,7 @@ impl eframe::App for App {
             crate::glass::new_layer(&ctx);
         }
         // Mini player: 64 tall plus 14 margin; lift toasts clear of it while it's showing.
-        crate::toast::show(&ctx, &self.t, if self.im.on { 0. } else { (1. - pl_t) * 82. });
+        crate::toast::show(&ctx, &self.t, if self.im.on { 0. } else { mini_t * 82. });
         self.image_viewer(&ctx);
         self.context_menu(&ctx);
         self.me_dropdown(&ctx);

@@ -206,6 +206,7 @@ impl Sources {
         std::thread::spawn(move || {
             let r = if sign_in { backend::sign_in("soundcloud") } else { backend::sign_out("soundcloud") };
             match r {
+                _ if crate::onboarding::active() => {}
                 Ok(()) => crate::toast::info(if sign_in { "Signed in to SoundCloud" } else { "Signed out of SoundCloud" }),
                 Err(e) if e == "sign-in cancelled" => {}
                 Err(e) => crate::toast::error(e),

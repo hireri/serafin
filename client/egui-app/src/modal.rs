@@ -34,11 +34,11 @@ pub fn hold_scroll(ctx: &Context) {
 /// Top-down layout cursor inside the card.
 pub struct Card<'a> {
     pub ui: &'a mut Ui,
-    t: &'a Theme,
+    pub(crate) t: &'a Theme,
     p: Painter,
-    l: f32,
-    w: f32,
-    y: f32,
+    pub(crate) l: f32,
+    pub(crate) w: f32,
+    pub(crate) y: f32,
 }
 
 /// Shows the card; true when the user dismissed it with Esc or a click outside.

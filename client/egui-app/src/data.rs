@@ -1724,6 +1724,7 @@ impl Data {
             let r = if sign_in { backend::sign_in(svc) } else { backend::sign_out(svc) };
             let err = r.as_ref().err().cloned();
             match r {
+                _ if crate::onboarding::active() => {}
                 Ok(()) => crate::toast::info(format!("{} {}", if sign_in { "Signed in to" } else { "Signed out of" }, if svc == "youtube" { "YouTube Music" } else { "Spotify" })),
                 Err(e) => crate::toast::error(e),
             }

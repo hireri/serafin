@@ -316,7 +316,7 @@ impl App {
         let base = if sliding { slide.1 } else { off };
 
         let (_, hd) = ui.allocate_space(vec2(full, 44.));
-        let (p, cy) = (ui.painter().clone(), hd.center().y + 6.);
+        let (p, cy, head) = (ui.painter().clone(), hd.center().y + 6., crate::gfx::mark(ui));
         let mut rx = l + w - 8.;
         let mut go = None;
         if max_off > 0. {
@@ -347,6 +347,7 @@ impl App {
         }
         let dx = self.source_mark(ui, one, l + 8., cy, t.tm);
         trunc(&p, pos2(l + 8. + dx, cy), (rx - l - 16. - dx).max(0.), title, font_w(17., Weight::Bold), t.tx);
+        crate::onboarding::settle(ui, head, hd);
 
         let (_, row) = ui.allocate_space(vec2(full, cw + 8. + 40.));
         let view = Rect::from_min_size(pos2(l, row.min.y), vec2(w, row.height()));
@@ -371,7 +372,9 @@ impl App {
             for (c, &it) in all.iter().enumerate() {
                 let cell = Rect::from_min_size(pos2(r.min.x + pos[c].0, r.min.y), vec2(pos[c].1, cw + 40.));
                 if cell.intersects(vis) {
+                    let from = crate::gfx::mark(ui);
                     self.item_card(ui, cell, it, &all, (si, c), badge);
+                    crate::onboarding::settle(ui, from, cell);
                 }
             }
         });
@@ -844,7 +847,9 @@ impl App {
             let (_, r) = ui.allocate_space(vec2(full, 56. * 2. + self.gap() + 16.));
             for (n, it) in items.iter().take(cols * 2).enumerate() {
                 let cell = Rect::from_min_size(pos2(x + (n % cols) as f32 * (tw + self.gap()), r.min.y + (n / cols) as f32 * (56. + self.gap())), vec2(tw, 56.));
+                let from = crate::gfx::mark(ui);
                 self.quick_tile(ui, cell, it, &all, n);
+                crate::onboarding::settle(ui, from, cell);
             }
             return;
         };
@@ -975,7 +980,9 @@ impl App {
                 ui.add_space(inset);
             }
             let (_, hr) = ui.allocate_space(vec2(area.width(), self.home_head_h()));
+            let from = crate::gfx::mark(ui);
             self.home_head(ui, card, hr.min.y, user);
+            crate::onboarding::settle(ui, from, Rect::from_min_size(pos2(card.min.x + page_x(), hr.min.y), vec2(300., hr.height())));
             if let Some(s) = quick {
                 self.home_top(ui, (l, w, area.width()), lead, &s.items);
             }

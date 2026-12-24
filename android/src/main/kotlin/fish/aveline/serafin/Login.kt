@@ -2,16 +2,30 @@ package fish.aveline.serafin
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.Outline
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.VelocityTracker
+import android.view.View
+import android.view.ViewOutlineProvider
+import android.view.WindowManager
+import android.view.animation.PathInterpolator
 import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -70,7 +84,7 @@ fun clearSiteCookies(service: String) {
 }
 
 /**
- * The service's own sign-in page in a WebView, as the desktop helper does it: the credentials go from here straight to the
+ * The service's own sign-in page in a WebView, in a sheet over the app, as the desktop helper does it: the credentials go from here straight to the
  * daemon (`/auth/youtube`, `/auth/soundcloud`) and never pass through the Rust UI.
  */
 class LoginActivity : Activity() {
@@ -81,6 +95,109 @@ class LoginActivity : Activity() {
     private lateinit var token: String
     private val posted = AtomicBoolean(false)
     private val rejected = ConcurrentHashMap.newKeySet<String>()
+    private lateinit var sheet: LinearLayout
+    private lateinit var address: TextView
+    private var closing = false
+    private val ease = PathInterpolator(0.2f, 0f, 0f, 1f)
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    /** The page under a handle and its address, on a sheet that leaves a strip of the app showing above it. */
+    @SuppressLint("ClickableViewAccessibility")
+    private fun buildSheet() {
+        window.setWindowAnimations(0)
+        window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+        dim(0f)
+        val dark = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+        val paper = Color.parseColor(if (dark) "#1C1C1F" else "#FAFAFA")
+        val ink = Color.parseColor(if (dark) "#A6A6AD" else "#5F5F66")
+        window.navigationBarColor = paper
+        val round = dp(28)
+        val handle = View(this).apply {
+            background = GradientDrawable().apply { cornerRadius = dp(2).toFloat(); setColor(ink); alpha = 110 }
+        }
+        address = TextView(this).apply {
+            setTextColor(ink)
+            textSize = 12f
+            gravity = Gravity.CENTER
+            maxLines = 1
+            text = " "
+        }
+        val head = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(0, dp(12), 0, dp(10))
+            addView(handle, LinearLayout.LayoutParams(dp(36), dp(4)))
+            addView(address, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+        }
+        sheet = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(paper)
+            isClickable = true
+            clipToOutline = true
+            // Rounded at the top only: the lower corners lie below the sheet's edge.
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(v: View, o: Outline) = o.setRoundRect(0, 0, v.width, v.height + round, round.toFloat())
+            }
+            addView(head, LinearLayout.LayoutParams(-1, -2))
+            addView(web, LinearLayout.LayoutParams(-1, 0, 1f))
+        }
+        web.setBackgroundColor(paper)
+        val screen = resources.displayMetrics
+        val root = FrameLayout(this).apply {
+            setOnClickListener { close() }
+            addView(sheet, FrameLayout.LayoutParams(minOf(screen.widthPixels, dp(600)), -1, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { topMargin = screen.heightPixels * 12 / 100 })
+        }
+        setContentView(root)
+
+        var from = 0f
+        var speed: VelocityTracker? = null
+        head.setOnTouchListener { _, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    from = e.rawY
+                    speed = VelocityTracker.obtain()
+                }
+                MotionEvent.ACTION_MOVE -> place((e.rawY - from).coerceAtLeast(0f))
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    speed?.computeCurrentVelocity(1000)
+                    val v = speed?.yVelocity ?: 0f
+                    speed?.recycle()
+                    speed = null
+                    if (e.actionMasked == MotionEvent.ACTION_UP && (v > dp(600) || (sheet.translationY > dp(120) && v > -dp(200)))) close() else glide(0f) {}
+                }
+            }
+            // The view moves with the finger, so its speed is measured on the screen.
+            speed?.let { t -> MotionEvent.obtain(e).apply { setLocation(e.rawX, e.rawY) }.also(t::addMovement).recycle() }
+            true
+        }
+        sheet.translationY = screen.heightPixels.toFloat()
+        sheet.post { glide(0f) {} }
+    }
+
+    private fun dim(k: Float) {
+        window.attributes = window.attributes.apply { dimAmount = 0.55f * k }
+    }
+
+    private fun place(y: Float) {
+        sheet.translationY = y
+        dim((1f - y / sheet.height.coerceAtLeast(1)).coerceIn(0f, 1f))
+    }
+
+    private fun glide(to: Float, then: () -> Unit) {
+        sheet.animate().translationY(to).setDuration(320).setInterpolator(ease).setUpdateListener { place(sheet.translationY) }.withEndAction(then).start()
+    }
+
+    /** Slides the sheet away and ends the sign-in, which counts as cancelled unless it went through. */
+    fun close() {
+        if (closing) return
+        closing = true
+        if (Login.state == 0) Login.state = 2
+        glide(sheet.height.toFloat()) { finish() }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() = close()
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -91,7 +208,6 @@ class LoginActivity : Activity() {
         Login.state = 0
         Login.current = this
         web = WebView(this).apply {
-            setBackgroundColor(Color.BLACK)
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             if (service == "soundcloud") {
@@ -101,7 +217,7 @@ class LoginActivity : Activity() {
                 settings.loadWithOverviewMode = true
             }
         }
-        setContentView(web)
+        buildSheet()
         CookieManager.getInstance().apply {
             setAcceptCookie(true)
             setAcceptThirdPartyCookies(web, true)
@@ -110,6 +226,10 @@ class LoginActivity : Activity() {
         clearSiteCookies(service)
         val host = if (service == "youtube") "https://music.youtube.com" else "https://soundcloud.com"
         web.webViewClient = object : WebViewClient() {
+            override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+                address.text = android.net.Uri.parse(url).host.orEmpty()
+            }
+
             override fun onPageFinished(view: WebView, url: String) {
                 if (service == "youtube" && url.startsWith(host)) readYouTube(host)
                 if (service == "soundcloud") checkSoundCloud(url)
@@ -208,7 +328,7 @@ class LoginActivity : Activity() {
                 Login.state = 1
                 main.post {
                     CookieManager.getInstance().flush()
-                    finish()
+                    close()
                 }
             } else {
                 Log.w("SerafinLogin", "POST $path rejected (HTTP $code)")

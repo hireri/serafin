@@ -155,6 +155,24 @@ impl App {
         }
         let ime = motion::tick(&ctx, egui::Id::NULL.with("ime"), raw_ime, motion::P);
         self.phone.anim.lift = lift;
+        // One-time setup has the screen to itself, with Home getting ready behind it.
+        if self.in_setup() {
+            if self.setup.as_ref().is_some_and(|s| s.wants_home()) {
+                let was = scroll::set_inert(&ctx, true);
+                let mut under = ui.new_child(egui::UiBuilder::new().max_rect(full));
+                scroll::mute(&mut under);
+                self.phone_content(&mut under, Rect::from_min_max(pos2(full.min.x, full.min.y + m.top), full.max), None);
+                scroll::set_inert(&ctx, was);
+            }
+            // Back closes a sheet, else turns a page back (`setup_phone`), else leaves the app.
+            if scroll::modal(&ctx) || self.setup.as_ref().is_some_and(|s| s.first()) {
+                self.phone_back(&ctx);
+            }
+            self.setup_phone(ui, full, ime);
+            crate::toast::set_phone_lift(lift + 70.);
+            crate::toast::show(&ctx, &t, 0.);
+            return self.link_modal(&ctx);
+        }
         self.phone_back(&ctx);
         // With nothing left to close the system gets the gesture, and shows its own back-to-home preview.
         #[cfg(target_os = "android")]
@@ -183,12 +201,13 @@ impl App {
             player::set_backdrop(&ctx, None);
         }
         crate::glass::new_layer(&ctx);
-        let (k, dk) = self.phone_dock(ui, full, lift, e, ime);
+        let (k, dk) = self.phone_dock(ui, full, lift - crate::onboarding::dock_drop(&ctx), e, ime);
         self.phone.anim.dock_k = dk;
         // The mini player shares the dock's capture; where it covers the dock, the overlap takes its own.
         self.phone_mini(ui, full, 0., shell::lift_for_ime(full, ime, lift) * k);
         crate::glass::new_layer(&ctx);
         self.phone_player(ui, full);
+        self.setup_phone(ui, full, ime);
 
         // What the desktop frame draws after the layout: sheets, popups, toasts.
         let ck = self.phone.dock.collapse_k;

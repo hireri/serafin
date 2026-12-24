@@ -327,7 +327,7 @@ fn scrim(p: &egui::Painter, r: Rect, radius: f32, alpha: f32) {
 
 impl App {
     pub fn set_immersive(&mut self, ctx: &egui::Context, on: bool) {
-        if on == self.im.on {
+        if on == self.im.on || on && !crate::phone::is_phone() && !self.has_song() {
             return;
         }
         self.im.on = on;

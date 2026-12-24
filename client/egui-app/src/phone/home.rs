@@ -171,7 +171,7 @@ impl App {
     pub(crate) fn section_head(&mut self, ui: &mut Ui, rect: Rect, title: &str, src: Option<&str>, all: bool) -> bool {
         let t = self.t;
         let (_, r) = ui.allocate_space(vec2(rect.width(), 26. + 28. + 12.));
-        let cy = r.min.y + 26. + 14.;
+        let (cy, from) = (r.min.y + 26. + 14., mark(ui));
         let mut x = rect.min.x + PAD;
         let mut hit = false;
         let mut right = rect.max.x - PAD;
@@ -187,6 +187,7 @@ impl App {
             x += source_mark_at(ui, &t, s, &self.sources.name(s), x, cy, 18., t.tm) + 2.;
         }
         trunc(ui.painter(), pos2(x, cy), (right - x).max(0.), title, font_w(21., Weight::Bold), t.tx);
+        crate::onboarding::settle(ui, from, r);
         hit
     }
 
@@ -225,6 +226,7 @@ impl App {
             let dx = self.source_mark_if(ui, (badge || it.unavailable).then_some(it.src()), it.unavailable, cell.min.x, ty + 20., t.tm);
             trunc(&p, pos2(cell.min.x + dx, ty + 20.), w - dx, it.sub(), font(13.), t.tm);
             squish(ui, from, cell.center(), 1. - 0.04 * k);
+            crate::onboarding::settle(ui, from, cell);
             if r.clicked() {
                 self.morph_from(title, &it.id, it.thumbnail.as_deref(), None);
                 self.open_item(ui.ctx(), it);
@@ -335,6 +337,7 @@ impl App {
             }
         }
         squish(ui, from, center, 1. - 0.04 * k);
+        crate::onboarding::settle(ui, from, row);
         // Holding the row is the same as its menu (egui reports a long press as a secondary click).
         if tap.long_touched() {
             crate::phone::gesture::haptic(crate::phone::gesture::Haptic::Heavy);
@@ -391,6 +394,7 @@ impl App {
                     }
                 }
                 squish(ui, from, cell.center(), 1. - 0.04 * k);
+                crate::onboarding::settle(ui, from, cell);
                 if hit.clicked() {
                     self.play_item(ui.ctx(), it, &[]);
                 }
@@ -502,6 +506,7 @@ impl App {
                 ui.painter().galley(pos2(art.max.x + 10., cell.center().y - g.size().y / 2.), g, t.tx);
             }
             squish(ui, from, cell.center(), 1. - 0.03 * k);
+            crate::onboarding::settle(ui, from, cell);
             if hit.clicked() {
                 if it.r#type == "song" {
                     let q: Vec<&Item> = items.to_vec();
@@ -561,7 +566,9 @@ impl App {
             let lit = lead.as_ref().and_then(|l| l.0.thumbnail.clone()).or_else(|| secs.unwrap_or_default().iter().flat_map(|s| &s.items).find_map(|i| i.thumbnail.clone()));
             let sky = super::layout::screen(ui.ctx()).intersect(Rect::everything_right_of(rect.min.x)).intersect(Rect::everything_left_of(rect.max.x));
             self.page_light(ui, None, sky, sky.min.y + ui.cursor().min.y - rect.min.y, lit.as_deref());
+            let (from, y) = (mark(ui), ui.cursor().min.y);
             self.phone_home_head(ui, rect, user.as_ref());
+            crate::onboarding::settle(ui, from, Rect::from_x_y_ranges(rect.x_range(), y..=ui.cursor().min.y));
             match &*g {
                 State::Failed(e) => {
                     let (_, r) = ui.allocate_space(vec2(rect.width(), 60.));
