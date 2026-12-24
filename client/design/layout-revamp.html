@@ -1,0 +1,207 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Serafin layout revamp: phone + desktop</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{--h:20;--s0:oklch(.145 .014 var(--h));--s1:oklch(.185 .016 var(--h));--s2:oklch(.235 .018 var(--h));--s3:oklch(.29 .02 var(--h));
+--tx:#f4f1f0;--tm:#b5aeac;--tf:#9b9492;--ac:oklch(.78 .12 25);--on-ac:oklch(.2 .04 25);--act:oklch(.4 .1 25);--r:16px;
+--sans:Allo,"Kosugi Maru",Inter,system-ui,sans-serif}
+*{box-sizing:border-box;margin:0;-webkit-tap-highlight-color:transparent}
+body{background:#0b0a0a;color:var(--tx);font:14px/1.35 var(--sans);padding:28px 20px 60px}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+svg{width:1em;height:1em;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
+svg.f{fill:currentColor;stroke:none}
+.top{max-width:1500px;margin:0 auto 22px}
+.top h1{font-size:22px}.top p{color:var(--tm);max-width:80ch;margin-top:6px}
+.stage{display:flex;gap:40px;flex-wrap:wrap;justify-content:center;align-items:flex-start;max-width:1500px;margin:0 auto}
+.label{color:var(--tm);font-size:12px;margin:0 0 10px 4px;letter-spacing:.04em;text-transform:uppercase}
+.sub{color:var(--tm);font-size:12.5px}
+.sh{display:flex;align-items:baseline;justify-content:space-between;margin:20px 0 8px}.sh h2{font-size:17px}.sh span{color:var(--tm);font-size:12.5px}
+.chip{padding:8px 14px;border-radius:20px;background:var(--s2);font-size:13px;white-space:nowrap;color:var(--tx)}
+.chip.on{background:var(--tx);color:var(--s0);font-weight:600}
+.chips{display:flex;gap:8px;overflow-x:auto;scrollbar-width:none}
+.art{border-radius:10px;flex:none;background:linear-gradient(135deg,oklch(.62 .13 var(--c)),oklch(.34 .09 calc(var(--c) + 50)))}
+.row{display:flex;align-items:center;gap:12px;padding:6px 4px;border-radius:12px;cursor:pointer}
+.row:hover{background:var(--s2)}.row .t{min-width:0;flex:1}.row b{font-weight:500;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row .sub{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block}
+.row .x{color:var(--tf);padding:8px;border-radius:50%}.row .x:hover{color:var(--tx)}
+.shelf{display:flex;gap:12px;overflow-x:auto;scrollbar-width:none;margin:0 -16px;padding:0 16px}
+.card{width:128px;flex:none}.card .art{width:128px;height:128px;border-radius:14px;margin-bottom:6px}.card b{font-weight:500;display:block;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.card.round .art{border-radius:50%}
+.pbtn{width:44px;height:44px;border-radius:50%;background:var(--tx);color:var(--s0);display:grid;place-items:center;font-size:18px;flex:none}
+.tile{border-radius:14px;padding:14px;height:68px;font-weight:600;display:flex;align-items:flex-end;background:linear-gradient(135deg,oklch(.5 .12 var(--c)),oklch(.3 .08 calc(var(--c) + 40)))}
+.tiles{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.field{display:flex;align-items:center;gap:10px;height:48px;border-radius:24px;background:var(--s2);padding:0 16px;color:var(--tm)}
+.field input{flex:1;min-width:0;background:none;border:0;outline:0;color:var(--tx);font:inherit;font-size:15px}
+.seg{display:flex;background:var(--s1);border-radius:20px;padding:3px}
+.seg button{flex:1;padding:8px 4px;border-radius:17px;font-size:13px;color:var(--tm)}.seg button.on{background:var(--act);color:var(--tx);font-weight:600}
+.hide{display:none!important}
+
+/* PHONE */
+.ph{width:390px;height:820px;border-radius:42px;background:var(--s0);position:relative;overflow:hidden;box-shadow:0 0 0 10px #1a1a1d,0 0 0 11px #3a3a40,0 30px 80px #000a;flex:none}
+.ph .scr{position:absolute;inset:0 0 0 0;overflow-y:auto;scrollbar-width:none;padding:44px 16px 190px}
+.ph .bar{position:sticky;top:-44px;z-index:3;margin:-44px -16px 0;padding:44px 16px 10px;background:linear-gradient(var(--s0) 80%,transparent)}
+.ph .hd{display:flex;align-items:center;gap:8px;height:44px}.ph .hd h1{font-size:26px;flex:1}
+.ib{width:44px;height:44px;border-radius:50%;display:grid;place-items:center;font-size:20px;color:var(--tm)}.ib:hover{background:var(--s2);color:var(--tx)}
+.party{height:36px;padding:0 12px;border-radius:18px;background:var(--s2);display:flex;align-items:center;gap:6px;font-size:13px}
+.ph .mini{position:absolute;left:10px;right:10px;bottom:88px;height:62px;border-radius:20px;background:var(--s3);display:flex;align-items:center;gap:10px;padding:0 10px;z-index:5;cursor:pointer;overflow:hidden}
+.mini .t{flex:1;min-width:0}.mini b{display:block;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mini i{position:absolute;left:0;bottom:0;height:3px;width:38%;background:var(--ac)}
+.dock{position:absolute;left:0;right:0;bottom:0;height:78px;background:var(--s1);display:flex;justify-content:space-around;padding-top:8px;z-index:6}
+.dock button{display:flex;flex-direction:column;align-items:center;gap:2px;font-size:11.5px;color:var(--tm);width:84px;height:54px}
+.dock button svg{width:34px;height:26px;padding:3px 9px;border-radius:13px;box-sizing:content-box;font-size:22px}
+.dock button.on{color:var(--tx);font-weight:600}.dock button.on svg{background:var(--act)}
+.pl{position:absolute;inset:0;z-index:20;background:var(--s0);transform:translateY(100%);transition:transform .4s cubic-bezier(.32,.72,0,1);padding:44px 24px 24px;display:flex;flex-direction:column}
+.pl.on{transform:none}
+.pl .cov{width:100%;aspect-ratio:1;border-radius:24px;margin:14px 0 22px}
+.seek{height:4px;border-radius:2px;background:var(--s3);margin:18px 0 6px;position:relative}.seek i{position:absolute;inset:0 62% 0 0;background:var(--tx);border-radius:2px}
+.ctl{display:flex;justify-content:space-between;align-items:center;margin:14px 8px 0;font-size:26px}
+.ctl .pbtn{width:68px;height:68px;font-size:28px}
+.tools{display:flex;justify-content:space-around;margin-top:auto;color:var(--tm);font-size:12px}
+.tools button{display:flex;flex-direction:column;align-items:center;gap:4px;padding:8px 12px;border-radius:14px}.tools button:hover{background:var(--s2);color:var(--tx)}.tools svg{font-size:22px}
+
+/* DESKTOP */
+.dk{width:1000px;height:640px;border-radius:12px;background:var(--s0);display:grid;grid-template-columns:208px 1fr 300px;overflow:hidden;box-shadow:0 0 0 1px #2c2a2a,0 30px 80px #000a;flex:none}
+.side{background:var(--s1);padding:16px 10px;display:flex;flex-direction:column;gap:2px;overflow:hidden}
+.side .brand{font-weight:700;font-size:17px;padding:4px 12px 14px}
+.side button{display:flex;align-items:center;gap:12px;height:40px;padding:0 12px;border-radius:12px;color:var(--tm);text-align:left;font-size:14px}
+.side button:hover{background:var(--s2);color:var(--tx)}.side button.on{background:var(--act);color:var(--tx);font-weight:600}.side svg{font-size:18px}
+.side h4{font-size:11px;color:var(--tf);letter-spacing:.06em;text-transform:uppercase;padding:18px 12px 6px;font-weight:600}
+.side .pls button{height:34px;font-size:13px}.side .pls .art{width:24px;height:24px;border-radius:6px}
+.main{display:flex;flex-direction:column;min-width:0;min-height:0}
+.dtop{display:flex;align-items:center;gap:10px;padding:14px 22px 8px}
+.dtop .field{flex:1;max-width:460px;height:40px}.dtop kbd{font:11px var(--sans);background:var(--s3);color:var(--tm);padding:2px 6px;border-radius:5px}
+.dtop .sp{flex:1}
+.dscr{flex:1;overflow-y:auto;scrollbar-width:none;padding:6px 22px 24px}
+.dscr .shelf{margin:0 -22px;padding:0 22px}
+.dscr .card{width:140px}.dscr .card .art{width:140px;height:140px}
+.dgrid{display:grid;grid-template-columns:1fr 1fr;gap:0 24px}
+.hero{display:flex;gap:18px;background:var(--s2);border-radius:20px;padding:16px;align-items:center}
+.hero .art{width:104px;height:104px;border-radius:14px}.hero h3{font-size:22px;margin:2px 0 4px}
+.np{background:var(--s1);display:flex;flex-direction:column;padding:16px;min-height:0}
+.np .cov{width:100%;aspect-ratio:1;border-radius:16px}
+.np h3{font-size:17px;margin-top:14px}.np .ctl{font-size:20px;margin:10px 4px 0}.np .ctl .pbtn{width:48px;height:48px;font-size:20px}
+.np .seek{margin:14px 0 4px}
+.np .seg{margin:14px 0 6px}.np .q{overflow-y:auto;scrollbar-width:none;flex:1;min-height:0}.np .row{padding:4px}
+.np .row .art{width:36px;height:36px;border-radius:8px}
+.notes{max-width:1500px;margin:36px auto 0;display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:18px 36px}
+.notes h2{font-size:14px;margin-bottom:4px}.notes p{color:var(--tm);font-size:13px}
+</style>
+
+<div class="top">
+  <h1>Layout revamp: one shape on both sizes</h1>
+  <p>Same three places everywhere (Home, Search, Library), one search field that is always where you expect it, and the rest tucked where it belongs. Click around: the dock / sidebar, the search box, the mini player and Library tabs all work.</p>
+</div>
+
+<div class="stage">
+  <div><div class="label">Phone</div>
+    <div class="ph" id="ph">
+      <div class="scr" id="pscr"></div>
+      <div class="mini" id="pmini"></div>
+      <div class="dock" id="dock"></div>
+      <div class="pl" id="pl"></div>
+    </div></div>
+  <div><div class="label">Desktop</div>
+    <div class="dk" id="dk"></div></div>
+</div>
+
+<div class="notes">
+  <div><h2>Three destinations, not five</h2><p>Home, Search, Library. History &amp; stats becomes a tab inside Library, next to Playlists, Albums and Artists. Downloads, Liked and Offline listening are pinned tiles at the top of Library. Party and Settings sit in the top bar, not in the dock.</p></div>
+  <div><h2>Search is a field, not a page you have to find</h2><p>On the phone the Search tab opens with the box already there and the keyboard up. On desktop it lives in the top bar of every page (Ctrl K). Empty it shows Recent, Browse and Most played; typing swaps them for results.</p></div>
+  <div><h2>Filters stay out of the way</h2><p>Kind chips (All, Songs, Videos, Albums, Artists, Playlists, Podcasts) are one row. The source is a single "Everywhere" button at the end of that row that opens a list, so it never costs a second row or a floating bar.</p></div>
+  <div><h2>Player is a place, not a pop-up</h2><p>Phone: mini player over the dock, tap or swipe up to expand. Desktop: a permanent right pane with Now playing / Queue / Lyrics tabs, so there is no bottom bar eating height.</p></div>
+</div>
+
+<script>
+const $=s=>document.querySelector(s);
+const I={home:'<path d="M3 11l9-8 9 8v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z"/>',search:'<circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/>',lib:'<path d="M5 4v16M10 4v16"/><path d="m15 6 4.5 13"/>',
+play:'<path d="M7 4v16l13-8z"/>',pause:'<path d="M6 4h4v16H6zM14 4h4v16h-4z"/>',next:'<path d="M5 4v16l11-8zM19 4v16"/>',prev:'<path d="M19 4v16L8 12zM5 4v16"/>',x:'<path d="M6 6l12 12M18 6 6 18"/>',
+clock:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',more:'<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',party:'<circle cx="9" cy="8" r="3"/><path d="M3 20c0-3 3-5 6-5s6 2 6 5"/><circle cx="17" cy="9" r="2.5"/>',
+heart:'<path d="M12 20s-8-5-8-11a4.5 4.5 0 0 1 8-2.5A4.5 4.5 0 0 1 20 9c0 6-8 11-8 11z"/>',down:'<path d="M12 4v12m-5-5 5 5 5-5M5 20h14"/>',chev:'<path d="m6 9 6 6 6-6"/>',gear:'<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/>',
+lyr:'<path d="M4 6h16M4 12h10M4 18h13"/>',queue:'<path d="M4 6h12M4 12h12M4 18h8M19 14v6m-3-3h6"/>',moon:'<path d="M20 14A8 8 0 0 1 10 4a8 8 0 1 0 10 10z"/>',wave:'<path d="M3 12h2M7 7v10M11 4v16M15 8v8M19 11v2"/>',back:'<path d="m15 6-6 6 6 6"/>'};
+const ic=(n,c='')=>`<svg class="${c}" viewBox="0 0 24 24">${I[n]}</svg>`;
+const art=(c,s='48px',x='')=>`<div class="art" style="--c:${c};width:${s};height:${s};${x}"></div>`;
+const T=[['hoshinusumi','Aoi Tsuki',350],['Shinkai','Yorushika',230],['Kyomu','Eve',300],['Nami no Hana','Hana Ito',160],['Utopia','Yoasobi',20],['Mirror Night','Rinne',95],['Lost Signal','Aoi Tsuki',270],['Orange Hours','Sora',55]];
+const ALB=[['Moonlit',350],['Tide',200],['Neon Garden',300],['Paper Boats',130],['Afterglow',30],['Static',260]];
+const MOODS=[['Chill',200],['Focus',260],['Workout',20],['Sleep',280],['Party',330],['Commute',100]];
+const REC0=['hoshinusumi','yorushika','lofi study','kyomu'];
+let S={p:'home',typed:'',ty:'All',src:'Everywhere',lib:'Playlists',rec:[...REC0],srcOpen:0,play:1,dp:'home',dq:'',dnp:'Queue'};
+const row=(t,i,r='',x='')=>`<div class="row" onclick="S.play=1;draw()">${art(t[2],'48px')}<div class="t"><b>${t[0]}</b><span class="sub">${t[1]}</span></div>${r}</div>`;
+const shelf=(a,round)=>`<div class="shelf">${a.map(([n,c])=>`<div class="card ${round?'round':''}">${art(c,'128px')}<b>${n}</b><span class="sub">${round?'Artist':'Album'}</span></div>`).join('')}</div>`;
+const sh=(h,s='')=>`<div class="sh"><h2>${h}</h2><span>${s}</span></div>`;
+
+/* shared page bodies */
+const recents=()=>S.rec.length?`${sh('Recent searches',S.rec.length?`<button onclick="S.rec=[];draw()" style="color:var(--tm)">Clear</button>`:'')}${S.rec.map((r,i)=>`<div class="row" onclick="setQ('${r}')"><span style="color:var(--tm);padding:8px;font-size:18px">${ic('clock')}</span><div class="t"><b>${r}</b></div><button class="x" onclick="event.stopPropagation();S.rec.splice(${i},1);draw()">${ic('x')}</button></div>`).join('')}`:'';
+const browse=()=>`${sh('Browse')}<div class="tiles">${MOODS.map(m=>`<div class="tile" style="--c:${m[1]}">${m[0]}</div>`).join('')}</div>`;
+const mostPlayed=()=>`${sh('Most played','Last 30 days')}${shelf(ALB)}`;
+const results=(d)=>{
+  const kinds=['All','Songs','Videos','Albums','Artists','Playlists','Podcasts'];
+  const chips=`<div class="chips" style="margin-top:6px">${kinds.map(k=>`<button class="chip ${S.ty==k?'on':''}" onclick="S.ty='${k}';draw()">${k}</button>`).join('')}<button class="chip" style="margin-left:auto;display:flex;gap:6px;align-items:center" onclick="S.srcOpen=!S.srcOpen;draw()">${S.src} ${ic('chev')}</button></div>`
+   +(S.srcOpen?`<div class="chips" style="margin-top:8px;flex-wrap:wrap">${['Everywhere','YT Music','SoundCloud','Spotify','Local'].map(s=>`<button class="chip ${S.src==s?'on':''}" onclick="S.src='${s}';S.srcOpen=0;draw()">${s}</button>`).join('')}</div>`:'');
+  const hero=`<div class="hero" style="margin-top:14px;${d?'':'padding:12px'}">${art(350,d?'104px':'64px')}<div class="t" style="flex:1;min-width:0"><span class="sub">Top result · Artist</span><h3 style="${d?'':'font-size:17px'}">${S.typed}</h3><span class="sub">1.2M listeners</span></div><div class="pbtn" onclick="S.play=1;draw()">${ic('play','f')}</div></div>`;
+  const songs=T.slice(0,d?6:5).map(t=>row([t[0],t[1],t[2]],0,`<span class="x">${ic('more')}</span>`)).join('');
+  return chips+hero+sh('Songs','<a style="color:var(--tm)">Show all</a>')+(d?`<div class="dgrid">${songs}</div>`:songs)+sh('Albums')+shelf(ALB);
+};
+const homeBody=(d)=>`${sh('Continue listening')}${shelf(ALB)}${sh('Quick picks','Based on your history')}${d?`<div class="dgrid">${T.slice(0,6).map(t=>row(t)).join('')}</div>`:T.slice(0,4).map(t=>row(t,0,`<span class="x">${ic('more')}</span>`)).join('')}${sh('Artists you play')}${shelf(ALB.map(a=>[a[0],a[1]]),1)}${sh('Moods &amp; genres')}<div class="chips">${MOODS.map(m=>`<button class="chip">${m[0]}</button>`).join('')}</div>`;
+const libBody=(d)=>{
+  const tabs=['Playlists','Albums','Artists','History'];
+  const pins=[['Liked songs','heart',350],['Downloads','down',200],['Offline','wave',130]];
+  const head=`<div class="${d?'':'tiles'}" style="${d?'display:grid;grid-template-columns:repeat(3,1fr);gap:10px':'grid-template-columns:1fr 1fr 1fr;gap:8px'}">${pins.map(p=>`<div class="tile" style="--c:${p[2]};flex-direction:column;align-items:flex-start;justify-content:space-between;height:${d?76:84}px;padding:12px;font-size:13px"><span style="font-size:20px">${ic(p[1])}</span>${p[0]}</div>`).join('')}</div>`;
+  const seg=`<div class="seg" style="margin-top:16px">${tabs.map(t=>`<button class="${S.lib==t?'on':''}" onclick="S.lib='${t}';draw()">${t}</button>`).join('')}</div>`;
+  let body;
+  if(S.lib=='History')body=`<div style="display:flex;gap:10px;margin:16px 0 4px">${[['1,284','plays'],['86 h','listened'],['Aoi Tsuki','top artist']].map(s=>`<div style="flex:1;background:var(--s2);border-radius:14px;padding:12px"><b style="font-size:${d?20:16}px;display:block">${s[0]}</b><span class="sub">${s[1]}</span></div>`).join('')}</div>${sh('Today')}${T.slice(0,4).map(t=>row(t,0,`<span class="sub">3:${20+t[2]%30}</span>`)).join('')}${sh('Yesterday')}${T.slice(4,7).map(t=>row(t)).join('')}`;
+  else body=`<div style="display:flex;justify-content:space-between;margin:14px 0 6px"><span class="sub">Recently played ${ic('chev')}</span><span class="sub">Grid</span></div><div class="${d?'':'tiles'}" style="${d?'display:grid;grid-template-columns:repeat(5,1fr);gap:14px':'gap:14px 10px'}">${ALB.concat(ALB).slice(0,d?10:6).map(([n,c])=>`<div>${art(c,'100%','aspect-ratio:1;border-radius:'+(S.lib=='Artists'?'50%':'14px'))}<b style="font-weight:500;display:block;margin-top:6px;font-size:13px">${S.lib=='Artists'?'Artist '+n:n}</b><span class="sub">${S.lib=='Albums'?'Album':S.lib=='Artists'?'Artist':'Playlist'}</span></div>`).join('')}</div>`;
+  return head+seg+body;
+};
+function setQ(q){S.typed=q;S.p='search';S.dp='search';S.dq=q;draw();}
+
+/* PHONE */
+function field(d){return `<div class="field">${ic('search')}<input placeholder="Songs, albums, artists, party codes" value="${S.typed}" oninput="S.typed=this.value;S.dq=this.value;drawKeep(this)">${S.typed?`<button onclick="S.typed='';S.dq='';draw()" style="color:var(--tm)">${ic('x')}</button>`:''}</div>`}
+function phone(){
+  const names={home:'Home',search:'Search',lib:'Library'};
+  let b;
+  if(S.p=='home')b=homeBody(0);
+  else if(S.p=='lib')b=libBody(0);
+  else b=(S.typed?results(0):`${recents()}${browse()}${mostPlayed()}`);
+  const bar=S.p=='search'?`<div class="bar"><div class="hd"><h1>Search</h1>${party()}</div>${field()}</div>`
+    :`<div class="bar"><div class="hd"><h1>${S.p=='home'?'Good evening':names[S.p]}</h1>${party()}<button class="ib">${ic('gear')}</button></div></div>`;
+  $('#pscr').innerHTML=bar+b;
+  const t=T[0];
+  $('#pmini').innerHTML=`${art(t[2],'44px')}<div class="t"><b>${t[0]}</b><span class="sub">${t[1]}</span></div><button class="ib" onclick="event.stopPropagation();S.play=!S.play;draw()">${ic(S.play?'pause':'play','f')}</button><i></i>`;
+  $('#pmini').onclick=()=>$('#pl').classList.add('on');
+  $('#dock').innerHTML=[['home','Home'],['search','Search'],['lib','Library']].map(([k,n])=>`<button class="${S.p==k?'on':''}" onclick="S.p='${k}';draw()">${ic(k)}${n}</button>`).join('');
+  const sleepers=[['lyr','Lyrics'],['queue','Queue'],['wave','Quality'],['moon','Sleep']];
+  $('#pl').innerHTML=`<div style="display:flex;align-items:center"><button class="ib" onclick="$('#pl').classList.remove('on')">${ic('chev')}</button><span class="sub" style="flex:1;text-align:center">Playing from Quick picks</span><button class="ib">${ic('more')}</button></div>
+  <div class="art cov" style="--c:${t[2]}"></div><h2 style="font-size:22px">${t[0]}</h2><span class="sub" style="font-size:15px">${t[1]}</span>
+  <div class="seek"><i></i></div><div style="display:flex;justify-content:space-between" class="sub"><span>1:24</span><span>3:41</span></div>
+  <div class="ctl"><button>${ic('heart')}</button><button>${ic('prev','f')}</button><button class="pbtn" onclick="S.play=!S.play;draw()">${ic(S.play?'pause':'play','f')}</button><button>${ic('next','f')}</button><button>${ic('party')}</button></div>
+  <div class="tools">${sleepers.map(([i,n])=>`<button>${ic(i)}${n}</button>`).join('')}</div>`;
+}
+const party=()=>`<button class="party">${ic('party')}Party</button>`;
+function drawKeep(el){const p=el.selectionStart;draw();const n=$('#pscr input')||document.querySelector('.dtop input');if(n){n.focus();n.setSelectionRange(p,p);}}
+
+/* DESKTOP */
+function desk(){
+  const nav=[['home','Home','home'],['search','Search','search'],['lib','Library','lib']];
+  const p=S.dp;let b;
+  if(p=='home')b=`<h1 style="font-size:28px;margin:10px 0 0">Good evening</h1>${homeBody(1)}`;
+  else if(p=='lib')b=`<h1 style="font-size:28px;margin:10px 0 14px">Library</h1>${libBody(1)}`;
+  else b=S.dq?`<h1 style="font-size:28px;margin:10px 0 0">Results for “${S.dq}”</h1><span class="sub">From YT Music, SoundCloud, Spotify, Local</span>${results(1)}`:`<h1 style="font-size:28px;margin:10px 0 0">Search</h1><span class="sub">Type above, or press Ctrl K</span><div class="dgrid"><div>${recents()}</div><div>${browse()}</div></div>${mostPlayed()}`;
+  const t=T[0];
+  const q=S.dnp=='Queue'?`<div class="q">${T.slice(1,7).map(x=>row(x)).join('')}</div>`:S.dnp=='Lyrics'?`<div class="q" style="font-size:18px;font-weight:600;line-height:1.7;color:var(--tf);padding:8px 4px"><div style="color:var(--tx)">Under the moonlit tide</div><div>I kept your name inside</div><div>A signal in the night</div><div>That never lost its light</div></div>`:`<div class="q"><span class="sub">Playing from Quick picks. Quality: Opus 160 kbps.</span></div>`;
+  $('#dk').innerHTML=`<div class="side"><div class="brand">Serafin</div>
+    ${nav.map(([k,n,i])=>`<button class="${S.dp==k?'on':''}" onclick="S.dp='${k}';draw()">${ic(i)}${n}</button>`).join('')}
+    <h4>Your music</h4><div class="pls"><button>${ic('heart')}Liked songs</button><button>${ic('down')}Downloads</button><button>${ic('clock')}History &amp; stats</button></div>
+    <h4>Playlists</h4><div class="pls">${ALB.slice(0,4).map(a=>`<button>${art(a[1],'24px')}${a[0]}</button>`).join('')}</div></div>
+  <div class="main"><div class="dtop"><button class="ib" style="width:36px;height:36px">${ic('back')}</button>
+    <div class="field">${ic('search')}<input placeholder="Search everywhere" value="${S.dq}" onfocus="if(S.dp!='search'){S.dp='search';draw();document.querySelector('.dtop input').focus()}" oninput="S.dq=this.value;S.typed=this.value;S.dp='search';drawKeep(this)"><kbd>Ctrl K</kbd></div>
+    <div class="sp"></div><button class="party">${ic('party')}Party</button><button class="ib" style="width:36px;height:36px">${ic('gear')}</button></div>
+    <div class="dscr">${b}</div></div>
+  <div class="np"><div class="art cov" style="--c:${t[2]}"></div><h3>${t[0]}</h3><span class="sub">${t[1]}</span>
+    <div class="seek"><i></i></div><div style="display:flex;justify-content:space-between" class="sub"><span>1:24</span><span>3:41</span></div>
+    <div class="ctl"><button>${ic('heart')}</button><button>${ic('prev','f')}</button><button class="pbtn" onclick="S.play=!S.play;draw()">${ic(S.play?'pause':'play','f')}</button><button>${ic('next','f')}</button><button>${ic('more')}</button></div>
+    <div class="seg">${['Queue','Lyrics','Info'].map(n=>`<button class="${S.dnp==n?'on':''}" onclick="S.dnp='${n}';draw()">${n}</button>`).join('')}</div>${q}</div>`;
+}
+function draw(){phone();desk();}
+draw();
+</script>
