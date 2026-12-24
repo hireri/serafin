@@ -11,7 +11,11 @@ static APP: Mutex<Option<AndroidApp>> = Mutex::new(None);
 /// The `JavaVM` and the `Application` object outlive every activity: playback metadata and notifications still go out after the task was swiped away.
 static VM: AtomicUsize = AtomicUsize::new(0);
 static HOST: OnceLock<jni::objects::GlobalRef> = OnceLock::new();
-/// Set by `Playback.nativeDestroy` (Kotlin's `onDestroy`).
+/// Counts activities. Android may create the next one before it destroys the last, whose `android_main` then has to make way.
+static NEWEST: AtomicUsize = AtomicUsize::new(0);
+/// Held by the `android_main` that owns the `App`.
+static OWNER: Mutex<()> = Mutex::new(());
+/// Set by `Playback.nativeDestroy` (Kotlin's `onDestroy`), for the newest activity only.
 static DESTROYED: AtomicBool = AtomicBool::new(false);
 /// Set by `Playback.nativeStop` (Kotlin's `onStop`) so prefs hit disk before a recents swipe can kill the process.
 static SAVE_NOW: AtomicBool = AtomicBool::new(false);
@@ -129,8 +133,14 @@ static PARKED: Mutex<Option<Parked>> = Mutex::new(None);
 fn android_main(app: AndroidApp) {
     use winit::platform::android::EventLoopBuilderExtAndroid as _;
     static ONCE: Once = Once::new();
-    *APP.lock().unwrap() = Some(app.clone());
     DESTROYED.store(false, Ordering::Relaxed);
+    let me = NEWEST.fetch_add(1, Ordering::Relaxed) + 1;
+    if let Some(last) = self::app() {
+        last.create_waker().wake();
+    }
+    // Until the last activity's loop has ended and parked the `App`; dropped after everything below, the event loop included.
+    let _owner = OWNER.lock().unwrap();
+    *APP.lock().unwrap() = Some(app.clone());
     SAVED.store(false, Ordering::Relaxed);
     // A new activity has no back callback or shake listener yet.
     BACK_ON.store(2, Ordering::Relaxed);
@@ -175,7 +185,7 @@ fn android_main(app: AndroidApp) {
         }), &el)
     };
     // eframe draws nothing while the activity is stopped, so without this tick the player would not see media-session commands or advance its queue.
-    while !DESTROYED.load(Ordering::Relaxed) {
+    while !DESTROYED.load(Ordering::Relaxed) && NEWEST.load(Ordering::Relaxed) == me {
         let idle = frames_stopped() && !PLAYING.load(Ordering::Relaxed);
         let wait = if idle { Duration::from_secs(5) } else { Duration::from_millis(250) };
         if let eframe::EframePumpStatus::Exit(_) = win.pump_eframe_app(&mut el, Some(wait)) {

@@ -21,3 +21,5 @@ panic = "abort"
 # librespot-core with OS = "linux" on Android (see vendor/librespot-core/src/config.rs).
 [patch.crates-io]
 librespot-core = { path = "vendor/librespot-core" }
+# winit that lets a reopened activity create an event loop again (see vendor/winit/src/event_loop.rs, `build`).
+winit = { path = "vendor/winit" }

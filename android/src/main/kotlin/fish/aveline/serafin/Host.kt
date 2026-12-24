@@ -158,6 +158,10 @@ class SerafinApp : android.app.Application() {
 
 /** The Rust UI is a NativeActivity; this starts the daemon service and relays what the player shows to the media session. */
 class SerafinActivity : NativeActivity() {
+    private companion object {
+        var newest: SerafinActivity? = null
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         intent?.getStringExtra("gallery")?.takeIf { it.isNotEmpty() }?.let {
             android.system.Os.setenv("SERAFIN_PHONE_GALLERY", it, true)
@@ -169,6 +173,7 @@ class SerafinActivity : NativeActivity() {
         }
         startForegroundService(Intent(this, DaemonService::class.java))
         thread { unpackMilkdrop() }
+        newest = this
         super.onCreate(savedInstanceState)
         // Without a request Android renders a GL app at 60 Hz even on a 120 Hz panel: ask for the fastest mode of the current resolution.
         @Suppress("DEPRECATION")
@@ -389,7 +394,11 @@ class SerafinActivity : NativeActivity() {
         volumeObserver?.let { runCatching { contentResolver.unregisterContentObserver(it) } }
         volumeObserver = null
         outputHandler.removeCallbacksAndMessages(null)
-        Playback.nativeDestroy()
+        // When Android made the next activity first, that one has already told this one's loop to end.
+        if (newest === this) {
+            newest = null
+            Playback.nativeDestroy()
+        }
         super.onDestroy()
     }
 
@@ -425,6 +434,11 @@ class SerafinActivity : NativeActivity() {
 
     /** Rust, when BACK has nothing left to close: send the task to the background like a launcher-started app would. */
     fun minimize() = runOnUiThread { moveTaskToBack(true) }
+
+    /** The system's BACK with nothing left to close. It only hides an app opened from its icon; opened any other way it would destroy the activity. */
+    override fun finishAfterTransition() {
+        moveTaskToBack(true)
+    }
 
     fun startLogin(service: String, url: String, token: String) {
         Login.state = 0
