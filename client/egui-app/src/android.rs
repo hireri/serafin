@@ -460,6 +460,11 @@ pub fn set_app_icon(which: u8) {
     call_activity("setAppIcon", "(I)V", &[JValue::Int(which as i32)]);
 }
 
+/// [`set_app_icon`] for when the app has been swiped away: the switch closes it.
+pub fn plan_app_icon(which: u8) {
+    call_activity("planAppIcon", "(I)V", &[jni::objects::JValue::Int(which as i32)]);
+}
+
 static START: OnceLock<Instant> = OnceLock::new();
 static LAST_FRAME_MS: AtomicU64 = AtomicU64::new(0);
 
@@ -478,15 +483,62 @@ fn call_activity_int(name: &str, sig: &str, args: &[jni::objects::JValue]) -> Op
     with_activity(|env, act| env.call_method(act, name, sig, args)?.i()).ok()
 }
 
-/// Blocking: shows the service's sign-in page (LoginActivity) and waits for it to finish. The page posts the credentials to the daemon itself.
-pub fn sign_in(service: &str, url: &str, token: &str) -> Result<(), String> {
+/// Shows a service's sign-in page in the app's own sheet. `page` is the address, for services without a fixed one.
+pub fn start_login(service: &str, page: &str, url: &str, token: &str) -> Result<(), String> {
     use jni::objects::JValue;
     with_activity(|env, act| {
-        let (s, u, t) = (env.new_string(service)?, env.new_string(url)?, env.new_string(token)?);
-        env.call_method(act, "startLogin", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V", &[JValue::Object(&s), JValue::Object(&u), JValue::Object(&t)])?;
+        let (s, p, u, t) = (env.new_string(service)?, env.new_string(page)?, env.new_string(url)?, env.new_string(token)?);
+        env.call_method(act, "startLogin", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V", &[JValue::Object(&s), JValue::Object(&p), JValue::Object(&u), JValue::Object(&t)])?;
         Ok(())
     }).map_err(|e| e.to_string())?;
-    std::thread::sleep(Duration::from_millis(500)); // let the activity reset the state before the first poll
+    crate::phone::login_begin(service);
+    Ok(())
+}
+
+/// Puts the page at `r`, in pixels, where its sheet has it at rest, `dy` further down for now.
+pub fn place_login(r: egui::Rect, dy: f32, show: bool) {
+    use jni::objects::JValueGen::{Bool, Float, Int};
+    static LAST: Mutex<Option<([i32; 4], f32, bool)>> = Mutex::new(None);
+    let at = [r.min.x, r.min.y, r.width(), r.height()].map(|v| v.round() as i32);
+    // Also when nothing moved, now and then: a page made after the last call has no place yet.
+    static AT: AtomicU64 = AtomicU64::new(0);
+    let ms = START.get_or_init(Instant::now).elapsed().as_millis() as u64;
+    if LAST.lock().unwrap().replace((at, dy, show)) == Some((at, dy, show)) && ms.saturating_sub(AT.load(Ordering::Relaxed)) < 200 {
+        return;
+    }
+    AT.store(ms, Ordering::Relaxed);
+    call_activity("placeLogin", "(IIIIFZ)V", &[Int(at[0]), Int(at[1]), Int(at[2]), Int(at[3]), Float(dy), Bool(show as u8)]);
+}
+
+/// Keeps the pairing scanner's camera going; how it is doing, as `Scan.kt` numbers it.
+pub fn poll_scan(ask: bool) -> i32 {
+    with_activity(|env, act| env.call_method(act, "pollScan", "(Z)I", &[jni::objects::JValue::Bool(ask as u8)])?.i()).unwrap_or(0)
+}
+
+pub fn stop_scan() {
+    call_activity("stopScan", "()V", &[]);
+}
+
+pub fn open_app_settings() {
+    call_activity("openAppSettings", "()V", &[]);
+}
+
+pub fn close_login() {
+    call_activity("closeLogin", "()V", &[]);
+}
+
+/// The site the sign-in page is on.
+pub fn login_host() -> String {
+    with_activity(|env, act| {
+        let s: jni::objects::JString = env.call_method(act, "loginHost", "()Ljava/lang/String;", &[])?.l()?.into();
+        let host = String::from(env.get_string(&s)?);
+        Ok(host)
+    }).unwrap_or_default()
+}
+
+/// Blocking: shows the service's sign-in page and waits for it to finish. The page posts the credentials to the daemon itself.
+pub fn sign_in(service: &str, url: &str, token: &str) -> Result<(), String> {
+    start_login(service, "", url, token)?;
     for _ in 0..(20 * 60 * 3) {
         match call_activity_int("loginState", "()I", &[]) {
             Some(1) => return Ok(()),
@@ -497,31 +549,12 @@ pub fn sign_in(service: &str, url: &str, token: &str) -> Result<(), String> {
     Err("sign-in timed out".into())
 }
 
-pub fn open_url(url: &str) {
-    use jni::objects::JValue;
-    let _ = with_activity(|env, act| {
-        let s = env.new_string(url)?;
-        env.call_method(act, "openUrl", "(Ljava/lang/String;)V", &[JValue::Object(&s)])?;
-        Ok(())
-    });
-}
-
-
 /// 0 running, 1 done, 2 closed without finishing.
 pub fn login_state() -> i32 {
     call_activity_int("loginState", "()I", &[]).unwrap_or(0)
 }
 
-/// Shows `url` in the sign-in page (Spotify's authorize link).
-pub fn open_login_page(url: &str) {
-    use jni::objects::JValue;
-    let _ = with_activity(|env, act| {
-        let (s, u, t) = (env.new_string("spotify")?, env.new_string(url)?, env.new_string("")?);
-        env.call_method(act, "startLogin", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V", &[JValue::Object(&s), JValue::Object(&u), JValue::Object(&t)])?;
-        Ok(())
-    });
-}
-
+/// The sign-in finished elsewhere, or was dismissed.
 pub fn finish_login(ok: bool) {
     call_activity("finishLogin", "(Z)V", &[jni::objects::JValue::Bool(ok as u8)]);
 }

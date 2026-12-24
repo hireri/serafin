@@ -1,4 +1,4 @@
-//! Listening-history sync between paired devices. Every frame is end-to-end encrypted with a key derived from a shared
+//! Listening-history sync between paired devices, and the channel their settings, profile and playback share. Every frame is end-to-end encrypted with a key derived from a shared
 //! secret and goes through the party server's `/relay` room, which stores nothing. Devices announce what they have
 //! (`hello`) and answer with the plays the other lacks, so any set of devices converges without server state.
 
@@ -41,6 +41,9 @@ struct Cfg {
     /// Take part in playback across devices.
     #[serde(default = "yes")]
     playback: bool,
+    /// Share settings with the other devices (`settings_sync`).
+    #[serde(default = "yes")]
+    settings: bool,
     /// What the other devices call this one; empty is the default name.
     #[serde(default)]
     device_name: String,
@@ -48,7 +51,7 @@ struct Cfg {
 
 impl Default for Cfg {
     fn default() -> Self {
-        Cfg { secret: None, device: String::new(), history: true, playback: true, device_name: String::new() }
+        Cfg { secret: None, device: String::new(), history: true, playback: true, settings: true, device_name: String::new() }
     }
 }
 
@@ -122,7 +125,12 @@ pub(crate) enum Msg {
         /// When the sender's profile (name and picture) last changed, so the receiver sends its own only if newer.
         #[serde(default)]
         pat: i64,
+        /// The sender shares settings.
+        #[serde(default)]
+        sets: bool,
     },
+    /// The sender's shared settings, each with when it was changed.
+    Settings { set: crate::settings_sync::Fields },
     /// The shared profile: the latest edit on any device wins. `avatar` is hex PNG.
     Profile { name: String, #[serde(default)] avatar: Option<String>, at: i64 },
     Plays { plays: Vec<Play> },
@@ -284,6 +292,17 @@ pub fn history_on() -> bool {
 
 pub fn playback_on() -> bool {
     load().playback
+}
+
+pub fn settings_on() -> bool {
+    load().settings
+}
+
+pub fn set_settings(on: bool) {
+    let mut c = load();
+    c.settings = on;
+    save(&c);
+    poke();
 }
 
 pub fn set_history(on: bool) {
@@ -528,7 +547,7 @@ fn wake(s: &std::net::TcpStream) {
 fn hello(ws: &mut tungstenite::WebSocket<MaybeTlsStream<std::net::TcpStream>>, key: &[u8; 32], me: &str, reply: bool) -> Result<(), String> {
     let hist = history_on();
     let have = if hist { local_plays().map(|p| newest(&p, me)).unwrap_or_default() } else { HashMap::new() };
-    send(ws, key, &Msg::Hello { dev: me.into(), have, reply, hist, who: who(), pat: crate::profile::stamp() })
+    send(ws, key, &Msg::Hello { dev: me.into(), have, reply, hist, who: who(), pat: crate::profile::stamp(), sets: settings_on() })
 }
 
 fn worker(gen: u64, secret: String, me: String, pokes: Receiver<()>) {
@@ -617,7 +636,7 @@ fn session(ws: &mut tungstenite::WebSocket<MaybeTlsStream<std::net::TcpStream>>,
 
 fn handle(ws: &mut tungstenite::WebSocket<MaybeTlsStream<std::net::TcpStream>>, key: &[u8; 32], me: &str, gen: u64, heard: &mut HashSet<String>, m: Msg) -> Result<(), String> {
     match m {
-        Msg::Hello { dev, have, reply, hist, who, pat } => {
+        Msg::Hello { dev, have, reply, hist, who, pat, sets } => {
             heard.insert(dev.clone());
             inbox(Msg::Ping { dev, who });
             // Plays only follow when something is missing, so a hello is also the "in sync" moment.
@@ -632,6 +651,9 @@ fn handle(ws: &mut tungstenite::WebSocket<MaybeTlsStream<std::net::TcpStream>>, 
             if pat < crate::profile::stamp() {
                 send(ws, key, &profile_msg())?;
             }
+            if let Some(m) = (sets && settings_on()).then(crate::settings_sync::message).flatten() {
+                send(ws, key, &m)?;
+            }
             if !reply {
                 hello(ws, key, me, true)?;
             }
@@ -641,6 +663,8 @@ fn handle(ws: &mut tungstenite::WebSocket<MaybeTlsStream<std::net::TcpStream>>, 
                 crate::tray::wake();
             }
         }
+        Msg::Settings { set } if settings_on() => crate::settings_sync::receive(set),
+        Msg::Settings { .. } => {}
         Msg::Ping { dev, who } => inbox(Msg::Ping { dev, who }),
         Msg::Bye { dev } => inbox(Msg::Bye { dev }),
         Msg::Now { dev, now } if playback_on() => inbox(Msg::Now { dev, now }),

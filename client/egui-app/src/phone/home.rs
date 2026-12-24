@@ -463,6 +463,7 @@ impl App {
         let (play, gel) = liquid::plain_press_button(ui, &own, "resume-play", go, 26., own.ax, false);
         icon_scaled(ui, if self.pl.playing { icon!("pause") } else { icon!("play") }, gel.rect.center(), 22., gel.scale, own.on_ax);
         squish(ui, from, cell.center(), 1. - 0.02 * k);
+        crate::onboarding::settle(ui, from, cell);
         if play.clicked() {
             self.pl.toggle(ui.ctx());
         } else if hit.clicked() {

@@ -311,7 +311,7 @@ fn spawn(id: &str, at: f32, height: u32) -> Result<Stream, String> {
 
 /// The Kotlin decoder (`VideoDecoder.kt`) pushes frames in here; each stream is a sink keyed by its id.
 #[cfg(target_os = "android")]
-mod native {
+pub(crate) mod native {
     use super::*;
     use jni::objects::{JByteBuffer, JClass};
     use jni::sys::{jboolean, jint, jlong};
@@ -329,7 +329,7 @@ mod native {
     static SINKS: Mutex<Option<HashMap<i32, Sink>>> = Mutex::new(None);
     static NEXT: AtomicI32 = AtomicI32::new(1);
 
-    pub fn open(tx: SyncSender<Raw>, ambient: Arc<AtomicBool>) -> i32 {
+    pub(super) fn open(tx: SyncSender<Raw>, ambient: Arc<AtomicBool>) -> i32 {
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         SINKS.lock().unwrap().get_or_insert_with(HashMap::new).insert(id, Sink { tx, ambient, glow_at: f32::NEG_INFINITY });
         id
@@ -341,7 +341,8 @@ mod native {
     }
 
     /// YUV_420_888 to opaque pixels, BT.709 limited range (what YouTube's video is). Strides are the planes' own.
-    fn yuv_to_rgb(w: usize, h: usize, y: &[u8], u: &[u8], v: &[u8], ys: usize, uvs: usize, uvp: usize) -> Option<Vec<Color32>> {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn yuv_to_rgb(w: usize, h: usize, y: &[u8], u: &[u8], v: &[u8], ys: usize, uvs: usize, uvp: usize) -> Option<Vec<Color32>> {
         if y.len() < (h - 1) * ys + w || u.len() < ((h - 1) / 2) * uvs + ((w - 1) / 2) * uvp + 1 || v.len() < ((h - 1) / 2) * uvs + ((w - 1) / 2) * uvp + 1 {
             return None;
         }

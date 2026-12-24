@@ -480,7 +480,7 @@ The name and picture you set in Settings are stored on this device. They're sent
 Parties are end-to-end encrypted: the invite link carries the key, and only people you let in can read what the party plays, who's in it, or anyone's name and picture. The party server (party.aveline.fish) only passes encrypted messages between members and never stores them. It sees your IP address and an anonymous ID for the party.
 
 **Linked devices**
-History sync and playback across your devices are encrypted on your device with a key only your linked devices have. The server passes it to your other devices while they're online and never stores it. It sees your IP address and an anonymous ID for your devices, nothing more. Unlinking removes the key from this device.
+History, settings and playback across your devices are encrypted on your device with a key only your linked devices have. The server passes it to your other devices while they're online and never stores it. It sees your IP address and an anonymous ID for your devices, nothing more. Unlinking removes the key from this device.
 
 **Network**
 Connections to the party server pass through Cloudflare.
@@ -913,6 +913,7 @@ impl App {
         if !self.begin_card(ui, pg) {
             p.hline((pg.x0 + if pg.narrow { 16. } else { 20. })..=(pg.x1 - if pg.narrow { 0. } else { 20. }), pg.y, egui::Stroke::new(1., if pg.narrow { t.s2 } else { t.s3.gamma_multiply(0.6) }));
         }
+        pg.rows += 1;
         if pg.narrow {
             return Some(self.phone_row(ui, pg, title, desc));
         }
@@ -923,7 +924,6 @@ impl App {
         if dy > 0. {
             trunc(p, pos2(pg.x0 + 20. + pg.pad, dy), w, desc, font(12.), t.tm);
         }
-        pg.rows += 1;
         pg.y += ROW_H;
         Some(pg.y - ROW_H / 2.)
     }
@@ -2064,7 +2064,7 @@ impl App {
             m => format!("Synced {} h ago", m / 60),
         });
         let desc = if !st.linked {
-            "Link your phone and computer once; plays from every source sync both ways".to_string()
+            "Link your phone and computer once; plays and settings sync both ways".to_string()
         } else if st.error.as_deref().is_some_and(|e| !e.is_empty()) {
             "Can't reach the server, retrying".to_string()
         } else if st.peers == 0 {
@@ -2072,16 +2072,21 @@ impl App {
         } else {
             format!("{} · {} other device{} online", ago.unwrap_or("Syncing".into()), st.peers, if st.peers == 1 { "" } else { "s" })
         };
-        if let Some(cy) = self.row(ui, pg, "Sync history with your other devices", &desc) {
+        if let Some(cy) = self.row(ui, pg, "Sync with your other devices", &desc) {
             if button(ui, &self.t, "sync-link", right, cy, if st.linked { "Show code" } else { "Link" }) {
                 self.link = Some(crate::link::Link::Show(crate::sync::new_code()));
             }
         }
         if st.linked {
-            let (mut history, mut playback) = (crate::sync::history_on(), crate::sync::playback_on());
+            let (mut history, mut settings, mut playback) = (crate::sync::history_on(), crate::sync::settings_on(), crate::sync::playback_on());
             if let Some(cy) = self.row(ui, pg, "Sync listening history", "Send and receive plays between your devices") {
                 if toggle(ui, &self.t, "sync-history", right, cy, &mut history) {
                     crate::sync::set_history(history);
+                }
+            }
+            if let Some(cy) = self.row(ui, pg, "Sync settings", "Theme, lyrics, Home, queue and sleep timer. Off keeps this device's settings its own") {
+                if toggle(ui, &self.t, "sync-settings", right, cy, &mut settings) {
+                    crate::sync::set_settings(settings);
                 }
             }
             if let Some(cy) = self.row(ui, pg, "Playback across devices", "Play on your other devices and control them from here; off while in a party") {
@@ -2097,7 +2102,7 @@ impl App {
                 }
                 ui.data_mut(|d| d.insert_temp(id, buf));
             }
-            if let Some(cy) = self.row(ui, pg, "Unlink this device", "Stops syncing; your history stays here") {
+            if let Some(cy) = self.row(ui, pg, "Unlink this device", "Stops syncing; your history and settings stay here") {
                 if danger_button(ui, &self.t, "sync-unlink", right, cy, "Unlink") {
                     self.link = Some(crate::link::Link::Unlink);
                 }
@@ -3255,6 +3260,11 @@ impl App {
     fn about_reset(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
         let right = pg.right();
         self.sec(ui, pg, "Reset");
+        if let Some(cy) = self.row(ui, pg, "Run setup again", "Accounts, your name and picture, and scrobbling. Nothing is signed out") {
+            if button(ui, &self.t, "setup-again", right, cy, "Start") {
+                self.setup_again(ui.ctx());
+            }
+        }
         if let Some(cy) = self.row(ui, pg, "Reset preferences", "Keeps your sign-ins and proxy") {
             let id = ui.scope_id().with("reset-armed");
             let armed = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
@@ -3355,7 +3365,10 @@ pub fn set_scale(ctx: &egui::Context, pct: u8) {
     ctx.set_zoom_factor(z);
     // The phone layout fills the window, so its window may stay as small as a small phone.
     let (w, h) = if crate::phone::is_phone() { (300., 400.) } else { (800., 560.) };
-    ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(vec2(w * z, h * z)));
+    // Setup keeps its window at one size.
+    if crate::phone::is_phone() || !crate::onboarding::active() {
+        ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(vec2(w * z, h * z)));
+    }
 }
 
 /// Points per mouse-wheel notch (egui's own default is 40).

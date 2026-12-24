@@ -64,6 +64,7 @@ private val ICON_ALIASES = arrayOf("LauncherFlat", "LauncherMetal", "LauncherFuz
 private const val ICON_DEFAULT = 1
 private const val PREFS = "serafin"
 private const val APP_ICON = "app_icon"
+private const val NEXT_ICON = "next_icon"
 
 /**
  * Enables the launcher alias for `which` and hides the others, so the home screen and app switcher use that icon.
@@ -184,7 +185,8 @@ class SerafinActivity : NativeActivity() {
         // The keyboard height goes to Rust when it changes, so the UI need not ask for it every frame.
         if (Build.VERSION.SDK_INT >= 30) {
             window.decorView.setOnApplyWindowInsetsListener { v, insets ->
-                Playback.nativeIme(insets.getInsets(android.view.WindowInsets.Type.ime()).bottom)
+                // The sign-in page makes room for its own keyboard.
+                Playback.nativeIme(if (Login.current == null) insets.getInsets(android.view.WindowInsets.Type.ime()).bottom else 0)
                 v.onApplyWindowInsets(insets)
             }
         } else {
@@ -238,6 +240,8 @@ class SerafinActivity : NativeActivity() {
     private var imeLayoutListener: android.view.ViewTreeObserver.OnGlobalLayoutListener? = null
     private var askedBt = false
     private var resumed = false
+    val inFront get() = resumed
+    private val scanner = Scanner(this)
     private var shakeWanted = false
     private var shakeRegistered = false
     private var lastShakeMs = -1_500L
@@ -362,6 +366,7 @@ class SerafinActivity : NativeActivity() {
 
     override fun onPause() {
         resumed = false
+        scanner.stop()
         updateShakeListener()
         super.onPause()
     }
@@ -390,6 +395,7 @@ class SerafinActivity : NativeActivity() {
 
     /** winit ignores onDestroy and NativeActivity then waits for the Rust thread to end, so tell it to leave its event loop first. */
     override fun onDestroy() {
+        Login.current?.dismiss()
         resumed = false
         shakeWanted = false
         updateShakeListener()
@@ -438,9 +444,12 @@ class SerafinActivity : NativeActivity() {
     /** Rust: the app icon picked in settings (0 flat, 1 metal, 2 fuzzy). Saved so the next launch starts with it. */
     fun setAppIcon(which: Int) {
         // commit, not apply: disabling the launching alias stops the process before an async write would land.
-        getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(APP_ICON, which).commit()
+        getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(APP_ICON, which).remove(NEXT_ICON).commit()
         applyAppIcon(this, which)
     }
+
+    /** Rust: like [setAppIcon] but once the app has been swiped away, since the switch closes it. */
+    fun planAppIcon(which: Int) = getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(NEXT_ICON, which).apply()
 
     /** Rust, when BACK has nothing left to close: send the task to the background like a launcher-started app would. */
     fun minimize() = runOnUiThread { moveTaskToBack(true) }
@@ -450,17 +459,31 @@ class SerafinActivity : NativeActivity() {
         moveTaskToBack(true)
     }
 
-    fun startLogin(service: String, url: String, token: String) {
+    /** Rust: `page` is the authorize link for services without a fixed one; `base` and `token` reach the daemon. */
+    fun startLogin(service: String, page: String, base: String, token: String) {
         Login.state = 0
-        startActivity(Intent(this, LoginActivity::class.java).putExtra("service", service).putExtra("url", url).putExtra("token", token))
+        runOnUiThread {
+            Login.current?.let { it.dismiss(); Login.state = 0 }
+            LoginPage(this, service, page, base, token)
+        }
     }
+
+    fun placeLogin(x: Int, y: Int, w: Int, h: Int, dy: Float, show: Boolean) = runOnUiThread { Login.current?.place(x, y, w, h, dy, show) }
+
+    /** Rust: keeps the camera for scanning a pairing code going and says how it is doing, a constant of `Scan.kt`. */
+    fun pollScan(ask: Boolean): Int = scanner.poll(ask)
+    fun stopScan() = runOnUiThread { scanner.stop() }
+    fun openAppSettings() = scanner.openSettings()
+
+    fun closeLogin() = runOnUiThread { Login.current?.dismiss() }
+
+    fun loginHost(): String = Login.host
 
     fun loginState(): Int = Login.state
 
-    /** Rust: the Spotify helper finished, so close the sign-in page. */
+    /** Rust: the sign-in finished elsewhere or was dismissed; the sheet closes on seeing this. */
     fun finishLogin(ok: Boolean) {
         Login.state = if (ok) 1 else 2
-        Login.current?.let { a -> a.runOnUiThread { a.close() } }
     }
 
     /** Rust: tab-separated lines (`id\tkind\tform\tactive\tname`) of every available music output. */
@@ -541,8 +564,6 @@ class SerafinActivity : NativeActivity() {
         }
     }
 
-    fun openUrl(url: String) = startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)))
-
     fun videoOpen(id: Int, url: String, token: String) = VideoDecoder.open(id, url, token)
     fun videoClose(id: Int) = VideoDecoder.close(id)
 
@@ -572,6 +593,7 @@ class SerafinActivity : NativeActivity() {
         if (code == 0) Playback.republish()
         else if (code == 1) asking?.complete(results.firstOrNull() == PackageManager.PERMISSION_GRANTED)
         else if (code == 2) Playback.nativeOutputsChanged()
+        else if (code == Scanner.REQUEST) scanner.answered(results)
         else super.onRequestPermissionsResult(code, perms, results)
     }
 
@@ -856,6 +878,11 @@ class DaemonService : Service() {
 
     /** Swiped from recents: stop playback and take the daemon down with the process, so the next launch is a cold start. */
     override fun onTaskRemoved(rootIntent: Intent?) {
+        val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        prefs.getInt(NEXT_ICON, -1).takeIf { it >= 0 }?.let {
+            prefs.edit().putInt(APP_ICON, it).remove(NEXT_ICON).commit()
+            applyAppIcon(this, it)
+        }
         stopSelf()
         android.os.Process.killProcess(android.os.Process.myPid())
     }

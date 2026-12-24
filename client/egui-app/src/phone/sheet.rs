@@ -57,12 +57,12 @@ const OPEN_SHARE: f32 = 0.66;
 /// Bottom sheet while `*open`; slides in and out with the shared spring. `build` lays out the content (title, rows, buttons) in a ui of the sheet's inner width.
 /// Pulling up grows a tall sheet to the top and then scrolls it (a short one gives a little). Closes (sets `*open = false`) on scrim tap, Esc, or a pull down.
 pub fn sheet(ctx: &Context, t: &Theme, id: impl std::hash::Hash + std::fmt::Debug, open: &mut bool, build: impl FnOnce(&mut Ui)) {
-    sheet_inner(ctx, t, id, open, false, false, false, 0., build);
+    sheet_inner(ctx, t, id, open, (false, true), false, false, 0., build);
 }
 
 /// [`sheet`] that keeps `above` points free over itself, however far it is pulled up.
 pub fn sheet_under(ctx: &Context, t: &Theme, id: impl std::hash::Hash + std::fmt::Debug, open: &mut bool, above: f32, build: impl FnOnce(&mut Ui)) {
-    sheet_inner(ctx, t, id, open, false, false, false, above, build);
+    sheet_inner(ctx, t, id, open, (false, true), false, false, above, build);
 }
 
 /// How far the sheet `id` has come to its opening height, 0..1, and how many points it still lies below that. Both hold
@@ -82,7 +82,23 @@ pub fn full_sheet(
     paused: bool,
     build: impl FnOnce(&mut Ui),
 ) {
-    sheet_inner(ctx, t, id, open, true, freeze_drag, paused, 0., build);
+    sheet_inner(ctx, t, id, open, (true, false), freeze_drag, paused, 0., build);
+}
+
+/// As tall as the screen allows whatever is in it, and floating on glass. `build` also gets where its content is when the sheet is at rest.
+pub fn page_sheet(ctx: &Context, t: &Theme, id: impl std::hash::Hash + std::fmt::Debug, open: &mut bool, build: impl FnOnce(&mut Ui, Rect)) {
+    let scr = super::layout::screen(ctx);
+    let m = metrics(ctx, scr);
+    let float = crate::glass::liquid_on();
+    let (side, under) = if float { (PAD - 4., (PAD - 4.).max(m.bottom)) } else { (0., 0.) };
+    let tall = scr.height() - m.top - 32. - under;
+    let span = super::layout::column(scr, 600.).shrink2(vec2(side + PAD, 0.));
+    let top = scr.max.y - under - tall + HANDLE_H;
+    let rest = Rect::from_min_max(pos2(span.min.x, top), pos2(span.max.x, top + tall - HANDLE_H - 16. - if float { 0. } else { m.bottom }));
+    sheet_inner(ctx, t, id, open, (true, true), false, false, 0., |ui| {
+        build(ui, rest);
+        ui.allocate_exact_size(rest.size(), Sense::hover());
+    });
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -91,7 +107,8 @@ fn sheet_inner(
     t: &Theme,
     id: impl std::hash::Hash + std::fmt::Debug,
     open: &mut bool,
-    full_open: bool,
+    // Opens to its whole height; floats on glass.
+    (full_open, floats): (bool, bool),
     freeze_drag: bool,
     paused: bool,
     above: f32,
@@ -126,7 +143,7 @@ fn sheet_inner(
     }
     let m = metrics(ctx, scr);
     // On glass a sheet floats: clear of the edges by what the blob above it is, and of the navigation bar.
-    let float = !full_open && crate::glass::liquid_on();
+    let float = floats && crate::glass::liquid_on();
     let (side, under) = if float { (PAD - 4., (PAD - 4.).max(m.bottom)) } else { (0., 0.) };
     let kb = (super::shell::ime(ctx) - m.bottom).max(0.);
     // The content's whole height (measured last frame), the tallest the sheet gets, and the height it opens to.

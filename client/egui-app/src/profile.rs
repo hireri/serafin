@@ -3,6 +3,7 @@
 use crate::backend::data_dir;
 use eframe::egui;
 use image::{imageops::FilterType, ImageFormat};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 const SIDE: u32 = 128;
@@ -112,7 +113,48 @@ pub fn save_name(name: &str) {
 }
 
 pub fn set_avatar_from_file(path: impl AsRef<std::path::Path>) -> Result<(), String> {
-    set_avatar_from_bytes(&std::fs::read(path).map_err(|e| e.to_string())?)
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    WANTED.fetch_add(1, Ordering::Relaxed);
+    set_avatar_from_bytes(&bytes)?;
+    keep_own();
+    OWN_AGAIN.store(true, Ordering::Relaxed);
+    Ok(())
+}
+
+/// Counts the pictures asked for, so an account's that arrives late does not replace a newer choice.
+static WANTED: AtomicU64 = AtomicU64::new(0);
+/// An account's picture is no longer the choice: the user picked a file, or the picture could not be fetched.
+static OWN_AGAIN: AtomicBool = AtomicBool::new(false);
+
+pub fn take_own_again() -> bool {
+    OWN_AGAIN.swap(false, Ordering::Relaxed)
+}
+
+/// The last picture of the user's own, kept while an account's is worn instead so it can be gone back to.
+static OWN: Mutex<Option<Option<Arc<[u8]>>>> = Mutex::new(None);
+
+fn own<R>(f: impl FnOnce(&mut Option<Arc<[u8]>>) -> R) -> R {
+    f(OWN.lock().unwrap().get_or_insert_with(|| std::fs::read(data_dir().join("profile-own.png")).ok().map(Into::into)))
+}
+
+pub fn own_uri() -> Option<String> {
+    own(|o| o.as_deref().map(avatar_uri))
+}
+
+/// Makes the present picture the user's own one.
+pub fn keep_own() {
+    if let Some(png) = current(|c| c.1.as_ref().map(|p| p.1.clone())) {
+        let _ = save(&data_dir().join("profile-own.png"), &png);
+        own(|o| *o = Some(png));
+    }
+}
+
+/// Back to the user's own picture.
+pub fn wear_own() {
+    WANTED.fetch_add(1, Ordering::Relaxed);
+    if let Some(Err(e)) = own(|o| o.clone()).map(|png| set_avatar_from_bytes(&png)) {
+        crate::toast::error(e);
+    }
 }
 
 pub fn set_avatar_from_bytes(bytes: &[u8]) -> Result<(), String> {
@@ -140,10 +182,15 @@ pub fn pick(ctx: &egui::Context) {
 /// Fetches the picture at `url` (an account's) and makes it the profile's.
 pub fn copy_from(ctx: &egui::Context, url: String) {
     let ctx = ctx.clone();
+    let n = WANTED.fetch_add(1, Ordering::Relaxed) + 1;
     std::thread::spawn(move || {
         let mut b = vec![];
         let got = ureq::get(&url).call().map_err(|e| e.to_string()).and_then(|r| std::io::Read::read_to_end(&mut std::io::Read::take(r.into_reader(), 8 << 20), &mut b).map_err(|e| e.to_string()));
+        if WANTED.load(Ordering::Relaxed) != n {
+            return;
+        }
         if let Err(e) = got.and_then(|_| set_avatar_from_bytes(&b)) {
+            OWN_AGAIN.store(true, Ordering::Relaxed);
             crate::toast::error(e);
         }
         ctx.request_repaint();
@@ -204,6 +251,9 @@ pub fn remember(png: Vec<u8>) {
 /// Once per frame: egui forgets bytes along with an evicted cover, so put our own picture and the party's back (cheap when they are there).
 pub fn keep(ctx: &egui::Context) {
     if let Some(png) = current(|c| c.1.as_ref().map(|p| p.1.clone())) {
+        register(ctx, png);
+    }
+    if let Some(png) = own(|o| o.clone()) {
         register(ctx, png);
     }
     for (uri, png) in REMOTE.lock().unwrap().iter() {

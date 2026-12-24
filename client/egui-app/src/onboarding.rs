@@ -1,5 +1,5 @@
-//! One-time setup on a fresh install: accounts, name and picture, scrobbling, pairing. On desktop it covers the page area
-//! inside the real, dimmed window; on the phone it is a stack of full-screen pages swiped vertically.
+//! One-time setup on a fresh install: accounts, name and picture, scrobbling, pairing. On desktop the window is
+//! small and only that until it opens up into the app; on the phone it is a stack of full-screen pages swiped vertically.
 //! Design: `client/design/onboarding-prototype.html`, `client/design/ONBOARDING-PLAN.md`. `SERAFIN_ONBOARDING=1` shows it again.
 
 use crate::app::App;
@@ -9,7 +9,7 @@ use crate::gfx::*;
 use crate::modal::{self, Kind};
 use crate::phone::{layout, motion, scroll, sheet};
 use crate::theme::Theme;
-use eframe::egui::{self, pos2, vec2, Align2, Color32, Context, Id, Key, Modifiers, Rect, Ui, UiBuilder};
+use eframe::egui::{self, pos2, vec2, Align2, Color32, Context, Id, Key, Modifiers, Rect, Ui, UiBuilder, Vec2};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Setup is up, so sign-ins report in their own rows instead of toasts.
@@ -43,6 +43,8 @@ struct Acct {
 
 /// Account rows in order: key (also the source type), label, accent hue while and after signing in.
 const ROWS: [(&str, &str, f32); 4] = [("youtube", "YouTube Music", 25.), ("spotify", "Spotify", 150.), ("soundcloud", "SoundCloud", 50.), ("server", "My server", 290.)];
+const NO_KEY: &str = "Needs an API key, in Settings";
+const NO_CLIENT: &str = "This build has no ListenBrainz key";
 const BAD: Color32 = Color32::from_rgb(0xe8, 0x6a, 0x5c);
 /// Setup going away, in seconds.
 const LEAVE: f64 = 0.26;
@@ -54,8 +56,6 @@ const SETTLE: f64 = 12.;
 pub struct Setup {
     step: Step,
     linked: bool,
-    /// When the step changed and which way, for the desktop's slide.
-    turned: (f64, f32),
     accts: [Acct; 4],
     /// The row being signed in, and since when.
     trying: Option<(usize, f64)>,
@@ -82,6 +82,40 @@ pub struct Setup {
     /// The last button was pressed, waiting for Home.
     ending: Option<f64>,
     left: Option<f64>,
+    /// Asked for in Settings: the player stays as the user has it.
+    again: bool,
+    /// Desktop: the size the window goes to afterwards, and whether maximized; set once setup has made it small.
+    win: Option<(Option<Vec2>, bool)>,
+    /// Desktop: when the window was told to open up.
+    grown: Option<f64>,
+    /// Desktop: when the wheel last moved.
+    wheel: f64,
+}
+
+const HELLO: &str = "Let's get your music in here";
+
+/// The desktop window during setup, in points. It can't be resized, which also has tiling window managers float it.
+pub const WINDOW: Vec2 = vec2(780., 480.);
+
+/// Whether this launch begins with setup, asked before there is a window or an app.
+pub fn due() -> bool {
+    std::env::var_os("SERAFIN_ONBOARDING").is_some()
+        || eframe::storage_dir("serafin").is_some_and(|d| std::fs::read_to_string(d.join("app.ron")).map_or(true, |s| s.contains("onboarded:false")))
+}
+
+/// The size a new window opens up to: generous, with some of the screen left around it.
+fn roomy(ctx: &Context) -> Vec2 {
+    let screen = ctx.input(|i| i.viewport().monitor_size).unwrap_or(vec2(1455., 910.));
+    (screen * 0.88).min(vec2(1600., 1000.)).max(vec2(800., 560.))
+}
+
+/// Resizes the window about its centre, where the system lets a window place itself.
+fn resize(ctx: &Context, size: Vec2) {
+    use egui::ViewportCommand as Cmd;
+    ctx.send_viewport_cmd(Cmd::InnerSize(size));
+    if let Some(o) = ctx.input(|i| i.viewport().outer_rect) {
+        ctx.send_viewport_cmd(Cmd::OuterPosition((o.center() - size / 2.).max(pos2(o.min.x.min(0.), o.min.y.min(0.)))));
+    }
 }
 
 impl Setup {
@@ -92,7 +126,6 @@ impl Setup {
         on.then(|| Setup {
             step: Step::Hi,
             linked: false,
-            turned: (f64::NEG_INFINITY, 1.),
             accts: Default::default(),
             trying: None,
             failed: None,
@@ -110,6 +143,10 @@ impl Setup {
             finger: None,
             ending: None,
             left: None,
+            again: false,
+            win: None,
+            grown: None,
+            wheel: 0.,
         })
     }
 
@@ -203,9 +240,9 @@ pub fn settle(ui: &Ui, from: egui::layers::ShapeIdx, r: Rect) {
     });
 }
 
-/// How far below its place the phone's dock still is.
-pub fn dock_drop(ctx: &Context) -> f32 {
-    landing(ctx).map_or(0., |(ms, _)| 170. * (1. - bezier(0.17, 0.84, 0.24, 1., ((ms - 110.) / 620.).clamp(0., 1.))))
+/// How far what frames the page still is from its place, 1 being out of sight: the phone's dock, the desktop's sidebar and bars.
+pub fn aside(ctx: &Context) -> f32 {
+    landing(ctx).map_or(0., |(ms, _)| 1. - bezier(0.17, 0.84, 0.24, 1., ((ms - 110.) / 620.).clamp(0., 1.)))
 }
 
 // ---- Drawing ----
@@ -236,8 +273,11 @@ fn field(ui: &mut Ui, t: &Theme, key: &str, r: Rect, text: &mut String, hint: &s
     }
     let inner = r.shrink2(vec2(13., 0.));
     let edit = egui::TextEdit::singleline(text).id(id).password(secret).frame(egui::Frame::NONE).font(font(14.5)).align(Align2::LEFT_CENTER);
-    let te = ui.put(inner, edit.hint_text(egui::RichText::new(hint).color(t.tm)).desired_width(inner.width()));
-    crate::phone::ime::bind(ui.ctx(), &te, text);
+    let mut te = ui.put(inner, edit.hint_text(egui::RichText::new(hint).color(t.tm)).desired_width(inner.width()));
+    // What Android's keyboard types arrives here, unseen by the field itself.
+    if crate::phone::ime::bind(ui.ctx(), &te, text) {
+        te.mark_changed();
+    }
     te
 }
 
@@ -260,12 +300,9 @@ fn logo(ui: &Ui, i: usize, c: egui::Pos2, size: f32) {
     icon(ui, colour.unwrap_or(plain), c, size, Color32::WHITE);
 }
 
-/// One faint wash of the accent from below and the mark, large and still.
-fn backdrop(ui: &Ui, t: &Theme, r: Rect, phone: bool) {
+/// One faint wash of the accent from below.
+fn backdrop(ui: &Ui, t: &Theme, r: Rect) {
     let p = ui.painter();
-    let size = if phone { r.width() } else { (r.width() * 0.55).clamp(320., 480.) };
-    let c = if phone { pos2(r.min.x + r.width() * 0.62, r.min.y + size * 0.52) } else { pos2(r.max.x - size * 0.3, r.min.y + size * 0.42) };
-    icon(ui, icon!("serafin"), c, size, t.tx.gamma_multiply(if t.dark { 0.045 } else { 0.05 }));
     glow(p, pos2(r.center().x, r.max.y + r.height() * 0.12), r.width().max(r.height()) * 0.62, t.ax.gamma_multiply(if t.dark { 0.10 } else { 0.08 }));
 }
 
@@ -275,21 +312,15 @@ impl App {
         self.setup.as_ref().is_some_and(Setup::covers)
     }
 
-    /// How dim the sidebar and title bar are for setup, 1 when they are not.
-    pub(crate) fn setup_dim(&self, ctx: &Context) -> f32 {
-        1. - 0.62 * tween(ctx, Id::NULL.with("setup-dim"), self.in_setup() as u8 as f32, if reduced_motion() { 0. } else { 0.4 }, ease_out)
-    }
 
-    /// Makes `ui` a picture of itself while setup is up: dimmed, and dead to the pointer.
-    pub(crate) fn setup_mute(&self, ui: &mut Ui) {
-        let k = self.setup_dim(ui.ctx());
-        if k < 1. {
-            ui.multiply_opacity(k);
-        }
-        if self.in_setup() {
-            ui.visuals_mut().disabled_alpha = 1.;
-            ui.disable();
-        }
+    /// Setup once more, from Settings; it ends on Home.
+    pub(crate) fn setup_again(&mut self, ctx: &Context) {
+        self.phone.dock.tab = Default::default();
+        self.go(crate::app::Route::Home);
+        // Where the last run's pages and its way out came to rest.
+        ctx.data_mut(|d| ["setup-pos", "setup-up", "setup-corner"].map(|k| d.remove::<motion::Spring>(Id::NULL.with(k))));
+        self.setup = Setup::start(true).map(|s| Setup { again: true, ..s });
+        ctx.request_repaint();
     }
 
     /// Reads the accounts and moves a running sign-in along.
@@ -407,14 +438,24 @@ impl App {
             let now = ctx.input(|i| i.time);
             let ready = matches!(&*self.data.home.lock(), State::Ready(_) | State::Failed(_));
             if ready || now - t0 > HOME_WAIT {
-                (s.ending, s.left) = (None, Some(now));
-                ACTIVE.store(false, Ordering::Relaxed);
-                if !reduced_motion() {
-                    let view = ctx.content_rect();
-                    ctx.data_mut(|d| d.insert_temp(land_id(), (now, view)));
-                }
+                self.setup_leave(ctx, s);
             }
             ctx.request_repaint();
+        }
+    }
+
+    /// Hands over to the app.
+    fn setup_leave(&mut self, ctx: &Context, s: &mut Setup) {
+        let now = ctx.input(|i| i.time);
+        (s.ending, s.left) = (None, Some(now));
+        ACTIVE.store(false, Ordering::Relaxed);
+        if crate::phone::is_phone() {
+            crate::phone::gesture::haptic(crate::phone::gesture::Haptic::Confirm);
+            // The desktop lands once its window has opened up.
+            if !reduced_motion() {
+                let view = ctx.content_rect();
+                ctx.data_mut(|d| d.insert_temp(land_id(), (now, view)));
+            }
         }
     }
 
@@ -434,7 +475,7 @@ impl App {
         if to as usize == s.at() {
             return;
         }
-        (s.step, s.turned) = (all[to as usize], (ctx.input(|i| i.time), by.signum() as f32));
+        s.step = all[to as usize];
         ctx.memory_mut(|m| m.stop_text_input());
         if s.step == Step::Extra {
             self.scrobbler.refresh(ctx);
@@ -452,31 +493,79 @@ impl App {
             crate::sync::unlink();
         }
         // The first song brings up the bar over the page; the side player waits to be opened.
-        self.player_open = false;
+        self.player_open &= s.again;
         s.ending = Some(ctx.input(|i| i.time));
         ctx.request_repaint();
     }
 
     /// One page's content from `y` down, `w` wide at `x`; returns the y below it. `foot` puts the buttons under it (phone).
-    fn setup_body(&mut self, ui: &mut Ui, s: &mut Setup, step: Step, (x, mut y, w): (f32, f32, f32), foot: bool) -> f32 {
+    fn setup_body(&mut self, ui: &mut Ui, s: &mut Setup, step: Step, (mut x, mut y, mut w): (f32, f32, f32), foot: bool) -> f32 {
         let (t, ctx) = (self.t, ui.ctx().clone());
         let p = ui.painter().clone();
+        // The desktop has the title on the left and what to do about it beside.
+        let (top, title_w) = (y, if foot { w } else { 250. });
+        let beside = |x: &mut f32, y: &mut f32, w: &mut f32| {
+            if !foot {
+                (*x, *y, *w) = (*x + 290., top, *w - 290.);
+            }
+        };
         match step {
+            Step::Hi if !foot => {
+                // Under the logo, which `setup_logo` draws.
+                y += 156.;
+                p.text(pos2(x + w / 2., y), Align2::CENTER_TOP, HELLO, font_w(40., Weight::Bold), t.tx);
+                y += 54.;
+            }
             Step::Hi => {
-                icon(ui, icon!("serafin"), pos2(x + 23., y + 28.), 60., t.ax);
-                y = heading(ui, &t, x, y + 84., w, "Bring your music", "Connect what you already listen on.");
-                if foot {
-                    y += 96.;
-                }
+                self.setup_logo(ui, pos2(x + w / 2., y + 60.), 150., 150., s.step == Step::Hi && s.covers());
+                let mut job = egui::text::LayoutJob::simple(HELLO.into(), font_w(36., Weight::Bold), t.tx, w.min(330.));
+                job.halign = egui::Align::Center;
+                let g = p.layout_job(job);
+                let tall = g.size().y;
+                p.galley(pos2(x + w / 2., y + 138.), g, t.tx);
+                // The two stand in the middle of the screen, what to press at its foot.
+                y += 138. + tall + layout::screen(&ctx).height() * 0.17;
             }
             Step::Linked => {
                 let name = crate::profile::name();
-                self.avatar(ui, crate::profile::picture_uri().as_deref(), pos2(x + 36., y + 36.), 36., Some(&name));
                 let hey = if name.is_empty() { "Hey again".to_string() } else { format!("Hey again, {name}") };
-                y = heading(ui, &t, x, y + 92., w, &hey, "Sign in here and you're set.") + 8.;
+                let pic = crate::profile::picture_uri();
+                if foot {
+                    self.avatar(ui, pic.as_deref(), pos2(x + 48., y + 48.), 48., Some(&name));
+                    y = heading(ui, &t, x, y + 118., w, &hey, "") + 18.;
+                } else {
+                    let end = heading(ui, &t, x, y, title_w, &hey, "");
+                    self.avatar(ui, pic.as_deref(), pos2(x + 48., end + 22. + 48.), 48., Some(&name));
+                    beside(&mut x, &mut y, &mut w);
+                }
+                // What the other device brings, and what it can't.
+                let sy = crate::sync::status();
+                let here = sy.peers > 0 || sy.last_sync.is_some();
+                let rows = [
+                    (icon!("macct"), "Name and picture", true, !name.is_empty()),
+                    (icon!("hist"), "Listening history", crate::sync::history_on(), here),
+                    (icon!("gear"), "Settings", crate::sync::settings_on(), here),
+                ];
+                for (ic, label, _, there) in rows.into_iter().filter(|r| r.2) {
+                    let cy = y + 27.;
+                    icon(ui, ic, pos2(x + 12., cy), 20., t.tm);
+                    trunc(&p, pos2(x + 38., cy), w - 130., label, font_w(15., Weight::Semi), t.tx);
+                    if there {
+                        icon(ui, icon!("check"), pos2(x + w - 16., cy), 18., t.ax);
+                    } else {
+                        p.text(pos2(x + w, cy), Align2::RIGHT_CENTER, "Waiting", font(13.5), t.tm);
+                    }
+                    y += 54.;
+                    p.hline(x..=x + w, y, egui::Stroke::new(1., t.tx.gamma_multiply(0.08)));
+                }
+                icon(ui, icon!("lock"), pos2(x + 12., y + 27.), 20., t.ax);
+                trunc(&p, pos2(x + 38., y + 27.), w - 130., "Your accounts", font_w(15., Weight::Semi), t.tx);
+                p.text(pos2(x + w, y + 27.), Align2::RIGHT_CENTER, "Sign in next", font_w(13.5, Weight::Semi), t.ax);
+                y += 54.;
             }
             Step::Accounts => {
-                y = heading(ui, &t, x, y, w, "Your accounts", "Sign-ins stay on this device.") + 22.;
+                y = heading(ui, &t, x, y, title_w, "Your accounts", "Sign-ins stay on this device.") + 22.;
+                beside(&mut x, &mut y, &mut w);
                 for i in 0..ROWS.len() {
                     if i > 0 {
                         p.hline(x..=x + w, y, egui::Stroke::new(1., t.tx.gamma_multiply(0.08)));
@@ -487,9 +576,9 @@ impl App {
                 }
             }
             Step::You => {
-                y = heading(ui, &t, x, y, w, if s.linked { "Still you?" } else { "What should we call you?" }, "Friends see this in parties.") + 22.;
-                self.setup_faces(ui, s, x, y);
-                y += 70. + 14.;
+                y = heading(ui, &t, x, y, title_w, if s.linked { "Still you?" } else { "What should we call you?" }, "Friends see this in parties.") + 22.;
+                beside(&mut x, &mut y, &mut w);
+                y += self.setup_faces(ui, s, x, y, w);
                 let r = Rect::from_min_size(pos2(x, y), vec2(w, 42.));
                 if field(ui, &t, "name", r, &mut s.name, "Your name", false).changed() {
                     s.named = true;
@@ -497,11 +586,12 @@ impl App {
                 y += 42.;
             }
             Step::Extra => {
-                y = heading(ui, &t, x, y, w, "Keep a record of what you play?", "") + 18.;
+                y = heading(ui, &t, x, y, title_w, "Keep a record of what you play?", "") + 18.;
+                beside(&mut x, &mut y, &mut w);
                 let (fm, lb) = (self.scrobbler.cfg().unwrap_or_default(), self.scrobbler.lb().unwrap_or_default());
                 let rows = [
-                    ("Last.fm", "Scrobble every song", fm.configured, fm.logged_in, fm.username, self.scrobbler.waiting()),
-                    ("ListenBrainz", "The open one", lb.configured, lb.logged_in, lb.username, self.scrobbler.lb_waiting()),
+                    ("Last.fm", if fm.configured { "" } else { NO_KEY }, fm.configured, fm.logged_in, fm.username, self.scrobbler.waiting()),
+                    ("ListenBrainz", if lb.configured { "" } else { NO_CLIENT }, lb.configured, lb.logged_in, lb.username, self.scrobbler.lb_waiting()),
                 ];
                 for (i, (label, line, can, on, who, waiting)) in rows.into_iter().enumerate() {
                     if i > 0 {
@@ -510,8 +600,9 @@ impl App {
                     let row = Rect::from_min_size(pos2(x, y), vec2(w, 58.));
                     let cy = row.center().y;
                     let who = who.filter(|_| on);
-                    trunc(&p, pos2(x, cy - 9.), w - 110., label, font_w(15., Weight::Semi), t.tx);
-                    trunc(&p, pos2(x, cy + 10.), w - 110., who.as_deref().unwrap_or(line), font(12.5), t.tm);
+                    let line = who.as_deref().unwrap_or(line);
+                    trunc(&p, pos2(x, if line.is_empty() { cy } else { cy - 9. }), w - 110., label, font_w(15., Weight::Semi), t.tx);
+                    trunc(&p, pos2(x, cy + 10.), w - 110., line, font(12.5), t.tm);
                     if on {
                         icon(ui, icon!("check"), pos2(row.max.x - 16., cy), 18., t.ax);
                     } else {
@@ -531,22 +622,22 @@ impl App {
                         }
                         if !can {
                             use crate::tip::Tip;
-                            ui.interact(b, ui.scope_id().with(("scrobble-why", i)), egui::Sense::hover()).tip_unless(false, &t, "Needs an API key, in Settings");
+                            ui.interact(b, ui.scope_id().with(("scrobble-why", i)), egui::Sense::hover()).tip_unless(false, &t, if i == 0 { NO_KEY } else { NO_CLIENT });
                         }
                     }
                     y += 58.;
                 }
                 if let Some((code, unused)) = &s.code {
-                    y += 26.;
-                    p.text(pos2(x, y), Align2::LEFT_TOP, "Add your phone", font_w(18., Weight::Bold), t.tx);
-                    y += 36.;
-                    let side = modal::paint_qr(&p, ctx.pixels_per_point(), &crate::sync::link_url(code), pos2(x, y), 148.);
+                    y += 8.;
+                    p.hline(x..=x + w, y, egui::Stroke::new(1., t.tx.gamma_multiply(0.08)));
+                    y += 20.;
+                    let side = modal::paint_qr(&p, ctx.pixels_per_point(), &crate::sync::link_url(code), pos2(x, y), 124.);
                     let at = pos2(x + side + 20., y + side / 2.);
-                    if *unused {
-                        trunc(&p, at, w - side - 20., "Point its camera here.", font(14.), t.tm);
-                    } else {
-                        icon(ui, icon!("check"), at + vec2(9., 0.), 18., t.ax);
-                        trunc(&p, at + vec2(26., 0.), w - side - 46., "Your phone is linked.", font(14.), t.tx);
+                    let tw = w - side - 20.;
+                    trunc(&p, if *unused { at } else { at - vec2(0., 12.) }, tw, "Add your phone", font_w(18., Weight::Bold), t.tx);
+                    if !*unused {
+                        icon(ui, icon!("check"), at + vec2(9., 13.), 18., t.ax);
+                        trunc(&p, at + vec2(26., 13.), tw - 26., "Your phone is linked.", font(14.), t.tx);
                     }
                     y += side;
                 }
@@ -554,20 +645,53 @@ impl App {
         }
         if foot {
             y += 22.;
-            let b = Rect::from_min_size(pos2(x, y), vec2(w, 50.));
-            if button(ui, &t, ("next", step as u8), b, self.setup_next(s, step), true) {
-                self.setup_go(&ctx, s, 1);
-            }
-            y += 50.;
             if step == Step::Hi {
-                let b = b.translate(vec2(0., 56.));
-                if button(ui, &t, "pc", b, "I use Serafin on my PC", false) {
+                let (label, f) = ("I use Serafin on my PC", font_w(15., Weight::Semi));
+                let tw = text_w(&p, label, f.clone()) + 28.;
+                let b = Rect::from_center_size(pos2(x + w / 2., y + 24.), vec2(tw + 32., 48.));
+                let hit = press(ui, "setup-pc", b);
+                let ink = t.tx.gamma_multiply(1. - 0.4 * held(ui, &hit));
+                icon(ui, icon!("desktop"), pos2(b.min.x + 26., b.center().y), 18., ink);
+                p.text(pos2(b.min.x + 44., b.center().y), Align2::LEFT_CENTER, label, f, ink);
+                if hit.clicked() {
                     s.scan = true;
                 }
-                y += 56.;
+                y += 48. + 16.;
             }
+            if self.setup_arrow(ui, s, step, pos2(x + w / 2., y + 30.), 30.) {
+                self.setup_go(&ctx, s, 1);
+            }
+            y += 60.;
         }
         y
+    }
+
+    /// On to the next page. The circle fills once the page has what it asks for; before that it still skips ahead.
+    fn setup_arrow(&self, ui: &Ui, s: &Setup, step: Step, c: egui::Pos2, r: f32) -> bool {
+        use crate::tip::Tip;
+        let t = self.t;
+        let done = match step {
+            // Nothing to have done yet.
+            Step::Hi => !crate::phone::is_phone(),
+            Step::Accounts => s.any(),
+            Step::You => !s.name.trim().is_empty(),
+            _ => true,
+        };
+        let hit = press(ui, ("setup-next", step as u8), Rect::from_center_size(c, egui::Vec2::splat(r * 2.)));
+        let hit = if crate::phone::is_phone() { hit } else { hit.tip(&t, self.setup_next(s, step)) };
+        let (press, from, p) = (held(ui, &hit), mark(ui), ui.painter());
+        let k = tween(ui.ctx(), Id::NULL.with(("setup-fill", step as u8)), done as u8 as f32, if reduced_motion() { 0. } else { 0.35 }, ease_out);
+        p.circle_filled(c, r, t.s2);
+        p.circle_stroke(c, r - 1., egui::Stroke::new(1.5, t.tx.gamma_multiply(0.22 * (1. - k))));
+        p.circle_filled(c, r * k, t.ax);
+        let ink = t.tx.lerp_to_gamma(t.on_ax, k);
+        if s.ending.is_some() {
+            crate::page::spinner(p, c, 10., ui.input(|i| i.time) as f32, ink);
+        } else {
+            icon(ui, if step == Step::Extra { icon!("play") } else { icon!("adown") }, c, r * 0.8, ink);
+        }
+        squish(ui, from, c, 1. - 0.05 * press);
+        hit.clicked()
     }
 
     fn setup_next(&self, s: &Setup, step: Step) -> &'static str {
@@ -586,7 +710,7 @@ impl App {
         let (label, tx, tw) = (ROWS[i].1, row.min.x + 58., row.width() - 58. - 110.);
         let c = pos2(row.min.x + 22., cy);
         if a.on && !phone && i != 3 {
-            self.setup_face(ui, s, i, c, 20., t.s1);
+            self.setup_face(ui, s, i, c, 20., self.setup_ground());
         } else {
             logo(ui, i, c, 28.);
         }
@@ -627,37 +751,78 @@ impl App {
         logo(ui, i, b, r * 0.68);
     }
 
-    fn setup_faces(&mut self, ui: &mut Ui, s: &mut Setup, x: f32, y: f32) {
-        let (t, ctx) = (self.t, ui.ctx().clone());
-        let mut c = pos2(x + 35., y + 35.);
-        let bg = if crate::phone::is_phone() || crate::glass::liquid_on() { t.s0 } else { t.s1 };
-        let ring = |c| ui.painter().circle_stroke(c, 36., egui::Stroke::new(2., t.ax));
+    /// The pictures to choose from, in a strip out to the phone's edges: the user's own first, which is also where one is added
+    /// and stays while an account's is worn.
+    fn setup_faces(&mut self, ui: &mut Ui, s: &mut Setup, x: f32, y: f32, w: f32) -> f32 {
+        const R: f32 = 32.;
+        const GAP: f32 = 82.;
+        let (t, ctx, bg) = (self.t, ui.ctx().clone(), self.setup_ground());
+        if let Some(f) = ctx.input(|i| i.raw.dropped_files.first().cloned()) {
+            if let Err(e) = crate::profile::set_avatar_from_file(f.path()) {
+                crate::toast::error(e);
+            }
+        }
+        if crate::profile::take_own_again() {
+            s.pic = None;
+        }
+        // One from before setup, or from a linked computer, counts as the user's own.
+        if s.pic.is_none() && crate::profile::own_uri().is_none() {
+            crate::profile::keep_own();
+        }
+        let own = crate::profile::own_uri();
+        // By what was chosen, not by what is worn yet: an account's picture takes a moment to arrive.
+        let worn = own.is_some() && s.pic.is_none() && own == crate::profile::picture_uri();
+
+        let pad = 24.;
+        let row = Rect::from_min_size(pos2(x - pad, y - 4.), vec2(w + 2. * pad, 78.));
+        let n = 1 + s.accts.iter().filter(|a| a.on && a.pic.is_some()).count();
+        let off = crate::phone::home::hscroll(ui, Id::NULL.with("setup-faces"), row, n as f32 * GAP - 12. + 2. * pad, false);
+        let mut strip = ui.new_child(UiBuilder::new().max_rect(row));
+        strip.shrink_clip_rect(row);
+        let ui = &mut strip;
+        let ring = |c| ui.painter().circle_stroke(c, R + 4., egui::Stroke::new(2., t.ax));
+        let around = |c| Rect::from_center_size(c, egui::Vec2::splat(R * 2. + 6.));
+
+        let mut c = pos2(x + 35. - off, y + 35.);
+        let hit = press(ui, "setup-own", around(c));
+        let over = hit.hovered() || ctx.input(|i| !i.raw.hovered_files.is_empty());
+        let ink = if over && !crate::phone::is_phone() { t.tx } else { t.tm };
+        let mut add = hit.clicked() && (own.is_none() || worn);
+        if own.is_some() {
+            if worn {
+                ring(c);
+            }
+            self.avatar(ui, own.as_deref(), c, R, Some(&s.name));
+            let b = c + vec2(23., 23.);
+            add |= press(ui, "setup-add", Rect::from_center_size(b, vec2(30., 30.))).clicked();
+            ui.painter().circle_filled(b, 13., bg);
+            ui.painter().circle_filled(b, 11., t.s3);
+            icon(ui, icon!("plus"), b, 13., t.tx);
+        } else {
+            let dash: Vec<_> = (0..=64).map(|i| c + egui::Vec2::angled(i as f32 / 64. * std::f32::consts::TAU) * 34.).collect();
+            ui.painter().extend(egui::Shape::dashed_line(&dash, egui::Stroke::new(1.5, ink), 4., 4.));
+            icon(ui, icon!("plus"), c, 22., ink);
+        }
+        if add {
+            crate::profile::pick(&ctx);
+        } else if hit.clicked() {
+            crate::profile::wear_own();
+            s.pic = None;
+        }
         for i in 0..4 {
             let Some(url) = s.accts[i].pic.clone().filter(|_| s.accts[i].on) else { continue };
-            if press(ui, ("setup-face", i), Rect::from_center_size(c, vec2(70., 70.))).clicked() {
+            c.x += GAP;
+            if press(ui, ("setup-face", i), around(c)).clicked() {
                 crate::profile::copy_from(&ctx, url.clone());
                 s.pic = Some(url.clone());
             }
-            self.setup_face(ui, s, i, c, 32., bg);
+            // Under the picture, whose badge crosses it.
             if s.pic.as_ref() == Some(&url) {
                 ring(c);
             }
-            c.x += 82.;
+            self.setup_face(ui, s, i, c, R, bg);
         }
-        if let Some(own) = crate::profile::picture_uri().filter(|_| s.pic.is_none()) {
-            self.avatar(ui, Some(&own), c, 32., Some(&s.name));
-            ring(c);
-            c.x += 82.;
-        }
-        let hit = press(ui, "setup-own", Rect::from_center_size(c, vec2(70., 70.)));
-        let ink = if hit.hovered() { t.tx } else { t.tm };
-        let dash: Vec<_> = (0..=64).map(|i| c + egui::Vec2::angled(i as f32 / 64. * std::f32::consts::TAU) * 34.).collect();
-        ui.painter().extend(egui::Shape::dashed_line(&dash, egui::Stroke::new(1.5, ink), 4., 4.));
-        icon(ui, icon!("plus"), c, 22., ink);
-        if hit.clicked() {
-            s.pic = None;
-            crate::profile::pick(&ctx);
-        }
+        70. + 14.
     }
 
     /// The form for an own server, `w` wide from `(x, y)`; returns the y below it.
@@ -684,64 +849,196 @@ impl App {
         !self.sources.form_state().0 && [&f.url, &f.user, &f.secret].iter().all(|v| !v.trim().is_empty())
     }
 
+    /// The pages in `area`, one above the other and as far along as `s.pos` is. The phone's stand on `at`, the desktop's start there.
+    fn setup_pages(&mut self, ui: &mut Ui, s: &mut Setup, area: Rect, (x, w): (f32, f32), at: f32, foot: bool) {
+        let ctx = ui.ctx().clone();
+        for (i, &step) in steps(s.linked).iter().enumerate() {
+            let off = i as f32 - s.pos;
+            if off.abs() >= 1. {
+                continue;
+            }
+            // Content sits low, by the thumb on the phone, so its height places it: measured last frame, hidden on the first.
+            let hid = Id::NULL.with(("setup-h", step as u8));
+            let tall = ctx.data(|d| d.get_temp::<f32>(hid));
+            let mut b = ui.new_child(UiBuilder::new().id_salt(("setup-page", step as u8)).max_rect(area));
+            if tall.is_none() {
+                b.set_opacity(0.);
+                ctx.request_repaint();
+            } else if !foot {
+                b.shrink_clip_rect(area);
+                // The first page's title is gone before it gets to the logo above it.
+                b.multiply_opacity((1. - off.abs() * if step == Step::Hi { 3. } else { 1. }).max(0.));
+            }
+            if step != s.step || !s.covers() {
+                b.visuals_mut().disabled_alpha = 1.;
+                b.disable();
+            }
+            let y0 = at - if foot { tall.unwrap_or(0.) } else { 0. } + off * area.height();
+            let y1 = self.setup_body(&mut b, s, step, (x, y0, w), foot);
+            if tall.is_none_or(|t| (t - (y1 - y0)).abs() > 0.5) {
+                ctx.data_mut(|d| d.insert_temp(hid, y1 - y0));
+                ctx.request_repaint();
+            }
+        }
+    }
+
     // ---- Desktop ----
 
-    /// Setup over the page area `r`, the rest of the window staying as it is.
-    pub(crate) fn setup_desktop(&mut self, ui: &mut Ui, r: Rect, full: Rect) {
-        let Some(mut s) = self.setup.take() else { return };
+    /// What setup is drawn on: the window's own ground, so opening up doesn't change it.
+    fn setup_ground(&self) -> Color32 {
+        if !crate::phone::is_phone() && crate::glass::liquid_on() && !self.t.dark { self.t.s1 } else { self.t.s0 }
+    }
+
+    /// The app's logo, `size` wide. A click swaps it for the next kind. It is drawn once at `made` and scaled from there, so
+    /// that moving it does not draw it anew every frame.
+    fn setup_logo(&mut self, ui: &mut Ui, c: egui::Pos2, size: f32, made: f32, live: bool) {
+        const POP: f64 = 0.28;
         let (t, ctx, now) = (self.t, ui.ctx().clone(), ui.input(|i| i.time));
+        let id = Id::NULL.with("setup-logo");
+        let (at, was) = ctx.data(|d| d.get_temp::<(f64, u8)>(id)).unwrap_or((f64::NEG_INFINITY, 0));
+        let p = if reduced_motion() { 1. } else { ((now - at) / POP).min(1.) as f32 };
+        // The old one shrinks, the new one comes out of it a little too big.
+        let (which, pop) = if p < 0.35 { (was, 1. - 0.2 * p / 0.35) } else { (self.opts.logo.min(2), 0.8 + 0.2 * ease_out((p - 0.35) / 0.65) + 0.08 * ((p - 0.35) / 0.65 * std::f32::consts::PI).sin()) };
+        if p < 1. {
+            ctx.request_repaint();
+        }
+        let mut art = ui.new_child(UiBuilder::new());
+        if crate::phone::is_phone() {
+            // A drag there turns the page, not the logo.
+            art.visuals_mut().disabled_alpha = 1.;
+            art.disable();
+        }
+        match which {
+            1 => crate::logo3d::show(&mut art, c, made, size / made * pop, t.ax),
+            2 => crate::logo3d::show_fuzzy(&mut art, c, made, size / made * pop, t.ax),
+            _ => icon_scaled(ui, icon!("serafin"), c, made * 1.07, size / made * pop, t.ax),
+        }
+        let hit = press(ui, "setup-logo", Rect::from_center_size(c, vec2(size, size)));
+        if live && hit.clicked() {
+            ctx.data_mut(|d| d.insert_temp(id, (now, self.opts.logo.min(2))));
+            self.opts.logo = (self.opts.logo.min(2) + 1) % 3;
+            crate::phone::gesture::haptic(crate::phone::gesture::Haptic::Tick);
+            #[cfg(target_os = "android")]
+            crate::android::plan_app_icon(self.opts.logo);
+            if self.opts.logo == 1 {
+                crate::logo3d::push(&ctx, hit.interact_pointer_pos().map_or(Vec2::ZERO, |m| (m - c) / (size / 2.)));
+            }
+            ctx.request_repaint();
+        }
+    }
+
+    /// Setup, alone in the window; false once it is over and the app may show.
+    pub(crate) fn setup_desktop(&mut self, ui: &mut Ui, full: Rect) -> bool {
+        use egui::ViewportCommand as Cmd;
+        let Some(mut s) = self.setup.take() else { return false };
+        let (t, ctx, now) = (self.t, ui.ctx().clone(), ui.input(|i| i.time));
+        let (before, maximized) = *s.win.get_or_insert_with(|| {
+            let max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+            if max {
+                ctx.send_viewport_cmd(Cmd::Maximized(false));
+            }
+            ctx.send_viewport_cmd(Cmd::MinInnerSize(WINDOW));
+            ctx.send_viewport_cmd(Cmd::MaxInnerSize(WINDOW));
+            resize(&ctx, WINDOW);
+            ((s.again && !max).then(|| full.size()), max)
+        });
         let away = s.left.map_or(0., |t0| if reduced_motion() { 1. } else { ((now - t0) / (LEAVE * 0.7)).min(1.) as f32 });
+        ui.painter().rect_filled(full, 0., self.setup_ground());
         if away >= 1. {
-            return;
+            let t0 = *s.grown.get_or_insert_with(|| {
+                // Only now: Wayland doesn't say which screen a window is on until it has been shown.
+                let size = before.unwrap_or_else(|| roomy(&ctx));
+                // Held to its new size until it has it: Hyprland, for one, goes by the limits and not by what is asked for.
+                ctx.send_viewport_cmd(Cmd::MaxInnerSize(if maximized { Vec2::INFINITY } else { size }));
+                if maximized {
+                    ctx.send_viewport_cmd(Cmd::Maximized(true));
+                } else {
+                    ctx.send_viewport_cmd(Cmd::MinInnerSize(size));
+                    resize(&ctx, size);
+                }
+                now
+            });
+            ctx.request_repaint();
+            // Lands when the window has its room; a tiled one never changes.
+            if full.width() > WINDOW.x + 40. && now - t0 > 0.05 || now - t0 > 0.6 {
+                ctx.send_viewport_cmd(Cmd::MaxInnerSize(Vec2::INFINITY));
+                crate::settings::set_scale(&ctx, self.opts.ui_scale);
+                if !reduced_motion() {
+                    ctx.data_mut(|d| d.insert_temp(land_id(), (now, full)));
+                }
+                return false;
+            }
+            self.setup = Some(s);
+            return true;
         }
         if s.covers() {
             self.setup_tick(&ctx, &mut s);
         } else {
             ctx.request_repaint();
         }
-        let liquid = crate::glass::liquid_on();
-        let mut owned = App::region(ui, if liquid { full } else { r });
+        let mut owned = App::region(ui, full);
         let ui = &mut owned;
         ui.set_opacity(1. - away);
-        let area = if liquid { full } else { r };
-        // Takes every click the page beneath would get.
-        ui.interact(r, ui.scope_id().with("setup-cover"), egui::Sense::click_and_drag());
-        if liquid {
-            ui.painter().rect_filled(area, 0., if t.dark { t.s0 } else { t.s1 });
-        } else {
-            ui.painter().rect_filled(area, rad(18.), t.s1);
+        // Takes every click the page beneath would get, and moves the window.
+        if ui.interact(full, ui.scope_id().with("setup-cover"), egui::Sense::click_and_drag()).drag_started_by(egui::PointerButton::Primary) {
+            ctx.send_viewport_cmd(Cmd::StartDrag);
         }
-        let mut inner = App::region(ui, r);
-        let ui = &mut inner;
-        backdrop(ui, &t, r, false);
+        // A window that can't be made small has setup in its middle.
+        let r = Rect::from_center_size(full.center(), WINDOW.min(full.size()));
+        backdrop(ui, &t, full);
+        // Pages turn as on the phone: with the arrow, the keys, or one push of the wheel each.
+        let free = s.covers() && s.ending.is_none() && !s.server && self.link.is_none();
+        let (wheel, keys) = ctx.input(|i| {
+            let dy: f32 = i.events.iter().map(|e| if let egui::Event::MouseWheel { delta, .. } = e { delta.y } else { 0. }).sum();
+            let any = |ks: &[Key]| ks.iter().any(|k| i.key_pressed(*k));
+            (dy, any(&[Key::ArrowDown, Key::PageDown]) as i32 - any(&[Key::ArrowUp, Key::PageUp]) as i32)
+        });
+        let mut by = if ctx.memory(|m| m.focused().is_some()) { 0 } else { keys };
+        if wheel != 0. {
+            // A touchpad keeps sending long after the push.
+            if now - s.wheel > 0.14 {
+                by = -wheel.signum() as i32;
+            }
+            s.wheel = now;
+        }
+        // Only the last button ends setup.
+        if free && by != 0 && (0..steps(s.linked).len() as i32).contains(&(s.at() as i32 + by)) {
+            self.setup_go(&ctx, &mut s, by);
+        }
+        s.pos = motion::drag(&ctx, Id::NULL.with("setup-pos"), None, s.at() as f32, motion::PAGE);
+        let feed = r.with_max_y(r.max.y - 92.);
+        self.setup_pages(ui, &mut s, feed, (r.min.x + 40., r.width() - 80.), r.min.y + 108., false);
+        if s.pos.fract() > 0.001 {
+            // What goes up is gone before it gets to the logo.
+            let (top, ground) = (Rect::from_min_size(r.min, vec2(r.width(), 70.)), self.setup_ground());
+            ui.painter().rect_filled(top, 0., ground);
+            ui.painter().add(fade_v(top.translate(vec2(0., 70.)).with_max_y(r.min.y + 104.), ground, ground.gamma_multiply(0.)));
+        }
+        // From the middle of the first page to the corner of the others, in its own time.
+        let k = motion::drag(&ctx, Id::NULL.with("setup-corner"), None, (s.at() > 0) as u8 as f32, (90., 19.)).clamp(0., 1.);
+        // Up first, then across: straight there it would run over the next page's title.
+        let c = pos2(egui::lerp(r.center().x..=r.min.x + 60., k), egui::lerp(r.min.y + 172.0..=r.min.y + 52., 1. - (1. - k).powi(3)));
+        let size = egui::lerp(150f32..=44., k);
+        self.setup_logo(ui, c, size, if k >= 0.999 { 44. } else { 150. }, s.covers());
+        if self.opts.custom_titlebar {
+            let c = pos2(full.max.x - 28., full.min.y + 28.);
+            let hit = press(ui, "setup-close", Rect::from_center_size(c, vec2(32., 32.)));
+            icon(ui, icon!("x"), c, 15., if hit.hovered() { t.tx } else { t.tm });
+            if hit.clicked() {
+                ctx.send_viewport_cmd(Cmd::Close);
+            }
+        }
 
-        let (x, w) = (r.min.x + 56., (r.width() - 112.).min(520.));
-        let top = r.min.y + self.page_top_inset() + if liquid { 30. } else { 44. };
-        let k = if reduced_motion() { 1. } else { bezier(0.2, 0., 0., 1., ((now - s.turned.0) / 0.28).clamp(0., 1.) as f32) };
-        if k < 1. {
-            ctx.request_repaint();
-        }
-        let y = if s.step == Step::Hi { r.center().y - 90. } else { top };
-        {
-            let mut b = ui.new_child(UiBuilder::new().max_rect(r));
-            b.multiply_opacity(k);
-            let (step, slide) = (s.step, 18. * s.turned.1 * (1. - k));
-            self.setup_body(&mut b, &mut s, step, (x + slide, y, w), false);
-        }
-
-        let (step, bottom) = (s.step, r.max.y - 20.);
-        let label = self.setup_next(&s, step);
-        let bw = |l: &str| text_w(ui.painter(), l, font_w(13.5, Weight::Semi)) + 36.;
-        let next = Rect::from_min_max(pos2(r.max.x - 20. - bw(label), bottom - 36.), pos2(r.max.x - 20., bottom));
-        let other = if step == Step::Hi { "Skip setup" } else { "Back" };
-        let back = Rect::from_min_max(pos2(next.min.x - 8. - bw(other), next.min.y), pos2(next.min.x - 8., next.max.y));
-        let enter = !s.server && self.link.is_none() && modal::enter(&ctx);
-        if button(ui, &t, "next", next, label, true) || enter {
+        let (step, c) = (s.step, pos2(r.max.x - 28. - 26., r.max.y - 24. - 26.));
+        if self.setup_arrow(ui, &s, step, c, 26.) || free && modal::enter(&ctx) {
             self.setup_go(&ctx, &mut s, 1);
         }
+        let other = if s.first() { "Skip setup" } else { "Back" };
+        let bw = text_w(ui.painter(), other, font_w(14., Weight::Semi)) + 20.;
+        let back = Rect::from_min_size(pos2(c.x - 26. - 8. - bw, c.y - 18.), vec2(bw, 36.));
         let hit = press(ui, "setup-back", back);
-        ui.painter().text(back.center(), Align2::CENTER_CENTER, other, font_w(13.5, Weight::Semi), if hit.hovered() { t.tx } else { t.tm });
-        if hit.clicked() && step == Step::Hi {
+        ui.painter().text(back.center(), Align2::CENTER_CENTER, other, font_w(14., Weight::Semi), if hit.hovered() { t.tx } else { t.tm });
+        if hit.clicked() && s.first() {
             self.setup_end(&ctx, &mut s);
         } else if hit.clicked() {
             self.setup_go(&ctx, &mut s, -1);
@@ -766,6 +1063,7 @@ impl App {
             }
         }
         self.setup = Some(s);
+        true
     }
 
     // ---- Phone ----
@@ -776,7 +1074,9 @@ impl App {
         let (t, ctx, now) = (self.t, ui.ctx().clone(), ui.input(|i| i.time));
         let m = layout::metrics(&ctx, full);
         let away = s.left.map_or(0., |t0| if reduced_motion() { 1. } else { ((now - t0) / LEAVE).min(1.) as f32 });
-        if away >= 1. {
+        let h = full.height();
+        let up = Id::NULL.with("setup-up");
+        if away >= 1. && (reduced_motion() || ctx.data(|d| d.get_temp::<motion::Spring>(up)).is_none_or(|l| l.x > h * 0.95)) {
             return;
         }
         if s.covers() {
@@ -789,57 +1089,42 @@ impl App {
         ui.set_opacity(1. - away);
         ui.interact(full, ui.scope_id().with("setup-cover"), egui::Sense::click_and_drag());
         ui.painter().rect_filled(full, 0., t.s0);
-        backdrop(ui, &t, full, true);
-        // Leaving, its content lifts away while the ground fades where it is.
+        backdrop(ui, &t, full);
+        // Leaving, its content goes up like a lock screen's while the ground fades where it is.
         let from = mark(ui);
+        ui.set_opacity(1.);
 
         // Pages turn like a feed. The whole page is the handle, buttons included: a press that moves is no click.
         let (n, at) = (steps(s.linked).len(), s.at() as f32);
         let pan = scroll::vertical_in(&ctx, full, false).filter(|_| s.covers() && s.ending.is_none() && !scroll::modal(&ctx));
-        let h = full.height();
+        let last = s.at() + 1 == n;
         match pan {
             Some((dy, None)) => s.finger = Some(s.finger.unwrap_or(s.pos) - dy / h),
             Some((_, Some(v))) => {
                 if let Some(f) = s.finger.take() {
                     let by = turn(f - at, -v / h);
-                    // Only the last button ends setup, so a swipe there springs back.
-                    if by != 0 && (0. ..n as f32).contains(&(at + by as f32)) {
+                    if by > 0 && last {
+                        // Past the last page is the app, there at once: the hand has already opened it.
+                        self.setup_go(&ctx, &mut s, by);
+                        self.setup_leave(&ctx, &mut s);
+                        motion::kick(&ctx, up, -v);
+                    } else if by > 0 || at > 0. {
                         self.setup_go(&ctx, &mut s, by);
                     }
                 }
             }
             None => s.finger = None,
         }
-        let give = |f: f32| if f < 0. { f * 0.3 } else if f > n as f32 - 1. { n as f32 - 1. + (f - n as f32 + 1.) * 0.3 } else { f };
+        let give = |f: f32| if f < 0. { f * 0.3 } else { f.min(n as f32 - 1.) };
+        // Pulled up past the last page, everything comes along.
+        let pulled = s.finger.filter(|_| last).map(|f| (f - at).max(0.) * h);
+        let lift = motion::drag(&ctx, up, pulled, if s.covers() { 0. } else { h * 1.1 }, motion::P).max(0.);
         s.pos = motion::drag(&ctx, Id::NULL.with("setup-pos"), s.finger.map(give), s.at() as f32, motion::PAGE);
 
         let col = layout::column(full, 480.);
         let (x, w) = (col.min.x + 24., col.width() - 48.);
         let low = full.max.y - ime.max(m.bottom) - 24.;
-        for (i, &step) in steps(s.linked).iter().enumerate() {
-            let off = i as f32 - s.pos;
-            if off.abs() >= 1. {
-                continue;
-            }
-            // Content sits low, by the thumb, so its height places it: measured last frame, hidden on the first.
-            let hid = Id::NULL.with(("setup-h", step as u8));
-            let tall = ctx.data(|d| d.get_temp::<f32>(hid));
-            let mut b = ui.new_child(UiBuilder::new().id_salt(("setup-page", step as u8)).max_rect(full));
-            if tall.is_none() {
-                b.set_opacity(0.);
-                ctx.request_repaint();
-            }
-            if step != s.step || !s.covers() {
-                b.visuals_mut().disabled_alpha = 1.;
-                b.disable();
-            }
-            let y0 = low - tall.unwrap_or(0.) + off * h;
-            let y1 = self.setup_body(&mut b, &mut s, step, (x, y0, w), true);
-            if tall.is_none_or(|t| (t - (y1 - y0)).abs() > 0.5) {
-                ctx.data_mut(|d| d.insert_temp(hid, y1 - y0));
-                ctx.request_repaint();
-            }
-        }
+        self.setup_pages(ui, &mut s, full, (x, w), low, true);
 
         // What stays put: back, and the accounts gathered so far.
         let top = full.min.y + m.top + 34.;
@@ -850,23 +1135,31 @@ impl App {
                 self.setup_go(&ctx, &mut s, -1);
             }
         }
-        let x0 = full.center().x - (s.stack.len().saturating_sub(1)) as f32 * 17.;
+        // The ones already there make room as the next one comes in, once the card that brought it is out of the way.
+        let many = tween(&ctx, Id::NULL.with("setup-stack"), s.stack.len() as f32, if reduced_motion() { 0. } else { 0.5 }, ease_out);
+        let x0 = full.center().x - (many - 1.).max(0.) * 17.;
         for (n, &(i, t0)) in s.stack.iter().enumerate() {
-            let k = if reduced_motion() { 1. } else { bezier(0.2, 0., 0., 1., ((now - t0) / 0.45).clamp(0., 1.) as f32) };
+            let k = if reduced_motion() { 1. } else { bezier(0.2, 0., 0., 1., ((now - t0 - 0.12) / 0.5).clamp(0., 1.) as f32) };
             if k < 1. {
                 ctx.request_repaint();
             }
             let mut f = ui.new_child(UiBuilder::new().max_rect(full));
             f.multiply_opacity(k);
-            let c = pos2(x0 + n as f32 * 34., top - 14. * (1. - k));
-            f.painter().circle_filled(c, 24., t.s0);
-            self.setup_face(&f, &s, i, c, 22., t.s0);
+            let (c, size) = (pos2(x0 + n as f32 * 34., top + 26. * (1. - k)), 0.6 + 0.4 * k);
+            f.painter().circle_filled(c, 24. * size, t.s0);
+            self.setup_face(&f, &s, i, c, 22. * size, t.s0);
         }
-        if away > 0. {
-            let up = egui::emath::TSTransform::from_translation(vec2(0., -0.35 * h * ease_out(away)));
+        if lift > 0. {
+            let tf = egui::emath::TSTransform::from_translation(vec2(0., -lift));
+            let alpha = 1. - (lift / h).min(1.);
             ctx.graphics_mut(|g| {
                 let list = g.entry(ui.layer_id());
-                list.transform_range(from, list.next_idx(), up);
+                for i in from.0..list.next_idx().0 {
+                    list.mutate_shape(egui::layers::ShapeIdx(i), |s| {
+                        s.transform(tf);
+                        egui::epaint::shape_transform::adjust_colors(&mut s.shape, move |c| *c = c.gamma_multiply(alpha));
+                    });
+                }
             });
         }
 
@@ -925,10 +1218,12 @@ impl App {
 
         let mut open = s.scan;
         let mut typed = false;
-        sheet::sheet(ctx, &t, "setup-scan", &mut open, |ui| {
+        let mut read = None;
+        sheet::full_sheet(ctx, &t, "setup-scan", &mut open, false, false, |ui| {
             sheet::title(ui, &t, "Scan the code on your PC");
-            sheet::message(ui, &t, "On your PC, open Settings, find Sync across devices and press Link. Then point this phone's camera at the code and tap Open in Serafin.", 15.);
             ui.add_space(8.);
+            read = crate::phone::scan::view(ui, &t);
+            ui.add_space(16.);
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 52.), egui::Sense::hover());
             typed = sheet::button(ui, "Type the code instead", t.s3, t.tx, r);
         });
@@ -936,7 +1231,14 @@ impl App {
             open = false;
             self.link = Some(crate::link::Link::Enter(String::new()));
         }
+        if let Some(code) = read.filter(|_| open) {
+            crate::phone::gesture::haptic(crate::phone::gesture::Haptic::Confirm);
+            open = !crate::link::pair(&code);
+        }
         s.scan = open;
+        if !open && !sheet::visible(ctx, "setup-scan") {
+            crate::phone::scan::close(ctx);
+        }
     }
 }
 

@@ -1,32 +1,29 @@
 package fish.aveline.serafin
 
 import android.annotation.SuppressLint
-import android.app.Activity
-import android.content.res.Configuration
 import android.graphics.Bitmap
-import android.graphics.Color
 import android.graphics.Outline
-import android.graphics.drawable.GradientDrawable
-import android.os.Bundle
+import android.graphics.PixelFormat
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.view.Gravity
-import android.view.MotionEvent
-import android.view.VelocityTracker
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewOutlineProvider
+import android.view.WindowInsets
 import android.view.WindowManager
-import android.view.animation.PathInterpolator
 import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
-import android.widget.LinearLayout
-import android.widget.TextView
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
 import org.json.JSONObject
+import java.io.ByteArrayInputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
@@ -36,7 +33,9 @@ import kotlin.concurrent.thread
 /** Outcome of the running sign-in, polled by the Rust side (`backend::sign_in`): 0 running, 1 done, 2 cancelled or failed. */
 object Login {
     @Volatile var state = 0
-    @Volatile var current: LoginActivity? = null
+    /** The site the page is on, shown above it. */
+    @Volatile var host = ""
+    @Volatile var current: LoginPage? = null
 }
 
 private const val YT_START = "https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fmusic.youtube.com%2F"
@@ -84,130 +83,54 @@ fun clearSiteCookies(service: String) {
 }
 
 /**
- * The service's own sign-in page in a WebView, in a sheet over the app, as the desktop helper does it: the credentials go from here straight to the
- * daemon (`/auth/youtube`, `/auth/soundcloud`) and never pass through the Rust UI.
+ * The service's own sign-in page in a WebView, over the glass sheet the Rust side draws (`phone/login_sheet.rs`), which also moves it. The
+ * credentials go from here straight to the daemon (`/auth/youtube`, `/auth/soundcloud`, `/listenbrainz/auth/finish`) and never pass through
+ * the Rust UI. A NativeActivity's own views are never drawn, so the page has a window of its own.
  */
-class LoginActivity : Activity() {
+@SuppressLint("SetJavaScriptEnabled")
+class LoginPage(private val act: SerafinActivity, private val service: String, page: String, private val base: String, private val token: String) {
     private val main = Handler(Looper.getMainLooper())
-    private lateinit var web: WebView
-    private lateinit var service: String
-    private lateinit var base: String
-    private lateinit var token: String
     private val posted = AtomicBoolean(false)
     private val rejected = ConcurrentHashMap.newKeySet<String>()
-    private lateinit var sheet: LinearLayout
-    private lateinit var address: TextView
-    private var closing = false
-    private val ease = PathInterpolator(0.2f, 0f, 0f, 1f)
+    private val web = WebView(act)
+    private var loaded = false
+    private var shown = false
+    private var wanted = false
+    private var gone = false
+    private val back: Any? = if (Build.VERSION.SDK_INT >= 33) OnBackInvokedCallback { Playback.nativeBack(2, 0f) } else null
 
-    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+    private val root = object : FrameLayout(act) {
+        override fun dispatchKeyEvent(e: KeyEvent): Boolean {
+            if (e.keyCode != KeyEvent.KEYCODE_BACK) return super.dispatchKeyEvent(e)
+            if (e.action == KeyEvent.ACTION_UP && !e.isCanceled) Playback.nativeBack(2, 0f)
+            return true
+        }
 
-    /** The page under a handle and its address, on a sheet that leaves a strip of the app showing above it. */
-    @SuppressLint("ClickableViewAccessibility")
-    private fun buildSheet() {
-        window.setWindowAnimations(0)
-        window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-        dim(0f)
-        val dark = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
-        val paper = Color.parseColor(if (dark) "#1C1C1F" else "#FAFAFA")
-        val ink = Color.parseColor(if (dark) "#A6A6AD" else "#5F5F66")
-        window.navigationBarColor = paper
-        val round = dp(28)
-        val handle = View(this).apply {
-            background = GradientDrawable().apply { cornerRadius = dp(2).toFloat(); setColor(ink); alpha = 110 }
+        override fun onAttachedToWindow() {
+            super.onAttachedToWindow()
+            if (Build.VERSION.SDK_INT >= 33) findOnBackInvokedDispatcher()?.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, back as OnBackInvokedCallback)
         }
-        address = TextView(this).apply {
-            setTextColor(ink)
-            textSize = 12f
-            gravity = Gravity.CENTER
-            maxLines = 1
-            text = " "
-        }
-        val head = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(0, dp(12), 0, dp(10))
-            addView(handle, LinearLayout.LayoutParams(dp(36), dp(4)))
-            addView(address, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
-        }
-        sheet = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(paper)
-            isClickable = true
-            clipToOutline = true
-            // Rounded at the top only: the lower corners lie below the sheet's edge.
-            outlineProvider = object : ViewOutlineProvider() {
-                override fun getOutline(v: View, o: Outline) = o.setRoundRect(0, 0, v.width, v.height + round, round.toFloat())
-            }
-            addView(head, LinearLayout.LayoutParams(-1, -2))
-            addView(web, LinearLayout.LayoutParams(-1, 0, 1f))
-        }
-        web.setBackgroundColor(paper)
-        val screen = resources.displayMetrics
-        val root = FrameLayout(this).apply {
-            setOnClickListener { close() }
-            addView(sheet, FrameLayout.LayoutParams(minOf(screen.widthPixels, dp(600)), -1, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { topMargin = screen.heightPixels * 12 / 100 })
-        }
-        setContentView(root)
-
-        var from = 0f
-        var speed: VelocityTracker? = null
-        head.setOnTouchListener { _, e ->
-            when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    from = e.rawY
-                    speed = VelocityTracker.obtain()
-                }
-                MotionEvent.ACTION_MOVE -> place((e.rawY - from).coerceAtLeast(0f))
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    speed?.computeCurrentVelocity(1000)
-                    val v = speed?.yVelocity ?: 0f
-                    speed?.recycle()
-                    speed = null
-                    if (e.actionMasked == MotionEvent.ACTION_UP && (v > dp(600) || (sheet.translationY > dp(120) && v > -dp(200)))) close() else glide(0f) {}
-                }
-            }
-            // The view moves with the finger, so its speed is measured on the screen.
-            speed?.let { t -> MotionEvent.obtain(e).apply { setLocation(e.rawX, e.rawY) }.also(t::addMovement).recycle() }
-            true
-        }
-        sheet.translationY = screen.heightPixels.toFloat()
-        sheet.post { glide(0f) {} }
     }
 
-    private fun dim(k: Float) {
-        window.attributes = window.attributes.apply { dimAmount = 0.55f * k }
+    @Suppress("DEPRECATION")
+    private val params = WindowManager.LayoutParams(
+        1, 1, WindowManager.LayoutParams.TYPE_APPLICATION_PANEL,
+        WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
+        PixelFormat.TRANSLUCENT,
+    ).apply {
+        gravity = Gravity.TOP or Gravity.LEFT
+        token = act.window.decorView.windowToken
+        if (Build.VERSION.SDK_INT >= 30) setFitInsetsTypes(0)
+        // The page shrinks by the inset below instead; before Android 11 the window has to.
+        softInputMode = if (Build.VERSION.SDK_INT >= 30) WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING else WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
     }
 
-    private fun place(y: Float) {
-        sheet.translationY = y
-        dim((1f - y / sheet.height.coerceAtLeast(1)).coerceIn(0f, 1f))
-    }
-
-    private fun glide(to: Float, then: () -> Unit) {
-        sheet.animate().translationY(to).setDuration(320).setInterpolator(ease).setUpdateListener { place(sheet.translationY) }.withEndAction(then).start()
-    }
-
-    /** Slides the sheet away and ends the sign-in, which counts as cancelled unless it went through. */
-    fun close() {
-        if (closing) return
-        closing = true
-        if (Login.state == 0) Login.state = 2
-        glide(sheet.height.toFloat()) { finish() }
-    }
-
-    @Deprecated("Deprecated in Java")
-    override fun onBackPressed() = close()
-
-    @SuppressLint("SetJavaScriptEnabled")
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        service = intent.getStringExtra("service").orEmpty()
-        base = intent.getStringExtra("url").orEmpty()
-        token = intent.getStringExtra("token").orEmpty()
-        Login.state = 0
+    init {
+        Login.host = ""
         Login.current = this
-        web = WebView(this).apply {
+        val round = 18 * act.resources.displayMetrics.density
+        web.apply {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             if (service == "soundcloud") {
@@ -216,8 +139,17 @@ class LoginActivity : Activity() {
                 settings.useWideViewPort = true
                 settings.loadWithOverviewMode = true
             }
+            clipToOutline = true
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(v: View, o: Outline) = o.setRoundRect(0, 0, v.width, v.height, round)
+            }
+            alpha = 0f
         }
-        buildSheet()
+        root.addView(web, FrameLayout.LayoutParams(-1, -1))
+        if (Build.VERSION.SDK_INT >= 30) root.setOnApplyWindowInsetsListener { v, insets ->
+            v.setPadding(0, 0, 0, insets.getInsets(WindowInsets.Type.ime()).bottom)
+            insets
+        }
         CookieManager.getInstance().apply {
             setAcceptCookie(true)
             setAcceptThirdPartyCookies(web, true)
@@ -226,16 +158,26 @@ class LoginActivity : Activity() {
         clearSiteCookies(service)
         val host = if (service == "youtube") "https://music.youtube.com" else "https://soundcloud.com"
         web.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean = catchReply(request.url)
+
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
-                address.text = android.net.Uri.parse(url).host.orEmpty()
+                Login.host = android.net.Uri.parse(url).host.orEmpty()
+            }
+
+            override fun onPageCommitVisible(view: WebView, url: String) {
+                loaded = true
+                fade()
             }
 
             override fun onPageFinished(view: WebView, url: String) {
+                loaded = true
+                fade()
                 if (service == "youtube" && url.startsWith(host)) readYouTube(host)
                 if (service == "soundcloud") checkSoundCloud(url)
             }
 
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                if (catchReply(request.url)) return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
                 if (service == "soundcloud" && !posted.get() && request.url.host?.endsWith("soundcloud.com") == true) {
                     val auth = request.requestHeaders.entries.firstOrNull { it.key.equals("Authorization", ignoreCase = true) }?.value?.trim()
                     if (auth != null && auth.startsWith("OAuth ", ignoreCase = true)) {
@@ -246,11 +188,50 @@ class LoginActivity : Activity() {
                 return null
             }
         }
-        // Spotify: `url` is the authorize link the helper printed. Spotify then redirects to the helper's localhost listener, which this
-        // same WebView loads; the Rust side closes the page once the helper has finished.
-        web.loadUrl(when (service) { "youtube" -> YT_START; "soundcloud" -> SC_START; else -> base })
+        // Spotify, Last.fm and ListenBrainz: `page` is the authorize link. Spotify then redirects to the helper's localhost listener, which
+        // this same WebView loads; ListenBrainz's redirect is caught here, as Android has no HTTP server class for the daemon to listen with.
+        web.loadUrl(when (service) { "youtube" -> YT_START; "soundcloud" -> SC_START; else -> page })
         // SoundCloud is a single-page app: sign-in changes the page without a load event, so look for the cookie on a timer.
         if (service == "soundcloud") watchSoundCloud()
+    }
+
+    /** The page's place in window pixels when the sheet is at rest, and how far below that it is now. */
+    fun place(x: Int, y: Int, w: Int, h: Int, dy: Float, show: Boolean) {
+        if (gone || act.isFinishing || act.isDestroyed) return
+        val moved = params.x != x || params.y != y || params.width != w || params.height != h
+        params.x = x; params.y = y; params.width = w; params.height = h
+        runCatching {
+            if (root.parent == null) act.windowManager.addView(root, params) else if (moved) act.windowManager.updateViewLayout(root, params)
+        }.onFailure { Log.w("SerafinLogin", "can't place the page: $it") }
+        root.translationY = dy
+        wanted = show
+        fade()
+    }
+
+    private fun fade() {
+        val on = wanted && loaded
+        if (on == shown) return
+        shown = on
+        web.animate().alpha(if (on) 1f else 0f).setDuration(if (on) 200 else 100).start()
+    }
+
+    /** ListenBrainz sends the browser back to a localhost address with the outcome in its query. */
+    private fun catchReply(url: android.net.Uri): Boolean {
+        if (service != "listenbrainz" || url.host != "127.0.0.1" || url.path != "/callback") return false
+        post("/listenbrainz/auth/finish", JSONObject().put("query", url.encodedQuery.orEmpty()), onReject = { Login.state = 2 })
+        return true
+    }
+
+    fun dismiss() {
+        if (gone) return
+        gone = true
+        main.removeCallbacksAndMessages(null)
+        if (Login.current === this) Login.current = null
+        if (Login.state == 0) Login.state = 2
+        if (Build.VERSION.SDK_INT >= 33) root.findOnBackInvokedDispatcher()?.unregisterOnBackInvokedCallback(back as OnBackInvokedCallback)
+        if (root.parent != null) runCatching { act.windowManager.removeViewImmediate(root) }
+        root.removeAllViews()
+        web.destroy()
     }
 
     private fun cookies(host: String) = CookieManager.getInstance().getCookie(host).orEmpty()
@@ -284,7 +265,7 @@ class LoginActivity : Activity() {
     }
 
     private fun checkSoundCloud(extraUrl: String? = null) {
-        if (posted.get() || isFinishing || isDestroyed) return
+        if (posted.get() || gone) return
         soundCloudCookieToken(extraUrl)?.let(::submitSoundCloud)
     }
 
@@ -297,7 +278,7 @@ class LoginActivity : Activity() {
         var ticks = 0
         main.postDelayed(object : Runnable {
             override fun run() {
-                if (isFinishing || isDestroyed || Login.state != 0) return
+                if (gone || Login.state != 0) return
                 checkSoundCloud(web.url)
                 if (++ticks % 5 == 0 && !posted.get()) {
                     val names = SC_HOSTS.flatMap { h ->
@@ -326,23 +307,12 @@ class LoginActivity : Activity() {
             val ok = code in 200..299
             if (ok) {
                 Login.state = 1
-                main.post {
-                    CookieManager.getInstance().flush()
-                    close()
-                }
+                main.post { CookieManager.getInstance().flush() }
             } else {
                 Log.w("SerafinLogin", "POST $path rejected (HTTP $code)")
                 if (code in 400..499) onReject?.invoke()
                 posted.set(false)
             }
         }
-    }
-
-    override fun onDestroy() {
-        main.removeCallbacksAndMessages(null)
-        if (Login.current === this) Login.current = null
-        if (Login.state == 0) Login.state = 2
-        web.destroy()
-        super.onDestroy()
     }
 }

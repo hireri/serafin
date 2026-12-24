@@ -112,8 +112,10 @@ impl Scrobbler {
             match backend::post_json::<_, Value>("/listenbrainz/auth/start", &json!({})) {
                 Ok(v) => {
                     if let Some(u) = v["url"].as_str() {
-                        ctx.open_url(eframe::egui::OpenUrl::new_tab(u));
-                        *pending.lock().unwrap() = Some(Instant::now());
+                        match backend::approve_page(&ctx, "listenbrainz", u) {
+                            Ok(()) => *pending.lock().unwrap() = Some(Instant::now()),
+                            Err(e) => crate::toast::error(format!("ListenBrainz: {e}")),
+                        }
                     }
                 }
                 Err(e) => crate::toast::error(format!("ListenBrainz: {e}")),
@@ -186,8 +188,10 @@ impl Scrobbler {
             match backend::post_json::<_, Value>("/lastfm/auth/start", &json!({})) {
                 Ok(v) => {
                     if let Some(u) = v["url"].as_str() {
-                        ctx.open_url(eframe::egui::OpenUrl::new_tab(u));
-                        *pending.lock().unwrap() = Some(Instant::now());
+                        match backend::approve_page(&ctx, "lastfm", u) {
+                            Ok(()) => *pending.lock().unwrap() = Some(Instant::now()),
+                            Err(e) => crate::toast::error(format!("Last.fm: {e}")),
+                        }
                     }
                 }
                 Err(e) => crate::toast::error(format!("Last.fm: {e}")),
@@ -198,6 +202,15 @@ impl Scrobbler {
 
     pub fn waiting(&self) -> bool {
         self.pending.lock().unwrap().is_some()
+    }
+
+    /// The sign-in sheet was dismissed. Last.fm only says "approved" on its page, so that one gets a few more seconds to turn out done.
+    pub fn login_closed(&self, ctx: &Context, service: &str) {
+        match service {
+            "lastfm" if self.waiting() => *self.pending.lock().unwrap() = Instant::now().checked_sub(std::time::Duration::from_secs(290)),
+            "listenbrainz" if self.lb_waiting() => self.cancel_lb_login(ctx),
+            _ => {}
+        }
     }
 
     pub fn cancel_login(&self) {
@@ -221,6 +234,8 @@ impl Scrobbler {
                 Ok(c) => {
                     *cfg.lock().unwrap() = Some(c);
                     *pending.lock().unwrap() = None;
+                    #[cfg(target_os = "android")]
+                    crate::android::finish_login(true);
                 }
                 Err(e) if loud => crate::toast::error(format!("Last.fm: {e}")),
                 Err(_) => {}

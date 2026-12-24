@@ -42,6 +42,7 @@ import kotlin.concurrent.schedule
 
 @Serializable data class ListenBrainzCreds(val access: String, val refresh: String, val expiresAt: Long, val username: String)
 @Serializable data class ListenBrainzDto(val configured: Boolean = false, val loggedIn: Boolean = false, val username: String? = null, val enabled: Boolean = false, val nowPlaying: Boolean = true, val error: String? = null)
+@Serializable data class ListenBrainzReply(val query: String)
 @Serializable data class ListenBrainzSettingsReq(val enabled: Boolean? = null, val nowPlaying: Boolean? = null)
 
 /**
@@ -66,6 +67,8 @@ object ListenBrainz {
     private val refreshLock = Mutex()
     @Volatile private var server: HttpServer? = null
     @Volatile private var error: String? = null
+    /** The running sign-in's state and PKCE verifier. */
+    @Volatile private var pending: Pair<String, String>? = null
 
     private fun key(name: String): String {
         val props = Properties().apply { runCatching { File(DesktopPaths.dataDir, "listenbrainz.properties").inputStream().use(::load) } }
@@ -146,19 +149,21 @@ object ListenBrainz {
         val rnd = SecureRandom()
         val (state, verifier) = List(2) { b64(ByteArray(32).also(rnd::nextBytes)) }
         val challenge = b64(MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray()))
+        pending = state to verifier
+        // Android has no such class: there the app's own sign-in page catches the redirect and posts it to `/listenbrainz/auth/finish`.
+        try { server = listen() } catch (e: NoClassDefFoundError) { }
+        val url = "$OAUTH/authorize?" + form("response_type" to "code", "client_id" to clientId(), "redirect_uri" to REDIRECT, "scope" to SCOPE, "state" to state, "code_challenge" to challenge, "code_challenge_method" to "S256")
+        return LastFmAuthUrl(url)
+    }
+
+    private fun listen(): HttpServer {
         val srv = try {
             HttpServer.create(InetSocketAddress(InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1)), PORT), 0)
         } catch (e: java.io.IOException) {
             throw IllegalArgumentException("Port $PORT is in use, so ListenBrainz sign-in can't listen for the reply")
         }
         srv.createContext("/callback") { ex ->
-            val q = ex.requestURI.rawQuery.orEmpty().split("&").mapNotNull { it.split("=", limit = 2).takeIf { p -> p.size == 2 } }
-                .associate { (k, v) -> k to URLDecoder.decode(v, "UTF-8") }
-            val msg = runCatching {
-                require(q["state"] == state) { "The sign-in reply didn't match; start again" }
-                val code = q["code"] ?: throw IllegalArgumentException(q["error_description"] ?: q["error"] ?: "ListenBrainz sign-in was cancelled")
-                runBlocking { finish(code, verifier) }
-            }.fold({ "Signed in. You can close this tab." }, { error = it.message ?: "ListenBrainz sign-in failed"; "Sign-in failed: ${it.message}" })
+            val msg = runCatching { runBlocking { reply(ex.requestURI.rawQuery.orEmpty()) } }.fold({ "Signed in. You can close this tab." }, { "Sign-in failed: ${it.message}" })
             val body = "<!doctype html><meta charset=utf-8><title>Serafin</title><body style=\"font:16px sans-serif;padding:2em\">${msg.replace("<", "&lt;")}</body>".toByteArray()
             ex.responseHeaders.add("Content-Type", "text/html; charset=utf-8")
             ex.sendResponseHeaders(200, body.size.toLong())
@@ -166,10 +171,23 @@ object ListenBrainz {
             srv.stop(0)
         }
         srv.start()
-        server = srv
         Timer(true).schedule(5 * 60_000L) { srv.stop(0) }
-        val url = "$OAUTH/authorize?" + form("response_type" to "code", "client_id" to clientId(), "redirect_uri" to REDIRECT, "scope" to SCOPE, "state" to state, "code_challenge" to challenge, "code_challenge_method" to "S256")
-        return LastFmAuthUrl(url)
+        return srv
+    }
+
+    /** Completes the sign-in from the query MetaBrainz put on the redirect; throws, and keeps the reason in [error], when it can't. */
+    suspend fun reply(rawQuery: String) {
+        val q = rawQuery.split("&").mapNotNull { it.split("=", limit = 2).takeIf { p -> p.size == 2 } }.associate { (k, v) -> k to URLDecoder.decode(v, "UTF-8") }
+        try {
+            val (state, verifier) = requireNotNull(pending) { "The sign-in took too long; start again" }
+            require(q["state"] == state) { "The sign-in reply didn't match; start again" }
+            val code = q["code"] ?: throw IllegalArgumentException(q["error_description"] ?: q["error"] ?: "ListenBrainz sign-in was cancelled")
+            pending = null
+            finish(code, verifier)
+        } catch (e: Exception) {
+            error = e.message ?: "ListenBrainz sign-in failed"
+            throw e
+        }
     }
 
     private suspend fun finish(code: String, verifier: String) {

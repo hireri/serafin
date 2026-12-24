@@ -794,8 +794,6 @@ impl App {
         let drag_tb = if liquid { Rect::from_min_max(pos2(page_r.min.x, tb.min.y), pos2(page_r.max.x, tb.max.y)) } else { tb };
         let off = if csd { self.window_controls_in(ui, tb, drag_tb, if liquid { anim(&ctx, "player", self.player_open && self.has_song()) } else { 0. }) } else { 0. };
 
-        // Only the window's own buttons work during setup.
-        self.setup_mute(ui);
         let p = ui.painter().clone();
 
         // Left: in liquid glass mode the logo lives in the floating sidebar rail, and the nav pill floats over the page's top-left.
@@ -1748,6 +1746,7 @@ impl App {
         self.party_tick(ctx);
         self.syncplay_tick(ctx);
         self.connect_tick(ctx);
+        self.settings_sync_tick(ctx);
         self.remote_tick(ctx);
         let mut cmds = crate::tray::take_cmds();
         if let Some(t) = &mut self.private {
@@ -2138,6 +2137,21 @@ impl eframe::App for App {
             self.phone_ui(ui, ui.max_rect());
             return crate::finish::snap_rounds(&ctx);
         }
+        if self.setup.is_some() {
+            // Home gets ready underneath, out of the wheel's reach.
+            ctx.input_mut(|i| i.smooth_scroll_delta = egui::Vec2::ZERO);
+            if self.setup.as_ref().is_some_and(|s| s.wants_home()) {
+                let mut under = ui.new_child(UiBuilder::new().max_rect(full));
+                under.disable();
+                self.page(&mut under, full);
+            }
+            if self.setup_desktop(ui, full) {
+                crate::toast::show(&ctx, &t, 0.);
+                self.link_modal(&ctx);
+                crate::finish::snap_rounds(&ctx);
+                return crate::finish::window_alpha(&ctx);
+            }
+        }
         // Going somewhere from fullscreen (a menu's "Go to artist", say) shows it.
         if self.im.on && self.back.len() != self.im.depth {
             self.set_immersive(&ctx, false);
@@ -2207,18 +2221,11 @@ impl eframe::App for App {
                 }
             }
             // Draw full-bleed page (with window-wide hero washes) first, then capture for the floating glass sidebar and toolbar.
-            if setup {
-                // Home gets ready underneath, out of the wheel's reach.
-                ctx.input_mut(|i| i.smooth_scroll_delta = egui::Vec2::ZERO);
-                if self.setup.as_ref().is_some_and(|s| s.wants_home()) {
-                    let mut under = ui.new_child(UiBuilder::new().max_rect(full));
-                    under.disable();
-                    self.page(&mut under, page_r);
-                }
-            } else {
-                self.page(ui, page_r);
-            }
-            self.setup_desktop(ui, page_r, full);
+            self.page(ui, page_r);
+            // Right after setup what frames the page slides in from its edges.
+            let aside = crate::onboarding::aside(&ctx);
+            let (lib_r, tb) = (lib_r.translate(vec2(-aside * (lib_r.max.x + 30.), 0.)), tb.translate(vec2(0., -aside * (tb.height() + 30.))));
+            let mini_drop = vec2(0., aside * 110.);
             if full.min.y > unbarred.min.y {
                 // The page just marked the whole window as background; the remote bar is a control.
                 let mut m = egui::Mesh::default();
@@ -2228,12 +2235,8 @@ impl eframe::App for App {
             if liquid {
                 crate::glass::new_layer(&ctx);
             }
-            {
-                let mut side = ui.new_child(UiBuilder::new().max_rect(full));
-                self.setup_mute(&mut side);
-                self.library(&mut side, lib_r, lib_t);
-            }
-            if self.lib_open && lib_t > 0.99 && !setup {
+            self.library(ui, lib_r, lib_t);
+            if self.lib_open && lib_t > 0.99 {
                 // Grab zone straddling the library's right edge; double-click resets.
                 let grab = Rect::from_min_max(pos2(lib_r.max.x - 1., lib_r.min.y + 6.), pos2(lib_r.max.x + 6., lib_r.max.y - 10.));
                 let r = ui.interact(grab, ui.scope_id().with("lib-resize"), egui::Sense::click_and_drag());
@@ -2278,7 +2281,7 @@ impl eframe::App for App {
                 if liquid {
                     crate::glass::new_layer(&ctx);
                 }
-                self.mini(ui, full, mini_t);
+                self.mini(ui, full.translate(mini_drop), mini_t);
             } else {
                 self.vol_open = false;
             }

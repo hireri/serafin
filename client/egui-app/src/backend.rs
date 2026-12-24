@@ -500,6 +500,22 @@ pub struct Status {
     pub spotify: Service,
 }
 
+/// Opens a service's web page to approve this app on: the browser, or on Android the sign-in sheet.
+pub fn approve_page(ctx: &eframe::egui::Context, service: &str, page: &str) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        let _ = ctx;
+        let (url, token) = conn()?;
+        return crate::android::start_login(service, page, url, token);
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = service;
+        ctx.open_url(eframe::egui::OpenUrl::new_tab(page));
+        Ok(())
+    }
+}
+
 /// Blocking: opens the login helper window (the credentials go straight from it to the daemon).
 #[cfg_attr(target_os = "android", allow(unreachable_code))]
 pub fn sign_in(svc: &str) -> Result<(), String> {
@@ -546,7 +562,7 @@ fn spotify_webview_sign_in(url: &str, token: &str) -> Result<(), String> {
     let code = loop {
         if let Ok(link) = rx.try_recv() {
             #[cfg(target_os = "android")]
-            crate::android::open_login_page(&link);
+            let _ = crate::android::start_login("spotify", &link, "", "");
             #[cfg(not(target_os = "android"))]
             let _ = link;
         }

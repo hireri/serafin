@@ -46,6 +46,7 @@ mod profile;
 mod phone;
 mod player;
 mod settings;
+mod settings_sync;
 mod shuffle;
 mod sources;
 mod spotify;
@@ -206,14 +207,18 @@ pub fn run() -> eframe::Result {
     let icon = image::load_from_memory(include_bytes!("../assets/logo/serafin-app-icon.png")).expect("bundled app icon").into_rgba8();
     let icon = egui::IconData { width: icon.width(), height: icon.height(), rgba: icon.into_raw() };
     'main: loop {
+        let setup = !phone::is_phone() && app.borrow().as_ref().map_or_else(onboarding::due, |a| a.in_setup());
+        let view = egui::ViewportBuilder::default();
         let opts = eframe::NativeOptions {
-            viewport: egui::ViewportBuilder::default()
+            // Asked for by hand, setup must not open at the size the window was left at.
+            persist_window: std::env::var_os("SERAFIN_ONBOARDING").is_none(),
+            viewport: if setup { view.with_max_inner_size(onboarding::WINDOW) } else { view }
                 .with_icon(icon.clone())
                 .with_title("Serafin")
                 .with_transparent(true) // fixed at window creation; stays opaque unless the opacity setting lowers the surfaces' alpha
                 .with_app_id("serafin")
-                .with_inner_size(if phone::is_phone() { phone::DEV_SIZE } else { [1280., 800.] })
-                .with_min_inner_size(if phone::is_phone() { [300., 400.] } else { [800., 560.] }), // grown with the interface scale by `settings::set_scale`
+                .with_inner_size(if phone::is_phone() { phone::DEV_SIZE } else if setup { onboarding::WINDOW.into() } else { [1280., 800.] })
+                .with_min_inner_size(if phone::is_phone() { [300., 400.] } else if setup { onboarding::WINDOW.into() } else { [800., 560.] }), // grown with the interface scale by `settings::set_scale`
             ..Default::default()
         };
         let shared = app.clone();

@@ -129,6 +129,10 @@ fun startDaemon(): Pair<Int, String> {
             get("/listenbrainz") { call.respond(ListenBrainz.get()) }
             put("/listenbrainz") { call.respond(ListenBrainz.update(call.receive())) }
             post("/listenbrainz/auth/start") { try { call.respond(ListenBrainz.start()) } catch (e: IllegalArgumentException) { call.respond(HttpStatusCode.BadRequest, ErrorDto(e.message ?: "invalid request")) } }
+            post("/listenbrainz/auth/finish") {
+                try { ListenBrainz.reply(call.receive<ListenBrainzReply>().query); call.respond(ListenBrainz.get()) }
+                catch (e: Exception) { call.respond(HttpStatusCode.BadRequest, ErrorDto(e.message ?: "sign-in failed")) }
+            }
             delete("/listenbrainz/login") { call.respond(ListenBrainz.logout()) }
             post("/listenbrainz/now-playing") { call.respond(ListenBrainz.nowPlaying(call.receive())) }
             post("/listenbrainz/scrobble") { call.respond(ListenBrainz.scrobble(call.receive())) }

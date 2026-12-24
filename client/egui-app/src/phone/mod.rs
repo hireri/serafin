@@ -15,9 +15,13 @@ pub mod ime;
 pub mod home;
 pub mod layout;
 mod lift;
+mod login_sheet;
+#[cfg_attr(not(target_os = "android"), allow(unused_imports))]
+pub use login_sheet::begin as login_begin;
 pub mod library;
 pub(crate) use crate::liquid;
 pub mod motion;
+pub mod scan;
 pub mod scroll;
 pub mod search;
 pub mod settings;
@@ -171,6 +175,7 @@ impl App {
             self.setup_phone(ui, full, ime);
             crate::toast::set_phone_lift(lift + 70.);
             crate::toast::show(&ctx, &t, 0.);
+            self.login_sheet(&ctx);
             return self.link_modal(&ctx);
         }
         self.phone_back(&ctx);
@@ -201,7 +206,7 @@ impl App {
             player::set_backdrop(&ctx, None);
         }
         crate::glass::new_layer(&ctx);
-        let (k, dk) = self.phone_dock(ui, full, lift - crate::onboarding::dock_drop(&ctx), e, ime);
+        let (k, dk) = self.phone_dock(ui, full, lift - 170. * crate::onboarding::aside(&ctx), e, ime);
         self.phone.anim.dock_k = dk;
         // The mini player shares the dock's capture; where it covers the dock, the overlap takes its own.
         self.phone_mini(ui, full, 0., shell::lift_for_ime(full, ime, lift) * k);
@@ -220,6 +225,7 @@ impl App {
         self.delete_modal(&ctx);
         self.playlist_picker(&ctx);
         self.name_modal(&ctx);
+        self.login_sheet(&ctx);
         self.link_modal(&ctx);
         self.dropped_cover(&ctx);
         super::phone::sleep_ui::show(&ctx, &t, self);

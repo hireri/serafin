@@ -152,6 +152,17 @@ struct Spin {
     vpitch: f32,
 }
 
+/// Gives the metal logo a push at `at`, -1 to 1 across and down it: it tips back there and springs home.
+pub fn push(ctx: &egui::Context, at: egui::Vec2) {
+    let id = Id::unique("logo3d");
+    let mut s: Spin = ctx.data(|d| d.get_temp(id)).unwrap_or_default();
+    // In its middle it tips away from the viewer, top first.
+    let at = if at.length() < 0.3 { vec2(0.3, -0.8) } else { at.normalized() };
+    (s.vyaw, s.vpitch) = (at.x * 14., at.y * 14.);
+    ctx.data_mut(|d| d.insert_temp(id, s));
+    ctx.request_repaint();
+}
+
 /// Draws the logo `size` points square at `center`; dragging it turns it, releasing springs it back. `scale` (the beat pulse) only
 /// stretches the drawn image, so pulsing never forces a redraw of the texture. The metal takes its colour from `accent`.
 pub fn show(ui: &mut Ui, center: egui::Pos2, size: f32, scale: f32, accent: Color32) {

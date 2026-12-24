@@ -867,6 +867,7 @@ impl App {
 
         let art = Rect::from_min_size(pos2(x, mid - pic / 2.), vec2(pic, pic));
         let p = ui.painter().clone();
+        let from = mark(ui);
         let own = self.page_theme(ui.ctx(), it.thumbnail.as_deref());
         if let Some(u) = it.thumbnail.as_deref().filter(|_| self.opts.tint) {
             let k = crate::gfx::cover_shown(ui.ctx(), u, art.size());
@@ -901,11 +902,13 @@ impl App {
             self.open_item(ui.ctx(), &it);
         }
         self.card_menu(&open, art, &it);
+        crate::onboarding::settle(ui, from, Rect::from_min_max(art.min, pos2(tx + tw, art.max.y)));
 
         let top = if side { mid - list_h / 2. } else { art.max.y + 24. };
         let cell_w = (qw - 28. * (qcols - 1) as f32) / qcols as f32;
         for (i, it) in items.iter().take(n).enumerate() {
             let c = Rect::from_min_size(pos2(qx + (i % qcols) as f32 * (cell_w + 28.), top + (i / qcols) as f32 * ROW), vec2(cell_w, ROW));
+            let from = mark(ui);
             let hit = tonal(ui, &t, ("quick", i), c.expand2(vec2(10., 0.)), 10., None);
             if hit.hovered() {
                 self.prefetch(ui.ctx(), it);
@@ -916,7 +919,9 @@ impl App {
             let tx = art.max.x + 14.;
             trunc(ui.painter(), pos2(tx, c.center().y - 9.), c.max.x - tx - 34., &it.title, font_w(14., Weight::Medium), t.tx);
             trunc(ui.painter(), pos2(tx, c.center().y + 10.), c.max.x - tx - 34., it.sub(), font(13.), t.tm);
-            if self.play_badge(ui, c, pos2(c.max.x - 16., c.center().y), 32., ("quick-play", i)) {
+            let play = self.play_badge(ui, c, pos2(c.max.x - 16., c.center().y), 32., ("quick-play", i));
+            crate::onboarding::settle(ui, from, c);
+            if play {
                 self.play_item(ui.ctx(), it, &all);
             } else if hit.clicked() {
                 self.open_item(ui.ctx(), it);

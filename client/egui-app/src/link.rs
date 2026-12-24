@@ -39,7 +39,7 @@ fn groups(code: &str) -> String {
     code.as_bytes().chunks(8).map(|c| String::from_utf8_lossy(c).into_owned()).collect::<Vec<_>>().join(" ")
 }
 
-fn pair(code: &str) -> bool {
+pub(crate) fn pair(code: &str) -> bool {
     let r = crate::sync::pair(code);
     match &r {
         Ok(()) => crate::toast::info("Linked"),
@@ -88,7 +88,7 @@ impl App {
         let (mut answer, mut done) = (None, false);
         let closed = match link {
             Link::Show(_) if linked_now => modal::show(ctx, t, "link-show", 420., |c| {
-                c.success("Linked", "Listening history from both devices is syncing now.");
+                c.success("Linked", "Listening history and settings are syncing now.");
                 if c.done("Done") {
                     answer = Some(false);
                 }
@@ -108,7 +108,7 @@ impl App {
             }),
             Link::Unlink => modal::show(ctx, t, "link-unlink", 360., |c| {
                 c.title(icon!("linkbrk"), "Unlink this device?");
-                c.text("Your history stays on this device. Link again with a new code to resume.", true);
+                c.text("Your history and settings stay on this device. Link again with a new code to resume.", true);
                 answer = c.actions("Unlink", Kind::Danger, true);
             }),
             Link::Enter(text) => modal::show(ctx, t, "link-enter", 360., |c| {
@@ -123,7 +123,7 @@ impl App {
             }),
             Link::Confirm(_) => modal::show(ctx, t, "link-confirm", 360., |c| {
                 c.title(icon!("mlink"), "Link this device?");
-                c.text("Your listening history will sync with the device that showed this code.", true);
+                c.text("Your listening history and settings will sync with the device that showed this code.", true);
                 answer = c.actions("Link", Kind::Primary, true);
             }),
             Link::Terms => modal::show(ctx, t, "terms", 460., |c| {
@@ -170,7 +170,7 @@ impl App {
             Link::Show(code) => sheet::sheet(ctx, &t, id, &mut open, |ui| {
                 if linked_now {
                     sheet::title(ui, &t, "Linked");
-                    sheet::message(ui, &t, "Listening history from both devices is syncing now.", 15.);
+                    sheet::message(ui, &t, "Listening history and settings are syncing now.", 15.);
                     ui.add_space(8.);
                     if wide_button(ui, &t, "Done", true) {
                         st.closing = true;
@@ -201,12 +201,12 @@ impl App {
                 }
             }),
             Link::Unlink => {
-                if sheet::confirm_sheet(ctx, &t, id, &mut open, "Unlink this device?", "Your history stays on this device. Link again with a new code to resume.", "Unlink") == Some(true) {
+                if sheet::confirm_sheet(ctx, &t, id, &mut open, "Unlink this device?", "Your history and settings stay on this device. Link again with a new code to resume.", "Unlink") == Some(true) {
                     crate::sync::unlink();
                 }
             }
             Link::Confirm(code) => {
-                if sheet::confirm_sheet(ctx, &t, id, &mut open, "Link this device?", "Your listening history will sync with the device that showed this code.", "Link") == Some(true) {
+                if sheet::confirm_sheet(ctx, &t, id, &mut open, "Link this device?", "Your listening history and settings will sync with the device that showed this code.", "Link") == Some(true) {
                     pairing = Some(code.clone());
                 }
             }
@@ -273,6 +273,7 @@ fn paste_row(ui: &mut Ui, t: &crate::theme::Theme) -> Option<String> {
         egui::TextEdit::singleline(&mut text).frame(egui::Frame::NONE).font(font(16.)).text_color(t.tx).align(egui::Align2::LEFT_CENTER)
             .hint_text(RichText::new("Paste a code or link").color(t.tm)).desired_width(field.width() - 36.),
     );
+    crate::phone::ime::bind(ui.ctx(), &te, &mut text);
     let enter = te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
     let go = Rect::from_min_max(pos2(r.max.x - bw, r.min.y), r.max);
     let hit = (sheet::button(ui, "Link", t.axc, t.tx, go) || enter) && !text.trim().is_empty();
