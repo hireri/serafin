@@ -176,10 +176,23 @@ class SerafinActivity : NativeActivity() {
         windowManager.defaultDisplay.supportedModes.filter { it.physicalWidth == cur.physicalWidth && it.physicalHeight == cur.physicalHeight }.maxByOrNull { it.refreshRate }?.let { best ->
             window.attributes = window.attributes.also { it.preferredDisplayModeId = best.modeId; it.preferredRefreshRate = best.refreshRate }
         }
-        // The keyboard height goes to Rust when it changes, so the UI need not ask for it every frame (before Android 11 there is none to read).
-        window.decorView.setOnApplyWindowInsetsListener { v, insets ->
-            Playback.nativeIme(if (Build.VERSION.SDK_INT >= 30) insets.getInsets(android.view.WindowInsets.Type.ime()).bottom else 0)
-            v.onApplyWindowInsets(insets)
+        // The keyboard height goes to Rust when it changes, so the UI need not ask for it every frame.
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.decorView.setOnApplyWindowInsetsListener { v, insets ->
+                Playback.nativeIme(insets.getInsets(android.view.WindowInsets.Type.ime()).bottom)
+                v.onApplyWindowInsets(insets)
+            }
+        } else {
+            val decor = window.decorView
+            val minImePx = (120f * resources.displayMetrics.density).toInt()
+            val rect = android.graphics.Rect()
+            val listener = android.view.ViewTreeObserver.OnGlobalLayoutListener {
+                decor.getWindowVisibleDisplayFrame(rect)
+                val diff = (decor.height - rect.bottom).coerceAtLeast(0)
+                Playback.nativeIme(if (diff >= minImePx) diff else 0)
+            }
+            decor.viewTreeObserver.addOnGlobalLayoutListener(listener)
+            imeLayoutListener = listener
         }
         volumeControlStream = AudioManager.STREAM_MUSIC
         registerOutputObserver()
@@ -207,7 +220,52 @@ class SerafinActivity : NativeActivity() {
     private var outputReceiver: BroadcastReceiver? = null
     private var volumeReceiver: BroadcastReceiver? = null
     private var volumeObserver: ContentObserver? = null
+    private var imeLayoutListener: android.view.ViewTreeObserver.OnGlobalLayoutListener? = null
     private var askedBt = false
+    private var resumed = false
+    private var shakeWanted = false
+    private var shakeRegistered = false
+    private var lastShakeMs = -1_500L
+
+    private val shakeListener = object : android.hardware.SensorEventListener {
+        override fun onSensorChanged(event: android.hardware.SensorEvent) {
+            val g = android.hardware.SensorManager.GRAVITY_EARTH
+            val x = event.values[0]
+            val y = event.values[1]
+            val z = event.values[2]
+            val mag = kotlin.math.sqrt(x * x + y * y + z * z)
+            if (kotlin.math.abs(mag - g) / g > 2.3f) {
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (now - lastShakeMs >= 1_500L) {
+                    lastShakeMs = now
+                    Playback.nativeShake()
+                }
+            }
+        }
+
+        override fun onAccuracyChanged(sensor: android.hardware.Sensor?, accuracy: Int) {}
+    }
+
+    private fun updateShakeListener() {
+        val want = shakeWanted && resumed
+        if (want == shakeRegistered) return
+        val sm = getSystemService(android.hardware.SensorManager::class.java) ?: return
+        if (want) {
+            val accel = sm.getDefaultSensor(android.hardware.Sensor.TYPE_ACCELEROMETER) ?: return
+            sm.registerListener(shakeListener, accel, android.hardware.SensorManager.SENSOR_DELAY_UI)
+            shakeRegistered = true
+        } else {
+            sm.unregisterListener(shakeListener)
+            shakeRegistered = false
+        }
+    }
+
+    /** Rust: enables or disables shake detection for extending the sleep timer. */
+    fun setShakeListen(on: Boolean) = runOnUiThread {
+        if (shakeWanted == on) return@runOnUiThread
+        shakeWanted = on
+        updateShakeListener()
+    }
 
     private fun pushSystemVolume() {
         getSystemService(AudioManager::class.java)?.let { Playback.publishSystemVolume(it) }
@@ -278,11 +336,19 @@ class SerafinActivity : NativeActivity() {
 
     override fun onResume() {
         super.onResume()
+        resumed = true
+        updateShakeListener()
         if (Playback.service == null) {
             runCatching { startForegroundService(Intent(this, DaemonService::class.java)) }
         }
         Playback.nativeOutputsChanged()
         pushSystemVolume()
+    }
+
+    override fun onPause() {
+        resumed = false
+        updateShakeListener()
+        super.onPause()
     }
 
     /** MilkDrop reads its presets and textures as files, where `viz_pm.rs` looks for them. Copied once. */
@@ -309,6 +375,11 @@ class SerafinActivity : NativeActivity() {
 
     /** winit ignores onDestroy and NativeActivity then waits for the Rust thread to end, so tell it to leave its event loop first. */
     override fun onDestroy() {
+        resumed = false
+        shakeWanted = false
+        updateShakeListener()
+        imeLayoutListener?.let { window.decorView.viewTreeObserver.removeOnGlobalLayoutListener(it) }
+        imeLayoutListener = null
         outputCallback?.let { getSystemService(AudioManager::class.java).unregisterAudioDeviceCallback(it) }
         outputCallback = null
         outputReceiver?.let { runCatching { unregisterReceiver(it) } }
@@ -497,15 +568,21 @@ class SerafinActivity : NativeActivity() {
         })
     }
 
-    /** Rust: saves an image to Pictures/Serafin through MediaStore (no permission needed from Android 10). */
+    /** Rust: saves an image to Pictures/Serafin through MediaStore (API 29+) or public Pictures (API 26–28). */
     fun saveImage(name: String, bytes: ByteArray): Boolean = runCatching {
-        check(Build.VERSION.SDK_INT >= 29) { "needs Android 10" }
-        val v = android.content.ContentValues().apply {
-            put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, name)
-            put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Serafin")
+        if (Build.VERSION.SDK_INT >= 29) {
+            val v = android.content.ContentValues().apply {
+                put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, name)
+                put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Serafin")
+            }
+            val uri = contentResolver.insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v)!!
+            contentResolver.openOutputStream(uri)!!.use { it.write(bytes) }
+        } else {
+            @Suppress("DEPRECATION")
+            val dir = File(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_PICTURES), "Serafin").apply { mkdirs() }
+            val file = File(dir, name).also { it.writeBytes(bytes) }
+            android.media.MediaScannerConnection.scanFile(this, arrayOf(file.absolutePath), null, null)
         }
-        val uri = contentResolver.insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v)!!
-        contentResolver.openOutputStream(uri)!!.use { it.write(bytes) }
     }.isSuccess
 
     /** Rust: writes an image to cache and places its content URI on the clipboard. */
@@ -565,6 +642,7 @@ object Playback {
     @JvmStatic external fun nativeDestroy()
     @JvmStatic external fun nativeBack(phase: Int, progress: Float)
     @JvmStatic external fun nativeIme(px: Int)
+    @JvmStatic external fun nativeShake()
 
     /** Implemented in Rust (android.rs): Android is asking the process to shed caches. */
     @JvmStatic external fun nativeTrimMemory(level: Int)
@@ -820,7 +898,7 @@ class DaemonService : Service() {
                 System.setProperty("metrolist.dataDir", dir.path)
                 AppContext.context = applicationContext
                 AppContext.connectivity = getSystemService(ConnectivityManager::class.java)
-                timber.log.Timber.enabled = true // goes to logcat as System.err; debug builds only for now
+                timber.log.Timber.enabled = (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
                 PoToken.openPage = { html -> WebViewPage.open(applicationContext, html) }
                 dev.metrolist.desktop.WebTask.run = { u, s, r, t -> webTask(applicationContext, u, s, r, t) }
                 val (port, token) = startDaemon()

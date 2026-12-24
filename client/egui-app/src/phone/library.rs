@@ -2,14 +2,13 @@
 //! playlists, albums and artists. Same model as the desktop sidebar (`App::sync_library` / `lib_order`).
 
 use super::home::{BOTTOM, CHIP_H, PAD, TOP};
-use super::liquid::{self, MaterialKind, PressEffect};
+use super::liquid;
 use super::sheet;
 use crate::app::{App, Route};
 use crate::gfx::*;
 use crate::library::{LibSort, OFFLINE};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, Rect, ScrollArea, Sense, Ui};
 
-const ROW: f32 = 60.;
 const FILTERS: [&str; 4] = ["All", "Playlists", "Albums", "Artists"];
 const SORTS: [(LibSort, &str); 3] = [(LibSort::Recents, "Recents"), (LibSort::Alpha, "Alphabetical"), (LibSort::Creator, "Creator")];
 
@@ -42,18 +41,21 @@ impl App {
             ui.spacing_mut().item_spacing = vec2(0., 0.);
             let w = rect.width();
             // Title with + and shuffle
-            let (_, r) = ui.allocate_space(vec2(w, TOP + 2. + 44. + 14.));
-            let cy = r.min.y + TOP + 2. + 22.;
-            trunc(ui.painter(), pos2(rect.min.x + PAD, cy), w - 2. * PAD - 96., "Your library", font_w(30., Weight::Bold), t.tx);
-            let mut bx = rect.max.x - PAD - 20.;
+            let (_, r) = ui.allocate_space(vec2(w, TOP + 14.));
+            let cy = r.min.y + TOP / 2.;
+            trunc(ui.painter(), pos2(rect.min.x + PAD, cy), w - 2. * PAD - 96. - 52., "Your library", font_w(30., Weight::Bold), t.tx);
+            let mut bx = rect.max.x - 12. - 44. - 8. - 20.;
             let busy = self.lib_shuffle.is_some();
-            let shuf = liquid::icon_button(ui, &t, "lib-shuffle", Rect::from_center_size(pos2(bx, cy), vec2(40., 40.)), icon!("shuf"), 22., MaterialKind::Regular, None, if busy { t.tf } else { t.tx });
+            let (shuf, sgel) = liquid::plain_press_button(ui, &t, "lib-shuffle", Rect::from_center_size(pos2(bx, cy), vec2(40., 40.)), 20., t.s2, false);
+            icon_scaled(ui, icon!("shuf"), sgel.rect.center(), 20., sgel.scale, if busy { t.tf } else { t.tx });
             if shuf.clicked() {
                 self.shuffle_library(ui.ctx());
             }
             bx -= 48.;
             if !self.sources.with_cap("playlist_write").is_empty() {
-                if liquid::icon_button(ui, &t, "lib-new", Rect::from_center_size(pos2(bx, cy), vec2(40., 40.)), icon!("plus"), 22., MaterialKind::Regular, None, t.tx).clicked() {
+                let (add, agel) = liquid::plain_press_button(ui, &t, "lib-new", Rect::from_center_size(pos2(bx, cy), vec2(40., 40.)), 20., t.s2, false);
+                icon_scaled(ui, icon!("plus"), agel.rect.center(), 20., agel.scale, t.tx);
+                if add.clicked() {
                     self.new_playlist(pos2(bx, cy + 22.), vec![]);
                 }
             }
@@ -76,22 +78,18 @@ impl App {
             ui.add_space(14.);
             let (_, r) = ui.allocate_space(vec2(w, 46.));
             let field = Rect::from_min_max(pos2(rect.min.x + PAD, r.min.y), pos2(rect.max.x - PAD - 46. - 8., r.max.y));
-            let corner = crate::glass::capsule((field.width(), field.height()));
-            liquid::surface(ui.painter(), &t, field, corner, 23., MaterialKind::Regular, 1.0, None, None);
+            let sid = egui::Id::NULL.with("phone-lib-search");
+            ui.painter().rect_filled(field, rad(23.), t.s2);
+            if ui.memory(|m| m.has_focus(sid)) {
+                ui.painter().rect_stroke(field, rad(23.), egui::Stroke::new(1.75, t.ax), egui::StrokeKind::Inside);
+            }
             icon(ui, icon!("search"), pos2(field.min.x + 26., field.center().y), 20., t.tm);
             let edit = Rect::from_min_max(pos2(field.min.x + 46., field.min.y), pos2(field.max.x - 14., field.max.y));
-            let te = ui.put(edit, egui::TextEdit::singleline(&mut self.lib_search).id(egui::Id::NULL.with("phone-lib-search")).frame(egui::Frame::NONE).align(Align2::LEFT_CENTER).font(font(16.)).hint_text(egui::RichText::new("Search your library").color(t.tm)).desired_width(edit.width()));
+            let te = ui.put(edit, egui::TextEdit::singleline(&mut self.lib_search).id(sid).frame(egui::Frame::NONE).align(Align2::LEFT_CENTER).font(font(16.)).hint_text(egui::RichText::new("Search your library").color(t.tm)).desired_width(edit.width()));
             super::ime::bind(ui.ctx(), &te, &mut self.lib_search);
             let sq = Rect::from_min_size(pos2(rect.max.x - PAD - 46., r.min.y), vec2(46., 46.));
-            let hit = ui.interact(sq, ui.scope_id().with("lib-sort"), Sense::click());
-            if hit.hovered() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            }
-            let pe = PressEffect::update(ui, &hit, 1.0);
-            let body = pe.rect;
-            let corner = crate::glass::rounded((body.width(), body.height()), 14.0);
-            liquid::surface(ui.painter(), &t, body, corner, 14.0, MaterialKind::Regular, 1.0, Some(&pe), None);
-            icon_scaled(ui, icon!("que"), body.center(), 22., pe.scale, t.tx);
+            let (hit, pe) = liquid::plain_press_button(ui, &t, "lib-sort", sq, 23., t.s2, false);
+            icon_scaled(ui, icon!("que"), pe.rect.center(), 21., pe.scale, t.tx);
             if hit.clicked() {
                 sort_sheet = true;
             }
@@ -101,39 +99,70 @@ impl App {
             self.lib_filter = self.chip_row(ui, "lib", rect, cr.min.y, &FILTERS, self.lib_filter);
             ui.add_space(14. - 6.);
             // Rows, only the visible ones are drawn
-            let (_, body) = ui.allocate_space(vec2(w, order.len() as f32 * ROW));
+            let (rh, art_h) = self.row_metrics();
+            let cols = super::home::list_cols(rect);
+            let (_, body) = ui.allocate_space(vec2(w, order.len().div_ceil(cols) as f32 * rh));
             if order.is_empty() {
                 let msg = if self.lib_loaded { "Nothing here yet" } else { "Loading your library…" };
                 ui.painter().text(pos2(rect.center().x, body.min.y + 40.), Align2::CENTER_CENTER, msg, font(14.), t.tm);
             }
-            for n in super::home::visible_rows(ui, vp, body, ROW, order.len()) {
+            let lines = super::home::visible_rows(ui, vp, body, rh, order.len().div_ceil(cols));
+            for n in lines.start * cols..(lines.end * cols).min(order.len()) {
                 let ix = order[n];
-                let row = Rect::from_min_size(pos2(rect.min.x + PAD, body.min.y + n as f32 * ROW), vec2(w - 2. * PAD, ROW));
+                let row = super::home::list_cell(rect, body.min.y, rh, cols, n);
                 let it = &self.lib_items[ix];
                 let off = it.off.is_some();
                 let hit = ui.interact(row, ui.scope_id().with(("lib-row", ix)), Sense::click());
                 let k = held(ui, &hit);
+                let press = super::lift::press(ui, hit.id, &hit);
+                // Up above its open menu, this place in the list is empty.
+                let away = super::lift::up(ui.ctx(), hit.id).is_some();
+                let liquid = crate::glass::liquid_on();
+                if !away && liquid {
+                    super::lift::glass(ui.painter(), &t, row.expand2(vec2(6., 0.)), 14., super::lift::press_presence(press));
+                }
                 let from = mark(ui);
-                if k > 0. {
-                    ui.painter().rect_filled(row.expand2(vec2(8., 0.)), rad(12.), t.s2.gamma_multiply(k));
+                let wash = (!liquid && k > 0.).then(|| (row.expand2(vec2(8., 0.)), t.s2.gamma_multiply(k)));
+                if let Some((r, c)) = wash.filter(|_| !away) {
+                    ui.painter().rect_filled(r, rad(12.), c);
                 }
                 let offline = it.id == OFFLINE;
-                let art = Rect::from_min_size(pos2(row.min.x, row.center().y - 24.), vec2(48., 48.));
+                let art = Rect::from_min_size(pos2(row.min.x, row.center().y - art_h / 2.), vec2(art_h, art_h));
                 let ar = if it.round() { 24. } else { 10. };
-                super::morph::card(ui, "library", &it.id, art, rad(ar), || self.thumb_l(ui, it.thumb.as_deref(), art, ar, off, crate::live::list_badge(&it.id)));
+                let badge = crate::live::list_badge(&it.id);
+                super::morph::card(ui, "library", &it.id, art, rad(ar), || if !away {
+                    self.thumb_l(ui, it.thumb.as_deref(), art, ar, off, badge)
+                });
                 let tx = art.max.x + 12.;
                 let tw = row.max.x - tx;
                 let dim = if off { 0.55 } else { 1. };
-                trunc(ui.painter(), pos2(tx, row.center().y - 10.), tw, &it.title, font_w(15., Weight::Semi), t.tx.gamma_multiply(dim));
-                let mut x = tx;
-                let sy = row.center().y + 11.;
-                if self.is_pinned(&it.id) {
-                    icon(ui, icon!("pin"), pos2(x + 6., sy), 12., t.ax);
-                    x += 16.;
+                let pinned = self.is_pinned(&it.id);
+                let src = ((lib_mixed || off) && !offline).then_some(it.source.as_deref().unwrap_or("yt"));
+                if !away {
+                    trunc(ui.painter(), pos2(tx, row.center().y - 10.), tw, &it.title, font_w(15., Weight::Semi), t.tx.gamma_multiply(dim));
+                    let mut x = tx;
+                    let sy = row.center().y + 11.;
+                    if pinned {
+                        icon(ui, icon!("pin"), pos2(x + 6., sy), 12., t.ax);
+                        x += 16.;
+                    }
+                    x += self.source_mark_if(ui, src, off, x, sy, t.tm);
+                    trunc(ui.painter(), pos2(x, sy), (tx + tw - x).max(0.), &it.sub, font(13.), t.tm.gamma_multiply(dim));
                 }
-                x += self.source_mark_if(ui, ((lib_mixed || off) && !offline).then_some(it.source.as_deref().unwrap_or("yt")), off, x, sy, t.tm);
-                trunc(ui.painter(), pos2(x, sy), (tx + tw - x).max(0.), &it.sub, font(13.), t.tm.gamma_multiply(dim));
                 squish(ui, from, row.center(), 1. - 0.02 * k);
+                if hit.long_touched() && !offline {
+                    super::gesture::haptic(super::gesture::Haptic::Heavy);
+                }
+                let opens = !offline && (hit.secondary_clicked() || hit.long_touched());
+                if opens || away {
+                    let mut s = super::lift::Spot::new(&it.id, &it.item().r#type, &it.title, row);
+                    (s.url, s.thumb, s.badge, s.gray) = (it.thumb.clone(), true, badge, off);
+                    (s.art, s.corners, s.round, s.glass) = (Some(art), rad(ar), it.round(), row.expand2(vec2(6., 0.)));
+                    (s.text, s.sub, s.pin) = (Some(Rect::from_min_size(pos2(tx, row.center().y - 24.), vec2(tw, 48.))), it.sub.clone(), pinned);
+                    s.mark = src.filter(|_| off || self.sources.multi()).and_then(crate::live::source_icon);
+                    (s.ink, s.dim, s.give, s.press, s.bg) = (t.tx, dim, 0.02 * k, press, wash);
+                    super::lift::note(ui.ctx(), hit.id, opens, s);
+                }
                 if hit.clicked() {
                     match &it.off {
                         Some(why) => crate::toast::info(why.clone()),
@@ -143,7 +172,7 @@ impl App {
                         }
                     }
                 }
-                if let (true, false, Some(pos)) = (hit.secondary_clicked() || hit.long_touched(), offline, hit.interact_pointer_pos().or(hit.hover_pos())) {
+                if let (true, Some(pos)) = (opens, hit.interact_pointer_pos().or(hit.hover_pos())) {
                     self.ctx_menu = Some((pos, crate::menu::Target::Item(it.item())));
                 }
             }

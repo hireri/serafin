@@ -3,7 +3,7 @@
 //! pages on); a second row, only with several providers, narrows by source. Recent searches show while nothing is typed.
 
 use super::home::{cover_at, BOTTOM, PAD, TOP};
-use super::liquid::{self, MaterialKind, PressEffect};
+use super::liquid::{self, PressEffect};
 use crate::app::App;
 use crate::data::{Item, State, Track};
 use crate::gfx::*;
@@ -82,11 +82,13 @@ impl App {
         let area = ScrollArea::vertical().id_salt(("phone-search", &q, ty)).auto_shrink(false).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
         let (area, pend) = super::scroll::pre(ui, ("phone-search", &q, ty), area, false, false);
         let mut src_sheet = self.phone.dock.src_menu;
-        let po = area.show(&mut App::region(ui, rect), |ui| {
+        let page = rect;
+        let rect = super::layout::column(page, super::layout::WIDE);
+        let po = area.show(&mut App::region(ui, page), |ui| {
             ui.spacing_mut().item_spacing = vec2(0., 0.);
             let w = rect.width();
-            let (_, h) = ui.allocate_space(vec2(w, TOP + 6. + 38. + 12.));
-            trunc(ui.painter(), pos2(rect.min.x + PAD, h.min.y + TOP + 6. + 19.), w - 2. * PAD, "Search", font_w(30., Weight::Bold), t.tx);
+            let (_, h) = ui.allocate_space(vec2(w, TOP + 12.));
+            trunc(ui.painter(), pos2(rect.min.x + PAD, h.min.y + TOP / 2.), w - 2. * PAD, "Search", font_w(30., Weight::Bold), t.tx);
             // Nothing to filter before there are results.
             if !q.is_empty() && self.opts.search_chips {
                 let labels: Vec<&str> = TYPES.iter().map(|c| c.0).collect();
@@ -106,9 +108,9 @@ impl App {
                     }
                     let pe = PressEffect::update(ui, &hit, 1.0);
                     let body = pe.rect;
-                    let corner = crate::glass::capsule((body.width(), body.height()));
                     let radius = body.width().min(body.height()) * 0.5;
-                    liquid::surface(ui.painter(), &t, body, corner, radius, MaterialKind::Regular, 1.0, Some(&pe), None);
+                    let fill = t.s2.lerp_to_gamma(t.s3, pe.hover.max(pe.amount.clamp(0., 1.)));
+                    ui.painter().rect_filled(body, rad(radius), fill);
                     let s = pe.scale;
                     ui.painter().text(pos2(body.min.x + 14. * s, body.center().y), egui::Align2::LEFT_CENTER, if src == 0 { "Everywhere" } else { &names[src - 1] }, font(14. * s), t.tx);
                     let c = pos2(body.max.x - 18. * s, body.center().y);
@@ -201,9 +203,10 @@ impl App {
         let ctx = ui.ctx().clone();
         let shown: Vec<&Item> = v.iter().take(n).collect();
         for (i, it) in shown.iter().enumerate() {
-            let (_, r) = ui.allocate_space(vec2(rect.width(), 60.));
+            let (rh, _) = self.row_metrics();
+            let (_, r) = ui.allocate_space(vec2(rect.width(), rh));
             let row = Rect::from_min_max(pos2(rect.min.x + PAD, r.min.y), pos2(rect.max.x - PAD, r.max.y));
-            if ui.is_rect_visible(row) && self.song_row(ui, row, it, None, ("search", i), i % 2 == 1) {
+            if ui.is_rect_visible(row) && self.song_row(ui, row, it, None, ("search", i)) {
                 self.phone_commit_search();
                 self.play_item(&ctx, it, &shown);
             }
@@ -215,9 +218,10 @@ impl App {
         let ctx = ui.ctx().clone();
         let tracks: Vec<Track> = v.iter().map(Item::track).collect();
         for (i, it) in v.iter().take(n).enumerate() {
-            let (_, r) = ui.allocate_space(vec2(rect.width(), 60.));
+            let (rh, _) = self.row_metrics();
+            let (_, r) = ui.allocate_space(vec2(rect.width(), rh));
             let row = Rect::from_min_max(pos2(rect.min.x + PAD, r.min.y), pos2(rect.max.x - PAD, r.max.y));
-            if ui.is_rect_visible(row) && self.song_row(ui, row, it, None, ("search-video", i), i % 2 == 1) {
+            if ui.is_rect_visible(row) && self.song_row(ui, row, it, None, ("search-video", i)) {
                 self.phone_commit_search();
                 self.pl.play_tracks(&ctx, &tracks, i, false);
             }
@@ -232,8 +236,11 @@ impl App {
         let hit = ui.interact(card, ui.scope_id().with("search-top"), Sense::click());
         let (k, from) = (held(ui, &hit), mark(ui));
         ui.painter().rect_filled(card, rad(20.), t.s2.lerp_to_gamma(t.s3, k));
-        let art = Rect::from_min_size(pos2(card.min.x + 12., card.center().y - 32.), vec2(64., 64.));
-        cover_at(ui, &t, it.thumbnail.as_deref(), art, rad(if it.r#type == "artist" { 32. } else { 12. }));
+        let art = Rect::from_min_size(pos2(card.min.x + 12., card.center().y - 32.), crate::live::art_size(it, 64.));
+        let corners = rad(if it.r#type == "artist" { 32. } else { 12. });
+        if !self.card_lift(ui, &hit, card, it, art, corners, 0.02 * k, |_| {}) {
+            cover_at(ui, &t, it.thumbnail.as_deref(), art, corners);
+        }
         let play = egui::Rect::from_center_size(pos2(card.max.x - 12. - 22., card.center().y), vec2(44., 44.));
         let x = art.max.x + 14.;
         let w = play.min.x - 10. - x;
@@ -250,14 +257,14 @@ impl App {
         trunc(ui.painter(), pos2(x, card.center().y - 11.), w, &it.title, font_w(17., Weight::Bold), t.tx);
         trunc(ui.painter(), pos2(x, card.center().y + 11.), w, &sub, font(13.), t.tm);
         squish(ui, from, card.center(), 1. - 0.02 * k);
-        let pb = liquid::icon_button(ui, &t, "search-top-play", play, icon!("play"), 22., MaterialKind::Regular, Some(t.tx), t.s0);
+        let (pb, pgel) = liquid::plain_press_button(ui, &t, "search-top-play", play, 22., t.tx, false);
+        icon_scaled(ui, icon!("play"), pgel.rect.center(), 20., pgel.scale, t.s0);
         if pb.clicked() {
             self.phone_commit_search();
             self.play_item(ui.ctx(), it, &[]);
         } else if hit.clicked() {
             self.open_item(ui.ctx(), it);
         }
-        self.card_menu(&hit, card, it);
     }
 
     /// Albums, artists, playlists or podcasts in full: two covers across.
@@ -274,14 +281,16 @@ impl App {
             let hit = ui.interact(cell, ui.scope_id().with(("search-grid", n)), Sense::click());
             let (k, from) = (held(ui, &hit), mark(ui));
             let art = Rect::from_min_size(cell.min, vec2(w, w));
-            cover_at(ui, &t, it.thumbnail.as_deref(), art, rad(if it.r#type == "artist" { w / 2. } else { 14. }));
+            let corners = rad(if it.r#type == "artist" { w / 2. } else { 14. });
+            if !self.card_lift(ui, &hit, cell, it, art, corners, 0.04 * k, |_| {}) {
+                cover_at(ui, &t, it.thumbnail.as_deref(), art, corners);
+            }
             trunc(ui.painter(), pos2(cell.min.x, art.max.y + 18.), w, &it.title, font_w(14., Weight::Semi), t.tx);
             trunc(ui.painter(), pos2(cell.min.x, art.max.y + 38.), w, it.sub(), font(13.), t.tm);
             squish(ui, from, cell.center(), 1. - 0.04 * k);
             if hit.clicked() {
                 self.open_item(ui.ctx(), it);
             }
-            self.card_menu(&hit, cell, it);
         }
     }
 

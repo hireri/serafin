@@ -28,6 +28,8 @@ pub enum Target {
     Tracks(Vec<Track>, Option<String>),
     /// The visualizer's style picker, from right-clicking a visualizer button.
     VizStyle,
+    /// How a song list is sorted; the choice is kept in egui's memory under this id.
+    Sort(egui::Id),
 }
 
 #[derive(Clone)]
@@ -69,7 +71,10 @@ pub fn show(ctx: &Context, t: &Theme, id: &'static str, open: &mut bool, at: egu
 
 /// [`show`] at a width of its own, for menus whose few short labels would swim in the usual one.
 pub fn show_sized(ctx: &Context, t: &Theme, id: &'static str, open: &mut bool, at: egui::Pos2, keep: Rect, items: &[Item], width: f32) -> Option<usize> {
-    if !*open {
+    let phone = crate::phone::is_phone();
+    let liquid = crate::glass::liquid_on();
+    let use_morph = liquid && !phone;
+    if !use_morph && !*open {
         return None;
     }
     let h = 12. + items.iter().map(height).sum::<f32>();
@@ -80,135 +85,206 @@ pub fn show_sized(ctx: &Context, t: &Theme, id: &'static str, open: &mut bool, a
     }
     pos.x = pos.x.min(scr.max.x - width - 8.).max(8.);
     let rect = Rect::from_min_size(pos, vec2(width, h));
+    let morph_id = Id::unique(id);
+    let cache_id = morph_id.with("last_morph");
+    let outer_r = if liquid { 18. } else { 14. };
+    let row_r = if liquid { 12. } else { 8. };
+    let morph = if use_morph {
+        let anchor = if keep.is_positive() { keep } else { Rect::from_center_size(at, vec2(18., 18.)) };
+        if *open {
+            ctx.data_mut(|d| d.insert_temp(cache_id, (anchor, rect)));
+        }
+        let m = crate::liquid::popup_morph(ctx, morph_id, *open, anchor, rect, outer_r);
+        if !*open && !m.live {
+            return None;
+        }
+        Some(m)
+    } else {
+        None
+    };
     let mut picked = None;
-    crate::phone::scroll::block(ctx, scr, true);
-    crate::modal::popup(ctx, rect);
-    Area::new(Id::unique(id)).order(Order::Foreground).fixed_pos(pos).show(ctx, |ui| {
-        ui.allocate_rect(rect, Sense::click_and_drag()); // swallow clicks so they don't reach widgets beneath
-        ui.set_opacity(1. - 0.5 * crate::phone::scroll::peek(ctx));
-        let p = ui.painter().clone();
-        shadow(&p, rect, 14., 16, 40, 102);
-        crate::phone::player::paint_modal_bg(ui, rect, rad(14.), t);
-        let (x0, x1) = (rect.min.x + 6., rect.max.x - 6.);
-        let mut y = rect.min.y + 6.;
-        let hot = |ui: &egui::Ui, k: usize, r: Rect, on: bool| {
-            let resp = ui.interact(r, ui.scope_id().with(k), Sense::click());
-            if resp.hovered() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            }
-            if on || resp.hovered() {
-                ui.painter().rect_filled(r, rad(8.), t.s3);
-            }
-            resp
-        };
-        for (k, item) in items.iter().enumerate() {
-            let hh = height(item);
-            match item {
-                Item::Heading(s) => {
-                    p.text(pos2(x0 + 10., y + 8. + 7.), Align2::LEFT_CENTER, s.to_uppercase(), font_w(10.5, Weight::Semi), t.tf);
+    if *open {
+        crate::phone::scroll::block(ctx, scr, true);
+        crate::modal::popup(ctx, rect);
+    }
+    let area_pos = morph.map_or(pos, |m| m.rect.min);
+    Area::new(morph_id).order(Order::Foreground).interactable(*open).fixed_pos(area_pos).show(ctx, |ui| {
+        if *open {
+            ui.allocate_rect(morph.map_or(rect, |m| m.rect), Sense::click_and_drag()); // swallow clicks so they don't reach widgets beneath
+        }
+        let peek_a = 1. - 0.5 * crate::phone::scroll::peek(ctx);
+        let mut draw_items = |ui: &mut egui::Ui, r_box: Rect| {
+            let p = ui.painter().clone();
+            let on_glass = crate::liquid::is_on_glass();
+            let row_hot = if on_glass { crate::liquid::SurfaceColors::glass_fill(t.dark as u8 as f32) } else { t.s3 };
+            let bar_bg = if on_glass { crate::liquid::SurfaceColors::glass_fill(t.dark as u8 as f32) } else { t.s1 };
+            let div_col = if on_glass { crate::liquid::SurfaceColors::glass_separator(t.dark as u8 as f32) } else { t.edge() };
+            let sense = if *open { Sense::click() } else { Sense::hover() };
+            let (x0, x1) = (r_box.min.x + 6., r_box.max.x - 6.);
+            let mut y = r_box.min.y + 6.;
+            let hot = |ui: &egui::Ui, k: usize, r: Rect, on: bool| {
+                let resp = ui.interact(r, ui.scope_id().with(k), sense);
+                if *open && resp.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
-                Item::Divider => {
-                    p.rect_filled(Rect::from_min_max(pos2(x0 + 4., y + 4.), pos2(x1 - 4., y + 5.)), 0., t.edge());
+                if on || (*open && resp.hovered()) {
+                    ui.painter().rect_filled(r, rad(row_r), row_hot);
                 }
-                Item::Check(id, label, on) => {
-                    let r = Rect::from_min_size(pos2(x0, y), vec2(x1 - x0, 34.));
-                    if hot(ui, k, r, false).clicked() {
-                        picked = Some(*id);
+                resp
+            };
+            for (k, item) in items.iter().enumerate() {
+                let hh = height(item);
+                match item {
+                    Item::Heading(s) => {
+                        p.text(pos2(x0 + 10., y + 8. + 7.), Align2::LEFT_CENTER, s.to_uppercase(), font_w(10.5, Weight::Semi), t.tf);
                     }
-                    p.text(pos2(r.min.x + 10., r.center().y), Align2::LEFT_CENTER, label, if *on { font_w(13., Weight::Medium) } else { font(13.) }, t.tx);
-                    if *on {
-                        icon(ui, icon!("check"), pos2(r.max.x - 18., r.center().y), 16., t.tx);
+                    Item::Divider => {
+                        p.rect_filled(Rect::from_min_max(pos2(x0 + 4., y + 4.), pos2(x1 - 4., y + 5.)), 0., div_col);
                     }
-                }
-                Item::Action(id, label, ic) => {
-                    let r = Rect::from_min_size(pos2(x0, y), vec2(x1 - x0, 34.));
-                    if hot(ui, k, r, false).clicked() {
-                        picked = Some(*id);
-                    }
-                    let lx = if ic.is_some() { 36. } else { 10. };
-                    trunc(&p, pos2(r.min.x + lx, r.center().y), r.width() - lx - 6., label, font(13.), t.tx);
-                    if let Some(ic) = ic {
-                        icon(ui, ic, pos2(r.min.x + 19., r.center().y), 16., t.tm);
-                    }
-                }
-                Item::Seg(segs) => {
-                    let bar = Rect::from_min_size(pos2(x0 + 4., y + 2.), vec2(x1 - x0 - 8., 40.));
-                    p.rect_filled(bar, rad(12.), t.s1);
-                    let inner = bar.shrink(3.);
-                    let bw = (inner.width() - 2. * (segs.len() as f32 - 1.)) / segs.len() as f32;
-                    for (n, (id, ic, tip, on)) in segs.iter().enumerate() {
-                        let r = Rect::from_min_size(pos2(inner.min.x + n as f32 * (bw + 2.), inner.min.y), vec2(bw, 34.));
-                        let resp = hot(ui, 10_000 + k * 100 + n, r, *on).tip(t, tip);
-                        if resp.clicked() {
+                    Item::Check(id, label, on) => {
+                        let r = Rect::from_min_size(pos2(x0, y), vec2(x1 - x0, 34.));
+                        if hot(ui, k, r, false).clicked() && *open {
                             picked = Some(*id);
                         }
-                        icon(ui, ic, r.center(), 16., if *on { t.tx } else { t.tm });
+                        p.text(pos2(r.min.x + 10., r.center().y), Align2::LEFT_CENTER, label, if *on { font_w(13., Weight::Medium) } else { font(13.) }, t.tx);
+                        if *on {
+                            icon(ui, icon!("check"), pos2(r.max.x - 18., r.center().y), 16., t.tx);
+                        }
                     }
-                }
-                Item::Quick(q) => {
-                    let bw = (x1 - x0) / q.len() as f32;
-                    for (n, (id, ic, label)) in q.iter().enumerate() {
-                        let r = Rect::from_min_size(pos2(x0 + n as f32 * bw, y), vec2(bw, 54.));
-                        if hot(ui, 10_000 + k * 100 + n, r, false).clicked() {
+                    Item::Action(id, label, ic) => {
+                        let r = Rect::from_min_size(pos2(x0, y), vec2(x1 - x0, 34.));
+                        if hot(ui, k, r, false).clicked() && *open {
                             picked = Some(*id);
                         }
-                        icon(ui, ic, pos2(r.center().x, r.min.y + 19.), 18., t.tx);
-                        p.text(pos2(r.center().x, r.min.y + 40.), Align2::CENTER_CENTER, label, font(10.5), t.tm);
+                        let lx = if ic.is_some() { 36. } else { 10. };
+                        trunc(&p, pos2(r.min.x + lx, r.center().y), r.width() - lx - 6., label, font(13.), t.tx);
+                        if let Some(ic) = ic {
+                            icon(ui, ic, pos2(r.min.x + 19., r.center().y), 16., t.tm);
+                        }
                     }
-                }
-                Item::Strip(chips) => {
-                    let mut x = x0 + 4.;
-                    for (n, (id, art, ic, tip, danger)) in chips.iter().enumerate() {
-                        if *danger && n > 0 {
-                            p.rect_filled(Rect::from_min_size(pos2(x - 1., y + 14.), vec2(1., 24.)), 0., t.s3);
-                            x += 7.;
+                    Item::Seg(segs) => {
+                        let bar = Rect::from_min_size(pos2(x0 + 4., y + 2.), vec2(x1 - x0 - 8., 40.));
+                        p.rect_filled(bar, rad(12.), bar_bg);
+                        let inner = bar.shrink(3.);
+                        let bw = (inner.width() - 2. * (segs.len() as f32 - 1.)) / segs.len() as f32;
+                        for (n, (id, ic, tip, on)) in segs.iter().enumerate() {
+                            let r = Rect::from_min_size(pos2(inner.min.x + n as f32 * (bw + 2.), inner.min.y), vec2(bw, 34.));
+                            let resp = hot(ui, 10_000 + k * 100 + n, r, *on);
+                            let resp = if *open { resp.tip(t, tip) } else { resp };
+                            if resp.clicked() && *open {
+                                picked = Some(*id);
+                            }
+                            icon(ui, ic, r.center(), 16., if *on { t.tx } else { t.tm });
                         }
-                        let r = Rect::from_min_size(pos2(x, y + 6.), vec2(40., 40.));
-                        let resp = ui.interact(r, ui.scope_id().with(10_000 + k * 100 + n), Sense::click()).tip(t, tip);
-                        if resp.hovered() {
-                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    Item::Quick(q) => {
+                        let bw = (x1 - x0) / q.len() as f32;
+                        for (n, (id, ic, label)) in q.iter().enumerate() {
+                            let r = Rect::from_min_size(pos2(x0 + n as f32 * bw, y), vec2(bw, 54.));
+                            if hot(ui, 10_000 + k * 100 + n, r, false).clicked() && *open {
+                                picked = Some(*id);
+                            }
+                            icon(ui, ic, pos2(r.center().x, r.min.y + 19.), 18., t.tx);
+                            p.text(pos2(r.center().x, r.min.y + 40.), Align2::CENTER_CENTER, label, font(10.5), t.tm);
                         }
-                        let rose = egui::Color32::from_rgb(0xff, 0x9f, 0xb4);
-                        let bg = if *danger { t.s3.lerp_to_gamma(rose, 0.16) } else { t.s3 };
-                        p.circle_filled(r.center(), 20., if resp.hovered() { bg.lerp_to_gamma(t.tx, 0.12) } else { bg });
+                    }
+                    Item::Strip(chips) => {
+                        let mut x = x0 + 4.;
+                        for (n, (id, art, ic, tip, danger)) in chips.iter().enumerate() {
+                            if *danger && n > 0 {
+                                p.rect_filled(Rect::from_min_size(pos2(x - 1., y + 14.), vec2(1., 24.)), 0., div_col);
+                                x += 7.;
+                            }
+                            let r = Rect::from_min_size(pos2(x, y + 6.), vec2(40., 40.));
+                            let resp = ui.interact(r, ui.scope_id().with(10_000 + k * 100 + n), sense);
+                            let resp = if *open { resp.tip(t, tip) } else { resp };
+                            if *open && resp.hovered() {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+                            let rose = egui::Color32::from_rgb(0xff, 0x9f, 0xb4);
+                            let bg = if *danger { row_hot.lerp_to_gamma(rose, 0.16) } else { row_hot };
+                            p.circle_filled(r.center(), 20., if *open && resp.hovered() { bg.lerp_to_gamma(t.tx, 0.12) } else { bg });
+                            match art {
+                                Some(u) => paint_cover(ui, u, r, rad(20.), egui::Color32::WHITE),
+                                None => icon(ui, ic, r.center(), 20., if *danger { rose } else { t.tx }),
+                            }
+                            if *open && resp.clicked() {
+                                picked = Some(*id);
+                            }
+                            x += 48.;
+                        }
+                    }
+                    Item::Rich(id, label, sub, ic, art) => {
+                        let r = Rect::from_min_size(pos2(x0, y), vec2(x1 - x0, 44.));
+                        if hot(ui, k, r, false).clicked() && *open {
+                            picked = Some(*id);
+                        }
+                        let c = pos2(r.min.x + 22., r.center().y);
                         match art {
-                            Some(u) => paint_cover(ui, u, r, rad(20.), egui::Color32::WHITE),
-                            None => icon(ui, ic, r.center(), 20., if *danger { rose } else { t.tx }),
+                            Some(u) => {
+                                let a = Rect::from_center_size(c, vec2(32., 32.));
+                                let corner = rad(if *id == ARTIST { 16. } else { 6. });
+                                p.rect_filled(a, corner, row_hot);
+                                paint_cover(ui, u, a, corner, egui::Color32::WHITE);
+                            }
+                            None => icon(ui, ic, c, 16., t.tm),
                         }
-                        if resp.clicked() {
-                            picked = Some(*id);
-                        }
-                        x += 48.;
+                        let (x, w) = (r.min.x + 46., r.width() - 52.);
+                        trunc(&p, pos2(x, r.center().y - 7.5), w, label, font(13.), t.tx);
+                        trunc(&p, pos2(x, r.center().y + 9.), w, sub, font(11.), t.tm);
                     }
                 }
-                Item::Rich(id, label, sub, ic, art) => {
-                    let r = Rect::from_min_size(pos2(x0, y), vec2(x1 - x0, 44.));
-                    if hot(ui, k, r, false).clicked() {
-                        picked = Some(*id);
-                    }
-                    let c = pos2(r.min.x + 22., r.center().y);
-                    match art {
-                        Some(u) => {
-                            let a = Rect::from_center_size(c, vec2(32., 32.));
-                            let corner = rad(if *id == ARTIST { 16. } else { 6. });
-                            p.rect_filled(a, corner, t.s3);
-                            paint_cover(ui, u, a, corner, egui::Color32::WHITE);
-                        }
-                        None => icon(ui, ic, c, 16., t.tm),
-                    }
-                    let (x, w) = (r.min.x + 46., r.width() - 52.);
-                    trunc(&p, pos2(x, r.center().y - 7.5), w, label, font(13.), t.tx);
-                    trunc(&p, pos2(x, r.center().y + 9.), w, sub, font(11.), t.tm);
-                }
+                y += hh;
             }
-            y += hh;
+        };
+        if let Some(m) = morph {
+            let bg_p = ui.painter().clone().with_clip_rect(scr);
+            crate::liquid::popover_bg(&bg_p, t, m.rect, m.radius, m.presence);
+            if m.content_alpha > 0.01 {
+                ui.set_clip_rect(m.rect.shrink(1.0).intersect(scr));
+                ui.set_opacity(m.content_alpha * peek_a);
+                crate::liquid::with_on_glass(true, || draw_items(ui, rect.translate(m.content_offset)));
+            }
+        } else {
+            ui.set_opacity(peek_a);
+            if !liquid {
+                shadow(ui.painter(), rect, 14., 16, 40, 102);
+            }
+            crate::phone::player::paint_modal_bg(ui, rect, rad(outer_r), t);
+            if liquid {
+                crate::liquid::with_on_glass(true, || draw_items(ui, rect));
+            } else {
+                draw_items(ui, rect);
+            }
         }
     });
-    let (esc, outside) = ctx.input(|i| (i.key_pressed(Key::Escape), i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !rect.contains(p) && !keep.contains(p))));
-    if esc || outside {
-        *open = false;
+    if *open {
+        let (esc, outside) = ctx.input(|i| (i.key_pressed(Key::Escape), i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !rect.contains(p) && !keep.contains(p))));
+        if esc || outside {
+            *open = false;
+        }
     }
     picked
+}
+
+/// Steps the closing morph for a menu whose caller dropped its open state (`pl_pick` / `ctx_menu` became `None`).
+fn closing(ctx: &Context, t: &Theme, id: &'static str) {
+    if crate::phone::is_phone() || !crate::glass::liquid_on() {
+        return;
+    }
+    let morph_id = Id::unique(id);
+    let Some((anchor, rect)) = ctx.data(|d| d.get_temp::<(Rect, Rect)>(morph_id.with("last_morph"))) else {
+        return;
+    };
+    let m = crate::liquid::popup_morph(ctx, morph_id, false, anchor, rect, 18.);
+    if !m.live {
+        return;
+    }
+    let scr = ctx.content_rect();
+    Area::new(morph_id).order(Order::Foreground).interactable(false).fixed_pos(m.rect.min).show(ctx, |ui| {
+        let bg_p = ui.painter().clone().with_clip_rect(scr);
+        crate::liquid::popover_bg(&bg_p, t, m.rect, m.radius, m.presence);
+    });
 }
 
 const PLAY: usize = 0;
@@ -233,6 +309,7 @@ const COPY: usize = 19;
 const NEWPL: usize = 20;
 const PICK_BASE: usize = 100;
 const VIZ_BASE: usize = 1000;
+const SORT_BASE: usize = 1100;
 const NEW_BASE: usize = 100_000;
 
 /// Tracks and items from YouTube Music or Spotify have a public link; a server's or SoundCloud's do not (yet).
@@ -265,7 +342,7 @@ pub fn track_link(t: &Track) -> String {
     if t.source == "spotify" { format!("https://open.spotify.com/track/{}", t.id.trim_start_matches("spotify:")) } else { format!("https://music.youtube.com/watch?v={}", t.id) }
 }
 
-fn item_link(it: &data::Item) -> String {
+pub(crate) fn item_link(it: &data::Item) -> String {
     if it.source.as_deref() == Some("spotify") {
         return match it.id.trim_start_matches("spotify:") {
             "liked" => "https://open.spotify.com/collection/tracks".into(),
@@ -336,7 +413,10 @@ impl App {
     /// The "Add to playlist" list: the user's own playlists on every provider that can take the songs (grouped by provider
     /// once there are several), and "New playlist…". Songs from other providers are matched on YouTube Music when added there.
     pub fn playlist_picker(&mut self, ctx: &Context) {
-        let Some((at, tracks)) = self.pl_pick.clone() else { return };
+        let Some((at, tracks)) = self.pl_pick.clone() else {
+            closing(ctx, &self.t, "pl-pick");
+            return;
+        };
         let targets = self.playlist_targets(&tracks);
         let names: Vec<String> = targets.iter().map(|s| self.sources.name(s)).collect();
         let many = targets.len() > 1;
@@ -389,11 +469,14 @@ impl App {
         let Some((at, target)) = self.ctx_menu.clone() else {
             if crate::phone::is_phone() {
                 crate::phone::player::track_sheet_leaving(self, ctx);
+            } else {
+                closing(ctx, &self.t, "ctx-menu");
             }
             return;
         };
         let Some((items, songs, saved)) = self.menu_items(ctx, &target) else {
             self.ctx_menu = None;
+            closing(ctx, &self.t, "ctx-menu");
             return;
         };
         let picked = if crate::phone::is_phone() {
@@ -436,6 +519,10 @@ impl App {
                 let n = if crate::viz_pm::available() { crate::viz::STYLES.len() } else { crate::viz::STYLES.len() - 1 };
                 items.push(Item::Heading("Visualizer"));
                 items.extend((1..n).map(|i| Item::Check(VIZ_BASE + i, crate::viz::STYLES[i], self.opts.viz_style as usize == i)));
+            }
+            Target::Sort(id) => {
+                let cur = ctx.data(|d| d.get_temp::<Option<(usize, bool)>>(*id)).flatten().map_or(0, |s| s.0);
+                items.extend(crate::page::SORTS.iter().enumerate().map(|(i, l)| Item::Check(SORT_BASE + i, l, i == cur)));
             }
             Target::Track(tr) | Target::PlTrack(tr, _) => {
                 let local = tr.source == crate::local::SOURCE;
@@ -556,9 +643,9 @@ impl App {
             Target::Track(t) | Target::PlTrack(t, _) => Some(t.source.clone()),
             Target::Item(i) => i.source.clone(),
             Target::Queue(i) => self.pl.track_at(*i).map(|t| t.source),
-            Target::Tracks(..) | Target::VizStyle => None,
+            Target::Tracks(..) | Target::VizStyle | Target::Sort(_) => None,
         };
-        if linkable(link_src.as_deref()) {
+        if !matches!(target, Target::VizStyle | Target::Sort(_)) && linkable(link_src.as_deref()) {
             items.extend([Item::Divider, Item::Action(LINK, "Copy link", Some(icon!("mlink")))]);
         }
         let mut sep = true;
@@ -573,6 +660,14 @@ impl App {
     fn run_pick(&mut self, ctx: &Context, at: egui::Pos2, target: Target, pick: usize, songs: Option<Vec<Track>>, saved: Option<bool>) {
         match target {
             Target::VizStyle => self.opts.viz_style = (pick - VIZ_BASE) as u8,
+            // Picking the current column again turns it around.
+            Target::Sort(id) => {
+                let col = pick - SORT_BASE;
+                ctx.data_mut(|d| {
+                    let cur = d.get_temp::<Option<(usize, bool)>>(id).flatten();
+                    d.insert_temp(id, (col > 0).then(|| (col, cur.is_none_or(|(c, asc)| c != col || !asc))));
+                });
+            }
             Target::PlTrack(tr, pid) if pick == REMOVE_PL => self.data.remove_from_playlist(ctx, &pid, &[tr]),
             Target::Tracks(ts, pid) => {
                 match pick {

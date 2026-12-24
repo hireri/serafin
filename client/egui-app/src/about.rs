@@ -11,7 +11,12 @@ impl App {
         let t = self.t;
         let (artist, artist_id, album, album_id) = self.pl.song().map_or((String::new(), None, String::new(), None), |s| (s.artist.clone(), s.artist_id.clone(), s.album.clone(), s.album_id.clone()));
         let (bx, bw) = (c.min.x + 12., c.width() - 24.);
-        let p = ui.painter().clone();
+        let mut p = ui.painter().clone();
+        if crate::glass::liquid_on() && !crate::phone::is_phone() {
+            // The glass card's round corners are not masked, and a card cut off square at its foot would poke past them.
+            let clip = p.clip_rect();
+            p.set_clip_rect(clip.with_max_y(clip.max.y.min(c.max.y - 2.)));
+        }
         let fill = t.s1.gamma_multiply(0.7);
 
         // The artist loads once; until it is ready the card shows only the name.

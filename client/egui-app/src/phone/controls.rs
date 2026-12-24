@@ -144,6 +144,7 @@ pub fn chip(ui: &Ui, t: &Theme, id: impl Hash + Debug, min: Pos2, label: &str, o
     let pe = PressEffect::update(ui, &hit, 1.0);
     let body = pe.rect;
     let p = ui.painter();
+    let mut text_col = if on { ink(t) } else { t.tx };
     if bar {
         let rd = rad(body.height() * 0.5);
         if on {
@@ -157,9 +158,12 @@ pub fn chip(ui: &Ui, t: &Theme, id: impl Hash + Debug, min: Pos2, label: &str, o
     } else {
         let corner = crate::glass::capsule((body.width(), body.height()));
         let radius = body.width().min(body.height()) * 0.5;
-        liquid::surface(p, t, body, corner, radius, MaterialKind::Regular, 1.0, Some(&pe), on.then_some((t.tx, 0.85)));
+        let bd = liquid::surface_adaptive(p, t, hit.id, body, corner, radius, MaterialKind::Regular, 1.0, Some(&pe), on.then_some((t.tx, 0.85)), !on);
+        if !on {
+            text_col = bd.ink_theme(t).tx;
+        }
     }
-    p.text(body.center(), Align2::CENTER_CENTER, label, font_w(size * pe.scale, if on { Weight::Semi } else { Weight::Medium }), if on { ink(t) } else { t.tx });
+    p.text(body.center(), Align2::CENTER_CENTER, label, font_w(size * pe.scale, if on { Weight::Semi } else { Weight::Medium }), text_col);
     (r, hit)
 }
 
@@ -179,9 +183,10 @@ pub fn srcchip(ui: &Ui, t: &Theme, id: impl Hash + Debug, min: Pos2, logo: impl 
     }
     let pe = PressEffect::update(ui, &hit, 1.0);
     let body = pe.rect;
-    liquid::surface(
+    let bd = liquid::surface_adaptive(
         p,
         t,
+        hit.id,
         body,
         crate::glass::rounded((body.width(), body.height()), 14.0),
         14.0,
@@ -189,13 +194,15 @@ pub fn srcchip(ui: &Ui, t: &Theme, id: impl Hash + Debug, min: Pos2, logo: impl 
         1.0,
         Some(&pe),
         on.then_some((t.tx, 0.85)),
+        !on,
     );
+    let ct = if on { *t } else { bd.ink_theme(t) };
     let k = pe.scale;
     let dx = body.center().x - r.center().x;
     logo(ui, pos2(r.min.x + dx + 14. + 11., body.center().y), 22. * k);
-    let (x, sub_c) = (r.min.x + dx + 14. + 22. + 10., if on { ink(t).gamma_multiply(0.75) } else { t.tm });
+    let (x, sub_c) = (r.min.x + dx + 14. + 22. + 10., if on { ink(t).gamma_multiply(0.75) } else { ct.tm });
     let p = ui.painter();
-    p.text(pos2(x, body.center().y - 8. * k), Align2::LEFT_CENTER, name, font_w(14. * k, Weight::Semi), if on { ink(t) } else { t.tx });
+    p.text(pos2(x, body.center().y - 8. * k), Align2::LEFT_CENTER, name, font_w(14. * k, Weight::Semi), if on { ink(t) } else { ct.tx });
     p.text(pos2(x, body.center().y + 9. * k), Align2::LEFT_CENTER, sub, font(12. * k), sub_c);
     (r, hit)
 }

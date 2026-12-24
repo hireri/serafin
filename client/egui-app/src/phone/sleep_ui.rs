@@ -46,7 +46,15 @@ pub fn sleep_chip(ui: &mut Ui, sleep: &Sleep, at: Pos2, ink: Color32) {
 
 /// Draws the sheet when opened, and toasts once when the fade-out starts. Call every frame.
 pub fn show(ctx: &Context, t: &Theme, app: &mut App) {
-    // TODO: shake to add 10 minutes needs an accelerometer listener (a Java SensorEventListener in the Android shell); not wired.
+    #[cfg(target_os = "android")]
+    {
+        let timed = matches!(app.sleep, Sleep::At(..));
+        crate::android::set_shake_listen(timed);
+        if crate::android::take_shake() && timed {
+            app.sleep.extend_by(600);
+            crate::toast::info("Added 10 minutes");
+        }
+    }
     let warned = Id::NULL.with("sleep-fade-toast");
     match app.sleep {
         Sleep::At(at, _) => {

@@ -20,6 +20,8 @@ pub struct Viewer {
     /// The hero art's slot and corner radius, kept current by the hero.
     pub from: Rect,
     pub radius: f32,
+    /// How far it had grown last frame.
+    k: f32,
     closing: bool,
     menu: Option<egui::Pos2>,
 }
@@ -100,6 +102,14 @@ fn save(url: String, title: String) {
     });
 }
 
+impl Viewer {
+    /// Opacity of an edge-to-edge header's own picture. That one lies under the page's title and buttons and the viewer's copy over
+    /// them, so the copy fades in on top of it and only then does it go, instead of the picture jumping to the front.
+    pub fn left_behind(&self) -> f32 {
+        1. - ((self.k - 0.3) / 0.4).clamp(0., 1.)
+    }
+}
+
 impl App {
     pub fn open_viewer(&mut self, ctx: &Context, url: &str, title: &str, from: Rect, radius: f32) {
         // Seed the tween at 0 so the first frame starts on the hero.
@@ -110,7 +120,7 @@ impl App {
         tween(ctx, anim_id(), 0., 1., ease_out_soft);
         tween(ctx, base_id(), 0., 1., ease_out_soft);
         self.ctx_menu = None;
-        self.viewer = Some(Viewer { url: url.into(), title: title.into(), page: (self.route, self.sel.clone()), from, radius, closing: false, menu: None });
+        self.viewer = Some(Viewer { url: url.into(), title: title.into(), page: (self.route, self.sel.clone()), from, radius, k: 0., closing: false, menu: None });
     }
 
     pub fn image_viewer(&mut self, ctx: &Context) {
@@ -142,6 +152,8 @@ impl App {
         // Dropped after this frame's overlay is drawn: the page skipped its own art while the viewer was up, so dropping it here
         // first would leave one frame with neither on screen.
         let done = v.closing && k <= 0.001;
+        v.k = k;
+        let shown = if v.radius > 0. { 1. } else { crate::player::ease_in_out((k / 0.35).clamp(0., 1.)) };
         let scr = ctx.content_rect();
         let phone = crate::phone::is_phone();
         let frame = if phone { crate::phone::frame(ctx, scr) } else { scr };
@@ -156,9 +168,11 @@ impl App {
         let h = max_h.min(max_w / aspect).min(800.);
         let center = if phone { pos2(frame.center().x, frame.center().y - 32.) } else { frame.center() };
         let to = Rect::from_center_size(center, vec2(h * aspect, h));
-        let at = |a: egui::Pos2, b: egui::Pos2| pos2(lerp(a.x..=b.x, k), lerp(a.y..=b.y, k));
+        // Barely moving while it fades, or the copy and the page's own would be seen side by side.
+        let go = if v.radius > 0. { k } else { k * k };
+        let at = |a: egui::Pos2, b: egui::Pos2| pos2(lerp(a.x..=b.x, go), lerp(a.y..=b.y, go));
         let rect = Rect::from_min_max(at(v.from.min, to.min), at(v.from.max, to.max));
-        let corners = rad(lerp(v.radius..=12., k));
+        let corners = rad(lerp(v.radius..=12., go));
         let large = full_url(&v.url);
         touch_cover(ctx, &large);
         let big = match egui::Image::new(large.clone()).load_for_size(ctx, to.size()) {
@@ -177,12 +191,12 @@ impl App {
         Area::new(Id::unique("viewer")).order(Order::Foreground).fixed_pos(scr.min).fade_in(false).show(ctx, |ui| {
             let r = ui.allocate_rect(scr, Sense::click_and_drag()); // also keeps clicks and the wheel off the page
             ui.painter().rect_filled(scr, 0., Color32::from_black_alpha((215. * k) as u8));
-            shadow(ui.painter(), rect, corners.nw as f32, 16, 40, lerp(71.0..=120., k) as u8);
+            shadow(ui.painter(), rect, corners.nw as f32, 16, 40, (lerp(71.0..=120., k) * shown) as u8);
             let tex = big.unwrap_or(small);
             // Cropped like the hero at the start, the whole picture by the end.
             let uv = crop_uv(tex.size.x / tex.size.y, rect.width() / rect.height());
-            egui::Image::new(tex).fit_to_exact_size(rect.size()).uv(uv).corner_radius(corners).paint_at(ui, rect);
-            crate::gfx::glint(ui, rect, corners, Color32::WHITE);
+            egui::Image::new(tex).fit_to_exact_size(rect.size()).uv(uv).corner_radius(corners).tint(Color32::WHITE.gamma_multiply(shown)).paint_at(ui, rect);
+            crate::gfx::glint(ui, rect, corners, Color32::WHITE.gamma_multiply(shown));
             if phone {
                 let alpha = ((k - 0.35) / 0.65).clamp(0., 1.);
                 let gap = 12.;
@@ -193,6 +207,10 @@ impl App {
                 let b1 = Rect::from_min_size(pos2(to.center().x + gap / 2., by), vec2(btn_w, btn_h));
                 let mut btn_hit = false;
                 if alpha > 0.01 {
+                    let liquid = crate::glass::liquid_on();
+                    if liquid {
+                        crate::glass::new_layer(ctx);
+                    }
                     let f = font_w(14., Weight::Semi);
                     for (id, br, ic, label) in [(COPY, b0, icon!("mlink"), "Copy image"), (SAVE, b1, icon!("msave"), "Save image")] {
                         let hit = if !v.closing && alpha > 0.5 {
@@ -200,11 +218,19 @@ impl App {
                         } else {
                             None
                         };
-                        let down = hit.as_ref().is_some_and(|h| h.is_pointer_button_down_on());
-                        shadow(ui.painter(), br, 22., 6, 18, (80. * alpha) as u8);
-                        let fill = if down { t.s3 } else { t.s2 }.gamma_multiply(alpha);
-                        ui.painter().rect_filled(br, rad(22.), fill);
-                        let fg = t.tx.gamma_multiply(alpha);
+                        let fg = if liquid {
+                            let gel = hit.as_ref().map(|h| crate::liquid::PressEffect::update(ui, h, 1.));
+                            let body = gel.as_ref().map_or(br, |g| g.rect);
+                            let corner = crate::glass::capsule((body.width(), body.height()));
+                            let bd = crate::liquid::surface_adaptive(ui.painter(), &t, ui.scope_id().with(("viewer-glass", id)), body, corner, 22., crate::liquid::MaterialKind::Regular, alpha, gel.as_ref(), None, true);
+                            bd.ink_theme(&t).tx
+                        } else {
+                            let down = hit.as_ref().is_some_and(|h| h.is_pointer_button_down_on());
+                            shadow(ui.painter(), br, 22., 6, 18, (80. * alpha) as u8);
+                            ui.painter().rect_filled(br, rad(22.), if down { t.s3 } else { t.s2 }.gamma_multiply(alpha));
+                            t.tx
+                        }
+                        .gamma_multiply(alpha);
                         let lead = 18. + 8. + text_w(ui.painter(), label, f.clone());
                         icon(ui, ic, pos2(br.center().x - lead / 2. + 9., br.center().y), 18., fg);
                         ui.painter().text(pos2(br.center().x - lead / 2. + 26., br.center().y), Align2::LEFT_CENTER, label, f.clone(), fg);

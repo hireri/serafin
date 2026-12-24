@@ -289,6 +289,7 @@ impl Item {
             source: self.source.as_deref().filter(|s| *s != "yt").unwrap_or("youtube").into(),
             artist_id: self.artist_id.clone(),
             album_id: self.album_id.clone(),
+            explicit: self.explicit,
             ..Default::default()
         }
     }
@@ -829,7 +830,67 @@ fn bars(plays: &[&Play], range: Range, now: chrono::DateTime<chrono::Local>) -> 
         .collect()
 }
 
+/// What the play log says about one artist.
+pub struct You {
+    pub plays: usize,
+    secs: u32,
+    /// Epoch milliseconds of the first play.
+    since: i64,
+    place: usize,
+    pub top: Track,
+    pub top_plays: usize,
+}
+
+impl You {
+    /// "Most played", "2nd most played"...
+    pub fn rank(&self) -> String {
+        let n = self.place;
+        let th = match (n % 10, n % 100) { (_, 11..=13) => "th", (1, _) => "st", (2, _) => "nd", (3, _) => "rd", _ => "th" };
+        if n == 1 { "Most played".into() } else { format!("{n}{th} most played") }
+    }
+
+    /// "8 hours since March 2025"
+    pub fn time_since(&self) -> String {
+        use chrono::TimeZone;
+        let (n, unit) = if self.secs >= 3600 { (self.secs / 3600, "hour") } else { ((self.secs / 60).max(1), "minute") };
+        let since = chrono::Local.timestamp_millis_opt(self.since).single().map(|d| d.format(" since %B %Y").to_string()).unwrap_or_default();
+        format!("{n} {unit}{}{since}", if n == 1 { "" } else { "s" })
+    }
+}
+
 impl Log {
+    /// Your plays of the artist `name`, whichever source they were on; `None` without any.
+    pub fn with_artist(&self, name: &str) -> Option<You> {
+        let key = plain(name);
+        // `plain` is slow and a log names the same few artists over and over.
+        let mut keys: HashMap<&str, String> = HashMap::new();
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        let mut songs: HashMap<String, (&Track, usize)> = HashMap::new();
+        let (mut plays, mut secs, mut since) = (0, 0, 0);
+        for p in &self.0 {
+            let mut theirs = false;
+            for a in &p.track.artists {
+                let k = keys.entry(a).or_insert_with(|| plain(a));
+                theirs |= *k == key;
+                match counts.get_mut(k.as_str()) {
+                    Some(n) => *n += 1,
+                    None => { counts.insert(k.clone(), 1); }
+                }
+            }
+            if theirs {
+                if plays == 0 {
+                    since = p.at;
+                }
+                plays += 1;
+                secs += p.track.duration_sec.unwrap_or(0);
+                songs.entry(song_key(&p.track)).or_insert((&p.track, 0)).1 += 1;
+            }
+        }
+        let (top, top_plays) = songs.into_values().max_by(|a, b| a.1.cmp(&b.1).then_with(|| b.0.title.cmp(&a.0.title)))?;
+        let mine = counts.get(&key).copied().unwrap_or(0);
+        Some(You { plays, secs, since, place: 1 + counts.values().filter(|n| **n > mine).count(), top: top.clone(), top_plays })
+    }
+
     /// Oldest first, whatever order the daemon sent.
     pub fn load(mut v: Vec<Play>) -> Self {
         v.sort_by_key(|p| p.at);
@@ -1362,8 +1423,10 @@ impl Data {
     pub fn search_items(&self, ctx: &Context, q: &str, kind: &'static str, page: usize) -> Arc<Remote<Vec<Item>>> {
         let r = self.item_searches.lock().unwrap().get_or_insert_with(format!("{kind}/{page}/{q}"), || Arc::new(Remote::new()));
         let path = format!("/mix/search/items?q={}&type={kind}&page={page}", backend::enc(q));
-        r.ensure(ctx, move || backend::get::<Vec<Item>>(&path).map(|mut v| {
-            v.retain(|i| !hidden(i.explicit, i.video));
+        // A Videos search is the user asking for videos, so "Hide video songs" must not empty it.
+        let keep_video = kind == "video";
+        r.ensure(ctx, move || backend::get::<Vec<Item>>(&path).map(move |mut v| {
+            v.retain(|i| !hidden(i.explicit, i.video && !keep_video));
             v
         }));
         r
@@ -1666,6 +1729,23 @@ impl Data {
 #[cfg(test)]
 mod like_tests {
     use super::*;
+
+    #[test]
+    fn one_artists_plays_count_across_sources_and_rank_among_the_rest() {
+        let play = |at, id: &str, title: &str, artist: &str, source: &str| Play { at, track: Track { id: id.into(), title: title.into(), artists: vec![artist.into()], source: source.into(), duration_sec: Some(1800), ..Default::default() } };
+        let log = Log::load(vec![
+            play(5, "b", "Paper", "Kiko", "yt"),
+            play(4, "x", "Glass", "Aurora", "spotify"),
+            play(3, "a", "Glass", "Aurora", "yt"),
+            play(2, "c", "Harbour", "Aurora", "yt"),
+            play(6, "b", "Paper", "Kiko", "yt"),
+        ]);
+        let you = log.with_artist("Aurora").unwrap();
+        assert_eq!((you.plays, you.secs, you.since, you.place), (3, 5400, 2, 1));
+        assert_eq!((you.top.title.as_str(), you.top_plays), ("Glass", 2));
+        assert_eq!(log.with_artist("Kiko").unwrap().rank(), "2nd most played");
+        assert!(log.with_artist("Nobody").is_none());
+    }
 
     #[test]
     fn like_shows_before_liked_songs_loads() {

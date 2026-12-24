@@ -127,10 +127,10 @@ fn draw_tabbar_lab(ui: &mut Ui, t: &Theme, full: Rect) {
     }
     p.rect_filled(Rect::from_center_size(pos2(o.x + 300., o.y + 70.), vec2(60., 60.)), 30., Color32::WHITE);
 
-    let (bar_c, search) = tabbar::layout(pos2(o.x + W * 0.5, o.y + 190.), 3);
-    let tabs = [(icon!("home"), "Home"), (icon!("lib"), "Library"), (icon!("hist"), "History")];
+    let (bar_r, search) = tabbar::layout(pos2(o.x + W * 0.5, o.y + 190.), 3);
+    let tabs = [("Home", icon!("home"), icon!("homef")), ("Library", icon!("lib"), icon!("lib")), ("History", icon!("hist"), icon!("histf"))];
     let mut sel = 0;
-    tabbar::show(ui, t, bar_c, Id::NULL.with("lab-tabs"), &tabs, &mut sel, false, 1.);
+    tabbar::show(ui, t, bar_r, bar_r.width(), Id::NULL.with("lab-tabs"), &tabs, &mut sel, 0., 0., false, 1.);
     tabbar::search_bubble(ui, t, search, Id::NULL.with("lab-search"), false, 1., 1.);
 }
 

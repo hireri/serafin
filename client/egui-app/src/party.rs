@@ -124,6 +124,10 @@ const OFF_GRACE: Duration = Duration::from_secs(3);
 const QUEUE_MAX: usize = 50;
 /// Longest a new song stays held if the room's go-ahead never arrives; the room gives up waiting sooner.
 const START_TIMEOUT: Duration = Duration::from_secs(8);
+const MATCH_START_TIMEOUT: Duration = Duration::from_secs(15);
+pub(crate) const REACTIONS: [&str; 6] = ["🔥", "❤️", "👀", "👏", "☢️", "❌"];
+pub(crate) const REACTION_LIFETIME: f32 = 2.2;
+const REACT_COOLDOWN: Duration = Duration::from_millis(800);
 
 /// Wire types (the Listen Together protobuf shapes the room engine speaks); only the fields we read or write.
 pub(crate) mod pb {
@@ -378,6 +382,28 @@ pub(crate) mod pb {
         pub message: String,
     }
 
+    #[derive(Clone, PartialEq, Message)]
+    pub struct Reaction {
+        #[prost(string, tag = "1")]
+        pub user_id: String,
+        #[prost(string, tag = "2")]
+        pub emoji: String,
+    }
+
+    #[derive(Clone, PartialEq, Message)]
+    pub struct TrackStatus {
+        #[prost(string, tag = "1")]
+        pub user_id: String,
+        #[prost(string, tag = "2")]
+        pub track_id: String,
+        #[prost(uint64, tag = "3")]
+        pub track_revision: u64,
+        #[prost(uint32, tag = "4")]
+        pub status: u32,
+        #[prost(string, tag = "5")]
+        pub reason: String,
+    }
+
     pub fn track(t: &crate::data::Track, vid: &str) -> TrackInfo {
         let thumb = match t.thumbnail.as_deref() {
             Some(u) if u.starts_with("file://") => crate::downloads::remote_cover(t).unwrap_or_default(),
@@ -484,6 +510,33 @@ pub(crate) enum In {
     Failed(String),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MemberStatus {
+    Ready = 0,
+    Loading = 1,
+    Matching = 2,
+    SittingOut = 3,
+}
+
+impl MemberStatus {
+    pub(crate) fn from_u32(v: u32) -> Self {
+        match v {
+            1 => Self::Loading,
+            2 => Self::Matching,
+            3 => Self::SittingOut,
+            _ => Self::Ready,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct ActiveReaction {
+    pub user_id: String,
+    pub emoji: String,
+    pub started: Instant,
+    pub seed: f32,
+}
+
 pub struct Member {
     pub id: String,
     pub name: String,
@@ -505,6 +558,8 @@ pub struct Room {
     pub waiting: Vec<String>,
     /// Listeners the server says are out of step: (user id, milliseconds ahead, negative when behind).
     pub drifting: Vec<(String, i64)>,
+    /// Per-member status for the current track: (status, optional reason).
+    pub member_status: HashMap<String, (MemberStatus, String)>,
 }
 
 impl Room {
@@ -519,7 +574,7 @@ impl Room {
                 s.users.iter().map(|u| Member { id: u.user_id.clone(), name: u.username.clone(), avatar: crate::room_engine::avatar(&u.avatar_url), host: u.is_host, connected: u.is_connected }).collect(),
             )
         });
-        Room { code, me, host_id, members, requests: vec![], waiting: vec![], drifting: vec![] }
+        Room { code, me, host_id, members, requests: vec![], waiting: vec![], drifting: vec![], member_status: HashMap::new() }
     }
 }
 
@@ -627,6 +682,13 @@ pub struct Party {
     matching: Option<(String, Receiver<Option<Track>>)>,
     /// The unmatched song we last warned about.
     warned: String,
+    /// Track we failed to load locally and are sitting out: (shared track id, reason).
+    pub sitting_out: Option<(String, String)>,
+    /// Floating reactions over the party pill.
+    pub reactions: Vec<ActiveReaction>,
+    sent_status: Option<(String, MemberStatus)>,
+    last_react: Option<Instant>,
+    react_seq: u32,
 }
 
 /// How far ahead other sources' songs are matched; the shared queue stops at the first one still unmatched.
@@ -647,6 +709,21 @@ impl Party {
     /// Not in a party, nor on the way into one.
     pub fn idle(&self) -> bool {
         self.room.is_none() && self.pending.is_none() && self.busy.is_none()
+    }
+
+    pub fn in_room(&self) -> bool {
+        self.room.is_some()
+    }
+
+    pub fn react(&mut self, emoji: &str) {
+        if self.room.is_none() || !REACTIONS.contains(&emoji) {
+            return;
+        }
+        if self.last_react.is_some_and(|t| t.elapsed() < REACT_COOLDOWN) {
+            return;
+        }
+        self.last_react = Some(Instant::now());
+        self.send("react", Some(&pb::Reaction { user_id: String::new(), emoji: emoji.into() }));
     }
 
     /// What the room is told for a queued song: itself, its stand-in, or nothing.
@@ -789,6 +866,7 @@ impl App {
     /// Drains the room's messages and keeps the player and the room in step; called every frame.
     pub fn party_tick(&mut self, ctx: &Context) {
         FALLBACK.store(self.opts.party_fallback && self.party.inbox.is_some(), Ordering::Relaxed);
+        self.pl.in_party = self.party.in_room();
         // Endless is shared, but only the host fetches the radio: its songs reach the others through the queue.
         self.pl.radio_off = self.party.room.as_ref().is_some_and(|r| !r.is_host());
         let link = PENDING.lock().unwrap().take();
@@ -823,9 +901,12 @@ impl App {
                 }
             }
         }
+        self.pl.in_party = self.party.in_room();
         if self.party.room.is_none() {
+            (self.pl.party_failed, self.pl.party_matching) = (None, None);
             return;
         }
+        self.party.reactions.retain(|r| r.started.elapsed().as_secs_f32() < REACTION_LIFETIME);
         if self.opts.party_auto_accept && self.party.room.as_ref().is_some_and(|r| r.is_host() && !r.requests.is_empty()) {
             let waiting: Vec<String> = self.party.room.as_ref().map_or(vec![], |r| r.requests.iter().map(|q| q.0.clone()).collect());
             for id in waiting {
@@ -838,6 +919,7 @@ impl App {
             self.party.modes = Some(modes);
         }
         self.party_match(ctx);
+        self.party_status_tick();
         // Announce first: a local change must replace the room's old position before drift is checked against it.
         self.party_announce(ctx);
         self.party_follow_tick(ctx);
@@ -868,7 +950,7 @@ impl App {
         let party = &mut self.party;
         // Ahead of a paused room by one song: going back would replay its end.
         let ahead = party.target.as_ref().is_some_and(|t| !t.playing) && party.heard.as_ref().is_some_and(|h| h.1.first() == Some(&cur));
-        if party.held.is_some() || ahead {
+        if party.held.is_some() || ahead || party.sitting_out.as_ref().is_some_and(|(id, _)| id == &cur) {
             return party.off_since = None;
         }
         let Some((track, room_queue)) = &party.heard else { return };
@@ -1074,9 +1156,11 @@ impl App {
                     room.members.retain(|m| m.id != u.user_id);
                     room.waiting.retain(|w| *w != u.user_id);
                     room.drifting.retain(|d| d.0 != u.user_id);
+                    room.member_status.remove(&u.user_id);
                     self.party_alert(ctx, self.opts.notify_people, "Listening party", &format!("{} left", u.username));
                 } else if let Some(m) = room.members.iter_mut().find(|m| m.id == u.user_id) {
                     m.connected = false;
+                    room.member_status.remove(&u.user_id);
                 }
             }
             "host_changed" => {
@@ -1118,6 +1202,30 @@ impl App {
                     }
                 }
             }
+            "member_status" => {
+                let ts = pb::TrackStatus::decode(b).unwrap_or_default();
+                if let Some(room) = &mut self.party.room {
+                    room.member_status.insert(ts.user_id, (MemberStatus::from_u32(ts.status), ts.reason));
+                }
+            }
+            "reaction" => {
+                let r = pb::Reaction::decode(b).unwrap_or_default();
+                if REACTIONS.contains(&r.emoji.as_str()) {
+                    self.party.react_seq = self.party.react_seq.wrapping_add(1);
+                    let seed = ((self.party.react_seq % 7) as f32 / 3. - 1.) * 0.85;
+                    self.party.reactions.push(ActiveReaction {
+                        user_id: r.user_id,
+                        emoji: r.emoji,
+                        started: Instant::now(),
+                        seed,
+                    });
+                    if self.party.reactions.len() > 24 {
+                        let drop_n = self.party.reactions.len() - 24;
+                        self.party.reactions.drain(..drop_n);
+                    }
+                    ctx.request_repaint();
+                }
+            }
             "sync_state" => {
                 let s = pb::SyncState::decode(b).unwrap_or_default();
                 self.party.hear(s.current_track.as_ref(), &s.queue);
@@ -1145,8 +1253,8 @@ impl App {
                 if expired || (e.code == "not_in_room" && self.party.room.is_some()) {
                     self.party.close(Closed::Ended);
                     self.party_alert(ctx, self.opts.notify_ended, "Listening party", "The party has ended");
-                } else if e.code == "stale_track" || e.code == "stale_action" {
-                    // Someone changed the song a moment before us; their change reaches us next.
+                } else if matches!(e.code.as_str(), "stale_track" | "stale_action" | "rate_limited") {
+                    // Someone changed the song a moment before us, or a reaction was throttled.
                 } else {
                     let msg = if e.message.is_empty() { e.code.clone() } else { e.message };
                     if self.party.room.is_none() {
@@ -1174,7 +1282,15 @@ impl App {
     /// A playback action from another listener (ours come back too, and are already in the player).
     fn party_action(&mut self, ctx: &Context, a: pb::PlaybackAction) {
         match a.action.as_str() {
-            "change_track" => self.party.hear(a.track_info.as_ref(), &a.queue),
+            "change_track" => {
+                self.party.hear(a.track_info.as_ref(), &a.queue);
+                self.party.sitting_out = None;
+                self.party.reactions.clear();
+                self.party.sent_status = None;
+                if let Some(room) = &mut self.party.room {
+                    room.member_status.clear();
+                }
+            }
             "queue_add" | "queue_remove" | "queue_clear" | "sync_queue" => {
                 if let Some(h) = &mut self.party.heard {
                     h.1 = a.queue.iter().map(|t| t.id.clone()).collect();
@@ -1205,6 +1321,8 @@ impl App {
             "change_track" if a.track_info.as_ref().map(|t| &t.id) == self.current_shared().map(|t| t.id).as_ref() => {
                 self.party.held = None;
                 self.party.starting = None;
+                self.party.sitting_out = None;
+                self.party.ready_sent.clear();
                 self.party_set_queue(&a.queue);
                 self.party.sent = Some(self.local_sent());
                 self.party_note(a.track_id, true, 0, at);
@@ -1302,9 +1420,95 @@ impl App {
         }
     }
 
+    /// Reports local `Matching` / `SittingOut` transitions to the room for the current shared track.
+    fn party_status_tick(&mut self) {
+        let Some(vid) = self.current_shared().map(|t| t.id) else { return };
+        if let Some((failed_id, reason)) = self.pl.party_failed.clone() {
+            let matches_cur = failed_id == vid || self.pl.song().is_some_and(|s| s.id() == failed_id || s.vid() == failed_id);
+            if matches_cur && self.party.sitting_out.as_ref().is_none_or(|(id, _)| id != &vid) {
+                self.party.sitting_out = Some((vid.clone(), reason.clone()));
+                self.party.starting = None;
+                crate::toast::info("Couldn't load track — sitting this one out");
+                self.party.send(
+                    "track_status",
+                    Some(&pb::TrackStatus {
+                        user_id: String::new(),
+                        track_id: vid.clone(),
+                        track_revision: 0,
+                        status: MemberStatus::SittingOut as u32,
+                        reason,
+                    }),
+                );
+                self.party.sent_status = Some((vid, MemberStatus::SittingOut));
+            }
+            return;
+        }
+        if self.party.sitting_out.is_some() {
+            return;
+        }
+        let is_matching = self.pl.party_matching.is_some()
+            || self.party.matching.as_ref().is_some_and(|(id, _)| self.pl.song().is_some_and(|s| s.id() == *id));
+        if is_matching {
+            if self.party.sent_status.as_ref() != Some(&(vid.clone(), MemberStatus::Matching)) {
+                self.party.send(
+                    "track_status",
+                    Some(&pb::TrackStatus {
+                        user_id: String::new(),
+                        track_id: vid.clone(),
+                        track_revision: 0,
+                        status: MemberStatus::Matching as u32,
+                        reason: String::new(),
+                    }),
+                );
+                self.party.sent_status = Some((vid, MemberStatus::Matching));
+            }
+        } else if self.party.sent_status.as_ref() == Some(&(vid.clone(), MemberStatus::Matching)) && self.party.ready_sent != vid {
+            self.party.send(
+                "track_status",
+                Some(&pb::TrackStatus {
+                    user_id: String::new(),
+                    track_id: vid.clone(),
+                    track_revision: 0,
+                    status: MemberStatus::Loading as u32,
+                    reason: String::new(),
+                }),
+            );
+            self.party.sent_status = Some((vid, MemberStatus::Loading));
+        }
+    }
+
+    pub(crate) fn party_retry(&mut self, ctx: &Context) {
+        self.party.sitting_out = None;
+        self.party.ready_sent.clear();
+        self.party.sent_status = None;
+        self.party.exact = true;
+        self.party.fresh = true;
+        if let Some(vid) = self.current_shared().map(|t| t.id) {
+            self.party.send(
+                "track_status",
+                Some(&pb::TrackStatus {
+                    user_id: String::new(),
+                    track_id: vid.clone(),
+                    track_revision: 0,
+                    status: MemberStatus::Loading as u32,
+                    reason: String::new(),
+                }),
+            );
+            self.party.sent_status = Some((vid, MemberStatus::Loading));
+        }
+        self.pl.retry_current(ctx);
+    }
+
     /// Loads the room's song (paused, at its position) unless it is already the current one, then aims for the room's playback.
     fn party_follow(&mut self, ctx: &Context, track: Option<pb::TrackInfo>, queue: Vec<pb::TrackInfo>, playing: bool, pos: i64, at: i64) {
         let Some(t) = track.filter(|t| !t.id.is_empty()) else { return };
+        if self.party.sitting_out.as_ref().is_some_and(|(id, _)| id == &t.id) {
+            self.party_set_queue(&queue);
+            (self.party.target, self.party.fresh) = (Some(Target { id: t.id, playing, pos, at }), true);
+            return;
+        }
+        self.party.sitting_out = None;
+        self.party.sent_status = None;
         // A queue restored from the last run has the song but no stream, so it is loaded too.
         if self.current_shared().is_none_or(|c| c.id != t.id) || !self.pl.loaded() {
             let existing = self.pl.snapshot().0;
@@ -1326,6 +1530,9 @@ impl App {
 
     fn party_follow_tick(&mut self, ctx: &Context) {
         let Some(vid) = self.current_shared().map(|t| t.id) else { return };
+        if self.party.sitting_out.as_ref().is_some_and(|(id, _)| id == &vid) {
+            return;
+        }
         self.party_apply(ctx, vid)
     }
 
@@ -1342,8 +1549,10 @@ impl App {
             self.party.id("buffer_ready", &vid);
             self.party.ready_sent = vid.clone();
         }
+        let any_matching = self.party.room.as_ref().is_some_and(|r| r.member_status.values().any(|(s, _)| *s == MemberStatus::Matching));
+        let start_timeout = if any_matching { MATCH_START_TIMEOUT } else { START_TIMEOUT };
         if let Some((_, since)) = self.party.starting.as_ref().filter(|s| s.0 == vid) {
-            if since.elapsed() < START_TIMEOUT {
+            if since.elapsed() < start_timeout {
                 return ctx.request_repaint_after(Duration::from_millis(250));
             }
             // The go-ahead got lost: start from where the song was held.
@@ -1407,6 +1616,14 @@ impl App {
             self.party.held = None;
             return;
         }
+        if self.party.sitting_out.as_ref().is_some_and(|(id, _)| id == &now.vid) {
+            if now.vid == last.vid && now.queue != last.queue {
+                let queue = self.shared_upcoming().iter().map(|t| pb::track(t, &t.id)).collect();
+                self.party.action("sync_queue", "", 0., None, queue);
+            }
+            self.party.sent = Some(now);
+            return;
+        }
         let guest = self.party.room.as_ref().is_some_and(|r| !r.is_host());
         if guest && now.ends != last.ends && now.vid != last.vid && self.party.heard.as_ref().is_some_and(|h| h.0 == now.vid) {
             return (self.party.sent, self.party.held) = (Some(now), None);
@@ -1423,10 +1640,18 @@ impl App {
         }
         // The song can be well under way by the time we tell the room: after a hold, or a stand-in that arrived late.
         let late = self.party.held.take().is_some() || (self.pl.song().is_some_and(|s| needs_stand_in(s.source())) && self.pl.pos > 1.);
-        // A new song we are still loading starts for everyone at once; one already sounding (gapless, a late stand-in)
-        // carries on, and telling the room where it is ends the server's hold.
-        let waits = now.vid != last.vid && now.playing && !late && self.pl.buffering();
+        // A new song starts together with `start_gate` whenever the player is buffering OR >= 2 members are connected.
+        let connected_n = self.party.room.as_ref().map_or(0, |r| r.members.iter().filter(|m| m.connected).count());
+        let waits = now.vid != last.vid && now.playing && !late && (self.pl.buffering() || connected_n >= 2);
         let (vid, pos) = (now.vid.clone(), self.pl.pos);
+        if now.vid != last.vid {
+            self.party.sitting_out = None;
+            self.party.reactions.clear();
+            self.party.sent_status = None;
+            if let Some(room) = &mut self.party.room {
+                room.member_status.clear();
+            }
+        }
         let party = &self.party;
         if now.vid != last.vid {
             let info = pb::track(&song, &vid);
@@ -1488,8 +1713,78 @@ pub(crate) fn label(p: &egui::Painter, t: &crate::theme::Theme, at: egui::Pos2, 
     trunc(p, at, w, &text.to_uppercase(), font_w(10.5, Weight::Semi), t.tf);
 }
 
+pub(crate) fn paint_bubble_ring(
+    ctx: &Context,
+    p: &egui::Painter,
+    c: egui::Pos2,
+    r: f32,
+    alpha: f32,
+    color: egui::Color32,
+) {
+    let pulse = if reduced_motion() {
+        0.7
+    } else {
+        ctx.request_repaint_after(Duration::from_millis(40));
+        0.5 + 0.5 * (ctx.input(|i| i.time) * std::f64::consts::TAU / 1.4).sin() as f32
+    };
+    p.circle_stroke(
+        c,
+        r + 1.5 + pulse * 1.5,
+        egui::Stroke::new(1.5, color.gamma_multiply(alpha * (0.35 + 0.45 * pulse))),
+    );
+}
+
+/// Floating reaction emojis rendered outside the pill's clip rect.
+pub(crate) fn paint_reactions(
+    ui: &egui::Ui,
+    pill: Rect,
+    reactions: &[ActiveReaction],
+    positions: &[(String, egui::Pos2)],
+    color: egui::Color32,
+) {
+    if reactions.is_empty() {
+        return;
+    }
+    let ctx = ui.ctx();
+    let scr = ctx.content_rect();
+    let rp = ui.painter().clone().with_clip_rect(scr);
+    let still = reduced_motion();
+    let dir = if pill.min.y - scr.min.y < 52. { 1. } else { -1. };
+    for rx in reactions {
+        let elapsed = rx.started.elapsed().as_secs_f32();
+        if elapsed >= REACTION_LIFETIME {
+            continue;
+        }
+        let t = (elapsed / REACTION_LIFETIME).clamp(0., 1.);
+        let base = positions.iter().find(|(id, _)| *id == rx.user_id).map_or_else(|| pill.center(), |(_, pt)| *pt);
+        let alpha = if t > 0.72 { ((1. - t) / 0.28).clamp(0., 1.) } else if t < 0.1 { (t / 0.1).clamp(0., 1.) } else { 1. };
+        let (dx, dy, scale) = if still {
+            (rx.seed * 8., dir * (pill.height() * 0.5 + 14.), 1.)
+        } else {
+            ctx.request_repaint();
+            let ease = ease_out(t);
+            let sway = (t * std::f32::consts::TAU * 1.2 + rx.seed * 2.).sin() * 6. + rx.seed * 10.;
+            let travel = dir * (10. + ease * 36.);
+            let sc = if t < 0.12 { 0.6 + 0.4 * ease_out(t / 0.12) } else { 1. };
+            (sway, travel, sc)
+        };
+        let pos = pos2(base.x + dx, base.y + dy);
+        rp.text(pos, Align2::CENTER_CENTER, &rx.emoji, font(16. * scale), color.gamma_multiply(alpha));
+    }
+}
+
 /// Rounded button; `strong` is the filled primary style.
 pub(crate) fn btn(ui: &egui::Ui, t: &crate::theme::Theme, key: &str, r: Rect, text: &str, strong: bool) -> bool {
+    if crate::glass::liquid_on() {
+        if crate::liquid::is_on_glass() {
+            let fill = if strong { t.tx } else { crate::liquid::SurfaceColors::glass_fill(t.dark as u8 as f32) };
+            let fg = if strong { t.s0 } else { t.tx };
+            let (resp, gel) = crate::liquid::plain_press_button(ui, t, ("party", key), r, r.height() * 0.5, fill, true);
+            ui.painter().text(gel.rect.center(), Align2::CENTER_CENTER, text, font_w(13. * gel.scale, Weight::Semi), fg);
+            return resp.clicked();
+        }
+        return crate::liquid::desktop_pill_button(ui, t, ("party", key), r, text, strong.then_some(t.tx), if strong { t.s0 } else { t.tx }, 13.).clicked();
+    }
     let hit = press(ui, ("party", key), r);
     let (bg, fg) = if strong { (t.tx, t.s0) } else { (if hit.hovered() { t.s1 } else { t.s3 }, t.tx) };
     ui.painter().rect_filled(r, rad(10.), bg);
@@ -1553,9 +1848,36 @@ impl App {
         self.party_btn = rect;
         let resp = press(ui, "party-btn", rect);
         let bg = if open { t.s3 } else if resp.hovered() { t.s2 } else { t.s0 };
+        let liquid_pill = crate::glass::liquid_on() && !glass;
+        let mut btn_bd = None;
         if glass {
             // On the fullscreen player: the same translucent disc as the buttons beside it.
             ui.painter().rect_filled(rect, rad(bubbles::R), egui::Color32::WHITE.gamma_multiply(if open { 0.3 } else if resp.hovered() { 0.24 } else { 0.14 }));
+        } else if liquid_pill {
+            let pe = crate::liquid::PressEffect::update(ui, &resp, 1.0);
+            let body = pe.rect;
+            let tint = open.then(|| (crate::liquid::SurfaceColors::glass_strong_fill(t.dark as u8 as f32), 0.0));
+            let bd = crate::liquid::surface_adaptive(
+                ui.painter(),
+                &t,
+                resp.id,
+                body,
+                crate::glass::capsule((body.width(), body.height())),
+                bubbles::R,
+                crate::liquid::MaterialKind::Regular,
+                1.0,
+                Some(&pe),
+                tint,
+                true,
+            );
+            if pe.hover > 0.005 && !open {
+                ui.painter().rect_filled(
+                    body,
+                    rad(bubbles::R),
+                    crate::liquid::SurfaceColors::glass_fill(bd.darkness).gamma_multiply(pe.hover * 0.7),
+                );
+            }
+            btn_bd = Some(bd);
         } else if open || resp.hovered() {
             ui.painter().rect_filled(rect, rad(bubbles::R), bg);
         }
@@ -1563,10 +1885,16 @@ impl App {
         let out = tween(&ctx, Id::unique("party-out"), !inside as u8 as f32, secs(0.28), ease_out);
         if out > 0.001 {
             let on = self.sp.group.is_some();
-            let ink = if open || on { t.tx } else { t.tm };
+            let mut ink = if open || on { t.tx } else { t.tm };
+            if let Some(bd) = btn_bd {
+                if !open {
+                    ink = bd.adapt_ink(&t, ink);
+                }
+            }
             icon_scaled(ui, if on { icon!("partyf") } else { icon!("party") }, rect.center(), 16., 0.5 + 0.5 * out, ink.gamma_multiply(out));
         }
         // Everything in the pill is clipped to it, so faces on the move never show outside.
+        let mut face_centers: Vec<(String, egui::Pos2)> = Vec::with_capacity(self.party.faces.len());
         ui.scope(|ui| {
             ui.shrink_clip_rect(rect);
             let host_x = rect.min.x - x0;
@@ -1588,8 +1916,17 @@ impl App {
                 let [x, y, d] = std::array::from_fn(|j| tween(&ctx, Id::unique(("party-seat", f.serial, j)), f.at[j], secs(0.42), spring));
                 let c = pos2(host_x + x, cy + y);
                 let r = d / 2. * (0.3 + 0.7 * k);
+                if !f.gone {
+                    face_centers.push((f.id.clone(), c));
+                }
                 // Still asking to join: see-through, slowly blinking.
                 let asking = self.party.room.as_ref().is_some_and(|r| r.requests.iter().any(|q| q.0 == f.id) && !r.members.iter().any(|m| m.connected && m.id == f.id));
+                let st = self.party.room.as_ref().and_then(|rm| rm.member_status.get(&f.id).map(|(s, _)| *s));
+                let sitting = !asking && st == Some(MemberStatus::SittingOut);
+                let loading_or_matching = !asking
+                    && !sitting
+                    && (matches!(st, Some(MemberStatus::Matching | MemberStatus::Loading))
+                        || self.party.room.as_ref().is_some_and(|rm| rm.waiting.contains(&f.id)));
                 // Eased, so an approved bubble fades up to solid.
                 let see_through = tween(&ctx, Id::unique(("party-asking", f.serial)), asking as u8 as f32, secs(0.28), ease_out);
                 let blink = if !asking || reduced_motion() {
@@ -1598,22 +1935,28 @@ impl App {
                     ctx.request_repaint_after(Duration::from_millis(40));
                     0.5 + 0.2 * (ui.input(|i| i.time) * std::f64::consts::TAU / 1.6).sin() as f32
                 };
-                let solid = 1. - see_through * (1. - blink);
+                let dim = if sitting { 0.38 } else { 1. };
+                let solid = (1. - see_through * (1. - blink)) * dim;
                 ui.scope(|ui| {
                     ui.set_opacity(k.clamp(0., 1.) * solid);
                     // A ring in the pill's colour: overlaps look carved out. A see-through pill would show the ring, so none there.
-                    if !glass {
+                    if !glass && !liquid_pill {
                         ui.painter().circle_filled(c, r + 1.5, bg);
                     }
                     self.avatar(ui, Some(f.avatar.as_str()).filter(|u| !u.is_empty()), c, r, Some(&f.name));
                 });
+                if loading_or_matching {
+                    let ring_col = if glass { egui::Color32::WHITE } else { t.ax };
+                    paint_bubble_ring(&ctx, ui.painter(), c, r, k.clamp(0., 1.), ring_col);
+                }
             }
             // The clip is a rectangle: the round ends are cut by painting the titlebar back over the corners.
-            if !glass && !self.party.faces.is_empty() {
+            if !glass && !liquid_pill && !self.party.faces.is_empty() {
                 round_top_corners(ui.painter(), rect, bubbles::R, t.s0);
                 round_bottom_corners(ui.painter(), rect, bubbles::R, t.s0);
             }
         });
+        paint_reactions(ui, rect, &self.party.reactions, &face_centers, t.tx);
         let clicked = resp.clicked();
         crate::tip::Tip::tip_unless(resp, open, &t, "Listening party");
         if clicked {
@@ -1629,347 +1972,453 @@ impl App {
 
     /// The party popover under its button: start or join when not in one; invite, listeners, requests and settings when in one.
     pub fn party_popover(&mut self, ctx: &egui::Context) {
-        let Some(t0) = self.party_open else { return };
-        if self.palette.is_some() || self.me_menu.is_some() || ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+        let liquid = crate::glass::liquid_on();
+        let mut open = self.party_open.is_some();
+        if !liquid && !open {
+            return;
+        }
+        if open && (self.palette.is_some() || self.me_menu.is_some() || ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))) {
             self.party_open = None;
+            open = false;
+        }
+        if !liquid && !open {
             return;
         }
         let (t, now) = (self.t, ctx.input(|i| i.time));
-        let k = if reduced_motion() { 1. } else { ease_out((((now - t0) / 0.14) as f32).min(1.)) };
-        if k < 1. {
+        let k = if let Some(t0) = self.party_open {
+            if reduced_motion() { 1. } else { ease_out((((now - t0) / 0.14) as f32).min(1.)) }
+        } else {
+            0.
+        };
+        if open && k < 1. {
             ctx.request_repaint();
         }
         let scr = ctx.content_rect();
-        let x0 = (self.party_btn.center().x - POP_W / 2.).clamp(scr.min.x + 12., scr.max.x - 12. - POP_W);
+        let has_btn = self.party_btn.is_positive() && self.party_btn.is_finite();
         let pad = 14.;
-        let (l, w) = (x0 + pad, POP_W - 2. * pad);
         // Laid out top-down; the height is measured on the way and used next frame (the first frame draws transparent).
         let id = Id::unique("party-h");
         let h = ctx.data(|d| d.get_temp::<f32>(id)).unwrap_or(0.);
-        let rect = Rect::from_min_size(pos2(x0, (scr.min.y + 48.).max(self.party_btn.max.y + 8.) + 6. * (1. - k)), vec2(POP_W, h));
-        let outside = ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !rect.contains(p) && !self.party_btn.contains(p)));
-        if outside && h > 0. {
-            self.party_open = None;
+        if !open && h <= 0. {
             return;
         }
+        let anchored = crate::liquid::popover_anchor(scr, self.party_btn, vec2(POP_W, h.max(1.)));
+        let (x0, full_y) = (anchored.min.x, anchored.min.y);
+        let full_rect = Rect::from_min_size(anchored.min, vec2(POP_W, h));
+        if open && h > 0. && ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !full_rect.contains(p) && (!has_btn || !self.party_btn.contains(p)))) {
+            self.party_open = None;
+            open = false;
+        }
+        let morph = if liquid {
+            let anchor = if has_btn { self.party_btn } else { Rect::from_center_size(pos2(x0 + POP_W * 0.5, full_y), vec2(32., 32.)) };
+            let target = anchored;
+            let m = crate::liquid::popup_morph(ctx, Id::unique("party-pop"), open, anchor, target, 18.);
+            if !open && !m.live {
+                return;
+            }
+            Some(m)
+        } else {
+            None
+        };
+        let non_liquid_rect = Rect::from_min_size(pos2(x0, full_y + 6. * (1. - k)), vec2(POP_W, h));
         let name = self.party_name();
         let my_pic = self.my_avatar();
         // What peers get: only a picture held here, never a YouTube URL their apps would then fetch from Google.
         let party_pic = self.party_avatar();
         let mut act: Option<Box<dyn FnOnce(&mut App)>> = None;
-        crate::modal::popup(ctx, rect);
-        egui::Area::new(Id::unique("party-pop")).order(egui::Order::Foreground).fixed_pos(rect.min).show(ctx, |ui| {
-            ui.set_opacity(if h > 0. { k } else { 0. });
-            ui.allocate_rect(rect, egui::Sense::click_and_drag());
-            let p = ui.painter().clone().with_clip_rect(scr);
-            shadow(&p, rect, 16., 16, 40, 102);
-            p.rect_filled(rect, rad(16.), t.s2);
-            p.rect_stroke(rect, rad(16.), egui::Stroke::new(1., t.edge()), egui::StrokeKind::Inside);
-            let mut y = rect.min.y + pad;
-            let live = self.party.room.as_ref().map(|r| r.members.iter().filter(|m| m.connected).count());
-            icon(ui, icon!("partyf"), pos2(l + 9., y + 11.), 18., t.tx);
-            trunc(&p, pos2(l + 26., y + 11.), w - 26. - 90., if self.sp.group.is_some() { "SyncPlay" } else { "Listening party" }, font_w(15., Weight::Bold), t.tx);
-            // Head count at the right of the title.
-            if self.party.reconnecting && live.is_some() {
-                p.text(pos2(l + w, y + 11.), Align2::RIGHT_CENTER, "Reconnecting…", font_w(12., Weight::Semi), t.tm);
-            } else if let Some(n) = live {
-                let n = format!("{n} of {MAX}");
-                let nx = l + w - text_w(&p, &n, font_w(12., Weight::Semi));
-                p.text(pos2(l + w, y + 11.), Align2::RIGHT_CENTER, &n, font_w(12., Weight::Semi), t.tx);
-                icon(ui, icon!("group"), pos2(nx - 11., y + 11.), 15., t.tm);
+        if open {
+            crate::modal::popup(ctx, full_rect);
+        }
+        let area_pos = morph.map_or(non_liquid_rect.min, |m| m.rect.min);
+        egui::Area::new(Id::unique("party-pop")).order(egui::Order::Foreground).interactable(open).fixed_pos(area_pos).show(ctx, |ui| {
+            if open {
+                ui.allocate_rect(morph.map_or(non_liquid_rect, |m| m.rect), egui::Sense::click_and_drag());
             }
-            y += 22. + 12.;
-            match &self.party.room {
-                Some(room) => {
-                    let host = room.is_host();
-                    let others = room.members.iter().filter(|m| m.connected && m.id != room.me).count();
-                    let left = (MAX as usize).saturating_sub(room.members.len());
-                    // The code to share, first: it is what you open this for.
-                    let link = invite_url(&room.code);
-                    let code_r = Rect::from_min_size(pos2(l, y), vec2(w, 56.));
-                    p.rect_filled(code_r, rad(12.), t.s1);
-                    label(&p, &t, pos2(l + 14., y + 17.), w - 28., &if left == 0 { "Invite link · full".to_string() } else { format!("Invite link · {left} left") });
-                    trunc(&p, pos2(l + 14., y + 37.), w - 28., link.split_once("://").map_or(link.as_str(), |s| s.1), egui::FontId::monospace(13.), t.tx);
-                    y += 56. + 10.;
-                    let qr = crate::modal::paint_qr(&p, ctx.pixels_per_point(), &link, pos2(l, y), 96.);
-                    let g = p.layout("Scan the code, or send the link, to invite someone.".into(), font(12.), t.tm, w - qr - 12.);
-                    p.galley(pos2(l + qr + 12., y + 2.), g, t.tm);
-                    let cw = text_w(&p, "Copy invite link", font_w(13., Weight::Semi)) + 24.;
-                    if btn(ui, &t, "copy", Rect::from_min_size(pos2(l + qr + 12., y + qr - 32.), vec2(cw, 32.)), "Copy invite link", false) {
-                        ctx.copy_text(link);
-                        crate::toast::info("Invite link copied");
-                    }
-                    y += qr + 10.;
+            let mut draw_body = |ui: &mut egui::Ui, box_rect: Rect| {
+                let p = ui.painter().clone();
+                let on_glass = crate::liquid::is_on_glass();
+                let chip_bg = if on_glass { crate::liquid::SurfaceColors::glass_fill(t.dark as u8 as f32) } else { t.s1 };
+                let chip_bg2 = if on_glass { crate::liquid::SurfaceColors::glass_strong_fill(t.dark as u8 as f32) } else { t.s3 };
+                let (l, w) = (box_rect.min.x + pad, POP_W - 2. * pad);
+                let mut y = box_rect.min.y + pad;
+                let live = self.party.room.as_ref().map(|r| r.members.iter().filter(|m| m.connected).count());
+                icon(ui, icon!("partyf"), pos2(l + 9., y + 11.), 18., t.tx);
+                trunc(&p, pos2(l + 26., y + 11.), w - 26. - 90., if self.sp.group.is_some() { "SyncPlay" } else { "Listening party" }, font_w(15., Weight::Bold), t.tx);
+                // Head count at the right of the title.
+                if self.party.reconnecting && live.is_some() {
+                    p.text(pos2(l + w, y + 11.), Align2::RIGHT_CENTER, "Reconnecting…", font_w(12., Weight::Semi), t.tm);
+                } else if let Some(n) = live {
+                    let n = format!("{n} of {MAX}");
+                    let nx = l + w - text_w(&p, &n, font_w(12., Weight::Semi));
+                    p.text(pos2(l + w, y + 11.), Align2::RIGHT_CENTER, &n, font_w(12., Weight::Semi), t.tx);
+                    icon(ui, icon!("group"), pos2(nx - 11., y + 11.), 15., t.tm);
+                }
+                y += 22. + 12.;
+                match &self.party.room {
+                    Some(room) => {
+                        let host = room.is_host();
+                        let others = room.members.iter().filter(|m| m.connected && m.id != room.me).count();
+                        let left = (MAX as usize).saturating_sub(room.members.len());
+                        // The code to share, first: it is what you open this for.
+                        let link = invite_url(&room.code);
+                        let code_r = Rect::from_min_size(pos2(l, y), vec2(w, 56.));
+                        p.rect_filled(code_r, rad(12.), chip_bg);
+                        label(&p, &t, pos2(l + 14., y + 17.), w - 28., &if left == 0 { "Invite link · full".to_string() } else { format!("Invite link · {left} left") });
+                        trunc(&p, pos2(l + 14., y + 37.), w - 28., link.split_once("://").map_or(link.as_str(), |s| s.1), egui::FontId::monospace(13.), t.tx);
+                        y += 56. + 10.;
+                        let qr = crate::modal::paint_qr(&p, ctx.pixels_per_point(), &link, pos2(l, y), 96.);
+                        let g = p.layout("Scan the code, or send the link, to invite someone.".into(), font(12.), t.tm, w - qr - 12.);
+                        p.galley(pos2(l + qr + 12., y + 2.), g, t.tm);
+                        let cw = text_w(&p, "Copy invite link", font_w(13., Weight::Semi)) + 24.;
+                        if btn(ui, &t, "copy", Rect::from_min_size(pos2(l + qr + 12., y + qr - 32.), vec2(cw, 32.)), "Copy invite link", false) {
+                            ctx.copy_text(link);
+                            crate::toast::info("Invite link copied");
+                        }
+                        y += qr + 10.;
 
-                    if self.off_air() && self.pl.song().is_some_and(|s| self.party.matches.contains_key(&s.track().id)) {
-                        trunc(&p, pos2(l, y + 8.), w, "Guests can't hear this song", font(12.5), t.tm);
-                        y += 24.;
-                    }
-                    label(&p, &t, pos2(l, y + 6.), w, "Listeners");
-                    y += 14.;
-                    for m in &room.members {
-                        let cy = y + 22.;
-                        let you = m.id == room.me;
-                        let row = Rect::from_min_size(pos2(l, y), vec2(w, 44.));
-                        if !m.connected {
-                            // Offline: a flat grey disc instead of the picture.
-                            p.circle_filled(pos2(l + 16., cy), 16., t.s3);
-                            p.text(pos2(l + 16., cy), Align2::CENTER_CENTER, m.name.chars().next().unwrap_or('?').to_uppercase().to_string(), font_w(11., Weight::Semi), t.tf);
-                        } else {
-                            let pic = Some(if m.avatar.is_empty() && you { my_pic.as_str() } else { m.avatar.as_str() }).filter(|u| !u.is_empty());
-                            self.avatar(ui, pic, pos2(l + 16., cy), 16., Some(&m.name));
+                        if self.off_air() && self.pl.song().is_some_and(|s| self.party.matches.contains_key(&s.track().id)) {
+                            trunc(&p, pos2(l, y + 8.), w, "Guests can't hear this song", font(12.5), t.tm);
+                            y += 24.;
                         }
-                        let state = if !m.connected {
-                            "Offline".to_string()
-                        } else if room.waiting.contains(&m.id) {
-                            "Syncing…".to_string()
-                        } else if you && !host && self.party.stray() {
-                            "Out of sync".to_string()
-                        } else if let Some((_, ms)) = room.drifting.iter().find(|d| d.0 == m.id && m.id != room.host_id) {
-                            format!("Out of sync ({:+.1}s)", *ms as f32 / 1000.)
-                        } else {
-                            "Synced".to_string()
-                        };
-                        // Every row keeps the trailing slot (the host's crown, or a remove button on hover), so the states line up.
-                        let mut right = l + w - 34.;
-                        let mut state = state;
-                        // Out of step with auto sync off: the host's row gets a button that brings you to them.
-                        let off = !host && !self.opts.party_auto_sync && (self.party.stray() || room.drifting.iter().any(|d| d.0 == room.me));
-                        if off && m.id == room.host_id {
-                            let bw = text_w(&p, "Sync", font_w(12.5, Weight::Semi)) + 24.;
-                            if btn(ui, &t, "resync", Rect::from_min_size(pos2(right - bw, cy - 13.), vec2(bw, 26.)), "Sync", true) {
-                                act = Some(Box::new(|a: &mut App| a.party.resync()));
-                            }
-                            right -= bw + 8.;
-                            state.clear();
-                        }
-                        if let Some((_, ms)) = room.drifting.iter().find(|d| d.0 == m.id).filter(|_| you && !host && m.connected) {
-                            state = format!("{:.1}s {}", ms.abs() as f32 / 1000., if *ms > 0 { "ahead" } else { "behind" });
-                        }
-                        let sw = text_w(&p, &state, font(12.));
-                        let nw = right - sw - 10. - (l + 42.);
-                        let dim = if m.connected { t.tx } else { t.tm };
-                        trunc(&p, pos2(l + 42., cy - 8.), nw, &if you { format!("{} (you)", m.name) } else { m.name.clone() }, font_w(13., Weight::Semi), dim);
-                        trunc(&p, pos2(l + 42., cy + 9.), nw, if m.id == room.host_id { "Host" } else { "Guest" }, font(11.5), t.tm);
-                        p.text(pos2(right, cy), Align2::RIGHT_CENTER, &state, font(12.), t.tm);
-                        if m.id == room.host_id {
-                            icon(ui, icon!("crown"), pos2(l + w - 14., cy), 15., t.ax);
-                        } else if host && !you && ui.rect_contains_pointer(row) && icon_button(ui, &t, ("party-kick", &m.id), pos2(l + w - 14., cy), 28., icon!("x"), 14., t.tm).clicked() {
-                            let id = m.id.clone();
-                            act = Some(Box::new(move |a: &mut App| a.party.kick(&id)));
-                        }
-                        y += 44.;
-                    }
-                    // People at the door follow the listeners (three at a time), so everyone not yet in is in one place.
-                    if host && !room.requests.is_empty() {
-                        label(&p, &t, pos2(l, y + 6.), w - 30., "Wants to join");
-                        p.text(pos2(l + w, y + 6.), Align2::RIGHT_CENTER, room.requests.len().to_string(), font_w(10.5, Weight::Semi), t.tf);
+                        label(&p, &t, pos2(l, y + 6.), w, "Listeners");
                         y += 14.;
-                        for (i, (id, title, pic)) in room.requests.iter().take(3).enumerate() {
+                        for m in &room.members {
                             let cy = y + 22.;
-                            self.avatar(ui, Some(pic.as_str()).filter(|u| !u.is_empty()), pos2(l + 16., cy), 16., Some(title));
-                            let yw = text_w(&p, "Accept", font_w(12.5, Weight::Semi)) + 24.;
-                            let yes = Rect::from_min_size(pos2(l + w - yw, cy - 13.), vec2(yw, 26.));
-                            let no_c = pos2(yes.min.x - 6. - 13., cy);
-                            trunc(&p, pos2(l + 42., cy), no_c.x - 13. - 8. - (l + 42.), title, font_w(13., Weight::Semi), t.tx);
-                            let no_hit = press(ui, ("party-no", i), Rect::from_center_size(no_c, vec2(26., 26.)));
-                            p.circle_filled(no_c, 13., if no_hit.hovered() { t.s2 } else { t.s3 });
-                            icon(ui, icon!("x"), no_c, 12., t.tm);
-                            let yes_hit = press(ui, ("party-yes", i), yes);
-                            p.rect_filled(yes, rad(13.), if yes_hit.hovered() { t.tx.gamma_multiply(0.88) } else { t.tx });
-                            p.text(yes.center(), Align2::CENTER_CENTER, "Accept", font_w(12.5, Weight::Semi), t.s0);
-                            if let Some(ok) = [(yes_hit.clicked(), true), (no_hit.clicked(), false)].into_iter().find(|c| c.0).map(|c| c.1) {
-                                let id = id.clone();
-                                act = Some(Box::new(move |a: &mut App| a.party.answer_join(&id, ok)));
+                            let you = m.id == room.me;
+                            let row = Rect::from_min_size(pos2(l, y), vec2(w, 44.));
+                            if !m.connected {
+                                // Offline: a flat grey disc instead of the picture.
+                                p.circle_filled(pos2(l + 16., cy), 16., chip_bg2);
+                                p.text(pos2(l + 16., cy), Align2::CENTER_CENTER, m.name.chars().next().unwrap_or('?').to_uppercase().to_string(), font_w(11., Weight::Semi), t.tf);
+                            } else {
+                                let pic = Some(if m.avatar.is_empty() && you { my_pic.as_str() } else { m.avatar.as_str() }).filter(|u| !u.is_empty());
+                                self.avatar(ui, pic, pos2(l + 16., cy), 16., Some(&m.name));
+                            }
+                            let status = room.member_status.get(&m.id).map(|(s, _)| *s);
+                            let you_sitting = you && (self.party.sitting_out.is_some() || status == Some(MemberStatus::SittingOut));
+                            let state = if !m.connected {
+                                "Offline".to_string()
+                            } else if status == Some(MemberStatus::SittingOut) || you_sitting {
+                                "Sitting out".to_string()
+                            } else if status == Some(MemberStatus::Matching) {
+                                "Matching…".to_string()
+                            } else if status == Some(MemberStatus::Loading) || room.waiting.contains(&m.id) {
+                                "Loading…".to_string()
+                            } else if you && !host && self.party.stray() {
+                                "Out of sync".to_string()
+                            } else if let Some((_, ms)) = room.drifting.iter().find(|d| d.0 == m.id && m.id != room.host_id) {
+                                format!("Out of sync ({:+.1}s)", *ms as f32 / 1000.)
+                            } else {
+                                "Synced".to_string()
+                            };
+                            // Every row keeps the trailing slot (the host's crown, or a remove button on hover), so the states line up.
+                            let mut right = l + w - 34.;
+                            let mut state = state;
+                            if you_sitting {
+                                let bw = text_w(&p, "Retry", font_w(12.5, Weight::Semi)) + 20.;
+                                if btn(ui, &t, "retry-track", Rect::from_min_size(pos2(right - bw, cy - 13.), vec2(bw, 26.)), "Retry", true) {
+                                    let c = ctx.clone();
+                                    act = Some(Box::new(move |a: &mut App| a.party_retry(&c)));
+                                }
+                                right -= bw + 8.;
+                            }
+                            // Out of step with auto sync off: the host's row gets a button that brings you to them.
+                            let off = !host && !self.opts.party_auto_sync && (self.party.stray() || room.drifting.iter().any(|d| d.0 == room.me));
+                            if off && m.id == room.host_id {
+                                let bw = text_w(&p, "Sync", font_w(12.5, Weight::Semi)) + 24.;
+                                if btn(ui, &t, "resync", Rect::from_min_size(pos2(right - bw, cy - 13.), vec2(bw, 26.)), "Sync", true) {
+                                    act = Some(Box::new(|a: &mut App| a.party.resync()));
+                                }
+                                right -= bw + 8.;
+                                state.clear();
+                            }
+                            if !you_sitting {
+                                if let Some((_, ms)) = room.drifting.iter().find(|d| d.0 == m.id).filter(|_| you && !host && m.connected) {
+                                    state = format!("{:.1}s {}", ms.abs() as f32 / 1000., if *ms > 0 { "ahead" } else { "behind" });
+                                }
+                            }
+                            let sw = text_w(&p, &state, font(12.));
+                            let nw = right - sw - 10. - (l + 42.);
+                            let dim = if m.connected { t.tx } else { t.tm };
+                            trunc(&p, pos2(l + 42., cy - 8.), nw, &if you { format!("{} (you)", m.name) } else { m.name.clone() }, font_w(13., Weight::Semi), dim);
+                            trunc(&p, pos2(l + 42., cy + 9.), nw, if m.id == room.host_id { "Host" } else { "Guest" }, font(11.5), t.tm);
+                            p.text(pos2(right, cy), Align2::RIGHT_CENTER, &state, font(12.), t.tm);
+                            if m.id == room.host_id {
+                                icon(ui, icon!("crown"), pos2(l + w - 14., cy), 15., t.ax);
+                            } else if host && !you && ui.rect_contains_pointer(row) {
+                                let kick_hit = if on_glass {
+                                    crate::liquid::desktop_icon_button(ui, &t, ("party-kick", &m.id), Rect::from_center_size(pos2(l + w - 14., cy), vec2(28., 28.)), icon!("x"), 14., crate::liquid::MaterialKind::Regular, None, t.tm, false)
+                                } else {
+                                    icon_button(ui, &t, ("party-kick", &m.id), pos2(l + w - 14., cy), 28., icon!("x"), 14., t.tm)
+                                };
+                                if kick_hit.clicked() {
+                                    let id = m.id.clone();
+                                    act = Some(Box::new(move |a: &mut App| a.party.kick(&id)));
+                                }
                             }
                             y += 44.;
                         }
-                        if room.requests.len() > 3 {
-                            p.text(pos2(l + 42., y + 4.), Align2::LEFT_CENTER, format!("+{} more waiting", room.requests.len() - 3), font(12.), t.tm);
-                            y += 16.;
+                        // People at the door follow the listeners (three at a time), so everyone not yet in is in one place.
+                        if host && !room.requests.is_empty() {
+                            label(&p, &t, pos2(l, y + 6.), w - 30., "Wants to join");
+                            p.text(pos2(l + w, y + 6.), Align2::RIGHT_CENTER, room.requests.len().to_string(), font_w(10.5, Weight::Semi), t.tf);
+                            y += 14.;
+                            for (i, (id, title, pic)) in room.requests.iter().take(3).enumerate() {
+                                let cy = y + 22.;
+                                self.avatar(ui, Some(pic.as_str()).filter(|u| !u.is_empty()), pos2(l + 16., cy), 16., Some(title));
+                                let yw = text_w(&p, "Accept", font_w(12.5, Weight::Semi)) + 24.;
+                                let yes = Rect::from_min_size(pos2(l + w - yw, cy - 13.), vec2(yw, 26.));
+                                let no_c = pos2(yes.min.x - 6. - 13., cy);
+                                trunc(&p, pos2(l + 42., cy), no_c.x - 13. - 8. - (l + 42.), title, font_w(13., Weight::Semi), t.tx);
+                                let no_hit = press(ui, ("party-no", i), Rect::from_center_size(no_c, vec2(26., 26.)));
+                                p.circle_filled(no_c, 13., if no_hit.hovered() { if on_glass { chip_bg2 } else { t.s2 } } else { chip_bg2 });
+                                icon(ui, icon!("x"), no_c, 12., t.tm);
+                                let yes_hit = press(ui, ("party-yes", i), yes);
+                                p.rect_filled(yes, rad(13.), if yes_hit.hovered() { t.tx.gamma_multiply(0.88) } else { t.tx });
+                                p.text(yes.center(), Align2::CENTER_CENTER, "Accept", font_w(12.5, Weight::Semi), t.s0);
+                                if let Some(ok) = [(yes_hit.clicked(), true), (no_hit.clicked(), false)].into_iter().find(|c| c.0).map(|c| c.1) {
+                                    let id = id.clone();
+                                    act = Some(Box::new(move |a: &mut App| a.party.answer_join(&id, ok)));
+                                }
+                                y += 44.;
+                            }
+                            if room.requests.len() > 3 {
+                                p.text(pos2(l + 42., y + 4.), Align2::LEFT_CENTER, format!("+{} more waiting", room.requests.len() - 3), font(12.), t.tm);
+                                y += 16.;
+                            }
+                            y += 4.;
                         }
+
+                        if others == 0 && room.requests.is_empty() {
+                            let c = pos2(l + 16., y + 22.);
+                            empty_seat(&p, c, 15., chip_bg2, t.tf);
+                            trunc(&p, pos2(l + 42., y + 22.), w - 42., "Waiting for friends…", font(13.), t.tm);
+                            y += 44.;
+                        }
+
                         y += 4.;
-                    }
-
-                    if others == 0 && room.requests.is_empty() {
-                        let c = pos2(l + 16., y + 22.);
-                        empty_seat(&p, c, 15., t.s3, t.tf);
-                        trunc(&p, pos2(l + 42., y + 22.), w - 42., "Waiting for friends…", font(13.), t.tm);
-                        y += 44.;
-                    }
-
-                    if host {
-                        y += 6.;
-                        label(&p, &t, pos2(l, y + 6.), w, "Host options");
-                        y += 14.;
-                        let cy = y + 20.;
-                        trunc(&p, pos2(l, cy), w - 56., "Let people in automatically", font_w(13., Weight::Semi), t.tx);
-                        let mut on = self.opts.party_auto_accept;
-                        if crate::settings::toggle(ui, &t, "party-auto", l + w, cy, &mut on) {
-                            act = Some(Box::new(move |a: &mut App| a.opts.party_auto_accept = on));
+                        label(&p, &t, pos2(l, y + 6.), w, "React");
+                        y += 16.;
+                        let rgap = 6.;
+                        let rbw = (w - rgap * 5.) / 6.;
+                        let rbh = 32.;
+                        for (idx, emoji) in REACTIONS.iter().enumerate() {
+                            let br = Rect::from_min_size(pos2(l + idx as f32 * (rbw + rgap), y), vec2(rbw, rbh));
+                            if on_glass {
+                                let (hit, gel) = crate::liquid::plain_press_button(ui, &t, ("party-react", idx), br, 8., chip_bg, true);
+                                p.text(gel.rect.center(), Align2::CENTER_CENTER, *emoji, font(15. * gel.scale), t.tx);
+                                if hit.clicked() {
+                                    let em = (*emoji).to_string();
+                                    act = Some(Box::new(move |a: &mut App| a.party.react(&em)));
+                                }
+                            } else {
+                                let hit = press(ui, ("party-react", idx), br);
+                                p.rect_filled(br, rad(8.), if hit.hovered() { t.s1 } else { t.s3 });
+                                p.text(br.center(), Align2::CENTER_CENTER, *emoji, font(15.), t.tx);
+                                if hit.clicked() {
+                                    let em = (*emoji).to_string();
+                                    act = Some(Box::new(move |a: &mut App| a.party.react(&em)));
+                                }
+                            }
                         }
-                        y += 40.;
-                    }
-                    y += 10.;
-                    if host && self.party.confirm_end {
-                        let g = p.layout(format!("This ends the party for {others} other{}.", if others == 1 { "" } else { "s" }), font(12.5), t.tm, w);
-                        let gh = g.size().y;
-                        p.galley(pos2(l, y), g, t.tm);
-                        y += gh + 6.;
-                        let half = (w - 6.) / 2.;
-                        if btn(ui, &t, "keep", Rect::from_min_size(pos2(l, y), vec2(half, 36.)), "Keep going", false) {
-                            act = Some(Box::new(|a: &mut App| a.party.confirm_end = false));
+                        y += rbh + 6.;
+
+                        if host {
+                            y += 6.;
+                            label(&p, &t, pos2(l, y + 6.), w, "Host options");
+                            y += 14.;
+                            let cy = y + 20.;
+                            trunc(&p, pos2(l, cy), w - 56., "Let people in automatically", font_w(13., Weight::Semi), t.tx);
+                            let mut on = self.opts.party_auto_accept;
+                            if crate::settings::toggle(ui, &t, "party-auto", l + w, cy, &mut on) {
+                                act = Some(Box::new(move |a: &mut App| a.opts.party_auto_accept = on));
+                            }
+                            y += 40.;
                         }
-                        if btn(ui, &t, "end", Rect::from_min_size(pos2(l + half + 6., y), vec2(half, 36.)), "End party", false) {
+                        y += 10.;
+                        if host && self.party.confirm_end {
+                            let g = p.layout(format!("This ends the party for {others} other{}.", if others == 1 { "" } else { "s" }), font(12.5), t.tm, w);
+                            let gh = g.size().y;
+                            p.galley(pos2(l, y), g, t.tm);
+                            y += gh + 6.;
+                            let half = (w - 6.) / 2.;
+                            if btn(ui, &t, "keep", Rect::from_min_size(pos2(l, y), vec2(half, 36.)), "Keep going", false) {
+                                act = Some(Box::new(|a: &mut App| a.party.confirm_end = false));
+                            }
+                            if btn(ui, &t, "end", Rect::from_min_size(pos2(l + half + 6., y), vec2(half, 36.)), "End party", false) {
+                                act = Some(Box::new(|a: &mut App| a.party.leave()));
+                            }
+                        } else if btn(ui, &t, "end", Rect::from_min_size(pos2(l, y), vec2(w, 36.)), if host { "End party" } else { "Leave party" }, false) {
+                            act = Some(if host && others > 0 { Box::new(|a: &mut App| a.party.confirm_end = true) } else if host { Box::new(|a: &mut App| a.party.leave()) } else { Box::new(|a: &mut App| a.party.close(Closed::Left)) });
+                        }
+                        y += 36.;
+                    }
+                    None if self.sp.group.is_some() => {
+                        let Some(g) = &self.sp.group else { return };
+                        let status = if g.state.is_empty() { g.name.clone() } else { format!("{} · {}", g.name, g.state) };
+                        trunc(&p, pos2(l, y + 8.), w, &status, font(12.5), t.tm);
+                        y += 24.;
+                        for name in &g.participants {
+                            self.avatar(ui, None, pos2(l + 16., y + 22.), 16., Some(name));
+                            trunc(&p, pos2(l + 42., y + 22.), w - 42., name, font_w(13., Weight::Semi), t.tx);
+                            y += 44.;
+                        }
+                        y += 10.;
+                        if btn(ui, &t, "sp-leave", Rect::from_min_size(pos2(l, y), vec2(w, 36.)), "Leave group", false) {
+                            act = Some(Box::new(|a: &mut App| a.sp.leave()));
+                        }
+                        y += 36.;
+                    }
+                    // Asked to join: the host's card, with where we stand.
+                    None if self.party.pending.is_some() => {
+                        let (host, pos, pic) = self.party.pending.clone().unwrap_or_default();
+                        let card = Rect::from_min_size(pos2(l, y), vec2(w, 72.));
+                        p.rect_filled(card, rad(12.), chip_bg);
+                        self.avatar(ui, Some(pic.as_str()).filter(|u| !u.is_empty()), pos2(card.min.x + 14. + 26., card.center().y), 26., Some(&host));
+                        let tx = card.min.x + 14. + 52. + 12.;
+                        trunc(&p, pos2(tx, card.center().y - 9.), card.max.x - 12. - tx, &host, font_w(14., Weight::Bold), t.tx);
+                        let sub = if pos > 1 { format!("Host · number {pos} in line") } else { "Host · hasn't answered yet".to_string() };
+                        trunc(&p, pos2(tx, card.center().y + 10.), card.max.x - 12. - tx, &sub, font(12.), t.tm);
+                        y += 72. + 12.;
+                        if btn(ui, &t, "cancel", Rect::from_min_size(pos2(l, y), vec2(w, 36.)), "Cancel request", false) {
                             act = Some(Box::new(|a: &mut App| a.party.leave()));
                         }
-                    } else if btn(ui, &t, "end", Rect::from_min_size(pos2(l, y), vec2(w, 36.)), if host { "End party" } else { "Leave party" }, false) {
-                        act = Some(if host && others > 0 { Box::new(|a: &mut App| a.party.confirm_end = true) } else if host { Box::new(|a: &mut App| a.party.leave()) } else { Box::new(|a: &mut App| a.party.close(Closed::Left)) });
+                        y += 36.;
                     }
-                    y += 36.;
-                }
-                None if self.sp.group.is_some() => {
-                    let Some(g) = &self.sp.group else { return };
-                    let status = if g.state.is_empty() { g.name.clone() } else { format!("{} · {}", g.name, g.state) };
-                    trunc(&p, pos2(l, y + 8.), w, &status, font(12.5), t.tm);
-                    y += 24.;
-                    for name in &g.participants {
-                        self.avatar(ui, None, pos2(l + 16., y + 22.), 16., Some(name));
-                        trunc(&p, pos2(l + 42., y + 22.), w - 42., name, font_w(13., Weight::Semi), t.tx);
-                        y += 44.;
+                    // A party that did not happen or has ended: what happened, and what to do next.
+                    None if self.party.closed.is_some() => {
+                        let (glyph, title, body, retry) = match self.party.closed.clone().unwrap_or(Closed::Left) {
+                            Closed::Refused(_) => (icon!("x"), "Request declined".to_string(), String::new(), false),
+                            Closed::Full => (icon!("group"), format!("This party is full ({MAX} of {MAX})"), String::new(), false),
+                            Closed::Unreachable => (icon!("x"), "Can't reach the party server".into(), String::new(), true),
+                            Closed::Removed => (icon!("x"), "You were removed".into(), String::new(), false),
+                            Closed::Ended => (icon!("party"), "The party has ended".into(), String::new(), false),
+                            Closed::Left => (icon!("check"), "You left the party".into(), String::new(), false),
+                            Closed::Other(m) => (icon!("x"), "Something went wrong".into(), m, true),
+                        };
+                        let c = pos2(l + w / 2., y + 24.);
+                        p.circle_filled(c, 22., chip_bg);
+                        icon(ui, glyph, c, 22., t.tm);
+                        y += 56.;
+                        p.text(pos2(l + w / 2., y), Align2::CENTER_TOP, &title, font_w(15., Weight::Bold), t.tx);
+                        y += 24.;
+                        if body.is_empty() {
+                            y += 6.;
+                        } else {
+                            let g = p.layout(body, font(13.), t.tm, w);
+                            let gh = g.size().y;
+                            p.galley(pos2(l + (w - g.size().x) / 2., y), g, t.tm);
+                            y += gh + 14.;
+                        }
+                        if btn(ui, &t, "again", Rect::from_min_size(pos2(l, y), vec2(w, 36.)), if retry { "Try again" } else { "Join another party" }, true) {
+                            act = Some(Box::new(|a: &mut App| a.party.closed = None));
+                        }
+                        y += 36.;
+                        if !retry {
+                            y += 6.;
+                            if btn(ui, &t, "again-start", Rect::from_min_size(pos2(l, y), vec2(w, 36.)), "Start your own", false) {
+                                let (n, c, av) = (name.clone(), ctx.clone(), party_pic.clone());
+                                act = Some(Box::new(move |a: &mut App| a.party.create(&c, &n, &av)));
+                            }
+                            y += 36.;
+                        }
                     }
-                    y += 10.;
-                    if btn(ui, &t, "sp-leave", Rect::from_min_size(pos2(l, y), vec2(w, 36.)), "Leave group", false) {
-                        act = Some(Box::new(|a: &mut App| a.sp.leave()));
-                    }
-                    y += 36.;
-                }
-                // Asked to join: the host's card, with where we stand.
-                None if self.party.pending.is_some() => {
-                    let (host, pos, pic) = self.party.pending.clone().unwrap_or_default();
-                    let card = Rect::from_min_size(pos2(l, y), vec2(w, 72.));
-                    p.rect_filled(card, rad(12.), t.s1);
-                    self.avatar(ui, Some(pic.as_str()).filter(|u| !u.is_empty()), pos2(card.min.x + 14. + 26., card.center().y), 26., Some(&host));
-                    let tx = card.min.x + 14. + 52. + 12.;
-                    trunc(&p, pos2(tx, card.center().y - 9.), card.max.x - 12. - tx, &host, font_w(14., Weight::Bold), t.tx);
-                    let sub = if pos > 1 { format!("Host · number {pos} in line") } else { "Host · hasn't answered yet".to_string() };
-                    trunc(&p, pos2(tx, card.center().y + 10.), card.max.x - 12. - tx, &sub, font(12.), t.tm);
-                    y += 72. + 12.;
-                    if btn(ui, &t, "cancel", Rect::from_min_size(pos2(l, y), vec2(w, 36.)), "Cancel request", false) {
-                        act = Some(Box::new(|a: &mut App| a.party.leave()));
-                    }
-                    y += 36.;
-                }
-                // A party that did not happen or has ended: what happened, and what to do next.
-                None if self.party.closed.is_some() => {
-                    let (glyph, title, body, retry) = match self.party.closed.clone().unwrap_or(Closed::Left) {
-                        Closed::Refused(_) => (icon!("x"), "Request declined".to_string(), String::new(), false),
-                        Closed::Full => (icon!("group"), format!("This party is full ({MAX} of {MAX})"), String::new(), false),
-                        Closed::Unreachable => (icon!("x"), "Can't reach the party server".into(), String::new(), true),
-                        Closed::Removed => (icon!("x"), "You were removed".into(), String::new(), false),
-                        Closed::Ended => (icon!("party"), "The party has ended".into(), String::new(), false),
-                        Closed::Left => (icon!("check"), "You left the party".into(), String::new(), false),
-                        Closed::Other(m) => (icon!("x"), "Something went wrong".into(), m, true),
-                    };
-                    let c = pos2(l + w / 2., y + 24.);
-                    p.circle_filled(c, 22., t.s1);
-                    icon(ui, glyph, c, 22., t.tm);
-                    y += 56.;
-                    p.text(pos2(l + w / 2., y), Align2::CENTER_TOP, &title, font_w(15., Weight::Bold), t.tx);
-                    y += 24.;
-                    if body.is_empty() {
-                        y += 6.;
-                    } else {
-                        let g = p.layout(body, font(13.), t.tm, w);
-                        let gh = g.size().y;
-                        p.galley(pos2(l + (w - g.size().x) / 2., y), g, t.tm);
-                        y += gh + 14.;
-                    }
-                    if btn(ui, &t, "again", Rect::from_min_size(pos2(l, y), vec2(w, 36.)), if retry { "Try again" } else { "Join another party" }, true) {
-                        act = Some(Box::new(|a: &mut App| a.party.closed = None));
-                    }
-                    y += 36.;
-                    if !retry {
-                        y += 6.;
-                        if btn(ui, &t, "again-start", Rect::from_min_size(pos2(l, y), vec2(w, 36.)), "Start your own", false) {
+                    // Not in a party: start one or join with an invite link. While one is being set up, the buttons say so.
+                    None => {
+                        let busy = self.party.busy;
+                        // One session at a time: nothing new starts while a server group is being joined.
+                        let blocked = busy.is_some() || self.sp.busy;
+                        let start = Rect::from_min_size(pos2(l, y), vec2(w, 36.));
+                        if btn(ui, &t, "start", start, if busy == Some(false) { "Starting…" } else { "Start a party" }, !blocked) && !blocked {
                             let (n, c, av) = (name.clone(), ctx.clone(), party_pic.clone());
                             act = Some(Box::new(move |a: &mut App| a.party.create(&c, &n, &av)));
                         }
-                        y += 36.;
-                    }
-                }
-                // Not in a party: start one or join with an invite link. While one is being set up, the buttons say so.
-                None => {
-                    let busy = self.party.busy;
-                    // One session at a time: nothing new starts while a server group is being joined.
-                    let blocked = busy.is_some() || self.sp.busy;
-                    let start = Rect::from_min_size(pos2(l, y), vec2(w, 36.));
-                    if btn(ui, &t, "start", start, if busy == Some(false) { "Starting…" } else { "Start a party" }, !blocked) && !blocked {
-                        let (n, c, av) = (name.clone(), ctx.clone(), party_pic.clone());
-                        act = Some(Box::new(move |a: &mut App| a.party.create(&c, &n, &av)));
-                    }
-                    y += 36. + 12.;
-                    let join_label = if busy == Some(true) { "Joining…" } else { "Join" };
-                    let jw = text_w(&p, "Joining…", font_w(13., Weight::Semi)) + 28.;
-                    let field = Rect::from_min_size(pos2(l, y), vec2(w - jw - 6., 36.));
-                    let fid = ui.scope_id().with("party-code");
-                    p.rect_filled(field, rad(10.), t.s1);
-                    if ui.memory(|m| m.has_focus(fid)) {
-                        p.rect_stroke(field, rad(10.), egui::Stroke::new(2., t.ax), egui::StrokeKind::Inside);
-                    }
-                    let edit = field.shrink2(vec2(12., 0.));
-                    let te = ui.put(edit, egui::TextEdit::singleline(&mut self.party_code).id(fid).frame(egui::Frame::NONE).font(font(13.)).align(Align2::LEFT_CENTER)
-                        .hint_text(egui::RichText::new("Paste an invite link").color(t.tm)).desired_width(edit.width()));
-                    let enter = te.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                    if (btn(ui, &t, "join", Rect::from_min_size(pos2(field.max.x + 6., y), vec2(jw, 36.)), join_label, false) || enter) && !self.party_code.trim().is_empty() && !blocked {
-                        let (n, code, c, av) = (name.clone(), self.party_code.clone(), ctx.clone(), party_pic.clone());
-                        act = Some(Box::new(move |a: &mut App| a.party.join(&c, &code, &n, &av)));
-                    }
-                    y += 36.;
-                    if self.party.idle() && !self.sources.with_cap("syncplay").is_empty() {
-                        y += 12.;
-                        label(&p, &t, pos2(l, y + 6.), w, "On your Jellyfin server");
-                        y += 18.;
-                        let note = match &self.sp.groups {
-                            None => Some("Looking for groups…".to_string()),
-                            Some(Err(e)) => Some(e.clone()),
-                            Some(Ok(g)) if g.is_empty() => Some("No groups yet".to_string()),
-                            Some(Ok(_)) => None,
-                        };
-                        if let Some(note) = note {
-                            let g = p.layout(note, font(12.5), t.tm, w);
-                            let gh = g.size().y;
-                            p.galley(pos2(l, y), g, t.tm);
-                            y += gh + 8.;
+                        y += 36. + 12.;
+                        let join_label = if busy == Some(true) { "Joining…" } else { "Join" };
+                        let jw = text_w(&p, "Joining…", font_w(13., Weight::Semi)) + 28.;
+                        let field = Rect::from_min_size(pos2(l, y), vec2(w - jw - 6., 36.));
+                        let fid = ui.scope_id().with("party-code");
+                        p.rect_filled(field, rad(10.), chip_bg);
+                        if ui.memory(|m| m.has_focus(fid)) {
+                            p.rect_stroke(field, rad(10.), egui::Stroke::new(2., t.ax), egui::StrokeKind::Inside);
                         }
-                        // ponytail: the first five groups; scroll if a server ever has more.
-                        for group in self.sp.groups.iter().flatten().flatten().take(5) {
-                            let cy = y + 20.;
-                            let bw = text_w(&p, "Join", font_w(13., Weight::Semi)) + 28.;
-                            trunc(&p, pos2(l, cy - 8.), w - bw - 10., &group.name, font_w(13., Weight::Semi), t.tx);
-                            trunc(&p, pos2(l, cy + 9.), w - bw - 10., &group.participants.join(", "), font(11.5), t.tm);
-                            if btn(ui, &t, &format!("sp-{}", group.id), Rect::from_min_size(pos2(l + w - bw, cy - 14.), vec2(bw, 28.)), "Join", false) && !blocked {
-                                let (c, group) = (ctx.clone(), group.clone());
-                                act = Some(Box::new(move |a: &mut App| a.sp.join(&c, &group)));
+                        let edit = field.shrink2(vec2(12., 0.));
+                        let te = ui.put(edit, egui::TextEdit::singleline(&mut self.party_code).id(fid).frame(egui::Frame::NONE).font(font(13.)).align(Align2::LEFT_CENTER)
+                            .hint_text(egui::RichText::new("Paste an invite link").color(t.tm)).desired_width(edit.width()));
+                        let enter = te.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                        if (btn(ui, &t, "join", Rect::from_min_size(pos2(field.max.x + 6., y), vec2(jw, 36.)), join_label, false) || enter) && !self.party_code.trim().is_empty() && !blocked {
+                            let (n, code, c, av) = (name.clone(), self.party_code.clone(), ctx.clone(), party_pic.clone());
+                            act = Some(Box::new(move |a: &mut App| a.party.join(&c, &code, &n, &av)));
+                        }
+                        y += 36.;
+                        if self.party.idle() && !self.sources.with_cap("syncplay").is_empty() {
+                            y += 12.;
+                            label(&p, &t, pos2(l, y + 6.), w, "On your Jellyfin server");
+                            y += 18.;
+                            let note = match &self.sp.groups {
+                                None => Some("Looking for groups…".to_string()),
+                                Some(Err(e)) => Some(e.clone()),
+                                Some(Ok(g)) if g.is_empty() => Some("No groups yet".to_string()),
+                                Some(Ok(_)) => None,
+                            };
+                            if let Some(note) = note {
+                                let g = p.layout(note, font(12.5), t.tm, w);
+                                let gh = g.size().y;
+                                p.galley(pos2(l, y), g, t.tm);
+                                y += gh + 8.;
                             }
-                            y += 44.;
+                            // ponytail: the first five groups; scroll if a server ever has more.
+                            for group in self.sp.groups.iter().flatten().flatten().take(5) {
+                                let cy = y + 20.;
+                                let bw = text_w(&p, "Join", font_w(13., Weight::Semi)) + 28.;
+                                trunc(&p, pos2(l, cy - 8.), w - bw - 10., &group.name, font_w(13., Weight::Semi), t.tx);
+                                trunc(&p, pos2(l, cy + 9.), w - bw - 10., &group.participants.join(", "), font(11.5), t.tm);
+                                if btn(ui, &t, &format!("sp-{}", group.id), Rect::from_min_size(pos2(l + w - bw, cy - 14.), vec2(bw, 28.)), "Join", false) && !blocked {
+                                    let (c, group) = (ctx.clone(), group.clone());
+                                    act = Some(Box::new(move |a: &mut App| a.sp.join(&c, &group)));
+                                }
+                                y += 44.;
+                            }
+                            if btn(ui, &t, "sp-start", Rect::from_min_size(pos2(l, y), vec2(w, 36.)), if self.sp.busy { "Connecting…" } else { "Start a server group" }, false) && !blocked {
+                                let (c, group) = (ctx.clone(), format!("{name}'s group"));
+                                act = Some(Box::new(move |a: &mut App| a.sp.create(&c, group)));
+                            }
+                            y += 36.;
                         }
-                        if btn(ui, &t, "sp-start", Rect::from_min_size(pos2(l, y), vec2(w, 36.)), if self.sp.busy { "Connecting…" } else { "Start a server group" }, false) && !blocked {
-                            let (c, group) = (ctx.clone(), format!("{name}'s group"));
-                            act = Some(Box::new(move |a: &mut App| a.sp.create(&c, group)));
-                        }
-                        y += 36.;
                     }
                 }
-            }
-            let nh = y + pad - rect.min.y;
-            if (nh - h).abs() > 0.5 {
-                ctx.data_mut(|d| d.insert_temp(id, nh));
-                ctx.request_repaint();
+                let nh = y + pad - box_rect.min.y;
+                if (nh - h).abs() > 0.5 {
+                    ctx.data_mut(|d| d.insert_temp(id, nh));
+                    ctx.request_repaint();
+                }
+            };
+            if let Some(m) = morph {
+                if h > 0. {
+                    let bg_p = ui.painter().clone().with_clip_rect(scr);
+                    crate::liquid::popover_bg(&bg_p, &t, m.rect, m.radius, m.presence);
+                }
+                if h <= 0. || m.content_alpha > 0.01 {
+                    if h > 0. {
+                        ui.set_clip_rect(m.rect.shrink(1.0).intersect(scr));
+                    }
+                    ui.set_opacity(if h > 0. { m.content_alpha } else { 0. });
+                    crate::liquid::with_on_glass(true, || draw_body(ui, full_rect.translate(m.content_offset)));
+                }
+            } else {
+                ui.set_opacity(if h > 0. { k } else { 0. });
+                let p = ui.painter().clone().with_clip_rect(scr);
+                shadow(&p, non_liquid_rect, 16., 16, 40, 102);
+                p.rect_filled(non_liquid_rect, rad(16.), t.s2);
+                p.rect_stroke(non_liquid_rect, rad(16.), egui::Stroke::new(1., t.edge()), egui::StrokeKind::Inside);
+                ui.set_clip_rect(scr);
+                draw_body(ui, non_liquid_rect);
             }
         });
-        if let Some(f) = act {
-            f(self);
+        if open {
+            if let Some(f) = act {
+                f(self);
+            }
         }
     }
 }

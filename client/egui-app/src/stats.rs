@@ -183,8 +183,10 @@ impl App {
     pub fn stats_page(&mut self, ui: &mut egui::Ui, card: Rect) {
         let (t, d) = (self.t, self.data.clone());
         let p = ui.painter().clone();
+        let inset = self.page_top_inset();
+        let y0 = card.min.y + inset;
         let (l, w) = (card.min.x + 22., card.width() - 44.);
-        let top = card.min.y + 74.;
+        let top = y0 + 74.;
         d.ensure_history(ui.ctx());
         let log = match &*d.history.lock() {
             State::Ready(l) => l.clone(),
@@ -195,12 +197,12 @@ impl App {
         let labels: Vec<&str> = Range::ALL.iter().map(|r| r.label()).collect();
         let chips_w = labels.iter().map(|s| text_w(&p, s, font_w(13., Weight::Semi)) + 32.).sum::<f32>();
         let stacked = text_w(&p, "History & stats", font_w(30., Weight::Extra)) + chips_w + 24. > w;
-        trunc(&p, pos2(l, card.min.y + 40.), w, "History & stats", font_w(30., Weight::Extra), t.tx);
+        trunc(&p, pos2(l, y0 + 40.), w, "History & stats", font_w(30., Weight::Extra), t.tx);
         if log.0.is_empty() {
             return self.note(ui, card, top, "Nothing here yet. A song is logged once it has played for 30 seconds, from any source (not during a private session).");
         }
         let rcur = Range::ALL.iter().position(|r| *r == self.stats_ui.range).unwrap_or(0);
-        let r = if stacked { pills(ui, &t, "stats-range", l + chips_w - 6., top + 12., &labels, rcur) } else { pills(ui, &t, "stats-range", l + w, card.min.y + 40., &labels, rcur) };
+        let r = if stacked { pills(ui, &t, "stats-range", l + chips_w - 6., top + 12., &labels, rcur) } else { pills(ui, &t, "stats-range", l + w, y0 + 40., &labels, rcur) };
         let top = if stacked { top + 44. } else { top };
         if r != rcur {
             (self.stats_ui.range, self.stats_ui.shown) = (Range::ALL[r], PAGE);
@@ -508,7 +510,7 @@ impl App {
             }
             ui.add_space(crate::gfx::MINI_GUTTER);
         });
-        scroll_fades(&lui, &out, self.t.s1);
+        scroll_fades(&lui, &out, self.page_bg());
         if let Some(src) = pick {
             (self.stats_ui.src, self.stats_ui.shown) = (src, PAGE);
         }

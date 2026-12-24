@@ -713,7 +713,7 @@ fn draw(app: &mut App, st: &mut State, ui: &mut Ui) -> (bool, bool) {
         let sheet = st.sheet;
         let on = |s: Sheet| sheet == Some(s);
         let led = |s: Sheet| on(s).then(|| oklch(0.62, 0.2, hue));
-        if key(ui, "lyr", rect(284., 144., 46., 24.), KEY, KEY_EDGE, on(Sheet::Lyrics), led(Sheet::Lyrics), icon!("lyrf"), 14., KEY_INK) {
+        if key(ui, "lyr", rect(284., 144., 46., 24.), KEY, KEY_EDGE, on(Sheet::Lyrics), led(Sheet::Lyrics), icon!("lyr"), 14., KEY_INK) {
             st.sheet = if on(Sheet::Lyrics) { None } else { Some(Sheet::Lyrics) };
         }
         if key(ui, "que", rect(336., 144., 46., 24.), KEY, KEY_EDGE, on(Sheet::Queue), led(Sheet::Queue), icon!("quef"), 14., KEY_INK) {

@@ -27,14 +27,17 @@ const MAX_DECODED: u64 = 2 * 1024 * 1024;
 const GRACE_MS: i64 = 90_000;
 const FAILOVER_MS: i64 = 30_000;
 const START_WAIT_MS: i64 = 5_000;
+const MATCH_WAIT_MS: i64 = 12_000;
+const REACT_COOLDOWN_MS: i64 = 800;
+const REACTIONS: [&str; 6] = ["🔥", "❤️", "👀", "👏", "☢️", "❌"];
 const DUPLICATE_CHANGE_MS: i64 = 5_000;
 const MAX_TRANSIT_MS: i64 = 30_000;
 const SYNC_INTERVAL_MS: i64 = 1_000;
 const MAX_DRIFT_SKEW_MS: i64 = 10_000;
 const MAX_IN_SYNC_MS: i64 = 2_500;
-const FEATURES: [&str; 12] = [
+const FEATURES: [&str; 14] = [
     "request_id", "origin_tag", "drift_report", "desync_canary", "server_restarting", "suggestion_ack", "replace_queue", "host_sequence",
-    "track_revision", "update_track", "start_gate", "modes",
+    "track_revision", "update_track", "start_gate", "modes", "reactions", "member_status",
 ];
 
 /// The full wire shapes (listentogether.proto); party.rs's `pb` only declares the fields the client reads.
@@ -222,6 +225,28 @@ mod w {
         #[prost(bool, tag = "5")]
         pub can_host: bool,
     }
+
+    #[derive(Clone, PartialEq, Message)]
+    pub struct Reaction {
+        #[prost(string, tag = "1")]
+        pub user_id: String,
+        #[prost(string, tag = "2")]
+        pub emoji: String,
+    }
+
+    #[derive(Clone, PartialEq, Message)]
+    pub struct TrackStatus {
+        #[prost(string, tag = "1")]
+        pub user_id: String,
+        #[prost(string, tag = "2")]
+        pub track_id: String,
+        #[prost(uint64, tag = "3")]
+        pub track_revision: u64,
+        #[prost(uint32, tag = "4")]
+        pub status: u32,
+        #[prost(string, tag = "5")]
+        pub reason: String,
+    }
 }
 
 struct Mem {
@@ -235,6 +260,9 @@ struct Mem {
     seq: u64,
     off_sync: bool,
     last_sync: Option<i64>,
+    status: u32,
+    status_reason: String,
+    last_react: i64,
 }
 
 struct Pend {
@@ -437,7 +465,7 @@ impl Engine {
     pub fn new(host_id: &str, name: &str, avatar_url: &str, now_ms: i64) -> (Engine, Out) {
         let mut e = Engine::blank(host_id);
         e.now = now_ms;
-        e.members.push(Mem { id: host_id.into(), name: clean(name, 50), avatar: avatar(avatar_url), connected: true, since: 0, seq: 0, off_sync: false, last_sync: None });
+        e.members.push(Mem { id: host_id.into(), name: clean(name, 50), avatar: avatar(avatar_url), connected: true, since: 0, seq: 0, off_sync: false, last_sync: None, status: 0, status_reason: String::new(), last_react: i64::MIN / 2 });
         e.last_update = now_ms;
         e.one(host_id, "room_created", &w::Session { room_code: String::new(), user_id: host_id.into(), session_token: host_id.into(), state: None });
         let out = std::mem::take(&mut e.out);
@@ -455,10 +483,10 @@ impl Engine {
                 continue;
             }
             let me = id == host_id;
-            e.members.push(Mem { id, name: clean(&u.username, 50), avatar: avatar(&u.avatar_url), connected: me, since: now_ms, seq: 0, off_sync: false, last_sync: None });
+            e.members.push(Mem { id, name: clean(&u.username, 50), avatar: avatar(&u.avatar_url), connected: me, since: now_ms, seq: 0, off_sync: false, last_sync: None, status: 0, status_reason: String::new(), last_react: i64::MIN / 2 });
         }
         if !e.members.iter().any(|m| m.id == host_id) {
-            e.members.push(Mem { id: host_id.into(), name: String::new(), avatar: String::new(), connected: true, since: now_ms, seq: 0, off_sync: false, last_sync: None });
+            e.members.push(Mem { id: host_id.into(), name: String::new(), avatar: String::new(), connected: true, since: now_ms, seq: 0, off_sync: false, last_sync: None, status: 0, status_reason: String::new(), last_react: i64::MIN / 2 });
         }
         let track = st.current_track.and_then(|mut t| track_ok(&mut t).then_some(t));
         let mut queue = sanitize_queue(&st.queue);
@@ -600,6 +628,52 @@ impl Engine {
         self.waiting.iter().flatten().filter(|id| self.live(id)).cloned().collect()
     }
 
+    fn all_sitting_out(&self) -> bool {
+        let mut any = false;
+        for m in self.members.iter().filter(|m| m.connected) {
+            any = true;
+            if m.status != 3 {
+                return false;
+            }
+        }
+        any
+    }
+
+    fn advance_start_gate(&mut self, removed: Option<&str>) {
+        let Some(wait) = &mut self.waiting else { return };
+        if let Some(id) = removed {
+            wait.remove(id);
+        }
+        let left = self.still_loading();
+        if left.is_empty() {
+            if self.all_sitting_out() {
+                self.pause_waiting();
+            } else if self.members.iter().any(|m| m.connected && m.status != 3) {
+                self.start_song();
+            } else {
+                self.waiting = None;
+            }
+        } else if removed.is_some() {
+            if let Some(id) = self.track.as_ref().map(|t| t.id.clone()) {
+                self.all("buffer_wait", &pb::BufferWait { track_id: id, waiting_for: left });
+            }
+        }
+    }
+
+    fn broadcast_member_status(&mut self, user_id: &str, track_id: &str, status: u32, reason: String) {
+        let msg = w::TrackStatus {
+            user_id: user_id.into(),
+            track_id: track_id.into(),
+            track_revision: self.track_rev,
+            status,
+            reason,
+        };
+        let to: Vec<String> = self.connected().into_iter().filter(|id| self.has(id, "member_status")).collect();
+        for id in to {
+            self.one(&id, "member_status", &msg);
+        }
+    }
+
     /// The eligible connected member to take over: the lowest id (the engine measures no round trips).
     fn deputy(&self) -> Option<String> {
         self.members.iter().filter(|m| m.connected).map(|m| m.id.clone()).min()
@@ -665,6 +739,10 @@ impl Engine {
         // Nobody left can host and nobody offline can come back.
         if self.host.is_empty() && self.members.iter().all(|m| m.connected) {
             self.close("Room closed: nobody left can host it", "");
+            return;
+        }
+        if self.waiting.is_some() && self.still_loading().is_empty() && self.members.iter().any(|m| m.connected && m.status != 3) {
+            self.start_song();
         }
     }
 
@@ -700,6 +778,8 @@ impl Engine {
             "transfer_host" => self.transfer(p),
             "playback_action" => self.playback(p),
             "buffer_ready" => self.buffer_ready(p),
+            "track_status" => self.track_status(p),
+            "react" => self.react(p),
             "ping" => self.ping(p),
             "request_sync" => self.request_sync(),
             "client_capabilities" => self.capabilities(p),
@@ -725,6 +805,7 @@ impl Engine {
                 self.host_away = Some(now_ms);
             }
             self.all("user_disconnected", &u);
+            self.advance_start_gate(Some(id));
         }
         std::mem::take(&mut self.out)
     }
@@ -736,7 +817,11 @@ impl Engine {
             return vec![];
         }
         if self.waiting.is_some() && now_ms >= self.wait_until {
-            self.start_song();
+            if self.all_sitting_out() {
+                self.pause_waiting();
+            } else {
+                self.start_song();
+            }
         }
         if self.host_away.is_some_and(|t| now_ms - t >= FAILOVER_MS) && !self.host.is_empty() {
             if let Some(d) = self.deputy() {
@@ -871,7 +956,7 @@ impl Engine {
             return self.err("room_full", &format!("This party is full ({MAX_MEMBERS} of {MAX_MEMBERS})"));
         }
         let q = self.pending.remove(i);
-        self.members.push(Mem { id: q.id.clone(), name: q.name.clone(), avatar: q.avatar.clone(), connected: true, since: 0, seq: 0, off_sync: false, last_sync: None });
+        self.members.push(Mem { id: q.id.clone(), name: q.name.clone(), avatar: q.avatar.clone(), connected: true, since: 0, seq: 0, off_sync: false, last_sync: None, status: 0, status_reason: String::new(), last_react: i64::MIN / 2 });
         let state = self.live_state(self.now);
         self.one(&q.id, "join_approved", &w::Session { room_code: String::new(), user_id: q.id.clone(), session_token: q.id.clone(), state: Some(state) });
         self.put(To::AllBut(q.id.clone()), "user_joined", &pb::User { user_id: q.id.clone(), username: q.name.clone(), avatar_url: q.avatar });
@@ -1038,6 +1123,7 @@ impl Engine {
                 if self.queue.is_empty() {
                     return;
                 }
+                self.changed_at = now;
                 // Rewritten as change_track so every client takes the one transition path.
                 let next = self.queue.remove(0);
                 p = w::Action { action: "change_track".into(), track_id: next.id.clone(), track_info: Some(next.clone()), ..Default::default() };
@@ -1072,6 +1158,7 @@ impl Engine {
                 }
                 self.queue = queue;
                 if self.track.is_none() {
+                    self.changed_at = now;
                     let start = self.queue.remove(0);
                     (self.track, self.position, self.playing, self.last_update) = (Some(start.clone()), 0, true, now);
                     p = w::Action { action: "change_track".into(), track_id: start.id.clone(), track_info: Some(start), ..Default::default() };
@@ -1122,6 +1209,12 @@ impl Engine {
         let (mut holding, mut released) = (None, false);
         match p.action.as_str() {
             "change_track" => {
+                for m in &mut self.members {
+                    if m.connected {
+                        m.status = 1;
+                        m.status_reason.clear();
+                    }
+                }
                 self.waiting = None;
                 // An older client is already playing its own change, so there is nothing to hold for.
                 if self.has(&me, "start_gate") {
@@ -1174,6 +1267,18 @@ impl Engine {
         self.all("buffer_complete", &pb::Id { id, reason: String::new() });
     }
 
+    /// Ends the hold paused without starting playback (e.g. every member is sitting out).
+    fn pause_waiting(&mut self) {
+        self.waiting = None;
+        self.playing = false;
+        self.position = 0;
+        self.last_update = self.now;
+        let Some(id) = self.track.as_ref().map(|t| t.id.clone()) else { return };
+        let a = w::Action { action: "pause".into(), track_id: id.clone(), server_time: self.now, revision: self.revision, ..Default::default() };
+        self.put(To::All, "sync_playback", &a);
+        self.all("buffer_complete", &pb::Id { id, reason: String::new() });
+    }
+
     fn buffer_ready(&mut self, p: &[u8]) {
         let Ok(b) = w::BufferReady::decode(p) else { return self.err("invalid_payload", "Invalid buffer ready payload") };
         if b.track_id.is_empty() {
@@ -1186,6 +1291,16 @@ impl Engine {
         let Some(cur) = self.track.as_ref().map(|t| t.id.clone()).filter(|c| *c == b.track_id && (b.track_revision == 0 || b.track_revision == self.track_rev)) else {
             return self.err("stale_track", "Buffer readiness targets a stale track");
         };
+        let status_changed = {
+            let m = self.mem_mut(&me).unwrap();
+            let ch = m.status != 0 || !m.status_reason.is_empty();
+            m.status = 0;
+            m.status_reason.clear();
+            ch
+        };
+        if status_changed {
+            self.broadcast_member_status(&me, &cur, 0, String::new());
+        }
         if let Some(wait) = &mut self.waiting {
             wait.remove(&me);
             let left = self.still_loading();
@@ -1200,6 +1315,68 @@ impl Engine {
         self.one(&me, "sync_playback", &seek);
         self.one(&me, "sync_playback", &state);
         self.reply("buffer_complete", &pb::Id { id: cur, reason: String::new() });
+    }
+
+    fn track_status(&mut self, p: &[u8]) {
+        let Ok(ts) = w::TrackStatus::decode(p) else { return self.err("invalid_payload", "Invalid track status payload") };
+        let me = self.cur.clone();
+        if !self.live(&me) {
+            return self.err("not_in_room", "You are not in a room");
+        }
+        if ts.track_id.is_empty() {
+            return self.err("missing_track_id", "Track ID is required");
+        }
+        if ts.status > 3 {
+            return self.err("invalid_status", "Invalid track status");
+        }
+        let Some(cur) = self.track.as_ref().map(|t| t.id.clone()).filter(|c| *c == ts.track_id && (ts.track_revision == 0 || ts.track_revision == self.track_rev)) else {
+            return self.err("stale_track", "Track status targets a stale track");
+        };
+        let reason = clean(&ts.reason, 200);
+        {
+            let m = self.mem_mut(&me).unwrap();
+            m.status = ts.status;
+            m.status_reason = reason.clone();
+            if ts.status == 3 {
+                m.off_sync = false;
+            }
+        }
+        self.broadcast_member_status(&me, &cur, ts.status, reason);
+        match ts.status {
+            2 if self.waiting.is_some() => {
+                self.wait_until = self.wait_until.max(self.changed_at + MATCH_WAIT_MS);
+                self.last_update = self.last_update.max(self.wait_until);
+            }
+            3 => self.advance_start_gate(Some(&me)),
+            _ => {}
+        }
+    }
+
+    fn react(&mut self, p: &[u8]) {
+        let Ok(r) = w::Reaction::decode(p) else { return self.err("invalid_payload", "Invalid reaction payload") };
+        let me = self.cur.clone();
+        if !self.live(&me) {
+            return self.err("not_in_room", "You are not in a room");
+        }
+        if !REACTIONS.contains(&r.emoji.as_str()) {
+            return self.err("invalid_reaction", "Unsupported reaction");
+        }
+        let now = self.now;
+        {
+            let m = self.mem_mut(&me).unwrap();
+            if now - m.last_react < REACT_COOLDOWN_MS {
+                if self.has(&me, "request_id") && self.req != 0 {
+                    self.err("rate_limited", "Slow down");
+                }
+                return;
+            }
+            m.last_react = now;
+        }
+        let msg = w::Reaction { user_id: me, emoji: r.emoji };
+        let to: Vec<String> = self.connected().into_iter().filter(|id| self.has(id, "reactions")).collect();
+        for id in to {
+            self.one(&id, "reaction", &msg);
+        }
     }
 
     fn allow_sync(&mut self, id: &str) -> bool {
@@ -1234,7 +1411,8 @@ impl Engine {
         let mut pong = w::Pong { client_time: p.client_time, server_receive_time: now, server_send_time: now, sequence: p.sequence, ..Default::default() };
         let (mut notify, mut snapshot) = (None, false);
         if self.live(&me) && (p.has_position || p.has_state_hash) {
-            if p.has_position && self.track.as_ref().is_some_and(|t| t.id == p.track_id) {
+            let sitting_out = self.mem(&me).is_some_and(|m| m.status == 3);
+            if p.has_position && !sitting_out && self.track.as_ref().is_some_and(|t| t.id == p.track_id) {
                 let at = if p.position_captured_at_server_time > 0 { p.position_captured_at_server_time } else { now };
                 // Samples far from the server clock come from an uncalibrated client; ones from before the last action describe an old timeline.
                 let age = now - at;
@@ -1821,5 +1999,75 @@ mod tests {
                 other => panic!("unexpected {other}"),
             }
         }
+    }
+
+    #[test]
+    fn reactions_validate_allowlist_and_cooldown() {
+        let mut e = room(&["g", "plain"]);
+        caps(&mut e, "h", &["reactions"]);
+        caps(&mut e, "g", &["reactions"]);
+        let out = e.handle("g", &frame("react", &w::Reaction { user_id: "spoof".into(), emoji: "🔥".into() }), T0);
+        let r: pb::Reaction = get(&e, &out, "h", "reaction");
+        assert_eq!((r.user_id.as_str(), r.emoji.as_str()), ("g", "🔥"));
+        assert!(!kinds(&e, &out, "plain").contains(&"reaction".to_string()));
+        // Cooldown (800ms) drops rapid follow-up.
+        assert!(e.handle("g", &frame("react", &w::Reaction { user_id: String::new(), emoji: "❤️".into() }), T0 + 799).is_empty());
+        let out = e.handle("g", &frame("react", &w::Reaction { user_id: String::new(), emoji: "❤️".into() }), T0 + 800);
+        assert_eq!(get::<pb::Reaction>(&e, &out, "h", "reaction").emoji, "❤️");
+        // Disallowed emoji is rejected.
+        let out = e.handle("g", &frame("react", &w::Reaction { user_id: String::new(), emoji: "🥳".into() }), T0 + 2_000);
+        assert_eq!(err_code(&e, &out, "g"), "invalid_reaction");
+    }
+
+    #[test]
+    fn matching_extends_start_gate_to_12s() {
+        let mut e = room(&["g"]);
+        caps(&mut e, "h", &["start_gate", "member_status"]);
+        caps(&mut e, "g", &["start_gate", "member_status"]);
+        do_act(&mut e, "h", change("a"), T0);
+        let out = e.handle("g", &frame("track_status", &w::TrackStatus { track_id: "a".into(), status: 2, ..Default::default() }), T0 + 1_000);
+        assert_eq!(get::<pb::TrackStatus>(&e, &out, "h", "member_status").status, 2);
+        // Past 5s (START_WAIT_MS) still held until 12s (MATCH_WAIT_MS).
+        assert!(e.tick(T0 + 5_000).is_empty());
+        assert!(e.tick(T0 + 11_999).is_empty());
+        let out = e.tick(T0 + 12_000);
+        assert_eq!(kinds(&e, &out, "g"), ["sync_playback", "sync_playback", "buffer_complete"]);
+    }
+
+    #[test]
+    fn sitting_out_releases_start_gate_and_skips_drift() {
+        let mut e = room(&["g"]);
+        caps(&mut e, "h", &["start_gate", "member_status"]);
+        caps(&mut e, "g", &["start_gate", "member_status"]);
+        do_act(&mut e, "h", change("a"), T0);
+        e.handle("h", &frame("buffer_ready", &w::BufferReady { track_id: "a".into(), track_revision: 1 }), T0 + 200);
+        let out = e.handle("g", &frame("track_status", &w::TrackStatus { track_id: "a".into(), status: 3, reason: "no stream".into(), ..Default::default() }), T0 + 500);
+        assert_eq!(get::<pb::TrackStatus>(&e, &out, "h", "member_status").status, 3);
+        assert!(kinds(&e, &out, "h").contains(&"buffer_complete".to_string()));
+        assert!(e.state().is_playing);
+        // Drift ping while sitting out does not flag off_sync.
+        let late = w::Ping { has_position: true, track_id: "a".into(), position: 0, position_captured_at_server_time: T0 + 6_000, ..Default::default() };
+        let out = e.handle("g", &frame("ping", &late), T0 + 6_000);
+        assert!(!get::<w::Pong>(&e, &out, "g", "pong").drift_valid);
+        assert!(!kinds(&e, &out, "h").contains(&"member_sync".to_string()));
+
+        // If everyone sits out on the next track, start gate pauses without starting.
+        do_act(&mut e, "h", change("b"), T0 + 10_000);
+        e.handle("h", &frame("track_status", &w::TrackStatus { track_id: "b".into(), status: 3, ..Default::default() }), T0 + 10_100);
+        let out = e.handle("g", &frame("track_status", &w::TrackStatus { track_id: "b".into(), status: 3, ..Default::default() }), T0 + 10_200);
+        assert!(kinds(&e, &out, "h").contains(&"buffer_complete".to_string()));
+        assert!(!e.state().is_playing);
+    }
+
+    #[test]
+    fn disconnect_releases_start_gate_immediately() {
+        let mut e = room(&["g"]);
+        caps(&mut e, "h", &["start_gate"]);
+        caps(&mut e, "g", &["start_gate"]);
+        do_act(&mut e, "h", change("a"), T0);
+        e.handle("h", &frame("buffer_ready", &w::BufferReady { track_id: "a".into(), track_revision: 1 }), T0 + 200);
+        let out = e.disconnected("g", T0 + 300);
+        assert!(kinds(&e, &out, "h").contains(&"buffer_complete".to_string()));
+        assert!(e.state().is_playing);
     }
 }

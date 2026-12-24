@@ -127,7 +127,8 @@ impl App {
         let ctx = ui.ctx().clone();
         let id = Id::unique(("phone-settings-page", cat));
         let full = rect.with_min_y(screen(&ctx).min.y);
-        let x = (rect.min.x + PAD, rect.max.x - PAD);
+        let col = super::layout::column(rect, super::layout::WIDE);
+        let x = (col.min.x + PAD, col.max.x - PAD);
         let hid = id.with("h");
         let h = ctx.data(|d| d.get_temp::<f32>(hid)).unwrap_or(rect.height());
         let area = super::home::dev_scroll(ScrollArea::vertical().id_salt(id).auto_shrink(false).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden));
@@ -188,12 +189,20 @@ impl App {
         if go.is_some() {
             st.go = go;
         }
-        // Sticky bar: its backing and title fade in as the large title scrolls away.
+        // Sticky bar: soft scroll-edge feather and title fade in as the large title scrolls away.
         let p = ((po.state.clamped_offset().y - 4.) / 40.).clamp(0., 1.);
         let bar = Rect::from_min_size(rect.min, vec2(rect.width(), BAR_H));
         let pt = ui.painter();
-        pt.rect_filled(bar.with_min_y(full.min.y), 0., t.s0.gamma_multiply(p));
-        pt.hline(bar.x_range(), bar.max.y, egui::Stroke::new(1., t.s2.gamma_multiply(p)));
+        if crate::glass::liquid_on() {
+            if p > 0.01 {
+                let scrim = Rect::from_min_max(pos2(bar.min.x, full.min.y), pos2(bar.max.x, bar.max.y + 18.));
+                crate::gfx::fade_up(pt, scrim, t.s0.gamma_multiply(0.90 * p));
+            }
+            crate::glass::new_layer(&ctx);
+        } else {
+            pt.rect_filled(bar.with_min_y(full.min.y), 0., t.s0.gamma_multiply(p));
+            pt.hline(bar.x_range(), bar.max.y, egui::Stroke::new(1., t.s2.gamma_multiply(p)));
+        }
         if let Some(c) = cat {
             pt.text(pos2(bar.min.x + 56., bar.center().y), Align2::LEFT_CENTER, c.title(), font_w(18., Weight::Bold), t.tx.gamma_multiply(p));
         } else {
@@ -249,11 +258,10 @@ impl App {
         let t = self.t;
         let sid = Id::unique("phone-settings-search");
         let focus = ui.memory(|m| m.has_focus(sid));
-        let corner = crate::glass::capsule((r.width(), r.height()));
         let radius = r.width().min(r.height()) * 0.5;
-        liquid::surface(ui.painter(), &t, r, corner, radius, MaterialKind::Regular, 1.0, None, None);
+        ui.painter().rect_filled(r, rad(radius), t.s2);
         if focus {
-            ui.painter().rect_stroke(r, rad(radius), egui::Stroke::new(2., t.ax), egui::StrokeKind::Inside);
+            ui.painter().rect_stroke(r, rad(radius), egui::Stroke::new(1.75, t.ax), egui::StrokeKind::Inside);
         }
         icon(ui, icon!("search"), pos2(r.min.x + 28., r.center().y), 20., t.tm);
         let edit = Rect::from_min_max(pos2(r.min.x + 50., r.min.y), pos2(r.max.x - 48., r.max.y));

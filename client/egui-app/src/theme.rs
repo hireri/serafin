@@ -138,15 +138,6 @@ impl Theme {
         self
     }
 
-    /// Window, sidebar and panels at `pct` % opacity, for a see-through window.
-    pub fn translucent(mut self, pct: u8) -> Self {
-        let a = pct as f32 / 100.;
-        for c in [&mut self.s0, &mut self.s1, &mut self.s2] {
-            *c = c.linear_multiply(a);
-        }
-        self
-    }
-
     /// Overrides colours with the matching mode's table from `c`.
     pub fn custom(mut self, c: &Custom) -> Self {
         for (k, v) in if self.dark { &c.dark } else { &c.light } {

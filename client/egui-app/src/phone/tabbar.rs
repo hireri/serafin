@@ -2,7 +2,7 @@
 //! the finger, lifts into a clear blob while dragged, stretches with acceleration and snaps to the nearest tab.
 //! Geometry and motion follow rust-glass: pitch 77, pill 86x54, lifted blob 112x77, rubber band 10.
 
-use super::liquid::{dt, rubber_band, spring, Thumb, ThumbFlex, ThumbFrame, Tuning};
+use super::liquid::{dt, rubber_band, spring, PillMotion, Tuning};
 use crate::gfx::{rad, Weight};
 use crate::theme::{mix as cmix, Theme};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, Id, Pos2, Rect, Sense, Ui};
@@ -10,25 +10,90 @@ use eframe::egui::{self, pos2, vec2, Align2, Color32, Id, Pos2, Rect, Sense, Ui}
 const PITCH: f32 = 100.;
 const PILL: egui::Vec2 = vec2(105., 56.);
 const PAD: f32 = 4.;
-const BLOB: egui::Vec2 = vec2(132., 80.);
+const DRAG_SLOP: f32 = 8.0;
 
 fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
+fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn adaptive_accent(t: &Theme, bd: super::liquid::Backdrop) -> Color32 {
+    let k = (bd.darkness - (t.dark as u8 as f32)).abs().clamp(0.0, 1.0);
+    if k < 0.02 {
+        return t.ax;
+    }
+    let (l, a, b) = crate::theme::oklab([t.ax.r(), t.ax.g(), t.ax.b()]);
+    let target_l = if t.dark { l.min(0.50) } else { l.max(0.76) };
+    crate::theme::oklab_to_srgb(lerp(l, target_l, k), a, b)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TabBarAction {
+    None,
+    Select(usize),
+    Expand,
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 struct Grab {
     off: f32,
+    origin_x: f32,
     on: bool,
+    dragging: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_tab_p(painter: &egui::Painter, tabs: &[(&'static str, &str)], i: usize, x: f32, cy: f32, color: Color32, k: f32) {
-    let size = vec2(23. * k, 23. * k);
-    if let Ok(egui::load::TexturePoll::Ready { texture }) = egui::Image::new(tabs[i].0).fit_to_exact_size(size).load_for_size(painter.ctx(), size) {
-        painter.image(texture.id, Rect::from_center_size(pos2(x, cy - 7.5 * k), size), Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)), color);
+fn draw_icon(painter: &egui::Painter, icon_uri: &'static str, center: Pos2, size: egui::Vec2, color: Color32) {
+    if color.a() == 0 {
+        return;
     }
-    painter.text(pos2(x, cy + 14.5 * k), Align2::CENTER_CENTER, tabs[i].1, crate::gfx::font_w(10.5 * k, Weight::Semi), color);
+    if let Ok(egui::load::TexturePoll::Ready { texture }) = egui::Image::new(icon_uri).fit_to_exact_size(size).load_for_size(painter.ctx(), size) {
+        painter.image(texture.id, Rect::from_center_size(center, size), Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)), color);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_tab_p(
+    painter: &egui::Painter,
+    tabs: &[(&str, &'static str, &'static str)],
+    i: usize,
+    filled: bool,
+    outline_mix: f32,
+    x: f32,
+    cy: f32,
+    color: Color32,
+    k: f32,
+    scale_h: f32,
+    icon_px: f32,
+    icon_scale: f32,
+    icon_y_t: f32,
+    label_a: f32,
+) {
+    let size = vec2(icon_px * scale_h * k * icon_scale, icon_px * scale_h * k * icon_scale);
+    let iy = lerp(cy - 7.5 * scale_h * k, cy, icon_y_t);
+    if filled && outline_mix > 0.01 && tabs[i].2 != tabs[i].1 {
+        let t = outline_mix.clamp(0.0, 1.0);
+        if t < 0.99 {
+            draw_icon(painter, tabs[i].2, pos2(x, iy), size, color.gamma_multiply(1.0 - t));
+        }
+        draw_icon(painter, tabs[i].1, pos2(x, iy), size, color.gamma_multiply(t));
+    } else {
+        let icon_uri = if filled { tabs[i].2 } else { tabs[i].1 };
+        draw_icon(painter, icon_uri, pos2(x, iy), size, color);
+    }
+    if label_a > 0.01 {
+        painter.text(
+            pos2(x, cy + 14.5 * scale_h * k),
+            Align2::CENTER_CENTER,
+            tabs[i].0,
+            crate::gfx::font_w(10.5 * scale_h * k, Weight::Semi),
+            color.gamma_multiply(label_a),
+        );
+    }
 }
 
 /// Set by the glass lab to hold the thumb lifted without a pointer.
@@ -37,96 +102,182 @@ pub(crate) static FORCE_HELD: std::sync::atomic::AtomicBool = std::sync::atomic:
 const GAP: f32 = 10.;
 
 /// A tab bar of `n` tabs and the separate search circle beside it, centered together on `center`.
-/// Returns `(bar center, search circle rect)`.
-pub(crate) fn layout(center: Pos2, n: usize) -> (Pos2, Rect) {
+/// Returns `(bar rect, search circle rect)`.
+pub(crate) fn layout(center: Pos2, n: usize) -> (Rect, Rect) {
     let bar_w = PITCH * (n.max(1) - 1) as f32 + PILL.x + PAD * 2.;
     let h = PILL.y + PAD * 2.;
     let left = center.x - (bar_w + GAP + h) * 0.5;
-    (pos2(left + bar_w * 0.5, center.y), Rect::from_min_size(pos2(left + bar_w + GAP, center.y - h * 0.5), vec2(h, h)))
+    (
+        Rect::from_min_size(pos2(left, center.y - h * 0.5), vec2(bar_w, h)),
+        Rect::from_min_size(pos2(left + bar_w + GAP, center.y - h * 0.5), vec2(h, h)),
+    )
 }
 
-/// Shows the bar centered on `center`. `tabs` is `(icon uri, label)`. `alpha` fades the whole element as it gives way to
-/// the collapsed circle or the search field. Returns `true` when the selection changed.
-pub(crate) fn show(ui: &mut Ui, t: &Theme, center: Pos2, id: Id, tabs: &[(&'static str, &str)], selected: &mut usize, interactive: bool, alpha: f32) -> bool {
+/// Shows the tab bar inside `bar`, morphing continuously into a collapsed circle as `collapse` goes `0 → 1`.
+/// `expanded_w` is the bar's full uncollapsed width so tab slots stay anchored while morphing. `search_k` blends the
+/// active icon to its search-focused outline state. `tabs` is `(label, outline_icon, filled_icon)`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn show(
+    ui: &mut Ui,
+    t: &Theme,
+    bar: Rect,
+    expanded_w: f32,
+    id: Id,
+    tabs: &[(&str, &'static str, &'static str)],
+    selected: &mut usize,
+    collapse: f32,
+    search_k: f32,
+    interactive: bool,
+    alpha: f32,
+) -> TabBarAction {
     let ctx = ui.ctx().clone();
     let reduce = crate::gfx::reduced_motion();
     let frame_dt = dt(&ctx);
     let n = tabs.len().max(1);
-    let size = vec2(PITCH * (n - 1) as f32, 0.) + PILL + egui::Vec2::splat(PAD * 2.);
-    let bar = Rect::from_center_size(center, size);
-    let ox = bar.min.x;
-    let at = |i: usize| PAD + PILL.x * 0.5 + PITCH * i as f32;
-    let nearest = |x: f32| (((x - at(0)) / PITCH).round().max(0.) as usize).min(n - 1);
+    let collapse_geo = collapse;
+    let collapse = collapse.clamp(0.0, 1.0);
+    let search_k = search_k.clamp(0., 1.);
     let alpha = alpha.clamp(0., 1.);
+    let h = bar.height().max(1.0);
+    let scale_h = (h / 64.0).clamp(0.75, 1.0);
+    let expanded_w = expanded_w.max(bar.width()).max(h);
+    let slot_w = ((expanded_w - PAD * 2.0) / n as f32).max(1.0);
+    let pill_h = (h - PAD * 2.0).max(8.0);
+    let pill_size = vec2((slot_w + 4.0).min(expanded_w - PAD * 2.0).max(pill_h), pill_h);
+    let blob_size = vec2(pill_size.x * 1.24, (h + 16.0 * scale_h).max(pill_size.y + 16.0));
+    let ox = bar.min.x;
+    let center = bar.center();
+    let at = |i: usize| PAD + slot_w * (i as f32 + 0.5);
+    let nearest = |x: f32| (((x - PAD) / slot_w).floor().max(0.) as usize).min(n - 1);
     let interactive = interactive && alpha > 0.5;
+    let collapsed_mode = collapse > 0.5;
+    let allow_drag = collapse <= 0.15;
 
     *selected = (*selected).min(n - 1);
     let before = *selected;
 
-    let mut d: Thumb = ctx.data_mut(|m| m.get_temp(id.with("thumb")).unwrap_or_default());
+    let mut state: PillMotion = ctx.data_mut(|m| m.get_temp(id.with("pill")).unwrap_or_default());
+    if !state.pos.started {
+        state.pos.set(at(*selected));
+    }
+
     let mut held = false;
     let mut dragged = None;
+    let mut is_dragging = false;
+    let mut was_dragging = false;
+    let mut action = TabBarAction::None;
     if interactive {
         let r = ui.interact(bar, id, Sense::click_and_drag());
         if r.hovered() {
             ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
         }
-        if r.clicked() {
-            r.request_focus();
-        }
         held = r.is_pointer_button_down_on();
-        let pointer = r.interact_pointer_pos();
         let mut grab: Grab = ctx.data_mut(|m| m.get_temp(id.with("grab")).unwrap_or_default());
-        if let Some(p) = pointer.filter(|_| held) {
-            if !grab.on {
-                grab = Grab { off: 0., on: true };
-                if (p.x - ox - d.pos.value).abs() < 25. {
-                    grab.off = p.x - ox - d.pos.value;
+        if collapsed_mode {
+            if grab.on {
+                grab = Grab::default();
+            }
+            if r.clicked() {
+                action = TabBarAction::Expand;
+            }
+        } else {
+            if r.clicked() {
+                r.request_focus();
+            }
+            let pointer = r.interact_pointer_pos();
+            if allow_drag {
+                if let Some(p) = pointer.filter(|_| held) {
+                    if !grab.on {
+                        grab = Grab { off: 0., origin_x: p.x, on: true, dragging: false };
+                    }
+                    if !grab.dragging && (p.x - grab.origin_x).abs() > DRAG_SLOP {
+                        grab.dragging = true;
+                        grab.off = if (grab.origin_x - ox - state.pos.value).abs() < pill_size.x * 0.5 {
+                            grab.origin_x - ox - state.pos.value
+                        } else {
+                            0.0
+                        };
+                    }
+                    if grab.dragging {
+                        let x = p.x - ox - grab.off;
+                        let (lo, hi) = (at(0), at(n - 1));
+                        dragged = Some(x.clamp(lo, hi) + rubber_band(x - x.clamp(lo, hi), 10.));
+                    }
+                    is_dragging = grab.dragging;
+                } else if grab.on {
+                    was_dragging = grab.dragging;
+                    grab.on = false;
+                    grab.dragging = false;
+                }
+            } else if grab.on {
+                grab = Grab::default();
+            }
+            if r.drag_stopped() || r.clicked() {
+                let p = pointer.map_or(state.pos.value, |p| p.x - ox);
+                *selected = if was_dragging { nearest(state.pos.value) } else { nearest(p) };
+            }
+            if r.has_focus() {
+                if ctx.input(|i| i.key_pressed(egui::Key::ArrowRight)) {
+                    *selected = (*selected + 1).min(n - 1);
+                }
+                if ctx.input(|i| i.key_pressed(egui::Key::ArrowLeft)) {
+                    *selected = (*selected).saturating_sub(1);
                 }
             }
-            let x = p.x - ox - grab.off;
-            let (lo, hi) = (at(0), at(n - 1));
-            dragged = Some(x.clamp(lo, hi) + rubber_band(x - x.clamp(lo, hi), 10.));
-        } else if grab.on {
-            grab.on = false;
         }
         ctx.data_mut(|m| m.insert_temp(id.with("grab"), grab));
-        if r.drag_stopped() || r.clicked() {
-            let p = pointer.map_or(d.pos.value, |p| p.x - ox);
-            let moved = ctx.input(|i| i.pointer.press_origin()).is_some_and(|o| (p + ox - o.x).abs() > 4.);
-            *selected = if moved { nearest(d.pos.value) } else { nearest(p) };
-        }
-        if r.has_focus() {
-            if ctx.input(|i| i.key_pressed(egui::Key::ArrowRight)) {
-                *selected = (*selected + 1).min(n - 1);
-            }
-            if ctx.input(|i| i.key_pressed(egui::Key::ArrowLeft)) {
-                *selected = (*selected).saturating_sub(1);
-            }
-        }
     }
 
     let changed = before != *selected;
-    if changed && d.lift.value < 0.3 {
-        d.lift.value = 0.31;
+    if changed {
+        action = TabBarAction::Select(*selected);
     }
-    let target = dragged.unwrap_or(at(*selected));
-    let follow = if dragged.is_some() { Tuning::new(0.12, 0.94) } else { Tuning::new(0.30, 0.90) };
-    let held = held || FORCE_HELD.load(std::sync::atomic::Ordering::Relaxed);
-    let f: ThumbFrame = d.step_flex(&ctx, target, follow, held, PILL, BLOB, ThumbFlex::BLOB.liquid(0.5));
-    ctx.data_mut(|m| m.insert_temp(id.with("thumb"), d));
-    if !f.at_rest {
-        ctx.request_repaint();
+    let home = at(*selected);
+    if collapse > 0.5 && !is_dragging {
+        state.pos.set(home);
+    } else if changed || (was_dragging && (state.pos.value - home).abs() > 1.0) {
+        state.start_tap(home);
     }
-    let lift = f.lift.clamp(0., 1.);
+
+    let target = dragged.unwrap_or(home);
+    let force_held = FORCE_HELD.load(std::sync::atomic::Ordering::Relaxed) && collapse < 0.05;
+    let held_drag = is_dragging || force_held;
+    let held = held || force_held;
+
+    let pf = state.step(&ctx, target, dragged.is_some(), held_drag, pill_size, blob_size);
+    ctx.data_mut(|m| m.insert_temp(id.with("pill"), state));
+
+    let icon_scales: Vec<f32> = (0..n)
+        .map(|i| {
+            let target_s = if i == *selected && !reduce && collapse < 0.5 { 1.08 } else { 1.0 };
+            spring(&ctx, id.with(("icon-scale", i)), target_s, Tuning::new(0.28, 0.65), frame_dt)
+        })
+        .collect();
 
     let press = spring(&ctx, id.with("press"), held as u8 as f32, Tuning::new(0.30, 0.74), frame_dt);
     let (sx, sy) = if reduce { (1., 1.) } else { (1. + 0.040 * press, 1. + 0.030 * press) };
-    let body = Rect::from_center_size(bar.center(), bar.size() * vec2(sx, sy));
-    let to_x = |x: f32| bar.center().x + (x - size.x * 0.5) * sx;
-    let drop = Rect::from_center_size(pos2(to_x(d.pos.value), center.y), f.size);
-    let drop_r = rad(f.size.y.min(f.size.x) * 0.5);
-    let drop_corner = crate::glass::stretched((f.base.x, f.base.y), (f.size.x, f.size.y), lerp(2.18, 2.3, lift));
+    let body = Rect::from_center_size(center, bar.size() * vec2(sx, sy));
+    let to_x = |local_x: f32| {
+        let x0 = ox + local_x;
+        let x_swelled = center.x + (x0 - center.x) * sx;
+        lerp(x_swelled, body.center().x, collapse_geo)
+    };
+    let pill_vis = (1.0 - collapse / 0.45).clamp(0.0, 1.0);
+    let label_a = (1.0 - collapse / 0.42).clamp(0.0, 1.0);
+    let other_a = (1.0 - collapse / 0.38).clamp(0.0, 1.0);
+    let center_y_t = smoothstep(0.0, 0.75, collapse);
+    let active_icon_px = lerp(23.0, 22.0, collapse);
+    let outline_mix = ((search_k - 0.25) / 0.50).clamp(0.0, 1.0);
+
+    let drop_w = lerp(pf.size.x, pill_h, collapse);
+    let drop_size = vec2(if pf.lift_mag > 0.01 { drop_w } else { drop_w.min((body.width() - PAD * 2.0).max(pill_h)) }, pf.size.y);
+    let drop = Rect::from_center_size(pos2(to_x(state.pos.value), body.center().y), drop_size);
+    let drop_r = rad(drop_size.y.min(drop_size.x) * 0.5);
+    let drop_corner = crate::glass::stretched((pf.base.x, pf.base.y), (drop_size.x, drop_size.y), lerp(2.18, 2.3, pf.lift_mag));
+    let material = pf.material * pill_vis;
+    let glass_k = pf.glass_k * pill_vis;
+    let bend = pf.bend;
+    let lift_mag = pf.lift_mag;
 
     // Light under the finger, which stays where it was when let go and fades there (tab_bar.rs).
     let glow = spring(&ctx, id.with("glow"), held as u8 as f32, if held { Tuning::new(0.16, 1.0) } else { Tuning::new(0.5, 1.0) }, frame_dt);
@@ -139,30 +290,39 @@ pub(crate) fn show(ui: &mut Ui, t: &Theme, center: Pos2, id: Id, tabs: &[(&'stat
     }
     let glow_at = center + glow_at;
 
-    // 0 for light glass, 1 for dark glass. rust-glass measures the backdrop's mean luminance; here the app's theme
-    // appearance stands in for that measurement.
-    let darkness = t.dark as u8 as f32;
+    let bd = super::liquid::backdrop(&ctx, id, t.dark, true);
+    let darkness = bd.darkness;
+    let ink_t = bd.ink_theme(t);
     let p = ui.painter().clone();
     let bar_corner = crate::glass::capsule((body.width(), body.height()));
-    let bar_spec = crate::glass::Spec::regular(alpha)
-        .corner(bar_corner)
-        .dark(darkness)
-        .bright(0.03 * press)
-        .glow(glow_at, glow * lerp(0.5, 0.2, darkness));
-    crate::glass::glass(&p, body, body.size().y * 0.5, t.s2.gamma_multiply(0.22), t.edge(), bar_spec);
+    let bar_spec = bd.apply(
+        crate::glass::Spec::regular(alpha)
+            .corner(bar_corner)
+            .bright(0.03 * press)
+            .glow(glow_at, glow * lerp(0.5, 0.2, darkness)),
+        crate::glass::id_key(id),
+    );
+    crate::glass::glass(&p, body, body.size().y.min(body.size().x) * 0.5, t.s2.gamma_multiply(0.22), t.edge(), bar_spec);
 
     // The selection at rest is a flat shade of the bar, as on iOS 27 (tab_bar.rs): slightly darker on light glass,
     // much darker on dark glass, under the labels.
-    let pill = Color32::from_black_alpha((lerp(0.09, 0.50, darkness) * 255.) as u8);
-    p.rect_filled(drop, drop_r, pill.gamma_multiply((1. - lift * 1.5).max(0.) * alpha));
-    let veil = crate::glass::DEFAULT_GLASS_TINT * 0.75;
-    let milk = cmix(Color32::from_gray(255), Color32::from_gray(77), darkness);
-    p.rect_filled(drop, drop_r, milk.gamma_multiply(0.85 * veil * lift * alpha));
+    if pill_vis > 0.01 {
+        let pill = Color32::from_black_alpha((lerp(0.09, 0.50, darkness) * 255.) as u8);
+        p.rect_filled(drop, drop_r, pill.gamma_multiply((1.0 - pf.material) * alpha * pill_vis));
+        if glass_k > 0.01 {
+            let veil = crate::glass::DEFAULT_GLASS_TINT * 0.75;
+            let milk = cmix(Color32::from_gray(255), Color32::from_gray(77), darkness);
+            p.rect_filled(drop, drop_r, milk.gamma_multiply(0.85 * veil * glass_k * alpha));
+        }
+    }
 
-    let text_c = cmix(Color32::from_gray(10), Color32::from_gray(252), darkness).gamma_multiply(alpha);
+    let text_c = ink_t.tx.gamma_multiply(alpha);
+    let accent_c = adaptive_accent(t, bd).gamma_multiply(alpha);
+    let active_c = cmix(accent_c, text_c, search_k);
     let clipping = p.clip_rect();
     let liquid = crate::glass::liquid_on();
-    let use_stencil = lift > 0.02 && crate::glass::has_stencil();
+    let split = pill_vis > 0.01 && (glass_k > 0.01 || material > 0.01 || (collapse < 0.05 && (state.pos.value - at(*selected)).abs() > 0.5));
+    let use_stencil = split && crate::glass::has_stencil();
 
     // Labels outside the blob are painted before the lens, labels inside it after, as in tab_bar.rs: labels under the
     // lens would otherwise sit in its backdrop and be refracted into a bright haze.
@@ -170,69 +330,156 @@ pub(crate) fn show(ui: &mut Ui, t: &Theme, center: Pos2, id: Id, tabs: &[(&'stat
         crate::glass::mask_begin(&p, drop, drop_corner, false);
         let sp = p.with_clip_rect(body.intersect(clipping));
         for i in 0..n {
-            draw_tab_p(&sp, tabs, i, to_x(at(i)), center.y, text_c, 1.0);
+            let active = i == *selected;
+            let a = if active { 1.0 } else { other_a };
+            if a <= 0.01 {
+                continue;
+            }
+            draw_tab_p(
+                &sp,
+                tabs,
+                i,
+                false,
+                0.0,
+                to_x(at(i)),
+                body.center().y,
+                text_c.gamma_multiply(a),
+                1.0,
+                scale_h,
+                if active { active_icon_px } else { 23.0 },
+                icon_scales[i],
+                if active { center_y_t } else { 0.0 },
+                label_a,
+            );
         }
         crate::glass::mask_end(&p, body);
-    } else if lift > 0.02 {
-        for side in [Rect::from_min_max(pos2(bar.min.x, bar.min.y), pos2(drop.min.x, bar.max.y)), Rect::from_min_max(pos2(drop.max.x, bar.min.y), pos2(bar.max.x, bar.max.y))] {
+    } else if split {
+        for side in [
+            Rect::from_min_max(pos2(body.min.x, body.min.y), pos2(drop.min.x, body.max.y)),
+            Rect::from_min_max(pos2(drop.max.x, body.min.y), pos2(body.max.x, body.max.y)),
+        ] {
             let cl = side.intersect(clipping);
             if !cl.is_positive() {
                 continue;
             }
             let sp = p.with_clip_rect(cl);
             for i in 0..n {
-                draw_tab_p(&sp, tabs, i, to_x(at(i)), center.y, text_c, 1.0);
+                let active = i == *selected;
+                let a = if active { 1.0 } else { other_a };
+                if a <= 0.01 {
+                    continue;
+                }
+                draw_tab_p(
+                    &sp,
+                    tabs,
+                    i,
+                    false,
+                    0.0,
+                    to_x(at(i)),
+                    body.center().y,
+                    text_c.gamma_multiply(a),
+                    1.0,
+                    scale_h,
+                    if active { active_icon_px } else { 23.0 },
+                    icon_scales[i],
+                    if active { center_y_t } else { 0.0 },
+                    label_a,
+                );
             }
         }
     } else {
         let sp = p.with_clip_rect(body.intersect(clipping));
         for i in 0..n {
-            draw_tab_p(&sp, tabs, i, to_x(at(i)), center.y, text_c, 1.0);
+            let active = i == *selected;
+            if !active && other_a <= 0.01 {
+                continue;
+            }
+            let col = if active { active_c } else { text_c.gamma_multiply(other_a) };
+            draw_tab_p(
+                &sp,
+                tabs,
+                i,
+                active,
+                if active { outline_mix } else { 0.0 },
+                to_x(at(i)),
+                body.center().y,
+                col,
+                1.0,
+                scale_h,
+                if active { active_icon_px } else { 23.0 },
+                icon_scales[i],
+                if active { center_y_t } else { 0.0 },
+                label_a,
+            );
         }
     }
 
-    if lift > 0.02 && liquid {
-        let m = crate::glass::Spec::blob(lift * alpha)
+    if glass_k > 0.01 && liquid {
+        let m = crate::glass::Spec::blob(glass_k * alpha)
             .corner(drop_corner)
             .dark(darkness)
-            .bend(f.bend)
+            .bend(bend)
             .glow(glow_at, glow * lerp(0.45, 0.12, darkness));
         crate::glass::glass(&p, drop, drop.size().y.min(drop.size().x) * 0.5, Color32::TRANSPARENT, Color32::TRANSPARENT, m);
     }
 
-    if lift > 0.02 {
+    if split {
         // The labels the blob covers follow its scale, drawn over the lens in accent ink (tab_bar.rs).
         if use_stencil {
             crate::glass::mask_resume(&p, drop, true);
         }
-        let k = 1. + 0.18 * lift;
+        let k = 1. + 0.18 * lift_mag;
         let sp = p.with_clip_rect(drop.intersect(clipping));
         for i in 0..n {
+            let active = i == *selected;
+            let a = if active { 1.0 } else { other_a };
+            if a <= 0.01 {
+                continue;
+            }
             let x = to_x(at(i));
-            if x + PILL.x * 0.5 > drop.min.x && x - PILL.x * 0.5 < drop.max.x {
-                draw_tab_p(&sp, tabs, i, x, center.y, text_c, k);
+            if x + pill_size.x * 0.5 > drop.min.x && x - pill_size.x * 0.5 < drop.max.x {
+                draw_tab_p(
+                    &sp,
+                    tabs,
+                    i,
+                    true,
+                    if active { outline_mix } else { 0.0 },
+                    x,
+                    body.center().y,
+                    active_c.gamma_multiply(a),
+                    k,
+                    scale_h,
+                    if active { active_icon_px } else { 23.0 },
+                    icon_scales[i],
+                    if active { center_y_t } else { 0.0 },
+                    label_a,
+                );
             }
         }
         if use_stencil {
             crate::glass::mask_end(&p, drop);
         }
         // Second glass pass (`Material::BLOB_LABELS`) bends the labels inside the bar area (tab_bar.rs).
-        if liquid {
-            let warp = crate::glass::Spec::blob_labels(lift * alpha)
+        if glass_k > 0.01 && liquid {
+            let warp = crate::glass::Spec::blob_labels(glass_k * alpha)
                 .corner(drop_corner)
                 .dark(darkness)
-                .bend(f.bend)
+                .bend(bend)
                 .mask(body.expand(-3.5), 6.0);
             crate::glass::glass(&p, drop, drop.size().y.min(drop.size().x) * 0.5, Color32::TRANSPARENT, Color32::TRANSPARENT, warp);
         }
     }
-    changed
+    action
 }
 
 /// The search bubble: a glass circle at rest, growing into the search bar. `rest` is 1 on the circle and 0 on the bar
 /// (the rust-glass press swell and press light belong to the circle). The icon sits at the bubble's left end. Returns
 /// `true` when tapped.
 pub(crate) fn search_bubble(ui: &mut Ui, t: &Theme, r: Rect, id: Id, interactive: bool, rest: f32, alpha: f32) -> bool {
+    search_bubble_themed(ui, t, r, id, interactive, rest, alpha).0
+}
+
+pub(crate) fn search_bubble_themed(ui: &mut Ui, t: &Theme, r: Rect, id: Id, interactive: bool, rest: f32, alpha: f32) -> (bool, Theme) {
     let ctx = ui.ctx().clone();
     let frame_dt = dt(&ctx);
     let resp = interactive.then(|| ui.interact(r, id, Sense::click()));
@@ -241,7 +488,9 @@ pub(crate) fn search_bubble(ui: &mut Ui, t: &Theme, r: Rect, id: Id, interactive
     let k = if crate::gfx::reduced_motion() { 0. } else { rest };
     let (sx, sy) = (1. + 0.040 * press * k, 1. + 0.030 * press * k);
     let body = Rect::from_center_size(r.center(), r.size() * vec2(sx, sy));
-    let darkness = t.dark as u8 as f32;
+    let bd = super::liquid::backdrop(&ctx, id, t.dark, true);
+    let darkness = bd.darkness;
+    let ink_t = bd.ink_theme(t);
     let glow = spring(&ctx, id.with("glow"), held as u8 as f32, if held { Tuning::new(0.16, 1.0) } else { Tuning::new(0.5, 1.0) }, frame_dt);
     let mut glow_at: egui::Vec2 = ctx.data(|m| m.get_temp(id.with("glow at"))).unwrap_or_default();
     if held {
@@ -251,16 +500,19 @@ pub(crate) fn search_bubble(ui: &mut Ui, t: &Theme, r: Rect, id: Id, interactive
         }
     }
     let p = ui.painter().clone();
-    let spec = crate::glass::Spec::regular(alpha)
-        .corner(crate::glass::capsule((body.width(), body.height())))
-        .dark(darkness)
-        .bright(0.03 * press * k)
-        .glow(body.center() + glow_at, glow * k * lerp(0.5, 0.2, darkness));
+    let spec = bd.apply(
+        crate::glass::Spec::regular(alpha)
+            .corner(crate::glass::capsule((body.width(), body.height())))
+            .bright(0.03 * press * k)
+            .glow(body.center() + glow_at, glow * k * lerp(0.5, 0.2, darkness)),
+        crate::glass::id_key(id),
+    );
     crate::glass::glass(&p, body, body.height() * 0.5, t.s2.gamma_multiply(0.22), t.edge(), spec);
-    let ink = cmix(Color32::from_gray(10), Color32::from_gray(252), darkness).gamma_multiply(if rest > 0.5 { 0.72 } else { 1. } * alpha);
-    let size = vec2(24., 24.);
+    let ink = ink_t.tx.gamma_multiply(lerp(1.0, 0.72, rest) * alpha);
+    let icon_px = 24. * (body.height() / 64.0).clamp(0.84, 1.0) * (1. + 0.03 * press * k);
+    let size = vec2(icon_px, icon_px);
     if let Ok(egui::load::TexturePoll::Ready { texture }) = egui::Image::new(icon!("search")).fit_to_exact_size(size).load_for_size(&ctx, size) {
-        p.image(texture.id, Rect::from_center_size(pos2(r.min.x + r.height() * 0.5, r.center().y), size), Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)), ink);
+        p.image(texture.id, Rect::from_center_size(pos2(body.min.x + body.height() * 0.5, body.center().y), size), Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)), ink);
     }
-    resp.is_some_and(|r| r.clicked())
+    (resp.is_some_and(|r| r.clicked()), ink_t)
 }

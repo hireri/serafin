@@ -1,4 +1,4 @@
-//! Daemon client: spawns the JVM daemon on first use and reads its HTTP API (only `/lyrics` is consumed so far).
+//! Daemon client: spawns the JVM daemon on first use and drives the local Metrolist/Serafin daemon HTTP API.
 
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};

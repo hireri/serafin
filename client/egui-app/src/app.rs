@@ -19,6 +19,8 @@ use eframe::egui::{self, lerp, Color32, pos2, vec2, Context, Id, Key, Modifiers,
 use serde::{Deserialize, Serialize};
 
 pub const TB_H: f32 = 52.;
+/// Centre line of the glass toolbar row: the player card's 10pt inset, a 10pt margin, half a 32pt button.
+pub const BAR_Y: f32 = 36.;
 pub const LIB_OPEN: f32 = 264.;
 pub const LIB_MIN: f32 = 200.;
 pub const LIB_MAX: f32 = 360.;
@@ -87,14 +89,13 @@ enum IslState {
     Done,
 }
 
-/// What the titlebar island shows: its state, the text it keeps while collapsing, bar fill and the unread dot.
+/// What the titlebar island shows: its state, the text it keeps while collapsing and bar fill.
 #[derive(Default)]
 struct Isl {
     st: IslState,
     label: String,
     bar: bool,
     frac: f32,
-    unread: bool,
     since: f64,
     rect: Option<Rect>,
 }
@@ -633,29 +634,138 @@ impl App {
         if !n.is_empty() { Some(n) } else { self.user_name() }
     }
 
+    /// Draws the Serafin logo (flat, 3D, or fuzzy) with optional visualizer pulse, and updates the window icon.
+    pub(crate) fn draw_brand_logo(&self, ui: &mut Ui, center: egui::Pos2) {
+        let (t, ctx, p) = (self.t, ui.ctx().clone(), ui.painter().clone());
+        let (scale, flash) = if self.opts.viz_logo {
+            let lv = crate::viz::levels(&ctx, &self.pl.engine);
+            crate::viz::repaint_at_most(&ctx, &lv, 30.);
+            crate::viz::pulse(&p, center, t.ax, &lv)
+        } else {
+            (1., 0.)
+        };
+        let logo = self.opts.logo.min(2);
+        match logo {
+            1 => crate::logo3d::show(ui, center, 28., scale, t.ax),
+            2 => crate::logo3d::show_fuzzy(ui, center, 28., scale, t.ax),
+            // Rasterised at the pulse's largest size (~1.32x).
+            _ => icon_scaled(ui, icon!("serafin"), center, 40., scale * 0.75, t.ax.lerp_to_gamma(Color32::WHITE, flash)),
+        }
+        // Only a change (or the first frame) needs the command; the main.rs builder icon covers the flat default until then.
+        let wid = egui::Id::unique("window-icon");
+        if ctx.data(|d| d.get_temp::<u8>(wid)) != Some(logo) {
+            ctx.data_mut(|d| d.insert_temp(wid, logo));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Icon(Some(crate::logo3d::window_icon(logo))));
+            crate::logo3d::install_launcher_icon(logo);
+        }
+    }
+
     /// Drag area, minimize/maximize/close and the edge resize grips for the borderless window. Returns the width the buttons take.
     pub(crate) fn window_controls(&self, ui: &mut Ui, tb: Rect) -> f32 {
+        self.window_controls_in(ui, tb, tb, 0.)
+    }
+
+    /// `over`: how far the player card is out under the buttons, 0..1; there they match its own header buttons.
+    fn window_controls_in(&self, ui: &mut Ui, tb: Rect, drag_rect: Rect, over: f32) -> f32 {
         use egui::{Stroke, StrokeKind, ViewportCommand as Cmd};
         let (t, ctx, p) = (self.t, ui.ctx().clone(), ui.painter().clone());
+        let liquid = crate::glass::liquid_on();
         let max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-        let drag = ui.interact(tb, ui.scope_id().with("tb-drag"), egui::Sense::click_and_drag());
+        let cy = if liquid { tb.min.y + BAR_Y } else { tb.center().y };
+        // The player card's 10pt inset plus its buttons' 10pt margin.
+        let edge = 20.;
+        let wc_pill = Rect::from_min_size(pos2(tb.max.x - edge - 102., cy - 16.), vec2(102., 32.));
+        let drag = ui.interact(drag_rect, ui.scope_id().with("tb-drag"), egui::Sense::click_and_drag());
         if drag.double_clicked() {
             ctx.send_viewport_cmd(Cmd::Maximized(!max));
         } else if drag.drag_started_by(PointerButton::Primary) {
             // The bar sits under its own buttons and search pill; a press that began on one of them is theirs, not a window drag.
-            let held = [self.search_bar, self.me_btn, self.eq_btn, self.party_btn, self.isl.rect.unwrap_or(Rect::NOTHING), Rect::from_min_size(tb.min, vec2(136., tb.height())), Rect::from_min_max(pos2(tb.max.x - 3. * 34. - 10., tb.min.y), tb.max)];
+            let nav_zone = ctx.data(|d| d.get_temp::<Rect>(Id::NULL.with("tb-nav-rect"))).unwrap_or(Rect::from_min_size(tb.min, vec2(136., tb.height())));
+            let wc_zone = if liquid { wc_pill } else { Rect::from_min_max(pos2(tb.max.x - 3. * 34. - 10., tb.min.y), tb.max) };
+            let held = [
+                self.search_bar,
+                self.me_btn,
+                self.eq_btn,
+                self.party_btn,
+                self.isl.rect.unwrap_or(Rect::NOTHING),
+                nav_zone,
+                wc_zone,
+            ];
             if !ctx.input(|i| i.pointer.press_origin()).is_some_and(|o| held.iter().any(|r| r.contains(o))) {
                 ctx.send_viewport_cmd(Cmd::StartDrag);
             }
         }
-        let cy = tb.center().y;
+        if liquid {
+            let card = ctx.data(|d| d.get_temp::<Theme>(crate::player::head_theme_id())).filter(|_| over > 0.5);
+            let kind = if card.is_some() { crate::liquid::MaterialKind::Clear } else { crate::liquid::MaterialKind::Regular };
+            let t = card.unwrap_or(t);
+            let bd = crate::liquid::surface_adaptive(
+                &p,
+                &t,
+                ui.scope_id().with("wc-capsule"),
+                wc_pill,
+                crate::glass::capsule((wc_pill.width(), wc_pill.height())),
+                16.,
+                kind,
+                1.0,
+                None,
+                None,
+                true,
+            );
+            let wt = bd.ink_theme(&t);
+            let slot_w = wc_pill.width() / 3.;
+            for (i, key) in ["min", "max", "close"].into_iter().enumerate() {
+                let r = Rect::from_min_size(pos2(wc_pill.min.x + i as f32 * slot_w, wc_pill.min.y), vec2(slot_w, wc_pill.height()));
+                let resp = ui.interact(r, ui.scope_id().with(("wc", key)), egui::Sense::click());
+                let red = key == "close" && resp.hovered();
+                if resp.hovered() {
+                    ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                    let hr = r.shrink(3.);
+                    let hov_bg = if red {
+                        Color32::from_rgb(0xD9, 0x45, 0x45)
+                    } else if resp.is_pointer_button_down_on() {
+                        crate::liquid::SurfaceColors::glass_strong_fill(bd.darkness)
+                    } else {
+                        crate::liquid::SurfaceColors::glass_fill(bd.darkness)
+                    };
+                    p.rect_filled(hr, rad(hr.height() * 0.5), hov_bg);
+                }
+                let c = r.center();
+                let col = if red { Color32::WHITE } else if resp.hovered() || card.is_some() { wt.tx } else { wt.tm };
+                let st = Stroke::new(1.35, col);
+                match key {
+                    "close" => icon(ui, icon!("x"), c, 13.5, col),
+                    "min" => { p.hline(c.x - 5.0..=c.x + 5.0, c.y + 0.5, st); }
+                    _ if max => {
+                        p.rect_stroke(Rect::from_center_size(c + vec2(-1.5, 1.5), vec2(7.5, 7.5)), rad(1.5), st, StrokeKind::Middle);
+                        p.line(vec![pos2(c.x - 0.5, c.y - 4.0), pos2(c.x + 4.0, c.y - 4.0), pos2(c.x + 4.0, c.y + 0.5)], st);
+                    }
+                    _ => { p.rect_stroke(Rect::from_center_size(c, vec2(9.5, 9.5)), rad(2.), st, StrokeKind::Middle); }
+                }
+                if resp.clicked() {
+                    ctx.send_viewport_cmd(match key {
+                        "close" => Cmd::Close,
+                        "max" => Cmd::Maximized(!max),
+                        _ => Cmd::Minimized(true),
+                    });
+                }
+            }
+            return 102. + edge;
+        }
         for (i, key) in ["close", "max", "min"].into_iter().enumerate() {
             let r = Rect::from_center_size(pos2(tb.max.x - 10. - 17. - 34. * i as f32, cy), vec2(34., 32.));
             let resp = ui.interact(r, ui.scope_id().with(("wc", key)), egui::Sense::click());
             let red = key == "close" && resp.hovered();
             if resp.hovered() {
                 ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
-                p.rect_filled(r, rad(8.), if red { Color32::from_rgb(0xD9, 0x45, 0x45) } else if resp.is_pointer_button_down_on() { t.s3 } else { t.s2 });
+                let hov_bg = if red {
+                    Color32::from_rgb(0xD9, 0x45, 0x45)
+                } else if resp.is_pointer_button_down_on() {
+                    t.s3
+                } else {
+                    t.s2
+                };
+                p.rect_filled(r, rad(8.), hov_bg);
             }
             let c = r.center();
             let col = if red { Color32::WHITE } else if resp.hovered() { t.tx } else { t.tm };
@@ -680,48 +790,51 @@ impl App {
         3. * 34. + 10.
     }
 
-    fn titlebar(&mut self, ui: &mut Ui, tb: Rect) {
+    fn titlebar(&mut self, ui: &mut Ui, tb: Rect, page_r: Rect) {
         let t = self.t;
+        let liquid = crate::glass::liquid_on();
         let mut owned = App::region(ui, tb);
+        if liquid {
+            // Room for the shadow of the glass buttons, which falls below the bar.
+            owned.set_clip_rect(tb.with_max_y(tb.max.y + 30.).intersect(ui.clip_rect()));
+        }
         let ui = &mut owned;
         let ctx = ui.ctx().clone();
         let p = ui.painter().clone();
-        let cy = tb.center().y;
+        let cy = if liquid { tb.min.y + BAR_Y } else { tb.center().y };
 
         // Own title bar: the bar drags the window, double-click maximizes, and the buttons sit at the right edge.
         let csd = self.opts.custom_titlebar;
-        let off = if csd { self.window_controls(ui, tb) } else { 0. };
+        let drag_tb = if liquid { Rect::from_min_max(pos2(page_r.min.x, tb.min.y), pos2(page_r.max.x, tb.max.y)) } else { tb };
+        let off = if csd { self.window_controls_in(ui, tb, drag_tb, if liquid { anim(&ctx, "player", self.player_open) } else { 0. }) } else { 0. };
 
-        // Left: the logo (over the library, tinted to the accent) with back and forward just right of it.
-        let (scale, flash) = if self.opts.viz_logo {
-            let lv = crate::viz::levels(&ctx, &self.pl.engine);
-            crate::viz::repaint_at_most(&ctx, &lv, 30.);
-            crate::viz::pulse(&p, pos2(tb.min.x + 30., cy), t.ax, &lv)
+        // Left: in liquid glass mode the logo lives in the floating sidebar rail, and the nav pill floats over the page's top-left.
+        let nav_right = if liquid {
+            let nav_r = Rect::from_min_size(pos2(page_r.min.x + 16., cy - 17.), vec2(72., 34.));
+            ctx.data_mut(|d| d.insert_temp(Id::NULL.with("tb-nav-rect"), nav_r));
+            let items = [
+                (icon!("back"), 16., t.tx, !self.back.is_empty()),
+                (icon!("fwd"), 16., t.tx, !self.fwd.is_empty()),
+            ];
+            match crate::liquid::button_group_icons(ui, &t, "tb-nav", nav_r, &items) {
+                Some(0) => self.back(),
+                Some(1) => self.forward(),
+                _ => {}
+            }
+            nav_r.max.x
         } else {
-            (1., 0.)
+            self.draw_brand_logo(ui, pos2(tb.min.x + 30., cy));
+            ctx.data_mut(|d| d.insert_temp(Id::NULL.with("tb-nav-rect"), Rect::from_min_size(tb.min, vec2(136., tb.height()))));
+            if icon_button(ui, &t, "back", pos2(tb.min.x + 71., cy), 32., icon!("back"), 16., if self.back.is_empty() { t.tf } else { t.tm }).clicked() {
+                self.back();
+            }
+            if icon_button(ui, &t, "fwd", pos2(tb.min.x + 105., cy), 32., icon!("fwd"), 16., if self.fwd.is_empty() { t.tf } else { t.tm }).clicked() {
+                self.forward();
+            }
+            tb.min.x + 125.
         };
-        let logo = self.opts.logo.min(2);
-        match logo {
-            1 => crate::logo3d::show(ui, pos2(tb.min.x + 30., cy), 28., scale, t.ax),
-            2 => crate::logo3d::show_fuzzy(ui, pos2(tb.min.x + 30., cy), 28., scale, t.ax),
-            // Rasterised at the pulse's largest size (~1.32x).
-            _ => icon_scaled(ui, icon!("serafin"), pos2(tb.min.x + 30., cy), 40., scale * 0.75, t.ax.lerp_to_gamma(Color32::WHITE, flash)),
-        }
-        // Only a change (or the first frame) needs the command; the main.rs builder icon covers the flat default until then.
-        let wid = egui::Id::unique("window-icon");
-        if ctx.data(|d| d.get_temp::<u8>(wid)) != Some(logo) {
-            ctx.data_mut(|d| d.insert_temp(wid, logo));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Icon(Some(crate::logo3d::window_icon(logo))));
-            crate::logo3d::install_launcher_icon(logo);
-        }
-        if icon_button(ui, &t, "back", pos2(tb.min.x + 71., cy), 32., icon!("back"), 16., if self.back.is_empty() { t.tf } else { t.tm }).clicked() {
-            self.back();
-        }
-        if icon_button(ui, &t, "fwd", pos2(tb.min.x + 105., cy), 32., icon!("fwd"), 16., if self.fwd.is_empty() { t.tf } else { t.tm }).clicked() {
-            self.forward();
-        }
 
-        // Right cluster, laid out from the right edge: status island, then the profile.
+        // Right cluster, laid out from the right edge of the floating canvas (respecting window controls when the player is closed).
         self.data.status.ensure(&ctx, || crate::backend::get("/auth/status"));
         if matches!(&*self.data.status.lock(), State::Ready(_)) {
             let me = (self.profile_name().unwrap_or_default(), crate::profile::picture_uri().unwrap_or_default());
@@ -729,9 +842,27 @@ impl App {
                 self.me = me;
             }
         }
-        let me = Rect::from_center_size(pos2(tb.max.x - 12. - 16. - off, cy), vec2(32., 32.));
+        let btn_s = if liquid { 34. } else { 32. };
+        let right_edge = if liquid {
+            let limit = if csd { page_r.max.x.min(tb.max.x - off) } else { page_r.max.x };
+            limit - 16.
+        } else {
+            tb.max.x - 12. - off
+        };
+        let me = Rect::from_center_size(pos2(right_edge - btn_s * 0.5, cy), vec2(btn_s, btn_s));
         self.me_btn = me;
-        let r = tonal(ui, &t, "me", me, 16., None);
+        let r = if liquid {
+            let tint = self.me_menu.is_some().then(|| crate::liquid::SurfaceColors::glass_strong_fill(t.dark as u8 as f32));
+            let ink = if self.me_menu.is_some() { t.tx } else { t.tm };
+            crate::liquid::desktop_icon_button(ui, &t, "me", me, icon!("gear"), 18., crate::liquid::MaterialKind::Regular, tint, ink, true)
+        } else {
+            let r = tonal(ui, &t, "me", me, 16., None);
+            if self.me_menu.is_some() {
+                p.rect_filled(me, rad(16.), t.s2);
+            }
+            icon(ui, icon!("gear"), me.center(), 18., t.tm);
+            r
+        };
         if r.double_clicked() {
             self.me_menu = None;
             (self.settings_tab, self.settings_q) = (crate::settings::Tab::General, String::new());
@@ -743,36 +874,59 @@ impl App {
                 (self.palette, self.ctx_menu, self.lib_menu, self.vol_open, self.party_open, self.eq_open) = (None, None, false, false, None, None);
                 self.me_menu = Some(ctx.input(|i| i.time));
             }
-        } else if self.me_menu.is_some() {
-            p.rect_filled(me, rad(16.), t.s2);
         }
-        icon(ui, icon!("gear"), me.center(), 18., t.tm);
         if self.private.is_some() {
             let c = me.center() + vec2(9., 9.);
             p.circle_filled(c, 8., t.s2);
             p.circle_filled(c, 6.5, t.ax);
             icon(ui, icon!("lock"), c, 9., t.on_ax);
         }
-        let eqb = Rect::from_center_size(pos2(me.min.x - 6. - 16., cy), vec2(32., 32.));
+        let eqb = Rect::from_center_size(pos2(me.min.x - 6. - btn_s * 0.5, cy), vec2(btn_s, btn_s));
         self.eq_btn = eqb;
-        let r = tonal(ui, &t, "eq", eqb, 16., None);
+        let eq_ink = if self.opts.eq.neutral() { t.tm } else { t.ax };
+        let r = if liquid {
+            let tint = self.eq_open.is_some().then(|| crate::liquid::SurfaceColors::glass_strong_fill(t.dark as u8 as f32));
+            crate::liquid::desktop_icon_button(ui, &t, "eq", eqb, icon!("eq"), 18., crate::liquid::MaterialKind::Regular, tint, eq_ink, true)
+        } else {
+            let r = tonal(ui, &t, "eq", eqb, 16., None);
+            if self.eq_open.is_some() {
+                p.rect_filled(eqb, rad(16.), t.s2);
+            }
+            icon(ui, icon!("eq"), eqb.center(), 18., eq_ink);
+            r
+        };
         if r.clicked() {
             self.toggle_eq(&ctx);
-        } else if self.eq_open.is_some() {
-            p.rect_filled(eqb, rad(16.), t.s2);
         }
-        icon(ui, icon!("eq"), eqb.center(), 18., if self.opts.eq.neutral() { t.tm } else { t.ax });
         let party_w = self.party_button(ui, eqb.min.x - 6., cy, false);
         self.island(ui, eqb.min.x - 6. - party_w - 4., cy);
 
-        // Middle: a search pill and the commands button, centred as one on the window whatever the clusters beside it do.
-        let w = (tb.width() - 680. - 2. * off - 40.).clamp(140., 260.);
-        let both = Rect::from_center_size(pos2(tb.center().x, cy), vec2(w + 40., 32.));
+        // Middle: a search pill and the commands button, centred in the floating canvas (liquid) or window (classic).
+        let right_left = self.isl.rect.map_or(eqb.min.x - 6. - party_w, |ir| ir.min.x) - 12.;
+        let pill_h = if liquid { 34. } else { 32. };
+        let (cx, w) = if liquid {
+            let span = (right_left - (nav_right + 12.)).max(0.);
+            let w = (span - btn_s - 8.).clamp(80., 280.).min((span - btn_s - 8.).max(64.));
+            let half = (w + 8. + btn_s) * 0.5;
+            let lo = nav_right + 12. + half;
+            let hi = (right_left - half).max(lo);
+            let mid = page_r.center().x.clamp(lo, hi);
+            (mid, w)
+        } else {
+            let w = (tb.width() - 680. - 2. * off - 40.).clamp(140., 260.);
+            (tb.center().x, w)
+        };
+        let both = Rect::from_center_size(pos2(cx, cy), vec2(w + 8. + btn_s, pill_h));
         self.search_bar = both;
-        let pill = Rect::from_min_size(both.min, vec2(w, 32.));
-        let cmdb = Rect::from_min_size(pos2(pill.max.x + 8., both.min.y), vec2(32., 32.));
-        let rc = tonal(ui, &t, "commands", cmdb, 16., Some(t.s2));
-        icon(ui, icon!("menu"), cmdb.center(), 16., t.tm);
+        let pill = Rect::from_min_size(both.min, vec2(w, pill_h));
+        let cmdb = Rect::from_min_size(pos2(pill.max.x + 8., both.min.y), vec2(btn_s, pill_h));
+        let rc = if liquid {
+            crate::liquid::desktop_icon_button(ui, &t, "commands", cmdb, icon!("menu"), 16., crate::liquid::MaterialKind::Regular, None, t.tm, true)
+        } else {
+            let rc = tonal(ui, &t, "commands", cmdb, 16., Some(t.s2));
+            icon(ui, icon!("menu"), cmdb.center(), 16., t.tm);
+            rc
+        };
         let clicked = rc.clicked();
         rc.tip_unless(self.palette.is_some(), &t, "Commands (Ctrl Shift P)");
         if clicked {
@@ -785,8 +939,37 @@ impl App {
         let hot = ctx.calm_bool(r.id.with("hot"), r.hovered(), 0.09);
         self.search_hot = hot;
         let on_search = self.route == Route::Search;
-        p.rect_filled(pill, rad(16.), t.s2.lerp_to_gamma(t.s3, hot));
-        icon(ui, icon!("search"), pos2(pill.min.x + 20., cy), 16., t.tm);
+        let pill_t = if liquid {
+            let pe = crate::liquid::PressEffect::update(ui, &r, 1.0);
+            let body = pe.rect;
+            let bd = crate::liquid::surface_adaptive(
+                ui.painter(),
+                &t,
+                r.id,
+                body,
+                crate::glass::capsule((body.width(), body.height())),
+                pill_h * 0.5,
+                crate::liquid::MaterialKind::Regular,
+                1.0,
+                Some(&pe),
+                None,
+                true,
+            );
+            if hot > 0.005 {
+                p.rect_filled(body, rad(pill_h * 0.5), crate::liquid::SurfaceColors::glass_fill(bd.darkness).gamma_multiply(hot * 0.65));
+            }
+            if on_search && self.palette.is_none() {
+                p.rect_stroke(body, rad(pill_h * 0.5), egui::Stroke::new(1.75, t.ax.gamma_multiply(0.85)), egui::StrokeKind::Inside);
+            }
+            bd.ink_theme(&t)
+        } else {
+            p.rect_filled(pill, rad(16.), t.s2.lerp_to_gamma(t.s3, hot));
+            if on_search && self.palette.is_none() {
+                p.rect_stroke(pill, rad(16.), egui::Stroke::new(1.75, t.ax.gamma_multiply(0.85)), egui::StrokeKind::Inside);
+            }
+            t
+        };
+        icon(ui, icon!("search"), pos2(pill.min.x + 20., cy), 16., pill_t.tm);
         // The field keeps what was typed on every page; the x beside it clears it.
         let drafted = !self.search_draft.is_empty();
         let mut clear = false;
@@ -796,27 +979,32 @@ impl App {
             if xh.hovered() {
                 ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
             }
-            icon(ui, icon!("x"), xr.center(), 14., if xh.hovered() { t.tx } else { t.tm });
+            icon(ui, icon!("x"), xr.center(), 14., if xh.hovered() { pill_t.tx } else { pill_t.tm });
             clear = xh.clicked();
         } else {
             let (kbd, kf) = ("Ctrl K", egui::FontId::monospace(10.5));
-            p.text(pos2(pill.max.x - 12., cy), egui::Align2::RIGHT_CENTER, kbd, kf, if on_search { t.tm } else { t.tf });
+            p.text(pos2(pill.max.x - 12., cy), egui::Align2::RIGHT_CENTER, kbd, kf, if on_search { pill_t.tm } else { pill_t.tf });
         }
         let tail = if drafted { 38. } else { text_w(&p, "Ctrl K", egui::FontId::monospace(10.5)) + 8. };
-        trunc(&p, pos2(pill.min.x + 36., cy), (pill.max.x - 12. - tail - (pill.min.x + 36.)).max(0.), if drafted { self.search_draft.as_str() } else { "Search" }, font(13.), if drafted { t.tx } else { t.tm });
+        let text = trunc(&p, pos2(pill.min.x + 36., cy), (pill.max.x - 12. - tail - (pill.min.x + 36.)).max(0.), if drafted { self.search_draft.as_str() } else { "Search" }, font(13.), if drafted { pill_t.tx } else { pill_t.tm });
+        // The caret of the field this stands for, where the overlay's own appears as it opens.
+        if on_search && self.palette.is_none() && ctx.input(|i| i.focused) {
+            let (now, calm) = (ctx.input(|i| i.time), reduced_motion());
+            if calm || now % 1. < 0.5 {
+                let x = if drafted { text.max.x } else { text.min.x };
+                p.vline(x, text.y_range().expand(1.5), egui::Stroke::new(2., t.ax));
+            }
+            if !calm {
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(0.5 - now % 0.5));
+            }
+        }
         if clear {
             self.search_draft.clear();
             if on_search && !self.submitted.is_empty() {
                 self.set_query("");
             }
         } else if r.clicked() {
-            // On the Search page the overlay opens over it; from elsewhere a query already in the bar is brought along, selected,
-            // with the page's empty state under it, so Enter runs it again or typing replaces it.
-            if crate::phone::is_phone() || self.route == Route::Search || drafted {
-                self.open_palette(&ctx, crate::palette::Mode::Search);
-            } else {
-                self.go(Route::Search);
-            }
+            self.open_palette(&ctx, crate::palette::Mode::Search);
         }
     }
 
@@ -836,14 +1024,14 @@ impl App {
         }
         if isl.st == IslState::Done {
             if now - isl.since >= 3.2 {
-                (isl.st, isl.unread) = (IslState::Idle, true);
+                isl.st = IslState::Idle;
             } else {
                 ctx.request_repaint_after(std::time::Duration::from_secs_f64(3.2 - (now - isl.since)));
             }
         }
     }
 
-    /// The notifications bell, which widens into the Spotify import status while an import runs. Grows leftwards from `right`.
+    /// Spotify import status island in the titlebar. Grows leftwards from `right`.
     fn island(&mut self, ui: &mut Ui, right: f32, cy: f32) {
         let (t, ctx, st) = (self.t, ui.ctx().clone(), self.isl.st);
         let p = ui.painter().clone();
@@ -854,7 +1042,6 @@ impl App {
         let lw = text_w(&p, &probe, font(12.));
         let full = 32. + lw + if self.isl.bar { 8. + 44. } else { 0. } + 12.;
         let w = lerp(32.0..=full, tween(&ctx, Id::unique("isl-w"), on, 0.32, |x| bezier(0.32, 0.72, 0., 1., x)));
-        // ponytail: the bell has no panel behind it yet, so it only shows while the import status is up or closing.
         if st == IslState::Idle && w < 32.5 {
             self.isl.rect = None;
             return;
@@ -867,17 +1054,41 @@ impl App {
         }
         let hot = tween(&ctx, Id::unique("isl-h"), resp.hovered() as u8 as f32, 0.12, ease_out);
         let fill = tween(&ctx, Id::unique("isl-f"), on, 0.24, ease_out);
-        p.rect_filled(rect, rad(16.), t.s2.gamma_multiply(hot * (1. - fill)));
-        p.rect_filled(rect, rad(16.), t.s1.gamma_multiply(fill));
-        let fg = t.tm.lerp_to_gamma(t.tx, hot);
+        let base_fg = t.tm.lerp_to_gamma(t.tx, hot);
+        let fg = if crate::glass::liquid_on() {
+            let pe = crate::liquid::PressEffect::update(ui, &resp, 1.0);
+            let body = pe.rect;
+            let bd = crate::liquid::surface_adaptive(
+                ui.painter(),
+                &t,
+                resp.id,
+                body,
+                crate::glass::capsule((body.width(), body.height())),
+                16.,
+                crate::liquid::MaterialKind::Regular,
+                fill,
+                Some(&pe),
+                None,
+                true,
+            );
+            let h_a = hot * (1. - fill);
+            if h_a > 0.005 {
+                p.rect_filled(body, rad(16.), crate::liquid::SurfaceColors::glass_fill(bd.darkness).gamma_multiply(h_a));
+            }
+            bd.adapt_ink(&t, base_fg)
+        } else {
+            p.rect_filled(rect, rad(16.), t.s2.gamma_multiply(hot * (1. - fill)));
+            p.rect_filled(rect, rad(16.), t.s1.gamma_multiply(fill));
+            base_fg
+        };
 
-        // Bell, import arrow and check cross-fade in place, each scaling up from 0.6.
+        // Import arrow and check cross-fade in place, each scaling up from 0.6.
         let c = pos2(rect.min.x + 16., cy);
-        for (i, (uri, shown)) in [(icon!("bell"), IslState::Idle), (icon!("impf"), IslState::Import), (icon!("check"), IslState::Done)].into_iter().enumerate() {
+        for (i, (uri, shown)) in [(icon!("impf"), IslState::Import), (icon!("check"), IslState::Done)].into_iter().enumerate() {
             let to = (st == shown) as u8 as f32;
             let (a, s) = (tween(&ctx, Id::unique(("isl-a", i)), to, 0.16, ease_out), tween(&ctx, Id::unique(("isl-s", i)), to, 0.28, spring));
             if a > 0.01 {
-                icon_scaled(ui, uri, c, 16., 0.6 + 0.4 * s, if i == 2 { t.ax } else { fg }.gamma_multiply(a));
+                icon_scaled(ui, uri, c, 16., 0.6 + 0.4 * s, if shown == IslState::Done { t.ax } else { fg }.gamma_multiply(a));
             }
         }
 
@@ -895,86 +1106,124 @@ impl App {
             }
         }
 
-        // Unread dot after an import finished, ringed in the page colour.
-        let d = (self.isl.unread && st == IslState::Idle) as u8 as f32;
-        let (da, ds) = (tween(&ctx, Id::unique("isl-da"), d, 0.12, ease_out), tween(&ctx, Id::unique("isl-ds"), d, 0.24, spring));
-        if da > 0.01 {
-            let at = pos2(rect.max.x - 9., rect.min.y + 9.);
-            p.circle_filled(at, 6. * ds, t.s0.gamma_multiply(da));
-            p.circle_filled(at, 4. * ds, t.ax.gamma_multiply(da));
-        }
-
         let clicked = resp.clicked();
-        resp.tip(&t, match st {
-            IslState::Idle => "Notifications",
-            IslState::Import => "Matching Spotify songs",
-            IslState::Done => "Spotify songs matched",
-        });
-        if clicked {
-            match st {
-                IslState::Import => self.go(Route::Import),
-                // TODO: a notifications panel; for now opening the bell only clears the unread dot.
-                IslState::Idle => self.isl.unread = false,
-                IslState::Done => {}
+        match st {
+            IslState::Import => {
+                resp.tip(&t, "Matching Spotify songs");
+                if clicked {
+                    self.go(Route::Import);
+                }
             }
+            IslState::Done => {
+                resp.tip(&t, "Spotify songs matched");
+            }
+            IslState::Idle => {}
         }
     }
 
     /// Account dropdown under the profile button: right-aligned, fades in with a 6px rise. Closes on Esc, an outside press or a pick.
     fn me_dropdown(&mut self, ctx: &Context) {
-        let Some(t0) = self.me_menu else { return };
-        if self.palette.is_some() || self.ctx_menu.is_some() || ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+        let liquid = crate::glass::liquid_on();
+        let mut open = self.me_menu.is_some();
+        if !liquid && !open {
+            return;
+        }
+        if open && (self.palette.is_some() || self.ctx_menu.is_some() || ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))) {
             self.me_menu = None;
+            open = false;
+        }
+        if !liquid && !open {
             return;
         }
         let (t, now) = (self.t, ctx.input(|i| i.time));
-        let k = if reduced_motion() { 1. } else { ease_out((((now - t0) / 0.14) as f32).min(1.)) };
-        if k < 1. {
+        let k = if let Some(t0) = self.me_menu {
+            if reduced_motion() { 1. } else { ease_out((((now - t0) / 0.14) as f32).min(1.)) }
+        } else {
+            0.
+        };
+        if open && k < 1. {
             ctx.request_repaint();
         }
         const ITEMS: [(&str, &str); 4] = [("Settings", icon!("mgear")), ("Accounts", icon!("macct")), ("Keyboard shortcuts", icon!("mkeys")), ("Spotify import", icon!("mspot"))];
         let scr = ctx.content_rect();
-        let rect = Rect::from_min_size(pos2(scr.max.x - 12. - 220., scr.min.y + 48. + 6. * (1. - k)), vec2(220., 6. + 52. + (ITEMS.len() + 1) as f32 * 35. - 1. + 6.));
-        let outside = ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !rect.contains(p) && !self.me_btn.contains(p)));
-        if outside {
+        let menu_h = 6. + 52. + (ITEMS.len() + 1) as f32 * 35. - 1. + 6.;
+        let full_rect = crate::liquid::popover_anchor(scr, self.me_btn, vec2(220., menu_h));
+        if open && ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !full_rect.contains(p) && !self.me_btn.contains(p))) {
             self.me_menu = None;
-            return;
+            open = false;
         }
+        let morph = if liquid {
+            let anchor = if self.me_btn.is_positive() { self.me_btn } else { Rect::from_center_size(full_rect.right_top(), vec2(32., 32.)) };
+            let m = crate::liquid::popup_morph(ctx, Id::unique("me-menu"), open, anchor, full_rect, 18.);
+            if !open && !m.live {
+                return;
+            }
+            Some(m)
+        } else {
+            if !open {
+                return;
+            }
+            None
+        };
+        let non_liquid_rect = full_rect.translate(vec2(0., 6. * (1. - k)));
         let mut picked = None;
         let mut private = self.private.is_some();
-        crate::modal::popup(ctx, rect);
-        egui::Area::new(Id::unique("me-menu")).order(egui::Order::Foreground).fixed_pos(rect.min).show(ctx, |ui| {
-            ui.set_opacity(k);
-            ui.allocate_rect(rect, egui::Sense::click_and_drag()); // clicks on the menu must not reach what lies beneath
-            let p = ui.painter().clone().with_clip_rect(scr);
-            shadow(&p, rect, 14., 16, 40, 102);
-            p.rect_filled(rect, rad(14.), t.s2);
-            p.rect_stroke(rect, rad(14.), egui::Stroke::new(1., t.edge()), egui::StrokeKind::Inside);
-            let name = self.profile_name().unwrap_or_else(|| "Not signed in".into());
-            trunc(&p, pos2(rect.min.x + 16., rect.min.y + 6. + 16.), rect.width() - 32., &name, font_w(13., Weight::Bold), t.tx);
-            trunc(&p, pos2(rect.min.x + 16., rect.min.y + 6. + 34.), rect.width() - 32., "YouTube Music · Spotify", font(12.), t.tm);
-            for (i, (label, ic)) in ITEMS.iter().enumerate() {
-                let r = Rect::from_min_size(pos2(rect.min.x + 6., rect.min.y + 6. + 52. + i as f32 * 35.), vec2(rect.width() - 12., 34.));
-                let resp = ui.interact(r, ui.scope_id().with(i), egui::Sense::click());
-                if resp.hovered() {
-                    ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
-                    p.rect_filled(r, rad(8.), t.s3);
-                }
-                icon(ui, ic, pos2(r.min.x + 19., r.center().y), 16., t.tm);
-                trunc(&p, pos2(r.min.x + 36., r.center().y), r.width() - 46., label, font(13.), t.tx);
-                if resp.clicked() {
-                    picked = Some(i);
-                }
+        if open {
+            crate::modal::popup(ctx, full_rect);
+        }
+        let area_pos = morph.map_or(non_liquid_rect.min, |m| m.rect.min);
+        egui::Area::new(Id::unique("me-menu")).order(egui::Order::Foreground).interactable(open).fixed_pos(area_pos).show(ctx, |ui| {
+            if open {
+                ui.allocate_rect(morph.map_or(non_liquid_rect, |m| m.rect), egui::Sense::click_and_drag()); // clicks on the menu must not reach what lies beneath
             }
-            let y = rect.min.y + 6. + 52. + ITEMS.len() as f32 * 35.;
-            icon(ui, icon!("mpriv"), pos2(rect.min.x + 25., y + 17.), 16., t.tm);
-            trunc(&p, pos2(rect.min.x + 42., y + 17.), rect.width() - 42. - 16. - 48., "Private session", font(13.), t.tx);
-            crate::settings::toggle(ui, &t, "me-private", rect.max.x - 16., y + 17., &mut private);
+            let mut draw_body = |ui: &mut Ui, rect: Rect| {
+                let p = ui.painter().clone();
+                let on_glass = crate::liquid::is_on_glass();
+                let row_hot = if on_glass { crate::liquid::SurfaceColors::glass_fill(t.dark as u8 as f32) } else { t.s3 };
+                let name = self.profile_name().unwrap_or_else(|| "Not signed in".into());
+                trunc(&p, pos2(rect.min.x + 16., rect.min.y + 6. + 16.), rect.width() - 32., &name, font_w(13., Weight::Bold), t.tx);
+                trunc(&p, pos2(rect.min.x + 16., rect.min.y + 6. + 34.), rect.width() - 32., "YouTube Music · Spotify", font(12.), t.tm);
+                let sense = if open { egui::Sense::click() } else { egui::Sense::hover() };
+                for (i, (label, ic)) in ITEMS.iter().enumerate() {
+                    let r = Rect::from_min_size(pos2(rect.min.x + 6., rect.min.y + 6. + 52. + i as f32 * 35.), vec2(rect.width() - 12., 34.));
+                    let resp = ui.interact(r, ui.scope_id().with(i), sense);
+                    if open && resp.hovered() {
+                        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                        p.rect_filled(r, rad(if on_glass { 12. } else { 8. }), row_hot);
+                    }
+                    icon(ui, ic, pos2(r.min.x + 19., r.center().y), 16., t.tm);
+                    trunc(&p, pos2(r.min.x + 36., r.center().y), r.width() - 46., label, font(13.), t.tx);
+                    if open && resp.clicked() {
+                        picked = Some(i);
+                    }
+                }
+                let y = rect.min.y + 6. + 52. + ITEMS.len() as f32 * 35.;
+                icon(ui, icon!("mpriv"), pos2(rect.min.x + 25., y + 17.), 16., t.tm);
+                trunc(&p, pos2(rect.min.x + 42., y + 17.), rect.width() - 42. - 16. - 48., "Private session", font(13.), t.tx);
+                crate::settings::toggle(ui, &t, "me-private", rect.max.x - 16., y + 17., &mut private);
+            };
+            if let Some(m) = morph {
+                let bg_p = ui.painter().clone().with_clip_rect(scr);
+                crate::liquid::popover_bg(&bg_p, &t, m.rect, m.radius, m.presence);
+                if m.content_alpha > 0.01 {
+                    ui.set_clip_rect(m.rect.shrink(1.0).intersect(scr));
+                    ui.set_opacity(m.content_alpha);
+                    crate::liquid::with_on_glass(true, || draw_body(ui, full_rect.translate(m.content_offset)));
+                }
+            } else {
+                ui.set_opacity(k);
+                let p = ui.painter().clone().with_clip_rect(scr);
+                shadow(&p, non_liquid_rect, 14., 16, 40, 102);
+                p.rect_filled(non_liquid_rect, rad(14.), t.s2);
+                p.rect_stroke(non_liquid_rect, rad(14.), egui::Stroke::new(1., t.edge()), egui::StrokeKind::Inside);
+                ui.set_clip_rect(scr);
+                draw_body(ui, non_liquid_rect);
+            }
         });
-        if private != self.private.is_some() {
+        if open && private != self.private.is_some() {
             self.private = private.then(std::time::Instant::now);
         }
-        let Some(i) = picked else { return };
+        let Some(i) = picked.filter(|_| open) else { return };
         self.me_menu = None;
         match i {
             0 | 1 | 2 => {
@@ -988,6 +1237,7 @@ impl App {
     /// Floating pill, centred on the window, shown while the player is collapsed.
     fn mini(&mut self, ui: &mut Ui, full: Rect, shown: f32) {
         let t = self.t;
+        let liquid = crate::glass::liquid_on();
         let (w, h) = ((full.width() - 32.).min(760.), 64.);
         let rise = (1. - shown) * (h + 24.);
         let rect = Rect::from_min_size(pos2(full.center().x - w / 2., full.max.y - 14. - h + rise), vec2(w, h));
@@ -996,121 +1246,205 @@ impl App {
         // Registered before the buttons so it sits above the page but below them: swallows clicks on the bar's background.
         ui.interact(rect, ui.scope_id().with("mini-block"), egui::Sense::click_and_drag());
         let p = ui.painter().clone();
-        shadow(&p, rect, 32., 10, 28, 82);
-        p.rect_filled(rect, rad(32.), t.s2);
-        p.rect_stroke(rect, rad(32.), egui::Stroke::new(1., t.edge()), egui::StrokeKind::Inside);
+        let (mt, div_col, pill_on_col, track_empty) = if liquid {
+            crate::glass::new_layer(ui.ctx());
+            let bd = crate::liquid::surface_adaptive(
+                &p,
+                &t,
+                ui.scope_id().with("desktop-mini"),
+                rect,
+                crate::glass::capsule((rect.width(), rect.height())),
+                32.,
+                crate::liquid::MaterialKind::Regular,
+                shown,
+                None,
+                None,
+                true,
+            );
+            (
+                bd.ink_theme(&t),
+                crate::liquid::SurfaceColors::glass_separator(bd.darkness),
+                crate::liquid::SurfaceColors::glass_fill(bd.darkness),
+                crate::liquid::SurfaceColors::glass_strong_fill(bd.darkness),
+            )
+        } else {
+            shadow(&p, rect, 32., 10, 28, 82);
+            p.rect_filled(rect, rad(32.), t.s2);
+            p.rect_stroke(rect, rad(32.), egui::Stroke::new(1., t.edge()), egui::StrokeKind::Inside);
+            (t, t.s3, t.tx.gamma_multiply(0.24), t.s3)
+        };
         let tc = rect.center().y;
-
-        // Transport: shuffle, prev, play, next, repeat.
-        let x0 = rect.min.x + 40.;
-        let play = if self.pl.playing { icon!("pause") } else { icon!("play") };
-        for (i, (ic, s)) in [(icon!("shuf"), 16.), (icon!("rw"), 18.), (play, 24.), (icon!("ff"), 18.), (if self.pl.repeat == 2 { icon!("rep1") } else { icon!("rep") }, 16.)].into_iter().enumerate() {
-            let c = pos2(x0 + i as f32 * 40., tc);
-            let on = match i {
-                0 => self.pl.shuffle,
-                4 => self.pl.repeat != 0,
-                _ => true,
-            };
-            if matches!(i, 0 | 4) && on {
-                p.circle_filled(c, 18., t.tx.gamma_multiply(0.24));
-            }
-            let buffering = i == 2 && self.pl.buffering();
-            if buffering {
-                crate::page::spinner(&p, c, 10., ui.input(|i| i.time) as f32, t.tx);
-            }
-            if (i == 1 && self.pl.neighbour(1.).is_none()) || (i == 3 && self.pl.neighbour(-1.).is_none()) {
-                crate::gfx::icon(ui, ic, c, s, t.tm.gamma_multiply(0.4));
-                continue;
-            }
-            if glass_button(ui, &t, ("mini", i), c, 36., ic, s, if buffering { Color32::TRANSPARENT } else if on { t.tx } else { t.tm }).clicked() {
-                match i {
-                    0 => self.pl.toggle_shuffle(),
-                    1 => self.pl.prev(ui.ctx()),
-                    2 => self.pl.toggle(ui.ctx()),
-                    3 => self.pl.next(ui.ctx()),
-                    _ => self.pl.toggle_repeat(),
+        let mut draw_mini = |ui: &mut Ui| {
+            // Transport: shuffle, prev, play, next, repeat.
+            let x0 = rect.min.x + 40.;
+            let play = if self.pl.playing { icon!("pause") } else { icon!("play") };
+            for (i, (ic, s)) in [(icon!("shuf"), 16.), (icon!("rw"), 18.), (play, 24.), (icon!("ff"), 18.), (if self.pl.repeat == 2 { icon!("rep1") } else { icon!("rep") }, 16.)].into_iter().enumerate() {
+                let c = pos2(x0 + i as f32 * 40., tc);
+                let on = match i {
+                    0 => self.pl.shuffle,
+                    4 => self.pl.repeat != 0,
+                    _ => true,
+                };
+                if matches!(i, 0 | 4) && on {
+                    p.circle_filled(c, 18., pill_on_col);
+                }
+                let buffering = i == 2 && self.pl.buffering();
+                if buffering {
+                    crate::page::spinner(&p, c, 10., ui.input(|i| i.time) as f32, mt.tx);
+                }
+                if (i == 1 && self.pl.neighbour(1.).is_none()) || (i == 3 && self.pl.neighbour(-1.).is_none()) {
+                    crate::gfx::icon(ui, ic, c, s, mt.tm.gamma_multiply(0.4));
+                    continue;
+                }
+                if glass_button(ui, &mt, ("mini", i), c, 36., ic, s, if buffering { Color32::TRANSPARENT } else if on { mt.tx } else { mt.tm }).clicked() {
+                    match i {
+                        0 => self.pl.toggle_shuffle(),
+                        1 => self.pl.prev(ui.ctx()),
+                        2 => self.pl.toggle(ui.ctx()),
+                        3 => self.pl.next(ui.ctx()),
+                        _ => self.pl.toggle_repeat(),
+                    }
                 }
             }
-        }
-        let ldiv = x0 + 160. + 32.;
-        p.rect_filled(Rect::from_center_size(pos2(ldiv, tc), vec2(1., 28.)), 0., t.s3);
+            let ldiv = x0 + 160. + 32.;
+            p.rect_filled(Rect::from_center_size(pos2(ldiv, tc), vec2(1., 28.)), 0., div_col);
 
-        // Right cluster: favourite, lyrics, queue, volume (the track block opens the sidebar).
-        let rx = rect.max.x - 40.;
-        let at = |i: usize| pos2(rx - (3 - i) as f32 * 40., tc);
-        let rdiv = at(0).x - 32.;
-        p.rect_filled(Rect::from_center_size(pos2(rdiv, tc), vec2(1., 28.)), 0., t.s3);
-        if glass_button(ui, &t, "mini-fav", at(0), 36., if self.pl.liked { icon!("starf") } else { icon!("star") }, 18., if self.pl.liked { t.ax } else { t.tx }).clicked() {
-            self.pl.set_like(ui.ctx());
-        }
-        if glass_button(ui, &t, "mini-lyr", at(1), 36., icon!("lyrf"), 18., t.tx).clicked() {
-            self.set_player(Some(PlayerView::Lyrics));
-        }
-        if glass_button(ui, &t, "mini-que", at(2), 36., icon!("quef"), 18., t.tx).clicked() {
-            self.set_player(Some(PlayerView::Queue));
-        }
-        let vol_btn = Rect::from_center_size(at(3), vec2(36., 36.));
-        let vol_resp = glass_button(ui, &t, "mini-vol", at(3), 36., if self.volume < 0.35 { icon!("vlo") } else { icon!("vhi") }, 18., t.tx);
-        if vol_resp.clicked() {
-            self.vol_open = !self.vol_open;
-        }
-        let pop = Rect::from_center_size(pos2(vol_btn.center().x, rect.min.y - 8. - 70.), vec2(44., 140.));
-        let hover = ui.input(|i| i.pointer.hover_pos());
-        let wheel = std::mem::take(&mut self.mini_wheel);
-        if wheel != 0. && hover.is_some_and(|h| vol_btn.contains(h) || (self.vol_open && pop.contains(h))) {
-            self.volume = (self.volume + wheel * 40. / self.opts.scroll_speed as f32 / 1000.).clamp(0., 1.);
-            self.push_volume();
-        }
-        let pct = format!("{}", (self.volume * 100.).round());
-        if wheel != 0. {
-            self.vol_wheel_at = ui.input(|i| i.time);
-        }
-        let scrolling = ui.input(|i| i.time) - self.vol_wheel_at < 0.8;
-        if !self.vol_open {
-            crate::tip::tip(&vol_resp, &t, &pct, scrolling && vol_btn.contains(hover.unwrap_or_default()));
-            if scrolling {
-                ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+            // Right cluster: favourite, lyrics, queue, volume (the track block opens the sidebar).
+            let rx = rect.max.x - 40.;
+            let at = |i: usize| pos2(rx - (3 - i) as f32 * 40., tc);
+            let rdiv = at(0).x - 32.;
+            p.rect_filled(Rect::from_center_size(pos2(rdiv, tc), vec2(1., 28.)), 0., div_col);
+            if glass_button(ui, &mt, "mini-fav", at(0), 36., if self.pl.liked { icon!("starf") } else { icon!("star") }, 18., if self.pl.liked { mt.ax } else { mt.tx }).clicked() {
+                self.pl.set_like(ui.ctx());
             }
-        }
-
-        // Track: cover + title/artist over a thin progress line; opens the sidebar.
-        let sec = Rect::from_min_max(pos2(ldiv + 10., rect.min.y + 6.), pos2(rdiv - 10., rect.max.y - 6.));
-        if tonal(ui, &t, "mini-who", sec, 14., None).clicked() {
-            self.set_player(Some(PlayerView::Art));
-        }
-        let cy = tc - 4.;
-        self.thumb(ui, self.pl.song().and_then(|s| s.thumbnail.as_deref()), Rect::from_center_size(pos2(sec.min.x + 8. + 18., cy), vec2(36., 36.)), 6.);
-        let (tx, tw) = (sec.min.x + 8. + 36. + 10., sec.width() - 8. - 36. - 10. - 8.);
-        let (title, artist) = self.pl.song().map_or(("Nothing playing".to_string(), String::new()), |s| (s.title.clone(), s.artist_line().to_string()));
-        trunc(&p, pos2(tx, cy - 8.), tw, &title, font_w(13., Weight::Semi), t.tx);
-        trunc(&p, pos2(tx, cy + 9.), tw, &artist, font(12.), t.tm);
-        let bar = Rect::from_min_max(pos2(sec.min.x + 8., rect.max.y - 13.), pos2(sec.max.x - 8., rect.max.y - 11.));
-        p.rect_filled(bar, rad(1.), t.s3);
-        p.rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * self.pl.frac(), bar.height())), rad(1.), t.tx);
-
-        // Volume popup: vertical slider above the button. Its button toggles it; it closes once the pointer leaves both (not while dragging).
-        let down = ui.input(|i| i.pointer.primary_down());
-        let away = !hover.is_some_and(|h| vol_btn.union(pop).expand(4.).contains(h)) && !down;
-        self.vol_open = shown > 0.9 && self.vol_open && !away;
-        if self.vol_open {
-            shadow(&p, pop, 22., 6, 20, 70);
-            p.rect_filled(pop, rad(22.), t.s2);
-            p.rect_stroke(pop, rad(22.), egui::Stroke::new(1., t.edge()), egui::StrokeKind::Inside);
-            let track = Rect::from_x_y_ranges(pop.center().x - 2.0..=pop.center().x + 2.0, pop.min.y + 16.0..=pop.max.y - 34.0);
-            p.text(pos2(pop.center().x, pop.max.y - 16.), egui::Align2::CENTER_CENTER, &pct, font_w(11., Weight::Medium), t.tm);
-            let r = ui.interact(track.expand2(vec2(14., 8.)), ui.scope_id().with("mini-vol-slider"), egui::Sense::click_and_drag());
-            if let (true, Some(pt)) = (r.is_pointer_button_down_on(), r.interact_pointer_pos()) {
-                self.volume = ((track.max.y - pt.y) / track.height()).clamp(0., 1.);
+            if glass_button(ui, &mt, "mini-lyr", at(1), 36., icon!("lyr"), 18., mt.tx).clicked() {
+                self.set_player(Some(PlayerView::Lyrics));
+            }
+            if glass_button(ui, &mt, "mini-que", at(2), 36., icon!("quef"), 18., mt.tx).clicked() {
+                self.set_player(Some(PlayerView::Queue));
+            }
+            let vol_btn = Rect::from_center_size(at(3), vec2(36., 36.));
+            let vol_resp = glass_button(ui, &mt, "mini-vol", at(3), 36., if self.volume < 0.35 { icon!("vlo") } else { icon!("vhi") }, 18., mt.tx);
+            if vol_resp.clicked() {
+                self.vol_open = !self.vol_open;
+            }
+            let pop = Rect::from_center_size(pos2(vol_btn.center().x, rect.min.y - 8. - 70.), vec2(44., 140.));
+            let hover = ui.input(|i| i.pointer.hover_pos());
+            let wheel = std::mem::take(&mut self.mini_wheel);
+            if wheel != 0. && hover.is_some_and(|h| vol_btn.contains(h) || (self.vol_open && pop.contains(h))) {
+                self.volume = (self.volume + wheel * 40. / self.opts.scroll_speed as f32 / 1000.).clamp(0., 1.);
                 self.push_volume();
             }
-            p.rect_filled(track, rad(2.), t.s3);
-            p.rect_filled(Rect::from_min_max(pos2(track.min.x, track.max.y - track.height() * self.volume), track.max), rad(2.), t.tx);
+            let pct = format!("{}", (self.volume * 100.).round());
+            if wheel != 0. {
+                self.vol_wheel_at = ui.input(|i| i.time);
+            }
+            let scrolling = ui.input(|i| i.time) - self.vol_wheel_at < 0.8;
+            if !self.vol_open {
+                crate::tip::tip(&vol_resp, &t, &pct, scrolling && vol_btn.contains(hover.unwrap_or_default()));
+                if scrolling {
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+                }
+            }
+
+            // Track: cover + title/artist over a thin progress line; opens the sidebar.
+            let sec = Rect::from_min_max(pos2(ldiv + 10., rect.min.y + 6.), pos2(rdiv - 10., rect.max.y - 6.));
+            let who_clicked = if liquid {
+                crate::liquid::plain_press_button(ui, &mt, "mini-who", sec, 14., Color32::TRANSPARENT, true).0.clicked()
+            } else {
+                tonal(ui, &mt, "mini-who", sec, 14., None).clicked()
+            };
+            if who_clicked {
+                self.set_player(Some(PlayerView::Art));
+            }
+            let cy = tc - 4.;
+            self.thumb(ui, self.pl.song().and_then(|s| s.thumbnail.as_deref()), Rect::from_center_size(pos2(sec.min.x + 8. + 18., cy), vec2(36., 36.)), 6.);
+            let (tx, tw) = (sec.min.x + 8. + 36. + 10., sec.width() - 8. - 36. - 10. - 8.);
+            let (title, artist) = self.pl.song().map_or(("Nothing playing".to_string(), String::new()), |s| (s.title.clone(), s.artist_line().to_string()));
+            trunc(&p, pos2(tx, cy - 8.), tw, &title, font_w(13., Weight::Semi), mt.tx);
+            trunc(&p, pos2(tx, cy + 9.), tw, &artist, font(12.), mt.tm);
+            let bar = Rect::from_min_max(pos2(sec.min.x + 8., rect.max.y - 13.), pos2(sec.max.x - 8., rect.max.y - 11.));
+            p.rect_filled(bar, rad(1.), track_empty);
+            p.rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * self.pl.frac(), bar.height())), rad(1.), mt.tx);
+
+            // Volume popup: vertical slider above the button. Its button toggles it; it closes once the pointer leaves both (not while dragging).
+            let down = ui.input(|i| i.pointer.primary_down());
+            let away = !hover.is_some_and(|h| vol_btn.union(pop).expand(4.).contains(h)) && !down;
+            self.vol_open = shown > 0.9 && self.vol_open && !away;
+            if self.vol_open {
+                if liquid {
+                    crate::liquid::popover_bg(&p, &t, pop, 22., 1.0);
+                    p.text(pos2(pop.center().x, pop.max.y - 16.), egui::Align2::CENTER_CENTER, &pct, font_w(11., Weight::Medium), t.tm);
+                    let slider_r = Rect::from_x_y_ranges(pop.min.x + 4.0..=pop.max.x - 4.0, pop.min.y + 12.0..=pop.max.y - 30.0);
+                    let (changed, _, _) = crate::liquid::vslider_desktop(ui, &t, "mini-vol-slider", slider_r, &mut self.volume, 0.0, 1.0, 0.7);
+                    if changed {
+                        self.push_volume();
+                    }
+                } else {
+                    shadow(&p, pop, 22., 6, 20, 70);
+                    p.rect_filled(pop, rad(22.), t.s2);
+                    p.rect_stroke(pop, rad(22.), egui::Stroke::new(1., t.edge()), egui::StrokeKind::Inside);
+                    let track = Rect::from_x_y_ranges(pop.center().x - 2.0..=pop.center().x + 2.0, pop.min.y + 16.0..=pop.max.y - 34.0);
+                    p.text(pos2(pop.center().x, pop.max.y - 16.), egui::Align2::CENTER_CENTER, &pct, font_w(11., Weight::Medium), t.tm);
+                    let r = ui.interact(track.expand2(vec2(14., 8.)), ui.scope_id().with("mini-vol-slider"), egui::Sense::click_and_drag());
+                    if let (true, Some(pt)) = (r.is_pointer_button_down_on(), r.interact_pointer_pos()) {
+                        self.volume = ((track.max.y - pt.y) / track.height()).clamp(0., 1.);
+                        self.push_volume();
+                    }
+                    p.rect_filled(track, rad(2.), t.s3);
+                    p.rect_filled(Rect::from_min_max(pos2(track.min.x, track.max.y - track.height() * self.volume), track.max), rad(2.), t.tx);
+                }
+            }
+        };
+        if liquid {
+            crate::liquid::with_on_glass(true, || draw_mini(ui));
+        } else {
+            draw_mini(ui);
         }
     }
 
-    /// Fade over the collapsed card's sliver (solid at the window edge, 62% opaque toward the page) with a chevron; click reopens.
+    /// Fade over the collapsed card's sliver (classic) or floating glass handle pill (liquid) with a chevron; click reopens.
     fn peek(&mut self, ui: &mut Ui, pl_r: Rect, shown: f32) {
         let t = self.t;
+        if crate::glass::liquid_on() {
+            if shown <= 0.01 {
+                return;
+            }
+            let full_right = ui.ctx().content_rect().max.x;
+            let pill = Rect::from_center_size(pos2(full_right - 10. - 17. + (1. - shown) * 48., pl_r.center().y), vec2(34., 76.));
+            let hot = ui.interact(pill, ui.scope_id().with("peek"), egui::Sense::click());
+            if hot.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            let h = ui.ctx().calm_bool_ease(ui.scope_id().with("peek-h"), hot.hovered(), 0.15, ease_out);
+            let pe = crate::liquid::PressEffect::update(ui, &hot, 1.0);
+            let body = pe.rect;
+            let body_rad = body.width().min(body.height()) * 0.5;
+            let bd = crate::liquid::surface_adaptive(
+                ui.painter(),
+                &t,
+                hot.id,
+                body,
+                crate::glass::capsule((body.width(), body.height())),
+                body_rad,
+                crate::liquid::MaterialKind::Regular,
+                shown,
+                Some(&pe),
+                None,
+                true,
+            );
+            if h > 0.005 {
+                ui.painter().rect_filled(body, rad(body_rad), crate::liquid::SurfaceColors::glass_fill(bd.darkness).gamma_multiply(h * 0.65 * shown));
+            }
+            let nudge = -2. * h;
+            let ink = bd.adapt_ink(&t, t.tx).gamma_multiply(shown);
+            icon_scaled(ui, icon!("back"), pos2(body.center().x + nudge, body.center().y), 20., pe.scale, ink);
+            crate::tip::tip(&hot, &t, "Show player", false);
+            if hot.clicked() {
+                self.set_player(Some(self.view));
+            }
+            return;
+        }
         let c = Rect::from_min_max(pos2(pl_r.min.x + 10., pl_r.min.y), pos2(pl_r.min.x + self.player_w - 10., pl_r.max.y - 10.));
         let sliver = Rect::from_min_max(c.min, pos2(c.min.x + PEEK_W, c.max.y));
         let ui = &mut Self::region(ui, sliver.intersect(ui.max_rect()));
@@ -1140,7 +1474,8 @@ impl App {
         let m_pts = edge.len();
         let fw = 1.;
         let mut m = egui::Mesh::default();
-        let col = |x: f32, k: f32| t.s0.gamma_multiply(lerp(a_l..=a_r, ((x - x0) / sliver.width()).clamp(0., 1.)) * shown * k);
+        let bg = self.page_bg();
+        let col = |x: f32, k: f32| bg.gamma_multiply(lerp(a_l..=a_r, ((x - x0) / sliver.width()).clamp(0., 1.)) * shown * k);
         for &(p, _) in &edge {
             m.colored_vertex(p, col(p.x, 1.));
         }
@@ -1278,7 +1613,11 @@ impl App {
             _ => None,
         });
         match t.album_id.clone().or_else(found) {
-            Some(id) => self.open_album(&id),
+            Some(id) => {
+                // What the song says of its album stands in until the page has loaded.
+                self.peek = t.album.clone().map(|title| crate::data::Item { r#type: "album".into(), id: id.clone(), title, subtitle: t.artists.first().cloned(), thumbnail: t.thumbnail.clone(), ..Default::default() });
+                self.open_album(&id)
+            }
             None => {
                 let sel = Some(("song", t.id.clone()));
                 self.open_with(Route::Album, sel, Some(t));
@@ -1642,6 +1981,15 @@ impl App {
         if dark && self.opts.pure_black { t.pure_black() } else { t }
     }
 
+    /// The hue and chroma of the colour picked for the app, which ambient light then takes too; `None` while colours follow the artwork.
+    pub(crate) fn accent_tone(&self) -> Option<(f32, f32)> {
+        (self.opts.colours != Colours::Artwork).then(|| {
+            let ax = self.theme_for(self.t.dark).ax;
+            let (_, a, b) = crate::theme::oklab([ax.r(), ax.g(), ax.b()]);
+            (b.atan2(a).to_degrees().rem_euclid(360.), a.hypot(b))
+        })
+    }
+
     /// Fetches the current and next covers (backdrop + tone) and lyrics ahead of use, and eases the theme toward the current cover's tone.
     pub(crate) fn follow_track(&mut self, ctx: &Context) {
         self.pl.poll_lyrics(ctx);
@@ -1682,7 +2030,7 @@ impl App {
         }
         let (from, to, at) = self.theme_anim;
         let k = ((now - at) / 0.5).clamp(0., 1.) as f32;
-        let t = from.lerp(&to, k * k * (3. - 2. * k)).translucent(self.opts.opacity);
+        let t = from.lerp(&to, k * k * (3. - 2. * k));
         if t != self.t {
             self.t = t;
             visuals(ctx, &t);
@@ -1806,8 +2154,8 @@ impl App {
 
 impl eframe::App for App {
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
-        // Fully transparent so the surfaces' own alpha is all that shows; opaque otherwise, as before.
-        if self.opts.opacity < 100 { [0.; 4] } else { self.t.s0.to_normalized_gamma_f32() }
+        // Opaque whatever the window's opacity: `finish::window_alpha` fades the finished frame, so glass always has something behind it.
+        self.t.s0.to_normalized_gamma_f32()
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
@@ -1861,7 +2209,10 @@ impl eframe::App for App {
         self.palette_toggle(&ctx);
         self.keys(&ctx);
         let t = self.t;
-        ui.painter().rect_filled(full, 0., t.s0);
+        let opacity = if crate::phone::is_phone() { 1. } else { self.opts.opacity as f32 / 100. };
+        crate::finish::begin(opacity, [t.s0, t.s1, t.s2, t.s3]);
+        let desktop_canvas = if !crate::phone::is_phone() && crate::glass::liquid_on() && !t.dark { t.s1 } else { t.s0 };
+        ui.painter().rect_filled(full, 0., desktop_canvas);
         if !self.started {
             // egui focuses the first text edit it sees; start with nothing focused.
             self.started = true;
@@ -1876,13 +2227,15 @@ impl eframe::App for App {
         if b5 {
             self.forward();
         }
+        // Dev: flip between liquid glass and frost glass without a relaunch.
+        if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::G)) {
+            let on = crate::glass::toggle_liquid();
+            self.opts.liquid_glass = on;
+            crate::toast::info(if on { "Liquid glass" } else { "Frost glass" });
+        }
         if crate::phone::is_phone() {
-            // Dev: flip the dock between liquid and plain frost without a relaunch.
-            if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::G)) {
-                let on = crate::glass::toggle_liquid();
-                crate::toast::info(if on { "Liquid glass" } else { "Frost glass" });
-            }
-            return self.phone_ui(ui, ui.max_rect());
+            self.phone_ui(ui, ui.max_rect());
+            return crate::finish::snap_rounds(&ctx);
         }
         // Going somewhere from fullscreen (a menu's "Go to artist", say) shows it.
         if self.im.on && self.back.len() != self.im.depth {
@@ -1891,25 +2244,44 @@ impl eframe::App for App {
         let im_t = crate::gfx::tween(&ctx, egui::Id::unique("immersive"), self.im.on as u8 as f32, if reduced_motion() { 0. } else { 0.3 }, ease_out);
         let bar_t = crate::gfx::tween(&ctx, egui::Id::NULL.with("remote-bar"), (self.devices_shown() && self.pl.remote.is_some()) as u8 as f32, if reduced_motion() { 0. } else { 0.2 }, ease_out);
         let mirror = self.mirror_of();
+        let unbarred = full;
         let full = if bar_t > 0. { crate::remote::remote_bar(ui, &t, &mut self.devs, mirror, full, bar_t) } else { full };
         [self.lib_open, self.player_open] = self.narrow.fit(full.width(), [self.lib_open, self.player_open]);
         let lib_t = anim(&ctx, "lib", self.lib_open);
         let pl_t = anim(&ctx, "player", self.player_open);
+        let liquid = crate::glass::liquid_on();
+        let rail_pad = if liquid { 10. } else { 0. };
         // Squeeze to fit without overwriting the widths the user dragged to.
-        let beside = lerp(PEEK_W + 10.0..=self.player_pref, pl_t);
-        let lib_max = LIB_MAX.min(full.width() - beside - MAIN_MIN).max(LIB_MIN);
+        let beside = lerp(if liquid { 0.0 } else { PEEK_W + 10.0 }..=self.player_pref, pl_t);
+        let lib_max = LIB_MAX.min(full.width() - beside - MAIN_MIN - rail_pad).max(LIB_MIN);
         self.lib_w = self.lib_pref.clamp(LIB_MIN, lib_max);
         let lw = lerp(LIB_SHUT..=self.lib_w, lib_t);
-        let player_max = PLAYER_MAX.min(full.width() - lw - MAIN_MIN).max(PLAYER_MIN);
+        let player_max = PLAYER_MAX.min(full.width() - lw - rail_pad - MAIN_MIN).max(PLAYER_MIN);
         self.player_w = self.player_pref.clamp(PLAYER_MIN, player_max);
 
-        let tb = Rect::from_min_size(full.min, vec2(full.width(), TB_H));
+        let tb = Rect::from_min_size(full.min, vec2(full.width(), if liquid { TB_H + 10. } else { TB_H }));
         let body = Rect::from_min_max(pos2(full.min.x, tb.max.y), full.max);
-        let lib_r = Rect::from_min_max(body.min, pos2(body.min.x + lw, body.max.y));
-        // The card keeps its width and slides right until a PEEK_W sliver is left at the window edge.
-        let pl_r = Rect::from_min_size(pos2(body.max.x - self.player_w + (1. - pl_t) * (self.player_w - PEEK_W - 10.), body.min.y), vec2(self.player_w, body.height()));
-        let page_r = Rect::from_min_max(pos2(lib_r.max.x, body.min.y), pos2(pl_r.min.x, body.max.y - 10.));
+        let lib_r = if liquid {
+            Rect::from_min_max(pos2(full.min.x + rail_pad, full.min.y + rail_pad), pos2(full.min.x + rail_pad + lw, full.max.y - rail_pad))
+        } else {
+            Rect::from_min_max(body.min, pos2(body.min.x + lw, body.max.y))
+        };
+        // In liquid glass mode the player slides fully off-screen; in classic mode a PEEK_W sliver remains at the edge.
+        let pl_top = if liquid { full.min.y + rail_pad } else { body.min.y };
+        let pl_r = if liquid {
+            Rect::from_min_size(pos2(body.max.x - self.player_w + (1. - pl_t) * self.player_w, pl_top), vec2(self.player_w, (full.max.y - pl_top).max(0.)))
+        } else {
+            Rect::from_min_size(pos2(body.max.x - self.player_w + (1. - pl_t) * (self.player_w - PEEK_W - 10.), pl_top), vec2(self.player_w, (full.max.y - pl_top).max(0.)))
+        };
+        let page_r = if liquid {
+            Rect::from_min_max(pos2(lib_r.max.x, full.min.y), pos2(pl_r.min.x, full.max.y))
+        } else {
+            Rect::from_min_max(pos2(lib_r.max.x, body.min.y), pos2(pl_r.min.x, body.max.y - 10.))
+        };
 
+        if im_t > 0. {
+            crate::finish::note_solid(unbarred);
+        }
         if im_t < 1. {
             if pl_t < 1. {
                 // The floating player owns the wheel over itself (and its volume popup); keep it from scrolling the page underneath.
@@ -1920,8 +2292,18 @@ impl eframe::App for App {
                     self.mini_wheel = ctx.input_mut(|i| std::mem::take(&mut i.smooth_scroll_delta).y);
                 }
             }
-            self.library(ui, lib_r, lib_t);
+            // Draw full-bleed page (with window-wide hero washes) first, then capture for the floating glass sidebar and toolbar.
             self.page(ui, page_r);
+            if full.min.y > unbarred.min.y {
+                // The page just marked the whole window as background; the remote bar is a control.
+                let mut m = egui::Mesh::default();
+                m.add_colored_rect(Rect::from_min_max(unbarred.min, pos2(unbarred.max.x, full.min.y)), Color32::WHITE);
+                crate::finish::solid(ui.painter(), m);
+            }
+            if liquid {
+                crate::glass::new_layer(&ctx);
+            }
+            self.library(ui, lib_r, lib_t);
             if self.lib_open && lib_t > 0.99 {
                 // Grab zone straddling the library's right edge; double-click resets.
                 let grab = Rect::from_min_max(pos2(lib_r.max.x - 1., lib_r.min.y + 6.), pos2(lib_r.max.x + 6., lib_r.max.y - 10.));
@@ -1930,12 +2312,14 @@ impl eframe::App for App {
                     ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
                 }
                 if let (true, Some(p)) = (r.dragged(), r.interact_pointer_pos()) {
-                    self.lib_pref = (p.x - body.min.x).clamp(LIB_MIN, lib_max);
+                    self.lib_pref = (p.x - (full.min.x + rail_pad)).clamp(LIB_MIN, lib_max);
                 } else if r.double_clicked() {
                     self.lib_pref = LIB_OPEN;
                 }
             }
-            self.player(ui, pl_r, pl_t);
+            if !liquid || pl_t > 0.005 {
+                self.player(ui, pl_r, pl_t);
+            }
             if self.player_open && pl_t > 0.99 {
                 // Grab zone straddling the card's left edge; double-click resets.
                 let grab = Rect::from_min_max(pos2(pl_r.min.x - 6., pl_r.min.y + 6.), pos2(pl_r.min.x + 8., pl_r.max.y - 10.));
@@ -1949,16 +2333,27 @@ impl eframe::App for App {
                     self.player_pref = PLAYER_W;
                 }
             }
-            self.titlebar(ui, tb);
+            if liquid {
+                crate::glass::new_layer(&ctx);
+            }
+            self.titlebar(ui, tb, page_r);
             if pl_t < 1. {
                 self.peek(ui, pl_r, 1. - pl_t);
+                if liquid {
+                    crate::glass::new_layer(&ctx);
+                }
                 self.mini(ui, full, 1. - pl_t);
+            } else {
+                self.vol_open = false;
             }
         }
         if im_t > 0. {
             self.immersive(ui, full, im_t);
         }
         self.island_tick(&ctx);
+        if crate::glass::liquid_on() {
+            crate::glass::new_layer(&ctx);
+        }
         // Mini player: 64 tall plus 14 margin; lift toasts clear of it while it's showing.
         crate::toast::show(&ctx, &self.t, if self.im.on { 0. } else { (1. - pl_t) * 82. });
         self.image_viewer(&ctx);
@@ -1977,6 +2372,8 @@ impl eframe::App for App {
         if self.opts.custom_titlebar && !ctx.input(|i| i.viewport().maximized.unwrap_or(false) || i.viewport().fullscreen.unwrap_or(false)) {
             window_grips(ui);
         }
+        crate::finish::snap_rounds(&ctx);
+        crate::finish::window_alpha(&ctx);
     }
 }
 

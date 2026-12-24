@@ -110,6 +110,8 @@ pub struct Opts {
     pub show_bio: bool,
     pub show_subs: bool,
     pub show_monthly: bool,
+    /// Every other song row sits on a faint band (desktop).
+    pub stripes: bool,
     /// The artist's wide picture behind the page header.
     pub artist_banner: bool,
     /// Dark mode only: pure black window and sidebar.
@@ -230,11 +232,14 @@ pub struct Opts {
     pub liquid_glass: bool,
     /// Phone: wrap skip, play/pause, and mode controls in circular liquid-glass buttons.
     pub player_glass_buttons: bool,
+    /// Expanded player on a phone or tablet: 0 auto (the fullscreen player in landscape and on tablets),
+    /// 1 the phone card, 2 always the fullscreen player.
+    pub phone_player_style: u8,
 }
 
 impl Default for Opts {
     fn default() -> Self {
-        Opts { compact: false, hide_off: false, home_layout: 0, tint: true, mode: 0, colours: Colours::Artwork, custom: false, auto_theme: true, accent: 0, spotify_direct: false, spotify_connect: false, crossfade: 0, gapless: true, endless: true, video: true, video_h: VIDEO_HEIGHTS[0], discord: true, discord_paused: false, discord_party: true, discord_join: false, discord_type: 0, discord_status: 0, discord_link: 0, discord_link2: 0, party_auto_accept: false, party_auto_sync: true, party_fallback: true, notify_requests: true, notify_people: true, notify_ended: true, notify_background: true, cache_mb: 512, local_dirs: Vec::new(), shuffle_local: false, hide_explicit: false, hide_video: false, show_bio: true, show_subs: true, show_monthly: true, artist_banner: true, pure_black: false, normalize: true, independent_volume: false, font: String::new(), romaji: false, lyrics_best: true, lyrics_size: 100, lyrics_center: false, lyrics_follow: true, lyrics_tap_seek: true, reduce_motion: false, close_tray: true, start_minimized: false, autostart: false, seek_step: 5, vol_step: 5, no_dupes: true, add_top: false, keep_search: true, ui_scale: 100, opacity: 100, scroll_speed: 100, target_lufs: -14, eq: Default::default(), eq_presets: Vec::new(), remember_modes: true, sleep_fade: false, sleep_extend: true, sleep_auto: false, sleep_at: 23 * 60, sleep_wk: false, sleep_at_wk: 24 * 60 - 30, sleep_log: Vec::new(), sleep_told: 0, progressive_seek: false, image_cache: 96, hide_recents: false, hide_moods: false, hide_top_picks: false, hide_shorts: false, music_only: false, search_chips: true, search_recents: true, search_browse: true, search_top_played: true, auto_playlists: true, auto_update: true, restore_queue: true, skip_on_error: true, output: String::new(), viz_style: 1, viz_logo: true, logo: 1, viz_ambient: false, viz_wave: false, viz_fps: 60, cover_style: 0, immersive_style: 0, immersive_window: false, sync_player_theme: false, crop_videos: false, liquid_glass: true, player_glass_buttons: false, custom_titlebar: true }
+        Opts { compact: false, hide_off: false, home_layout: 0, tint: true, mode: 0, colours: Colours::Artwork, custom: false, auto_theme: true, accent: 0, spotify_direct: false, spotify_connect: false, crossfade: 0, gapless: true, endless: true, video: true, video_h: VIDEO_HEIGHTS[0], discord: true, discord_paused: false, discord_party: true, discord_join: false, discord_type: 0, discord_status: 0, discord_link: 0, discord_link2: 0, party_auto_accept: false, party_auto_sync: true, party_fallback: true, notify_requests: true, notify_people: true, notify_ended: true, notify_background: true, cache_mb: 512, local_dirs: Vec::new(), shuffle_local: false, hide_explicit: false, hide_video: false, show_bio: true, show_subs: true, show_monthly: true, artist_banner: true, stripes: true, pure_black: false, normalize: true, independent_volume: false, font: String::new(), romaji: false, lyrics_best: true, lyrics_size: 100, lyrics_center: false, lyrics_follow: true, lyrics_tap_seek: true, reduce_motion: false, close_tray: true, start_minimized: false, autostart: false, seek_step: 5, vol_step: 5, no_dupes: true, add_top: false, keep_search: true, ui_scale: 100, opacity: 100, scroll_speed: 100, target_lufs: -14, eq: Default::default(), eq_presets: Vec::new(), remember_modes: true, sleep_fade: false, sleep_extend: true, sleep_auto: false, sleep_at: 23 * 60, sleep_wk: false, sleep_at_wk: 24 * 60 - 30, sleep_log: Vec::new(), sleep_told: 0, progressive_seek: false, image_cache: 96, hide_recents: false, hide_moods: false, hide_top_picks: false, hide_shorts: false, music_only: false, search_chips: true, search_recents: true, search_browse: true, search_top_played: true, auto_playlists: true, auto_update: true, restore_queue: true, skip_on_error: true, output: String::new(), viz_style: 1, viz_logo: true, logo: 1, viz_ambient: false, viz_wave: false, viz_fps: 60, cover_style: 0, immersive_style: 0, immersive_window: false, sync_player_theme: false, crop_videos: false, liquid_glass: true, player_glass_buttons: false, phone_player_style: 0, custom_titlebar: true }
     }
 }
 
@@ -740,10 +745,13 @@ impl App {
                 p.rect_stroke(search, rad(18.), egui::Stroke::new(2., t.ax), egui::StrokeKind::Inside);
             }
             icon(ui, icon!("search"), pos2(search.min.x + 18., search.center().y), 16., t.tm);
-            if k > 0.95 {
-                let edit = Rect::from_min_max(pos2(search.min.x + 36., search.min.y), pos2(search.max.x - 36., search.max.y));
+            {
+                // Drawn from the first frame: a focused field that is skipped loses focus.
+                let edit = Rect::from_min_max(pos2(search.min.x + 36., search.min.y), pos2((search.max.x - 36.).max(search.min.x + 37.), search.max.y));
                 let hint = egui::RichText::new("Search settings").font(font(13.)).color(t.tf);
-                ui.put(edit, egui::TextEdit::singleline(&mut self.settings_q).id(sid).frame(egui::Frame::NONE).font(font(13.)).hint_text(hint).align(Align2::LEFT_CENTER).desired_width(edit.width()));
+                let mut field = ui.new_child(egui::UiBuilder::new().max_rect(edit));
+                field.set_clip_rect(search.intersect(ui.clip_rect()));
+                field.put(edit, egui::TextEdit::singleline(&mut self.settings_q).id(sid).frame(egui::Frame::NONE).font(font(13.)).hint_text(hint).align(Align2::LEFT_CENTER).desired_width(edit.width()));
             }
             let b = Rect::from_center_size(pos2(search.max.x - 18., search.center().y), vec2(24., 24.));
             let hit = press(ui, "settings-search-clear", b);
@@ -1153,18 +1161,22 @@ impl App {
             self.gate_interact(ui, r, id, why);
         } else {
             let r = Rect::from_center_size(pos2((pg.x0 + pg.x1) / 2., cy), vec2(pg.x1 - pg.x0, ROW_H));
-            self.gate_rect(ui, r, egui::CornerRadius::ZERO, id, k, why);
+            // Rounded like the card, whose colour this is, so it never pokes out of the corners.
+            self.gate_rect(ui, r, self.card_style(pg).0, id, k, why);
         }
     }
 
     fn gate_rect(&self, ui: &egui::Ui, r: Rect, r_corner: egui::CornerRadius, id: egui::Id, k: f32, why: Option<&str>) {
-        ui.painter().rect_filled(r, r_corner, self.t.s1.gamma_multiply(0.55 * k));
+        ui.painter().rect_filled(r, r_corner, if phone() { self.t.s1 } else { self.t.s2 }.gamma_multiply(0.6 * k));
         self.gate_interact(ui, r, id, why);
     }
 
     fn gate_interact(&self, ui: &egui::Ui, r: Rect, id: egui::Id, why: Option<&str>) {
         if let Some(why) = why {
-            let hit = ui.interact(r, id, Sense::click());
+            // Drag too, or a switch or segmented thumb underneath could still be dragged.
+            let hit = ui.interact(r, id, Sense::click_and_drag());
+            // Phone taps are also read from raw input, past egui's occlusion.
+            crate::phone::scroll::veto(ui, r);
             if hit.hovered() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::NotAllowed);
             }
@@ -1221,6 +1233,7 @@ impl App {
         if let Some(cy) = self.row(ui, pg, "Pure black", "True black in dark mode") {
             self.revert(ui, pg, |o, d| o.pure_black = d.pure_black);
             toggle(ui, &self.t, "pure-black", right, cy, &mut self.opts.pure_black);
+            self.gate(ui, pg, cy, "pure-black", (self.opts.mode == 1).then_some("Needs dark mode"));
         }
         if let Some(cy) = self.row(ui, pg, "Font", "Any installed font, or leave empty for Allo") {
             let id = ui.scope_id().with("font-buf");
@@ -1249,6 +1262,12 @@ impl App {
             let sel = segmented(ui, &self.t, "density", right, cy, &["Comfortable", "Compact"], self.opts.compact as usize);
             self.opts.compact = sel == 1;
         }
+        if !crate::phone::is_phone() {
+            if let Some(cy) = self.row(ui, pg, "Striped rows", "A faint band behind every other song") {
+                self.revert(ui, pg, |o, d| o.stripes = d.stripes);
+                toggle(ui, &self.t, "stripes", right, cy, &mut self.opts.stripes);
+            }
+        }
         if let Some(cy) = self.row(ui, pg, "Scroll speed", "Mouse wheel only, not touchpads") {
             self.revert(ui, pg, |o, d| o.scroll_speed = d.scroll_speed);
             let cur = SCROLL.iter().position(|v| *v == self.opts.scroll_speed).unwrap_or(1);
@@ -1258,7 +1277,7 @@ impl App {
                 set_scroll_speed(ui.ctx(), self.opts.scroll_speed);
             }
         }
-        if let Some(cy) = self.row(ui, pg, "Tint headers from artwork", "On album and artist pages") {
+        if let Some(cy) = self.row(ui, pg, "Ambient colour", "Light from the artwork on Home, album and artist pages. Takes your accent colour when you pick one") {
             self.revert(ui, pg, |o, d| o.tint = d.tint);
             toggle(ui, &self.t, "tint", right, cy, &mut self.opts.tint);
         }
@@ -1273,9 +1292,10 @@ impl App {
     fn appearance_player(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
         let right = pg.right();
         self.sec(ui, pg, "Player");
-        if let Some(cy) = self.row(ui, pg, "Player art", "Auto keeps videos wide. Framed floats covers and shrinks them when paused. Cropped squares videos") {
+        if let Some(cy) = self.row(ui, pg, "Artwork", "Auto keeps videos wide. Framed floats covers clear of the edges, in the player and on pages. Cropped squares videos everywhere") {
             self.revert(ui, pg, |o, d| o.cover_style = d.cover_style);
             self.opts.cover_style = segmented(ui, &self.t, "cover-style", right, cy, &["Auto", "Framed", "Cropped"], (self.opts.cover_style as usize).min(2)) as u8;
+            self.opts.apply_globals();
         }
         if let Some(cy) = self.row(ui, pg, "Fullscreen player", "Opens from the player header, or with F") {
             self.revert(ui, pg, |o, d| o.immersive_style = d.immersive_style);
@@ -1285,29 +1305,35 @@ impl App {
             self.revert(ui, pg, |o, d| o.immersive_window = d.immersive_window);
             toggle(ui, &self.t, "immersive-window", right, cy, &mut self.opts.immersive_window);
         }
+        // Only a phone has the card this switches; the desktop's expanded player is the one above.
+        if crate::phone::is_phone() {
+            if let Some(cy) = self.row(ui, pg, "Wide player card", "The fullscreen player's layout inside the card, in landscape and on tablets") {
+                self.revert(ui, pg, |o, d| o.phone_player_style = d.phone_player_style);
+                let cur = (self.opts.phone_player_style == 1) as usize;
+                self.opts.phone_player_style = segmented(ui, &self.t, "phone-player-style", right, cy, &["Auto", "Card"], cur) as u8;
+            }
+        }
         if let Some(cy) = self.row(ui, pg, "Sync player theme", "Light player in light mode, dark in dark mode, instead of following the cover") {
             self.revert(ui, pg, |o, d| o.sync_player_theme = d.sync_player_theme);
             toggle(ui, &self.t, "sync-player-theme", right, cy, &mut self.opts.sync_player_theme);
         }
-        if let Some(cy) = self.row(ui, pg, "Square video thumbnails", "Crop videos to square like every other cover in lists and cards. The player is set by Player art") {
+        if let Some(cy) = self.row(ui, pg, "Square video thumbnails", "Crop videos to square in lists and cards only") {
             self.revert(ui, pg, |o, d| o.crop_videos = d.crop_videos);
             if toggle(ui, &self.t, "crop-videos", right, cy, &mut self.opts.crop_videos) {
                 self.opts.apply_globals();
             }
+            self.gate(ui, pg, cy, "crop-videos", (self.opts.cover_style == 2).then_some("Artwork is set to Cropped, which squares these too"));
         }
-        if crate::phone::is_phone() {
-            if let Some(cy) = self.row(ui, pg, "Liquid glass", "Refracting glass bars, sheets, and droplet controls") {
-                self.revert(ui, pg, |o, d| o.liquid_glass = d.liquid_glass);
-                if toggle(ui, &self.t, "liquid-glass", right, cy, &mut self.opts.liquid_glass) {
-                    self.opts.apply_globals();
-                }
+        if let Some(cy) = self.row(ui, pg, "Liquid glass", "Refracting glass bars, popovers, and droplet controls") {
+            self.revert(ui, pg, |o, d| o.liquid_glass = d.liquid_glass);
+            if toggle(ui, &self.t, "liquid-glass", right, cy, &mut self.opts.liquid_glass) {
+                self.opts.apply_globals();
             }
-            if self.opts.liquid_glass {
-                if let Some(cy) = self.row(ui, pg, "Glass player buttons", "Wrap skip, play/pause, and mode controls in glass circles") {
-                    self.revert(ui, pg, |o, d| o.player_glass_buttons = d.player_glass_buttons);
-                    toggle(ui, &self.t, "player-glass-buttons", right, cy, &mut self.opts.player_glass_buttons);
-                }
-            }
+        }
+        if let Some(cy) = self.row(ui, pg, "Glass player buttons", "Wrap player transport and mode controls in glass circles") {
+            self.revert(ui, pg, |o, d| o.player_glass_buttons = d.player_glass_buttons);
+            toggle(ui, &self.t, "player-glass-buttons", right, cy, &mut self.opts.player_glass_buttons);
+            self.gate(ui, pg, cy, "player-glass-buttons", (!self.opts.liquid_glass).then_some("Needs Liquid glass"));
         }
     }
     #[allow(unused_variables)]
@@ -1331,9 +1357,10 @@ impl App {
                 self.opts.logo = segmented(ui, &self.t, "logo", right, cy, &["Flat", "Metal", "Fuzzy"], (self.opts.logo as usize).min(2)) as u8;
             }
         }
-        if let Some(cy) = self.row(ui, pg, "Ambient glow", "Soft glow behind album covers") {
+        if let Some(cy) = self.row(ui, pg, "Ambient glow", "The light behind Home, album and artist pages moves with the music") {
             self.revert(ui, pg, |o, d| o.viz_ambient = d.viz_ambient);
             toggle(ui, &self.t, "viz-ambient", right, cy, &mut self.opts.viz_ambient);
+            self.gate(ui, pg, cy, "viz-ambient", (!self.opts.tint).then_some("Needs Ambient colour"));
         }
         if let Some(cy) = self.row(ui, pg, "Visualizer frame rate", "Lower when the window isn't focused") {
             self.revert(ui, pg, |o, d| o.viz_fps = d.viz_fps);
@@ -1361,7 +1388,7 @@ impl App {
             }
         }
         if !cfg!(target_os = "android") {
-        if let Some(cy) = self.row(ui, pg, "Window opacity", "Let the desktop show through the window; needs a compositor") {
+        if let Some(cy) = self.row(ui, pg, "Window opacity", "Lets the desktop show through the background; needs a compositor") {
             self.revert(ui, pg, |o, d| o.opacity = d.opacity);
             let labels = OPACITIES.map(|v| format!("{v}%"));
             let cur = OPACITIES.iter().position(|v| *v == self.opts.opacity).unwrap_or(0);
@@ -1494,6 +1521,7 @@ impl App {
                 self.opts.target_lufs = LOUD[sel];
                 self.pl.engine.set_target(LOUD[sel]);
             }
+            self.gate(ui, pg, cy, "loudness", (!self.opts.normalize).then_some("Needs Normalize volume"));
         }
         #[cfg(target_os = "android")]
         if let Some(cy) = self.row(ui, pg, "Independent volume", "Player slider controls app volume instead of device volume") {
@@ -1537,6 +1565,7 @@ impl App {
             if toggle(ui, &self.t, "gapless", right, cy, &mut self.opts.gapless) {
                 self.pl.engine.set_gapless(self.opts.gapless);
             }
+            self.gate(ui, pg, cy, "gapless", (self.opts.crossfade > 0).then_some("Needs Crossfade off, which already joins songs"));
         }
     }
     #[allow(unused_variables)]
@@ -1635,24 +1664,26 @@ impl App {
             self.revert(ui, pg, |o, d| o.sleep_auto = d.sleep_auto);
             toggle(ui, &self.t, "sleep-auto", right, cy, &mut self.opts.sleep_auto);
         }
+        let wk = self.opts.sleep_wk;
+        let auto_off = (!self.opts.sleep_auto).then_some("Needs Auto sleep timer");
+        if let Some(cy) = self.row(ui, pg, if wk { "Bedtime, Sunday to Thursday" } else { "Bedtime" }, "Playback fades out and pauses then") {
+            self.revert(ui, pg, |o, d| o.sleep_at = d.sleep_at);
+            let d = stepper(ui, &self.t, "sleep-at", right, cy, &crate::sleep::hhmm(self.opts.sleep_at), true, true);
+            self.opts.sleep_at = (self.opts.sleep_at as i32 + d * 15).rem_euclid(1440) as u16;
+            self.gate(ui, pg, cy, "sleep-at", auto_off);
+        }
+        if let Some(cy) = self.row(ui, pg, "Different time on weekends", "Friday and Saturday nights") {
+            self.revert(ui, pg, |o, d| o.sleep_wk = d.sleep_wk);
+            toggle(ui, &self.t, "sleep-wk", right, cy, &mut self.opts.sleep_wk);
+            self.gate(ui, pg, cy, "sleep-wk", auto_off);
+        }
+        if let Some(cy) = self.row(ui, pg, "Bedtime, Friday and Saturday", "Playback fades out and pauses then") {
+            self.revert(ui, pg, |o, d| o.sleep_at_wk = d.sleep_at_wk);
+            let d = stepper(ui, &self.t, "sleep-at-wk", right, cy, &crate::sleep::hhmm(self.opts.sleep_at_wk), true, true);
+            self.opts.sleep_at_wk = (self.opts.sleep_at_wk as i32 + d * 15).rem_euclid(1440) as u16;
+            self.gate(ui, pg, cy, "sleep-at-wk", auto_off.or((!self.opts.sleep_wk).then_some("Needs Different time on weekends")));
+        }
         if self.opts.sleep_auto {
-            let wk = self.opts.sleep_wk;
-            if let Some(cy) = self.row(ui, pg, if wk { "Bedtime, Sunday to Thursday" } else { "Bedtime" }, "Playback fades out and pauses then") {
-                self.revert(ui, pg, |o, d| o.sleep_at = d.sleep_at);
-                let d = stepper(ui, &self.t, "sleep-at", right, cy, &crate::sleep::hhmm(self.opts.sleep_at), true, true);
-                self.opts.sleep_at = (self.opts.sleep_at as i32 + d * 15).rem_euclid(1440) as u16;
-            }
-            if let Some(cy) = self.row(ui, pg, "Different time on weekends", "Friday and Saturday nights") {
-                self.revert(ui, pg, |o, d| o.sleep_wk = d.sleep_wk);
-                toggle(ui, &self.t, "sleep-wk", right, cy, &mut self.opts.sleep_wk);
-            }
-            if wk {
-                if let Some(cy) = self.row(ui, pg, "Bedtime, Friday and Saturday", "Playback fades out and pauses then") {
-                    self.revert(ui, pg, |o, d| o.sleep_at_wk = d.sleep_at_wk);
-                    let d = stepper(ui, &self.t, "sleep-at-wk", right, cy, &crate::sleep::hhmm(self.opts.sleep_at_wk), true, true);
-                    self.opts.sleep_at_wk = (self.opts.sleep_at_wk as i32 + d * 15).rem_euclid(1440) as u16;
-                }
-            }
             let today = crate::sleep::night(chrono::Local::now().naive_local());
             for w in [false, true] {
                 let Some(by) = crate::sleep::suggest(&self.opts, today, w).filter(|_| w == wk || !w) else { continue };
@@ -1796,6 +1827,7 @@ impl App {
             if let Some(cy) = self.row(ui, pg, title, desc) {
                 self.revert(ui, pg, |o, d| *field(o, i) = *field(&mut d.clone(), i));
                 toggle(ui, &self.t, KEYS[i], right, cy, field(&mut self.opts, i));
+                self.gate(ui, pg, cy, KEYS[i], (KEYS[i] == "search-recents" && !self.opts.keep_search).then_some("Needs Remember searches"));
             }
         }
     }
@@ -2138,16 +2170,17 @@ impl App {
                 }
             }
         }
-        if !self.opts.local_dirs.is_empty() {
-            if let Some(cy) = self.row(ui, pg, "Include in library shuffle", "") {
-                self.revert(ui, pg, |o, d| o.shuffle_local = d.shuffle_local);
-                toggle(ui, &self.t, "local-shuffle", right, cy, &mut self.opts.shuffle_local);
+        let none = self.opts.local_dirs.is_empty().then_some("Add a folder first");
+        if let Some(cy) = self.row(ui, pg, "Include in library shuffle", "") {
+            self.revert(ui, pg, |o, d| o.shuffle_local = d.shuffle_local);
+            toggle(ui, &self.t, "local-shuffle", right, cy, &mut self.opts.shuffle_local);
+            self.gate(ui, pg, cy, "local-shuffle", none);
+        }
+        if let Some(cy) = self.row(ui, pg, "Rescan", "Picks up songs added, changed or removed") {
+            if button(ui, &self.t, "local-rescan", right, cy, "Rescan") {
+                crate::local::rescan();
             }
-            if let Some(cy) = self.row(ui, pg, "Rescan", "Picks up songs added, changed or removed") {
-                if button(ui, &self.t, "local-rescan", right, cy, "Rescan") {
-                    crate::local::rescan();
-                }
-            }
+            self.gate(ui, pg, cy, "local-rescan", none);
         }
     }
     #[allow(unused_variables)]
@@ -2461,12 +2494,14 @@ impl App {
                 toggle(ui, &self.t, "spconnect", right, cy, &mut self.opts.spotify_connect);
             }
         }
+        let src_off = (!s.enabled).then_some("Needs this source turned on");
         if has("home") {
             if let Some(cy) = self.row(ui, pg, "Show on Home", "") {
                 let mut on = s.home;
                 if toggle(ui, &t, &format!("src-home-{}", s.id), right, cy, &mut on) {
                     self.sources.patch(&ctx, &s.id, json!({ "home": on }), false, |s| s.home = on);
                 }
+                self.gate(ui, pg, cy, "src-home", src_off);
             }
         }
         if has("search") {
@@ -2475,6 +2510,7 @@ impl App {
                 if toggle(ui, &t, &format!("src-search-{}", s.id), right, cy, &mut on) {
                     self.sources.patch(&ctx, &s.id, json!({ "search": on }), false, |s| s.search = on);
                 }
+                self.gate(ui, pg, cy, "src-search", src_off);
             }
         }
         if has("library") {
@@ -2483,6 +2519,7 @@ impl App {
                 if toggle(ui, &t, &format!("src-shuffle-{}", s.id), right, cy, &mut on) {
                     self.sources.patch(&ctx, &s.id, json!({ "shuffle": on }), false, |s| s.shuffle = on);
                 }
+                self.gate(ui, pg, cy, "src-shuffle", src_off);
             }
         }
         if server {
@@ -2967,9 +3004,11 @@ impl App {
             self.revert(ui, pg, |o, d| o.notify_ended = d.notify_ended);
             toggle(ui, &self.t, "notify-ended", pg.right(), cy, &mut self.opts.notify_ended);
         }
+        let silent = !(self.opts.notify_requests || self.opts.notify_people || self.opts.notify_ended);
         if let Some(cy) = self.row(ui, pg, "Only when Serafin is in the background", "Not while the window is in front") {
             self.revert(ui, pg, |o, d| o.notify_background = d.notify_background);
             toggle(ui, &self.t, "notify-background", pg.right(), cy, &mut self.opts.notify_background);
+            self.gate(ui, pg, cy, "notify-background", silent.then_some("Needs a party notification turned on"));
         }
     }
 
@@ -3052,7 +3091,10 @@ impl App {
                     _ => c.send_likes = v,
                 });
             }
+            self.gate(ui, pg, cy, key, (i > 0 && !c.enabled).then_some("Needs Scrobble songs"));
         }
+        // The play timer is shared with ListenBrainz.
+        let idle = (!c.enabled && !self.scrobbler.lb().is_some_and(|l| l.logged_in && l.enabled)).then_some("Needs Scrobble songs");
         if let Some(cy) = self.row(ui, pg, "Scrobble after", "How much of a song must play") {
             const PCT: [f32; 4] = [0.3, 0.5, 0.7, 0.9];
             let cur = PCT.iter().position(|p| (p - c.delay_percent).abs() < 0.01).unwrap_or(usize::MAX);
@@ -3060,6 +3102,7 @@ impl App {
             if sel != cur && sel < PCT.len() {
                 self.scrobbler.set(&ctx, json!({ "delayPercent": PCT[sel] }), |c| c.delay_percent = PCT[sel]);
             }
+            self.gate(ui, pg, cy, "lfm-pct", idle);
         }
         if let Some(cy) = self.row(ui, pg, "Or after at most", "Long songs count once this much has played") {
             const SECS: [u32; 4] = [60, 120, 180, 240];
@@ -3068,6 +3111,7 @@ impl App {
             if sel != cur && sel < SECS.len() {
                 self.scrobbler.set(&ctx, json!({ "delaySeconds": SECS[sel] }), |c| c.delay_seconds = SECS[sel]);
             }
+            self.gate(ui, pg, cy, "lfm-secs", idle);
         }
         if let Some(cy) = self.row(ui, pg, "Minimum song length", "Shorter songs are never scrobbled") {
             const MIN: [u32; 4] = [0, 30, 60, 120];
@@ -3076,6 +3120,7 @@ impl App {
             if sel != cur && sel < MIN.len() {
                 self.scrobbler.set(&ctx, json!({ "minDuration": MIN[sel] }), |c| c.min_duration = MIN[sel]);
             }
+            self.gate(ui, pg, cy, "lfm-min", idle);
         }
     }
 
@@ -3116,6 +3161,7 @@ impl App {
             if toggle(ui, &t, id, right, cy, &mut v) {
                 self.scrobbler.lb_call(&ctx, "PUT", "/listenbrainz", json!({ key: v }));
             }
+            self.gate(ui, pg, cy, id, (key == "nowPlaying" && !c.enabled).then_some("Needs Scrobble songs"));
         }
     }
 
@@ -3313,7 +3359,9 @@ impl App {
 pub fn set_scale(ctx: &egui::Context, pct: u8) {
     let z = pct.clamp(50, 200) as f32 / 100.;
     ctx.set_zoom_factor(z);
-    ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(vec2(800. * z, 560. * z)));
+    // The phone layout fills the window, so its window may stay as small as a small phone.
+    let (w, h) = if crate::phone::is_phone() { (300., 400.) } else { (800., 560.) };
+    ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(vec2(w * z, h * z)));
 }
 
 /// Points per mouse-wheel notch (egui's own default is 40).
@@ -3331,7 +3379,7 @@ impl Opts {
     pub fn apply_globals(&self) {
         crate::gfx::set_cover_limit(self.image_cache);
         crate::viz::set_fps(self.viz_fps);
-        crate::gfx::CROP_VIDEOS.store(self.crop_videos, std::sync::atomic::Ordering::Relaxed);
+        crate::gfx::CROP_VIDEOS.store(self.crop_videos || self.cover_style == 2, std::sync::atomic::Ordering::Relaxed);
         crate::glass::set_liquid(self.liquid_glass);
         let m = [self.hide_recents, self.hide_moods, self.hide_top_picks, self.hide_shorts, self.music_only].iter().enumerate().fold(0, |m, (i, on)| m | (*on as u8) << i);
         crate::data::HOME_HIDE.store(m, std::sync::atomic::Ordering::Relaxed);
@@ -3385,6 +3433,9 @@ pub(crate) fn toggle(ui: &egui::Ui, t: &crate::theme::Theme, key: &str, right: f
         }
         return crate::phone::controls::switch(ui, t, ("settings", key), right, cy, on);
     }
+    if crate::glass::liquid_on() {
+        return crate::liquid::switch_desktop(ui, t, ("settings", key), right, cy, on);
+    }
     let r = Rect::from_min_size(pos2(right - 40., cy - 12.), vec2(40., 24.));
     let hit = press(ui, ("settings", key), r);
     let k = ui.ctx().calm_bool_ease(ui.scope_id().with(("settings-sw", key)), *on, 0.15, ease_out);
@@ -3431,6 +3482,14 @@ fn pill_button(ui: &egui::Ui, t: &crate::theme::Theme, key: &str, right: f32, cy
     let p = ui.painter();
     let w = text_w(p, text, font_w(13., Weight::Semi)) + 32.;
     let r = Rect::from_center_size(pos2(right - w / 2., cy), vec2(w, 36.));
+    if crate::glass::liquid_on() {
+        let rose = if t.dark { Color32::from_rgb(0xff, 0x9f, 0xb4) } else { Color32::from_rgb(0xd9, 0x38, 0x48) };
+        let fill = if on_release { rose.gamma_multiply(0.18) } else { t.s3 };
+        let ink = if on_release { rose } else { t.tx };
+        let (hit, gel) = crate::liquid::plain_press_button(ui, t, ("settings", key), r, 18., fill, false);
+        ui.painter().text(gel.rect.center(), Align2::CENTER_CENTER, text, font_w(13. * gel.scale, Weight::Semi), ink);
+        return hit.clicked();
+    }
     let hit = press(ui, ("settings", key), r);
     p.rect_filled(r, rad(18.), if hit.hovered() { t.s3.lerp_to_gamma(t.tx, 0.1) } else { t.s3 });
     p.text(r.center(), Align2::CENTER_CENTER, text, font_w(13., Weight::Semi), t.tx);
@@ -3468,6 +3527,9 @@ fn segmented(ui: &egui::Ui, t: &crate::theme::Theme, key: &str, right: f32, cy: 
         let mut s = sel;
         crate::phone::controls::segmented(ui, t, ("settings", key), under(ui, 48.), opts, &mut s);
         return s;
+    }
+    if crate::glass::liquid_on() {
+        return crate::liquid::segmented_desktop(ui, t, ("settings", key), right, cy, opts, sel);
     }
     let p = ui.painter();
     let ws: Vec<f32> = opts.iter().map(|o| text_w(p, o, font_w(13., Weight::Medium)) + 28.).collect();
@@ -3518,6 +3580,13 @@ fn slider(ui: &egui::Ui, t: &crate::theme::Theme, key: &str, l: f32, r: f32, cy:
         *v = vf.round() as u8;
         return changed;
     }
+    if crate::glass::liquid_on() {
+        let mut vf = *v as f32;
+        let track = Rect::from_min_max(pos2(l, cy - 12.), pos2(r, cy + 12.));
+        let changed = crate::liquid::slider_desktop(ui, t, ("settings", key), track, &mut vf, 0., 12., 1.);
+        *v = vf.round() as u8;
+        return changed;
+    }
     const MAX: f32 = 12.;
     let track = Rect::from_min_max(pos2(l, cy - 12.), pos2(r, cy + 12.));
     crate::phone::scroll::keep(ui.ctx(), track);
@@ -3544,6 +3613,18 @@ fn picker_pill(ui: &egui::Ui, t: &crate::theme::Theme, key: impl std::hash::Hash
         return pill_under(ui, t, key, text);
     }
     let r = Rect::from_min_size(pos2(right - 200., cy - 16.), vec2(200., 32.));
+    if crate::glass::liquid_on() {
+        let (hit, gel) = crate::liquid::plain_press_button(ui, t, key, r, 16., t.s1, false);
+        let body = gel.rect;
+        let p = ui.painter();
+        p.rect_stroke(body, rad(16.), egui::Stroke::new(1., t.edge()), egui::StrokeKind::Inside);
+        trunc(p, pos2(body.min.x + 14., body.center().y), (body.width() - 42.).max(0.), text, font_w(13. * gel.scale, Weight::Medium), t.tx);
+        let c = pos2(body.max.x - 16., body.center().y);
+        let s = egui::Stroke::new(1.8, t.tm);
+        p.line_segment([c + vec2(-4., -2.) * gel.scale, c + vec2(0., 2.) * gel.scale], s);
+        p.line_segment([c + vec2(0., 2.) * gel.scale, c + vec2(4., -2.) * gel.scale], s);
+        return hit.clicked();
+    }
     let hit = press(ui, key, r);
     let p = ui.painter();
     p.rect_filled(r, rad(16.), if hit.hovered() { t.s3 } else { t.s1 });
@@ -3590,6 +3671,9 @@ fn stepper(ui: &egui::Ui, t: &crate::theme::Theme, key: &str, right: f32, cy: f3
     }
     let track = Rect::from_min_size(pos2(right - 136., cy - 16.), vec2(136., 32.));
     ui.painter().rect_filled(track, rad(16.), t.s1);
+    if crate::glass::liquid_on() {
+        ui.painter().rect_stroke(track, rad(16.), egui::Stroke::new(1., t.edge()), egui::StrokeKind::Inside);
+    }
     ui.painter().text(track.center(), Align2::CENTER_CENTER, label, font_w(13., Weight::Medium), t.tx);
     let mut out = 0;
     for (i, (on, dx)) in [(can_dec, 16.), (can_inc, 120.)].into_iter().enumerate() {

@@ -4,7 +4,7 @@
 use super::sheet::{self, button, message, title};
 use crate::app::{App, PlayerView};
 use crate::gfx::{bezier, blur_galley, font, font_w, icon, reduced_motion, trunc, tween, Weight};
-use crate::party::{Closed, MAX};
+use crate::party::{Closed, MemberStatus, MAX, REACTIONS};
 use crate::theme::Theme;
 use eframe::egui::{self, lerp, pos2, vec2, Align2, Color32, Context, Id, Rect, Sense, Ui};
 
@@ -392,7 +392,16 @@ impl App {
             let (n, line) = {
                 let room = self.party.room.as_ref().unwrap();
                 let n = room.members.iter().filter(|m| m.connected).count();
-                let syncing: Vec<&str> = room.members.iter().filter(|m| m.connected && room.waiting.contains(&m.id)).map(|m| m.name.as_str()).collect();
+                let syncing: Vec<&str> = room
+                    .members
+                    .iter()
+                    .filter(|m| {
+                        m.connected
+                            && (room.waiting.contains(&m.id)
+                                || room.member_status.get(&m.id).is_some_and(|(s, _)| matches!(s, MemberStatus::Matching | MemberStatus::Loading)))
+                    })
+                    .map(|m| m.name.as_str())
+                    .collect();
                 let line = if syncing.is_empty() { format!("{n} listening · all in sync") } else { format!("{n} listening · {} syncing…", syncing.join(", ")) };
                 (n, line)
             };
@@ -404,6 +413,7 @@ impl App {
             let spring = |x| bezier(0.3, 1.25, 0.5, 1., x);
 
             // Scattered bubble cluster (same layout as the top-bar party pill).
+            let mut face_centers: Vec<(String, egui::Pos2)> = Vec::with_capacity(self.party.faces.len());
             ui.scope(|ui| {
                 ui.shrink_clip_rect(r);
                 let ik = tween(&ctx, Id::NULL.with("strip-party-alone"), alone as u8 as f32, secs(0.28), crate::gfx::ease_out);
@@ -429,7 +439,16 @@ impl App {
                     let [x, y, d] = std::array::from_fn(|j| tween(&ctx, Id::NULL.with(("strip-party-seat", f.serial, j)), f.at[j], secs(0.42), spring));
                     let c = pos2(host_x + x * BUBBLE_SCALE, cy + y * BUBBLE_SCALE);
                     let rad = d * 0.5 * BUBBLE_SCALE * (0.3 + 0.7 * fk);
+                    if !f.gone {
+                        face_centers.push((f.id.clone(), c));
+                    }
                     let asking = self.party.room.as_ref().is_some_and(|rm| rm.requests.iter().any(|q| q.0 == f.id) && !rm.members.iter().any(|m| m.connected && m.id == f.id));
+                    let st = self.party.room.as_ref().and_then(|rm| rm.member_status.get(&f.id).map(|(s, _)| *s));
+                    let sitting = !asking && st == Some(MemberStatus::SittingOut);
+                    let loading_or_matching = !asking
+                        && !sitting
+                        && (matches!(st, Some(MemberStatus::Matching | MemberStatus::Loading))
+                            || self.party.room.as_ref().is_some_and(|rm| rm.waiting.contains(&f.id)));
                     let see_through = tween(&ctx, Id::NULL.with(("strip-party-asking", f.serial)), asking as u8 as f32, secs(0.28), crate::gfx::ease_out);
                     let blink = if !asking || reduced_motion() {
                         0.5
@@ -437,7 +456,8 @@ impl App {
                         ctx.request_repaint_after(std::time::Duration::from_millis(40));
                         0.5 + 0.2 * (ctx.input(|in_| in_.time) * std::f64::consts::TAU / 1.6).sin() as f32
                     };
-                    let solid = 1. - see_through * (1. - blink);
+                    let dim = if sitting { 0.38 } else { 1. };
+                    let solid = (1. - see_through * (1. - blink)) * dim;
                     let av = f.avatar.clone();
                     let nm = f.name.clone();
                     ui.scope(|ui| {
@@ -445,8 +465,12 @@ impl App {
                         ui.painter().circle_filled(c, rad + 1.5, t.s0);
                         self.avatar(ui, Some(av.as_str()).filter(|u| !u.is_empty()), c, rad, Some(&nm));
                     });
+                    if loading_or_matching {
+                        crate::party::paint_bubble_ring(&ctx, ui.painter(), c, rad, fk.clamp(0., 1.), t.ax);
+                    }
                 }
             });
+            crate::party::paint_reactions(ui, r, &self.party.reactions, &face_centers, t.tx);
             p.rect_stroke(body, body.height() / 2., egui::Stroke::new(1., Color32::from_white_alpha(28)), egui::StrokeKind::Inside);
 
             if content_a > 0.01 {
@@ -593,10 +617,16 @@ impl App {
                     ui.painter().circle_filled(c, 20., t.s3);
                     ui.painter().text(c, Align2::CENTER_CENTER, m.name.chars().next().unwrap_or('?').to_uppercase().to_string(), font_w(15., Weight::Semi), t.tf);
                 }
+                let status = room.member_status.get(&m.id).map(|(s, _)| *s);
+                let you_sitting = you && (self.party.sitting_out.is_some() || status == Some(MemberStatus::SittingOut));
                 let (state, col) = if !m.connected {
                     ("Offline".to_string(), t.tm)
-                } else if room.waiting.contains(&m.id) {
-                    ("Syncing…".to_string(), AMBER)
+                } else if status == Some(MemberStatus::SittingOut) || you_sitting {
+                    ("Sitting out".to_string(), AMBER)
+                } else if status == Some(MemberStatus::Matching) {
+                    ("Matching…".to_string(), AMBER)
+                } else if status == Some(MemberStatus::Loading) || room.waiting.contains(&m.id) {
+                    ("Loading…".to_string(), AMBER)
                 } else if you && !host && self.party.stray() {
                     ("Out of sync".to_string(), ROSE)
                 } else if let Some((_, ms)) = room.drifting.iter().find(|d| d.0 == m.id && m.id != room.host_id) {
@@ -605,10 +635,18 @@ impl App {
                     ("Synced".to_string(), t.tm)
                 };
                 let kick = host && !you;
-                let tw = r.width() - 56. - if kick { 48. } else { 24. };
+                let retry_w = 74.;
+                let tw = r.width() - 56. - if kick { 48. } else if you_sitting { retry_w + 12. } else { 24. };
                 let nm = format!("{}{}", if m.id == room.host_id { "♛ " } else { "" }, if you { "You".to_string() } else { m.name.clone() });
                 trunc(ui.painter(), pos2(r.min.x + 56., r.center().y - 9.), tw, &nm, font_w(16., Weight::Medium), if m.connected { t.tx } else { t.tm });
                 trunc(ui.painter(), pos2(r.min.x + 56., r.center().y + 10.), tw, &state, font(13.), col);
+                if you_sitting {
+                    let rb = Rect::from_center_size(pos2(r.max.x - retry_w * 0.5, r.center().y), vec2(retry_w, 34.));
+                    if button_small(ui, t, "Retry", CREAM, INK, rb) {
+                        let c = ctx.clone();
+                        act = Some(Box::new(move |a: &mut App| a.party_retry(&c)));
+                    }
+                }
                 if kick {
                     let x = Rect::from_center_size(pos2(r.max.x - 22., r.center().y), vec2(44., 44.));
                     icon(ui, icon!("x"), x.center(), 18., t.tm);
@@ -616,6 +654,19 @@ impl App {
                         let id = m.id.clone();
                         act = Some(Box::new(move |a: &mut App| a.party.kick(&id)));
                     }
+                }
+            }
+            label(ui, t, "React");
+            let (rrow, _) = ui.allocate_exact_size(vec2(w, 42.), Sense::hover());
+            let rgap = 6.;
+            let rbw = (w - rgap * 5.) / 6.;
+            for (idx, emoji) in REACTIONS.iter().enumerate() {
+                let br = Rect::from_min_size(pos2(rrow.min.x + idx as f32 * (rbw + rgap), rrow.min.y), vec2(rbw, 42.));
+                let (hit, gel) = super::liquid::plain_press_button(ui, t, ("preact", idx), br, 12., btn_bg, glass);
+                ui.painter().text(gel.rect.center(), Align2::CENTER_CENTER, *emoji, font(18. * gel.scale), t.tx);
+                if hit.clicked() {
+                    let em = (*emoji).to_string();
+                    act = Some(Box::new(move |a: &mut App| a.party.react(&em)));
                 }
             }
             if !self.opts.party_auto_sync && !host && (self.party.stray() || room.drifting.iter().any(|d| d.0 == room.me)) {

@@ -171,40 +171,120 @@ impl App {
 
     /// `open_t` is the 0..1 expansion progress; text fades with it and the filter row grows with it.
     pub fn library(&mut self, ui: &mut egui::Ui, rect: Rect, open_t: f32) {
-        let t = self.t;
+        let base_t = self.t;
+        let liquid = crate::glass::liquid_on();
+        let outer_p = ui.painter().clone();
+        let (t, glass_dark) = if liquid {
+            let bd = crate::liquid::surface_adaptive(
+                &outer_p,
+                &base_t,
+                ui.scope_id().with("lib-rail"),
+                rect,
+                crate::glass::rounded((rect.width(), rect.height()), 20.),
+                20.,
+                crate::liquid::MaterialKind::Regular,
+                1.0,
+                None,
+                None,
+                true,
+            );
+            outer_p.rect_stroke(
+                rect,
+                rad(20.),
+                egui::Stroke::new(1., if base_t.dark { egui::Color32::WHITE.gamma_multiply(0.11) } else { egui::Color32::WHITE.gamma_multiply(0.55) }),
+                egui::StrokeKind::Inside,
+            );
+            (bd.ink_theme(&base_t), bd.darkness)
+        } else {
+            (base_t, base_t.dark as u8 as f32)
+        };
+        crate::liquid::with_on_glass(liquid, || {
         let mut owned = App::region(ui, rect);
         let ui = &mut owned;
         let p = ui.painter().clone();
         self.sync_library(ui.ctx());
         let ta = ((open_t - 0.35) / 0.65).clamp(0., 1.); // text opacity
         let (x0, x1) = (rect.min.x + 8., rect.max.x - 8.);
-        let mut y = rect.min.y + 12.;
+        let mut y = rect.min.y + if liquid { 6. } else { 12. };
 
-        // Page nav: 4 rows, icon slot fixed 26px from the row's left edge.
+        // In liquid glass mode, the floating sidebar carries the brand mark at its top (level with the toolbar, `BAR_Y`).
+        if liquid {
+            let brand_r = Rect::from_min_size(pos2(x0, y), vec2(x1 - x0, 32.));
+            // 4pt down to sit on the toolbar's row; the rows below have room and stay put.
+            let brand_r = brand_r.translate(vec2(0., 4.));
+            let br = ui.interact(brand_r, ui.scope_id().with("rail-brand"), Sense::click());
+            if br.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if br.clicked() {
+                self.go(Route::Home);
+            }
+            self.draw_brand_logo(ui, pos2(x0 + 26., brand_r.center().y));
+            if open_t >= 0.05 && ta > 0.01 {
+                let bw = (x1 - x0 - 60.).max(0.);
+                if bw > 4. {
+                    trunc(&p, pos2(x0 + 54., brand_r.center().y), bw, "Serafin", font_w(15., Weight::Bold), t.tx.gamma_multiply(ta));
+                }
+            }
+            y += 32. + 10.;
+        }
+
+        let sel_fill = if liquid {
+            crate::liquid::SurfaceColors::glass_strong_fill(glass_dark)
+        } else {
+            t.axc
+        };
+        let row_rad = if liquid { 12. } else { 10. };
+        let subtle_fill = if liquid {
+            crate::liquid::SurfaceColors::glass_fill(glass_dark)
+        } else {
+            t.s2
+        };
+
+        // Page nav: 3 rows, icon slot fixed 26px from the row's left edge.
         let auto = self.opts.auto_playlists;
         for (i, (label, ic, icf, route)) in NAV.iter().enumerate().filter(|(_, n)| auto || !matches!(n.3, Route::History)) {
             let row = Rect::from_min_size(pos2(x0, y), vec2(x1 - x0, 38.));
             let on = self.route == *route;
             let col = if on { t.tx } else { t.tm };
-            if tonal(ui, &t, ("nav", i), row, 10., on.then_some(t.axc)).clicked() {
+            let ic_col = if on && liquid { t.ax } else { col };
+            let resp = tonal(ui, &t, ("nav", i), row, row_rad, on.then_some(sel_fill));
+            if !self.lib_open {
+                crate::tip::tip(&resp, &base_t, label, false);
+            }
+            if resp.clicked() {
                 self.go(*route);
             }
-            icon(ui, if on { icf } else { ic }, pos2(row.min.x + 26., row.center().y), 18., col);
-            trunc(&p, pos2(row.min.x + 56., row.center().y), 160., label, if on { font_w(13., Weight::Medium) } else { font(13.) }, col.gamma_multiply(ta));
+            icon(ui, if on { icf } else { ic }, pos2(row.min.x + 26., row.center().y), 18., ic_col);
+            if open_t >= 0.05 && ta > 0.01 {
+                let tw = (row.width() - 62.).clamp(0., 160.);
+                if tw > 4. {
+                    trunc(&p, pos2(row.min.x + 56., row.center().y), tw, label, if on { font_w(13., Weight::Semi) } else { font(13.) }, col.gamma_multiply(ta));
+                }
+            }
             y += 39.;
         }
         y += 5. + 8.;
 
         // Header: collapse button keeps its position; title fades.
         let hdr_c = pos2(x0 + 26., y + 16.);
-        if icon_button(ui, &t, "lib-toggle", hdr_c, 32., icon!("col"), 16., t.tm).clicked() {
+        let toggle_r = icon_button(ui, &t, "lib-toggle", hdr_c, 32., icon!("col"), 16., t.tm);
+        if !self.lib_open {
+            crate::tip::tip(&toggle_r, &base_t, "Expand library", false);
+        }
+        if toggle_r.clicked() {
             self.lib_open = !self.lib_open;
         }
-        trunc(&p, pos2(x0 + 58., y + 16.), (x1 - x0 - 58. - 76.).clamp(0., 180.), "Your library", font_w(14., Weight::Semi), t.tx.gamma_multiply(ta));
-        if self.lib_open && open_t > 0.5 {
+        if open_t >= 0.05 && ta > 0.01 {
+            let tw = (x1 - x0 - 58. - 76.).clamp(0., 180.);
+            if tw > 4. {
+                trunc(&p, pos2(x0 + 58., y + 16.), tw, "Your library", font_w(14., Weight::Semi), t.tx.gamma_multiply(ta));
+            }
+        }
+        if self.lib_open && open_t > 0.55 {
             if !self.sources.with_cap("playlist_write").is_empty() {
                 let r = icon_button(ui, &t, "lib-new", pos2(x1 - 52., y + 16.), 32., icon!("plus"), 16., t.tm.gamma_multiply(ta));
-                crate::tip::tip(&r, &t, "New playlist", false);
+                crate::tip::tip(&r, &base_t, "New playlist", false);
                 if r.clicked() {
                     self.new_playlist(pos2(x1 - 52., y + 36.), vec![]);
                 }
@@ -212,7 +292,7 @@ impl App {
             let busy = self.lib_shuffle.is_some();
             let c = pos2(x1 - 16., y + 16.);
             let r = icon_button(ui, &t, "lib-shuffle", c, 32., icon!("shuf"), 16., if busy { t.tf } else { t.tm }.gamma_multiply(ta));
-            crate::tip::tip(&r, &t, if busy { "Gathering your library…" } else { "Shuffle your library" }, false);
+            crate::tip::tip(&r, &base_t, if busy { "Gathering your library…" } else { "Shuffle your library" }, false);
             if r.clicked() {
                 self.shuffle_library(ui.ctx());
             }
@@ -221,21 +301,26 @@ impl App {
 
         // Search: real text input when open, plain icon button when collapsed.
         let sr = Rect::from_min_size(pos2(x0, y), vec2(x1 - x0 - 36. * open_t, 32.));
+        let sr_rad = if liquid { 16. } else { 8. };
         let search_id = egui::Id::unique("lib-search");
-        p.rect_filled(sr, rad(8.), t.s2.gamma_multiply(open_t));
+        if ta > 0.01 {
+            p.rect_filled(sr, rad(sr_rad), subtle_fill.gamma_multiply(ta));
+        }
         if !self.lib_open {
-            if tonal(ui, &t, "lib-search-btn", sr, 8., None).clicked() {
+            let r = tonal(ui, &t, "lib-search-btn", sr, sr_rad, None);
+            crate::tip::tip(&r, &base_t, "Search your library", false);
+            if r.clicked() {
                 self.lib_open = true;
                 self.focus_lib_search = true;
             }
-        } else if open_t > 0.5 {
+        } else if open_t > 0.55 {
             let edit = Rect::from_min_size(pos2(sr.min.x + 48., sr.min.y), vec2((sr.max.x - sr.min.x - 56.).max(0.), 32.));
             if self.focus_lib_search {
                 ui.memory_mut(|m| m.request_focus(search_id));
                 self.focus_lib_search = false;
             }
             if ui.memory(|m| m.has_focus(search_id)) {
-                p.rect_stroke(sr, rad(8.), egui::Stroke::new(2., t.ax), egui::StrokeKind::Inside);
+                p.rect_stroke(sr, rad(sr_rad), egui::Stroke::new(1.75, t.ax), egui::StrokeKind::Inside);
             }
             ui.put(edit, egui::TextEdit::singleline(&mut self.lib_search).id(search_id).frame(egui::Frame::NONE).align(egui::Align2::LEFT_CENTER)
                 .font(font(12.5)).hint_text(egui::RichText::new("Search your library").color(t.tm)).desired_width(edit.width()));
@@ -246,9 +331,14 @@ impl App {
         let vb = Rect::from_min_size(pos2(x1 - 32., y), vec2(32., 32.));
         if !self.lib_open {
             self.lib_menu = false;
-        } else if open_t > 0.5 {
+        } else if open_t > 0.55 {
             let r = ui.interact(vb, ui.scope_id().with("lib-view"), Sense::click());
-            p.rect_filled(vb, rad(8.), if r.is_pointer_button_down_on() || r.hovered() { t.s3 } else { t.s2 });
+            let vb_fill = if r.is_pointer_button_down_on() || r.hovered() {
+                if liquid { sel_fill } else { t.s3 }
+            } else {
+                subtle_fill
+            };
+            p.rect_filled(vb, rad(sr_rad), vb_fill.gamma_multiply(ta));
             if r.hovered() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
@@ -256,13 +346,13 @@ impl App {
                 self.lib_menu = !self.lib_menu;
             }
             let cur = VIEWS.iter().find(|v| v.0 == self.lib_view).map_or(icon!("vl"), |v| v.1);
-            icon(ui, cur, vb.center(), 16., t.tm);
+            icon(ui, cur, vb.center(), 16., t.tm.gamma_multiply(ta));
         }
         let segs: Vec<_> = VIEWS.iter().enumerate().map(|(i, (v, ic, tip))| (10 + i, *ic, *tip, *v == self.lib_view)).collect();
         let mut items = vec![Item::Heading("Sort by")];
         items.extend(SORTS.iter().enumerate().map(|(i, (s, l))| Item::Check(i, l, *s == self.lib_sort)));
         items.extend([Item::Heading("View as"), Item::Seg(&segs)]);
-        match menu::show(ui.ctx(), &t, "lib-menu", &mut self.lib_menu, pos2(x0, vb.max.y + 6.), vb, &items) {
+        match menu::show(ui.ctx(), &base_t, "lib-menu", &mut self.lib_menu, pos2(x0, vb.max.y + 6.), vb, &items) {
             Some(i) if i < 10 => self.lib_sort = SORTS[i].0,
             Some(i) => self.lib_view = VIEWS[i - 10].0,
             None => {}
@@ -271,9 +361,10 @@ impl App {
 
         // Filters: height eases to 0 when collapsed, pulling the list up.
         let fh = 30. * open_t;
-        if open_t > 0.02 {
+        if open_t >= 0.05 && ta > 0.01 {
             let mut x = x0 + 6.;
             let fp = p.with_clip_rect(Rect::from_min_size(pos2(rect.min.x, y), vec2(rect.width(), fh)));
+            let on_ink = if liquid { if t.dark { egui::Color32::from_gray(14) } else { egui::Color32::WHITE } } else { t.s0 };
             for (i, f) in FILTERS.iter().enumerate() {
                 let on = i == self.lib_filter;
                 let w = text_w(&p, f, font(12.)) + 20.;
@@ -285,9 +376,9 @@ impl App {
                 if resp.hovered() {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
-                fp.rect_filled(r, rad(13.), if on { t.tx } else { t.s2 }.gamma_multiply(open_t));
+                fp.rect_filled(r, rad(13.), if on { t.tx } else { subtle_fill }.gamma_multiply(ta));
                 fp.text(r.center(), Align2::CENTER_CENTER, f, if on { font_w(12., Weight::Medium) } else { font(12.) },
-                    if on { t.s0 } else if resp.hovered() { t.tx } else { t.tm }.gamma_multiply(open_t));
+                    if on { on_ink } else if resp.hovered() { t.tx } else { t.tm }.gamma_multiply(ta));
                 x += w + 4.;
             }
         }
@@ -326,7 +417,7 @@ impl App {
         let mut open_item: Option<(Route, &'static str, String)> = None;
         let mut play_req: Option<crate::data::Item> = None;
         let mut menu_at: Option<(egui::Pos2, Target)> = None;
-        let list = Rect::from_min_max(pos2(rect.min.x, y), rect.max);
+        let list = Rect::from_min_max(pos2(rect.min.x, y), pos2(rect.max.x, rect.max.y - if liquid { 10. } else { 0. }));
         let mut lui = App::region(ui, list);
         lui.spacing_mut().item_spacing = vec2(0., 0.);
         lui.set_opacity(va);
@@ -345,11 +436,16 @@ impl App {
                         let on = if offline { self.route == Route::Downloads } else { ix == cur && on_item };
                         let ax = x0 + if view == LibView::Grid { 3. } else { 0. } + c as f32 * (cw + gap);
                         let cell = Rect::from_min_size(pos2(ax, row.min.y), vec2(cw, if view == LibView::Grid { cw } else { row_h }));
-                        let hit = tonal(ui, &t, ("li", ix), cell, if view == LibView::Grid { 6. } else { 10. }, (on && view != LibView::Grid).then_some(t.axc));
+                        let hit = tonal(ui, &t, ("li", ix), cell, if view == LibView::Grid { 8. } else { row_rad }, (on && view != LibView::Grid).then_some(sel_fill));
                         if let Some(why) = &it.off {
-                            crate::tip::tip(&hit, &t, why, false);
-                        } else if hit.hovered() && !offline {
-                            self.data.detail(ui.ctx(), it.endpoint(), &it.id);
+                            crate::tip::tip(&hit, &base_t, why, false);
+                        } else {
+                            if !self.lib_open {
+                                crate::tip::tip(&hit, &base_t, &it.title, false);
+                            }
+                            if hit.hovered() && !offline {
+                                self.data.detail(ui.ctx(), it.endpoint(), &it.id);
+                            }
                         }
                         if hit.clicked() {
                             if let Some(why) = &it.off {
@@ -416,16 +512,20 @@ impl App {
                         } else {
                             let dy = if view == LibView::List { 8. } else { 9. };
                             let fade = if view == LibView::List { ta } else { 1. };
-                            trunc(&tp, pos2(tx, ty - if view == LibView::List { dy } else { 0. }), tw, &it.title, font_w(13., Weight::Medium), t.tx.gamma_multiply(fade));
-                            let sy = ty + if view == LibView::List { 9. } else { 17. };
-                            let pw = pin_mark(tx, sy, t.ax.gamma_multiply(fade));
-                            let dx = pw + if fade > 0.5 { self.source_mark_if(ui, ((lib_mixed || off) && !offline).then_some(it.source.as_deref().unwrap_or("yt")), off, tx + pw, sy, t.tm) } else { 0. };
-                            trunc(&tp, pos2(tx + dx, sy), (tw - dx).max(0.), &it.sub, font(12.), t.tm.gamma_multiply(fade));
+                            if fade > 0.01 && tw > 4. {
+                                trunc(&tp, pos2(tx, ty - if view == LibView::List { dy } else { 0. }), tw, &it.title, font_w(13., Weight::Medium), t.tx.gamma_multiply(fade));
+                                let sy = ty + if view == LibView::List { 9. } else { 17. };
+                                let pw = pin_mark(tx, sy, t.ax.gamma_multiply(fade));
+                                let dx = pw + if fade > 0.5 { self.source_mark_if(ui, ((lib_mixed || off) && !offline).then_some(it.source.as_deref().unwrap_or("yt")), off, tx + pw, sy, t.tm) } else { 0. };
+                                trunc(&tp, pos2(tx + dx, sy), (tw - dx).max(0.), &it.sub, font(12.), t.tm.gamma_multiply(fade));
+                            }
                         }
                     }
                 }
             });
-        scroll_fades(&lui, &out, t.s0);
+        if !liquid {
+            scroll_fades(&lui, &out, t.s0);
+        }
         if let Some((r, kind, id)) = open_item {
             if r == Route::Downloads {
                 self.go(r);
@@ -444,6 +544,7 @@ impl App {
         if let Some(m) = menu_at {
             self.ctx_menu = Some(m);
         }
+        });
     }
 }
 

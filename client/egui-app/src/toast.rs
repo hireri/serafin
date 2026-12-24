@@ -88,9 +88,9 @@ pub fn show(ctx: &Context, t: &Theme, lift: f32) {
                 ctx.request_repaint();
             }
             let e = k;
-            let liquid_phone = phone && crate::glass::liquid_on();
-            // Phone: the mockup's light pill with dark ink (or liquid THICK glass when enabled).
-            let (bg, ink, edge) = if liquid_phone {
+            let liquid = crate::glass::liquid_on();
+            // Liquid glass pill (phone and desktop) or phone light pill / desktop solid pill.
+            let (bg, ink, edge) = if liquid {
                 let ink = if x.error {
                     if t.dark { Color32::from_rgb(0xff, 0x8a, 0x95) } else { Color32::from_rgb(0xb0, 0x2a, 0x3a) }
                 } else if t.dark {
@@ -113,8 +113,8 @@ pub fn show(ctx: &Context, t: &Theme, lift: f32) {
             let size = vec2(left + galley.size().x + gap + btn_w + right, h);
             let (rect, r) = ui.allocate_exact_size(size, Sense::click());
             let p = ui.painter();
-            if liquid_phone {
-                crate::phone::liquid::toast_bg(p, t, rect, e);
+            if liquid {
+                crate::liquid::toast_bg(p, t, rect, e);
             } else {
                 p.rect(rect, if phone { 23. } else { 255. }, bg.gamma_multiply(e), Stroke::new(1., edge.gamma_multiply(e)), egui::StrokeKind::Inside);
             }
@@ -127,15 +127,23 @@ pub fn show(ctx: &Context, t: &Theme, lift: f32) {
             p.galley(pos2(rect.min.x + left, gy), galley, ink);
             if x.undo.is_some() {
                 let b = Rect::from_min_size(pos2(rect.max.x - 6. - btn_w, rect.center().y - 17.), vec2(btn_w, 34.));
-                let hit = ui.interact(b, ui.scope_id().with(("undo", i)), Sense::click());
-                let p = ui.painter();
-                let (undo_bg, undo_ink) = if liquid_phone && t.dark {
-                    (Color32::from_rgba_unmultiplied(255, 255, 255, if hit.is_pointer_button_down_on() { 48 } else { 24 }), t.ax)
+                let hit = if liquid {
+                    crate::liquid::with_on_glass(true, || {
+                        let fill = crate::liquid::SurfaceColors::glass_fill(t.dark as u8 as f32).gamma_multiply(e);
+                        let (hit, gel) = crate::liquid::plain_press_button(ui, t, ("undo", i), b, 17., fill, true);
+                        let undo_ink = if t.dark { t.ax } else { Color32::from_rgb(0x7a, 0x2a, 0x36) };
+                        ui.painter().text(gel.rect.center(), Align2::CENTER_CENTER, "Undo", crate::gfx::font_w(13. * gel.scale, crate::gfx::Weight::Bold), undo_ink.gamma_multiply(e));
+                        hit
+                    })
                 } else {
-                    (Color32::from_rgba_unmultiplied(0x1a, 0x12, 0x14, if hit.is_pointer_button_down_on() { 48 } else { 24 }), Color32::from_rgb(0x7a, 0x2a, 0x36))
+                    let hit = ui.interact(b, ui.scope_id().with(("undo", i)), Sense::click());
+                    let p = ui.painter();
+                    let undo_bg = Color32::from_rgba_unmultiplied(0x1a, 0x12, 0x14, if hit.is_pointer_button_down_on() { 48 } else { 24 });
+                    let undo_ink = Color32::from_rgb(0x7a, 0x2a, 0x36);
+                    p.rect_filled(b, 17., undo_bg.gamma_multiply(e));
+                    p.text(b.center(), Align2::CENTER_CENTER, "Undo", crate::gfx::font_w(13., crate::gfx::Weight::Bold), undo_ink.gamma_multiply(e));
+                    hit
                 };
-                p.rect_filled(b, 17., undo_bg.gamma_multiply(e));
-                p.text(b.center(), Align2::CENTER_CENTER, "Undo", crate::gfx::font_w(13., crate::gfx::Weight::Bold), undo_ink.gamma_multiply(e));
                 if hit.clicked() {
                     undone = Some(i);
                 }

@@ -7,7 +7,7 @@ use crate::gfx::{font, font_w, icon_scaled, press, trunc, Weight};
 use crate::theme::Theme;
 use eframe::egui::{self, pos2, vec2, Align2, Color32, Context, CornerRadius, Id, Key, Modifiers, Rect, Sense, Ui, UiBuilder};
 
-const HANDLE_H: f32 = 28.;
+pub(super) const HANDLE_H: f32 = 28.;
 const DANGER: Color32 = Color32::from_rgb(0xff, 0x9f, 0xb4);
 
 pub struct Item<'a> {
@@ -44,6 +44,8 @@ impl<'a> Item<'a> {
 struct Pos {
     /// Where the finger has `u`, while it drags.
     finger: Option<f32>,
+    /// The height it last stood at, floating; it keeps that while sliding or sinking, so it moves as one piece.
+    stood: f32,
     /// Where a release left it above the opening height; `None` is the opening height.
     up: Option<f32>,
     opened: f64,
@@ -55,7 +57,18 @@ const OPEN_SHARE: f32 = 0.66;
 /// Bottom sheet while `*open`; slides in and out with the shared spring. `build` lays out the content (title, rows, buttons) in a ui of the sheet's inner width.
 /// Pulling up grows a tall sheet to the top and then scrolls it (a short one gives a little). Closes (sets `*open = false`) on scrim tap, Esc, or a pull down.
 pub fn sheet(ctx: &Context, t: &Theme, id: impl std::hash::Hash + std::fmt::Debug, open: &mut bool, build: impl FnOnce(&mut Ui)) {
-    sheet_inner(ctx, t, id, open, false, false, false, build);
+    sheet_inner(ctx, t, id, open, false, false, false, 0., build);
+}
+
+/// [`sheet`] that keeps `above` points free over itself, however far it is pulled up.
+pub fn sheet_under(ctx: &Context, t: &Theme, id: impl std::hash::Hash + std::fmt::Debug, open: &mut bool, above: f32, build: impl FnOnce(&mut Ui)) {
+    sheet_inner(ctx, t, id, open, false, false, false, above, build);
+}
+
+/// How far the sheet `id` has come to its opening height, 0..1, and how many points it still lies below that. Both hold
+/// steady when content loading in changes that height.
+pub fn progress(ctx: &Context, id: impl std::hash::Hash + std::fmt::Debug) -> (f32, f32) {
+    ctx.data(|d| d.get_temp(Id::NULL.with(("sheet", id)).with("progress"))).unwrap_or((0., 0.))
 }
 
 /// Bottom sheet that opens straight to its full content height (up to the status bar) instead of stopping at `OPEN_SHARE`.
@@ -69,9 +82,10 @@ pub fn full_sheet(
     paused: bool,
     build: impl FnOnce(&mut Ui),
 ) {
-    sheet_inner(ctx, t, id, open, true, freeze_drag, paused, build);
+    sheet_inner(ctx, t, id, open, true, freeze_drag, paused, 0., build);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn sheet_inner(
     ctx: &Context,
     t: &Theme,
@@ -80,6 +94,7 @@ fn sheet_inner(
     full_open: bool,
     freeze_drag: bool,
     paused: bool,
+    above: f32,
     build: impl FnOnce(&mut Ui),
 ) {
     let id = Id::NULL.with(("sheet", id));
@@ -94,6 +109,10 @@ fn sheet_inner(
         ctx.data_mut(|d| {
             d.insert_temp(sp, Spring::new(0., motion::P.0, motion::P.1));
             d.insert_temp(pid, Pos { opened: now, ..Default::default() });
+            d.insert_temp(id.with("k"), Spring::new(0., motion::P.0, motion::P.1));
+            d.remove::<Spring>(id.with("aim"));
+            // The last menu's height; the first frame measures this one while the sheet is still off screen.
+            d.remove::<f32>(hid);
         });
     } else if !*open && cur.is_some_and(|s| s.settled() && s.x < 0.5) {
         ctx.data_mut(|d| d.remove::<Spring>(sp));
@@ -106,10 +125,13 @@ fn sheet_inner(
         super::scroll::block(ctx, scr, true);
     }
     let m = metrics(ctx, scr);
+    // On glass a sheet floats: clear of the edges by what the blob above it is, and of the navigation bar.
+    let float = !full_open && crate::glass::liquid_on();
+    let (side, under) = if float { (PAD - 4., (PAD - 4.).max(m.bottom)) } else { (0., 0.) };
     let kb = (super::shell::ime(ctx) - m.bottom).max(0.);
     // The content's whole height (measured last frame), the tallest the sheet gets, and the height it opens to.
     let all = ctx.data(|d| d.get_temp::<f32>(hid)).unwrap_or(0.);
-    let full = all.min(scr.height() - kb - m.top - 8.);
+    let full = all.min(scr.height() - kb - m.top - 8. - above - under);
     let rest = if full_open || kb > 0. { full } else { full.min(scr.height() * OPEN_SHARE) };
     let mut pos = ctx.data(|d| d.get_temp::<Pos>(pid)).unwrap_or_default();
     // Only a touch that began on this sheet: not the end of the long press that opened it.
@@ -138,6 +160,9 @@ fn sheet_inner(
             pos.up = (full > rest && u >= rest && (v > 125. || (v > -125. && u > (rest + full) / 2.))).then_some(full);
         }
         motion::kick(ctx, sp, v);
+        if rest > 0. && u < rest {
+            motion::kick(ctx, id.with("k"), v / rest);
+        }
     }
     // Past the end it resists.
     let held = pos.finger.map(|u| if u > all { all + ((u - all) * 0.25).min(48.) } else { u });
@@ -149,32 +174,63 @@ fn sheet_inner(
     // A sheet with nothing to scroll lifts with the pull; a taller one stops at the top and its content moves instead.
     let shown = if all <= full + 0.5 { u } else { u.min(full) };
     let scroll = (u - shown).max(0.);
-    let progress = if rest > 0. { (u / rest).clamp(0., 1.) } else { 0. };
+    // `rest` eased with `u`'s own spring, and the progress on its own, so that late content does not wind either back.
+    let aim = if rest > 0. { motion::tick(ctx, id.with("aim"), rest, motion::P) } else { 0. };
+    let target_k = if *open && rest > 0. { 1. - 0.25 * peek } else { 0. };
+    let held_k = held.filter(|_| rest > 0.).map(|u| (u / rest).min(1.));
+    let progress = motion::drag(ctx, id.with("k"), held_k, target_k, motion::P).clamp(0., 1.);
+    let (height, gap) = if float {
+        if (u - rest).abs() < 0.5 || u > rest {
+            pos.stood = rest;
+            ctx.data_mut(|d| d.insert_temp(pid, pos));
+        }
+        floating(shown, aim, pos.stood, under)
+    } else {
+        (shown, 0.)
+    };
+    ctx.data_mut(|d| d.insert_temp(id.with("progress"), (progress, (aim - shown + under - gap).max(0.))));
     // One layer for scrim and sheet: as two areas the one last pressed (the scrim, on every dismissal) was raised over the other,
     // and the next sheet opened dimmed under its own scrim, with every tap on it landing on the scrim.
-    egui::Area::new(id.with("layer")).order(egui::Order::Foreground).fixed_pos(scr.min).constrain(false).interactable(*open && !paused).show(ctx, |ui| {
+    egui::Area::new(id.with("layer")).order(egui::Order::Foreground).fixed_pos(scr.min).constrain(false).interactable(*open && !paused).fade_in(false).show(ctx, |ui| {
         // Sliding out, the sheet takes no touches: the next tap goes to the page.
         let sense = if *open && !paused { Sense::click_and_drag() } else { Sense::hover() };
         if ui.allocate_rect(scr, sense).clicked() && *open && !paused {
             *open = false;
         }
         ui.painter().rect_filled(scr, 0., Color32::from_black_alpha((140. * progress) as u8));
-        let top = scr.max.y - kb * progress - shown;
-        let sheet = Rect::from_min_max(pos2(scr.min.x, top), pos2(scr.max.x, scr.max.y.max(top + 1.)));
-        super::player::paint_modal_bg(ui, sheet, CornerRadius { nw: SHEET_R as u8, ne: SHEET_R as u8, sw: 0, se: 0 }, t);
+        let top = scr.max.y - kb * progress - gap - shown;
+        let span = super::layout::column(scr, 600.);
+        let bottom = if float { top + height } else { scr.max.y };
+        let sheet = Rect::from_min_max(pos2(span.min.x + side, top), pos2(span.max.x - side, bottom.max(top + 1.)));
+        let low = if float { SHEET_R as u8 } else { 0 };
+        super::player::paint_modal_bg(ui, sheet, CornerRadius { nw: SHEET_R as u8, ne: SHEET_R as u8, sw: low, se: low }, t);
         ui.allocate_rect(sheet, sense);
-        let hr = Rect::from_min_size(sheet.min, vec2(sheet.width(), HANDLE_H));
-        ui.painter().rect_filled(Rect::from_center_size(hr.center(), vec2(36., 4.)), 2., Color32::from_white_alpha(64));
+        handle(ui, sheet, 1.);
         let inner = Rect::from_min_size(pos2(sheet.min.x + PAD, top + HANDLE_H - scroll), vec2(sheet.width() - 2. * PAD, all.max(scr.height())));
         let mut body = ui.new_child(UiBuilder::new().id_salt(id.with("body")).max_rect(inner));
         body.set_clip_rect(Rect::from_min_max(pos2(sheet.min.x, top + HANDLE_H), sheet.max));
         build(&mut body);
-        let new = HANDLE_H + body.min_rect().height() + 16. + m.bottom;
+        let new = HANDLE_H + body.min_rect().height() + 16. + if float { 0. } else { m.bottom };
         if (new - all).abs() > 0.5 {
             ctx.data_mut(|d| d.insert_temp(hid, new));
             ctx.request_repaint();
         }
     });
+}
+
+/// The drag handle of the sheet at `sheet`.
+pub(super) fn handle(ui: &Ui, sheet: Rect, alpha: f32) {
+    let at = pos2(sheet.center().x, sheet.min.y + HANDLE_H / 2.);
+    ui.painter().rect_filled(Rect::from_center_size(at, vec2(36., 4.)), 2., Color32::from_white_alpha((64. * alpha) as u8));
+}
+
+/// A floating sheet `shown` points of the way up to `rest`: its height, and how far its bottom stands off the screen's. It
+/// ends past the screen by enough to take its shadow with it.
+fn floating(shown: f32, rest: f32, stood: f32, under: f32) -> (f32, f32) {
+    const SHADOW: f32 = 24.;
+    let base = if stood > 0. { stood.min(rest) } else { rest };
+    let k = if base > 0. { (shown / base).clamp(0., 1.) } else { 0. };
+    (shown.max(base), egui::lerp(-SHADOW..=under, k))
 }
 
 /// Whether the sheet `id` is still on screen (open, or sliding out).
@@ -364,4 +420,17 @@ pub fn gallery(ui: &mut Ui, t: &Theme, full: Rect) {
     }
     confirm_sheet(&ctx, t, "g-conf", &mut s.1, "Clear audio cache?", "This removes saved audio. Songs stream again the next time you play them.", "Clear cache");
     ctx.data_mut(|d| d.insert_temp(st, s));
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_floating_sheet_slides_whole_and_grows_past_its_height() {
+        use super::floating;
+        assert_eq!(floating(0., 300., 0., 24.), (300., -24.));
+        assert_eq!(floating(300., 300., 300., 24.), (300., 24.));
+        assert_eq!(floating(500., 300., 300., 24.), (500., 24.));
+        // Content that grows: the bottom stays where it was.
+        assert_eq!(floating(300., 400., 300., 24.), (300., 24.));
+    }
 }

@@ -28,6 +28,8 @@ struct Seen {
     shapes: Range<usize>,
     /// Header only: its own picture and how far that has faded in.
     over: Option<(String, f32)>,
+    /// Header only: the page colour its picture dissolves into, and whether to the right as well (`dissolve`).
+    into: Option<(Color32, bool)>,
 }
 
 #[derive(Clone, Default)]
@@ -68,15 +70,42 @@ fn noted(ui: &Ui, paint: impl FnOnce()) -> Option<Range<usize>> {
 /// A cover that can be flown from: `list` names the shelf or grid, so the same item elsewhere is not mistaken for it.
 pub fn card(ui: &Ui, list: &str, item: &str, rect: Rect, corners: CornerRadius, paint: impl FnOnce()) {
     if let Some(shapes) = noted(ui, paint) {
-        let seen = Seen { list: list_id(list), item: item.into(), rect, corners, shapes, over: None };
+        let seen = Seen { list: list_id(list), item: item.into(), rect, corners, shapes, over: None, into: None };
         ui.ctx().data_mut(|d| d.get_temp_mut_or_default::<Log>(key()).cards.push(seen));
     }
 }
 
-/// A page header's cover. `over`: its own picture and opacity, laid over the one flown in.
-pub fn hero(ui: &Ui, rect: Rect, corners: CornerRadius, over: Option<(String, f32)>, paint: impl FnOnce()) {
+/// Melts the foot of the picture in `band` into `to`, and its right side too when `right`; `k` is how far that has come.
+pub(super) fn dissolve(p: &egui::Painter, band: Rect, (to, right): (Color32, bool), k: f32) {
+    let to = to.gamma_multiply(k);
+    // Gone just above the picture's own edge, which would otherwise show as a line.
+    let gone = band.max.y - band.height() * 0.06;
+    crate::gfx::fade_soft(p, Rect::from_min_max(egui::pos2(band.min.x, band.min.y + band.height() * 0.35), egui::pos2(band.max.x, gone)), to, false);
+    p.rect_filled(band.with_min_y(gone), 0., to);
+    if right {
+        crate::gfx::fade_soft(p, band.with_min_x(band.max.x - band.width() * 0.5), to, true);
+    }
+}
+
+/// Corner radius of a header's cover that floats clear of the edges.
+pub const FRAME_R: f32 = 16.;
+/// The shadow under it.
+const FRAME_SHADOW: u8 = 77;
+
+pub fn frame_shadow(p: &egui::Painter, rect: Rect) {
+    shadow(p, rect, crate::gfx::rad(FRAME_R), 12, 36, FRAME_SHADOW);
+}
+
+/// A page header's cover. `over`: its own picture and opacity, laid over the one flown in. `into`: see `dissolve`.
+pub fn hero(ui: &Ui, rect: Rect, corners: CornerRadius, over: Option<(String, f32)>, into: Option<(Color32, bool)>, paint: impl FnOnce()) {
+    let paint = || {
+        paint();
+        if let Some(i) = into {
+            dissolve(ui.painter(), rect, i, 1.);
+        }
+    };
     if let Some(shapes) = noted(ui, paint) {
-        let seen = Seen { list: Id::NULL, item: String::new(), rect, corners, shapes, over };
+        let seen = Seen { list: Id::NULL, item: String::new(), rect, corners, shapes, over, into };
         ui.ctx().data_mut(|d| d.get_temp_mut_or_default::<Log>(key()).hero = Some(seen));
     }
 }
@@ -142,20 +171,40 @@ impl App {
         let (a, b) = (hero.corners, card.corners);
         let corners = CornerRadius { nw: mix(a.nw, b.nw), ne: mix(a.ne, b.ne), sw: mix(a.sw, b.sw), se: mix(a.se, b.se) };
         let fly = App::region(ui, view);
+        let start = next(ui);
+        crate::gfx::no_glint(&ctx, hero.into.is_some());
         if to.width() >= 64. {
-            shadow(fly.painter(), rect, corners, 8, 24, (80. * (1. - k)) as u8);
+            // Lifted midway; a framed cover comes to rest on the shadow it has there.
+            let lifted = 80. * 4. * k * (1. - k);
+            let framed = hero.into.is_none() && a == crate::gfx::rad(FRAME_R);
+            let (dy, blur, rest) = if framed { (12, 36, FRAME_SHADOW as f32 * (1. - k)) } else { (8, 24, 0.) };
+            shadow(fly.painter(), rect, corners, dy, blur, lifted.max(rest) as u8);
         }
         if o.badge.is_some() {
             self.thumb_l(&fly, o.url.as_deref(), rect, corners.nw as f32, false, o.badge);
-            return;
+        } else {
+            let pic_size = to.size().max(from.size());
+            self.thumb(&fly, None, rect, corners.nw as f32);
+            if let Some(u) = &o.url {
+                picture(&fly, u, rect, corners, pic_size, 1.);
+            }
+            if let Some((u, alpha)) = &hero.over {
+                picture(&fly, u, rect, corners, pic_size, alpha * (1. - k));
+            }
         }
-        let pic_size = to.size().max(from.size());
-        self.thumb(&fly, None, rect, corners.nw as f32);
-        if let Some(u) = &o.url {
-            picture(&fly, u, rect, corners, pic_size, 1.);
+        crate::gfx::no_glint(&ctx, false);
+        if let Some(i) = hero.into {
+            dissolve(fly.painter(), rect, i, (1. - k) * (1. - k));
         }
-        if let Some((u, alpha)) = &hero.over {
-            picture(&fly, u, rect, corners, pic_size, alpha * (1. - k));
+        // Into the header's own place in the page, so the title and buttons over the picture stay over it.
+        if !hero.shapes.is_empty() {
+            let end = next(ui);
+            ctx.graphics_mut(|g| {
+                let list = g.entry(layer);
+                let flown = list.all_entries().skip(start).map(|c| c.shape.clone()).collect();
+                (start..end).for_each(|i| list.reset_shape(ShapeIdx(i)));
+                list.set(ShapeIdx(hero.shapes.start), view, egui::Shape::Vec(flown));
+            });
         }
     }
 }

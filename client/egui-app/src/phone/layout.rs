@@ -20,6 +20,14 @@ pub const BODY: f32 = 16.;
 pub const SMALL: f32 = 13.;
 pub const CAPTION: f32 = 12.;
 
+/// Pages at least this wide (tablets, phones on their side) put lists in columns.
+pub const WIDE: f32 = 700.;
+
+/// `r` no wider than `max`, centred: what keeps the dock, sheets and single-column pages in reach on a tablet.
+pub fn column(r: Rect, max: f32) -> Rect {
+    Rect::from_center_size(r.center(), vec2(r.width().min(max), r.height()))
+}
+
 /// System-bar insets and size of the phone screen, in points.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Metrics {
@@ -31,10 +39,9 @@ pub struct Metrics {
     pub h: f32,
 }
 
-/// The phone screen in points: the whole window on Android, the centered dev frame on desktop (what `phone::frame` returns).
+/// The phone screen in points: the whole window, on Android and on the desktop's dev phone alike (`phone::frame`).
 pub fn screen(ctx: &Context) -> Rect {
-    let w = ctx.content_rect();
-    if cfg!(target_os = "android") { w } else { Rect::from_center_size(w.center(), vec2(super::DEV_SIZE[0], super::DEV_SIZE[1])) }
+    ctx.content_rect()
 }
 
 /// `full` is the rect from `phone::frame`. On Android the insets come from the system (cached, the JNI call is not free); on desktop the mockup's 34 / 24.

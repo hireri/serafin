@@ -5,7 +5,7 @@
 use crate::app::{App, Route};
 use crate::data::{Item, Section, Track};
 use crate::gfx::*;
-use crate::page::{Look, HEAD};
+use crate::page::{page_x, Look};
 use eframe::egui::{self, pos2, vec2, Align2, Rect, ScrollArea};
 
 impl App {
@@ -68,14 +68,16 @@ impl App {
             (true, _) => "Looking for music…".to_string(),
             (_, n) => format!("{n} song{} · {} album{} · {} artist{}", if n == 1 { "" } else { "s" }, ix.albums.len(), if ix.albums.len() == 1 { "" } else { "s" }, ix.artists.len(), if ix.artists.len() == 1 { "" } else { "s" }),
         };
-        trunc(&p, pos2(card.min.x + 22., card.min.y + 38.), card.width() - 44., "Local Music", font_w(26., Weight::Bold), t.tx);
-        trunc(&p, pos2(card.min.x + 22., card.min.y + 66.), card.width() - 44., &sub, font(13.), t.tm);
+        let inset = self.page_top_inset();
+        let y0 = card.min.y + inset;
+        trunc(&p, pos2(card.min.x + page_x(), y0 + 38.), card.width() - 2. * page_x(), "Local Music", font_w(26., Weight::Bold), t.tx);
+        trunc(&p, pos2(card.min.x + page_x(), y0 + 66.), card.width() - 2. * page_x(), &sub, font(13.), t.tm);
         if songs.is_empty() {
             let empty = if self.opts.local_dirs.is_empty() { "No local music folders yet. Add one under Settings › Storage." } else if crate::local::scanning() { "" } else { "No music found in your folders." };
-            return self.note(ui, card, card.min.y + 90., empty);
+            return self.note(ui, card, y0 + 90., empty);
         }
-        let (l, w) = (card.min.x + 14., card.width() - 28.);
-        let area = Rect::from_min_max(pos2(card.min.x, card.min.y + 90.), card.max);
+        let (l, w) = (card.min.x + page_x() - 8., card.width() - 2. * page_x() + 16.);
+        let area = Rect::from_min_max(pos2(card.min.x, y0 + 90.), card.max);
         let mut lui = App::region(ui, area);
         let out = ScrollArea::vertical().id_salt("local-overview").auto_shrink(false).show(&mut lui, |ui| {
             ui.spacing_mut().item_spacing = vec2(0., 0.);
@@ -96,14 +98,12 @@ impl App {
                 self.open(Route::Local, Some(("local-songs", String::new())));
             }
             let look = Look { cover_w: self.cover_px(), open: false, album: true };
-            let (tl, tr) = (card.min.x + 16., card.max.x - 16.);
-            let (_, head) = ui.allocate_space(vec2(area.width(), HEAD));
-            self.table_head(ui, head.min.y + 14., tl, tr, look, None);
+            let (tl, tr) = (card.min.x + page_x() - 10., card.max.x - page_x() + 10.);
             let acts = self.track_rows(ui, "local-songs", &songs, 0..songs.len().min(6), (tl, tr), self.cover_row_h(), look);
             ui.add_space(crate::gfx::MINI_GUTTER);
             acts
         });
-        scroll_fades(&lui, &out, t.s1);
+        scroll_fades(&lui, &out, self.page_bg());
         self.apply_acts(ui, &songs, out.inner, Look { cover_w: self.cover_px(), open: false, album: true });
     }
 }

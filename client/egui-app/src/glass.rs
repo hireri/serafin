@@ -29,6 +29,7 @@ uniform vec2 u_tpx;
 uniform float u_r;
 uniform float u_a;
 uniform float u_ppp;
+uniform float u_pass;
 uniform sampler2D u_tex;
 void main() {
     vec2 p = gl_FragCoord.xy - u_origin;
@@ -37,6 +38,19 @@ void main() {
     float cov = clamp(0.5 - d, 0.0, 1.0);
     vec2 base = gl_FragCoord.xy;
     vec2 hi = u_cpx - min(vec2(8.0), u_cpx * 0.5);
+    // Window opacity's alpha passes: coverage, then coverage times the blurred alpha behind.
+    if (u_pass > 0.5) {
+        float seen = 1.0;
+        if (u_pass > 1.5) {
+            seen = 0.0;
+            for (int i = 0; i < 4; i++) {
+                vec2 off = vec2(float(i & 1) * 2.0 - 1.0, float(i >> 1) * 2.0 - 1.0) * 6.0 * u_ppp;
+                seen += 0.25 * textureLod(u_tex, clamp(base + off, vec2(0.5), hi) / u_tpx, log2(8.0 * u_ppp)).a;
+            }
+        }
+        o = vec4(0.0, 0.0, 0.0, cov * u_a * seen);
+        return;
+    }
     float R = max(7.0 * u_ppp, 12.0);
     vec3 c = vec3(0.0);
     float wsum = 0.0;
@@ -64,7 +78,7 @@ uniform vec2 u_px;
 uniform vec2 u_origin;
 uniform vec2 u_pad;
 uniform vec2 u_cmin;
-uniform vec2 u_csz;
+uniform vec4 u_reg;
 uniform vec2 u_tpx;
 uniform float u_a;
 uniform float u_ppp;
@@ -89,6 +103,7 @@ uniform vec4 u_tint;
 uniform float u_tint_follow;
 uniform float u_refract_mul;
 uniform float u_shadow_mul;
+uniform float u_pass;
 
 mediump float luma(mediump vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
 mediump vec3 vibrance(mediump vec3 c, mediump float s) { return max(mix(vec3(luma(c)), c, s), vec3(0.0)); }
@@ -132,21 +147,46 @@ float lens(float depth, float side, float w) {
 
 vec2 bg_uv(vec2 lp) {
     lp += u_pad;
-    vec2 lo = u_cmin + vec2(0.5);
-    vec2 hi = u_cmin + u_csz - vec2(0.5);
-    return (clamp(lp, lo, hi) - u_cmin) / u_tpx;
+    return clamp(lp - u_cmin, u_reg.xy + 0.5, u_reg.zw - 0.5) / u_tpx;
 }
 
-// Backdrop at `lp`, blurred by about `r` pixels: hardware trilinear reads of the tent-filtered blur chain (glass.wgsl `sample_bg`).
+vec3 bicubic(vec2 uv, float lod) {
+    vec2 dim = vec2(textureSize(u_tex, int(lod)));
+    vec2 uv_lo = u_reg.xy / u_tpx + vec2(0.5) / dim;
+    vec2 uv_hi = max(u_reg.zw / u_tpx - vec2(0.5) / dim, uv_lo);
+    vec2 x = uv * dim - 0.5;
+    vec2 f = fract(x);
+    vec2 i = floor(x);
+    vec2 w0 = (1.0 - f) * (1.0 - f) * (1.0 - f) / 6.0;
+    vec2 w1 = (4.0 - 6.0 * f * f + 3.0 * f * f * f) / 6.0;
+    vec2 w3 = f * f * f / 6.0;
+    vec2 w2 = 1.0 - w0 - w1 - w3;
+    vec2 g0 = w0 + w1;
+    vec2 g1 = w2 + w3;
+    vec2 h0 = clamp((i - 0.5 + w1 / g0) / dim, uv_lo, uv_hi);
+    vec2 h1 = clamp((i + 1.5 + w3 / g1) / dim, uv_lo, uv_hi);
+    vec3 a = textureLod(u_tex, vec2(h0.x, h0.y), lod).rgb;
+    vec3 b = textureLod(u_tex, vec2(h1.x, h0.y), lod).rgb;
+    vec3 c = textureLod(u_tex, vec2(h0.x, h1.y), lod).rgb;
+    vec3 d = textureLod(u_tex, vec2(h1.x, h1.y), lod).rgb;
+    return mix(mix(d, c, g0.x), mix(b, a, g0.x), g0.y);
+}
+
+// Backdrop at `lp`, blurred by about `r` pixels: bicubic B-spline reads of the tent-filtered blur chain (glass.wgsl `sample_bg`).
 vec3 sample_bg(vec2 lp, float r) {
     vec2 uv = bg_uv(lp);
     if (r < 0.35) return textureLod(u_tex, uv, 0.0).rgb;
-    return textureLod(u_tex, uv, clamp(log2(1.0 + r * 0.75), 0.0, 5.0)).rgb;
+    float lod = clamp(log2(1.0 + r * 0.75), 0.0, 5.0);
+    float l0 = floor(lod);
+    vec3 first = l0 < 0.5 ? textureLod(u_tex, uv, 0.0).rgb : bicubic(uv, l0);
+    if (lod - l0 < 0.02) return first;
+    return mix(first, bicubic(uv, min(l0 + 1.0, 5.0)), lod - l0);
 }
 
 vec3 sample_wide(vec2 lp, float r) {
     vec2 uv = bg_uv(lp);
-    return textureLod(u_tex, uv, clamp(log2(1.0 + r * 0.75), 0.0, 5.0)).rgb;
+    float lod = clamp(round(log2(1.0 + r * 0.75)), 0.0, 5.0);
+    return bicubic(uv, lod);
 }
 
 void main() {
@@ -351,7 +391,7 @@ void main() {
         mediump float contact = exp(-max(d, 0.0) / (1.2 * u_ppp)) * min(dark_edge, 0.3) * 0.30;
         mediump float sa = clamp(shadow_a * soft + contact * presence, 0.0, 1.0);
         mediump vec3 srgb = vec3(0.0);
-        if (sa > 0.015) {
+        if (sa > 0.015 && u_pass < 0.5) {
             float half_ = min(h.x, h.y);
             vec2 q = p - n * (max(d, 0.0) + half_ * 0.95);
             float spread = max(half_ * 1.6, 10.0 * u_ppp);
@@ -359,6 +399,22 @@ void main() {
             srgb = min(bg * bg * 1.05, vec3(1.0)) * shadow_tint;
         }
         under = vec4(srgb * sa, sa);
+    }
+    // Window opacity's alpha passes: coverage (the `o.a` below), then coverage times the blurred alpha behind, so a pane
+    // is as see-through as what it covers.
+    if (u_pass > 0.5) {
+        float body_a = cov * smoothstep(0.0, 0.25, presence);
+        float al = (body_a + under.a * (1.0 - body_a)) * mcov;
+        if (u_pass > 1.5) {
+            float seen = 0.0;
+            for (int i = 0; i < 4; i++) {
+                vec2 off = vec2(float(i & 1) * 2.0 - 1.0, float(i >> 1) * 2.0 - 1.0) * 6.0 * u_ppp;
+                seen += 0.25 * textureLod(u_tex, bg_uv(p + off), log2(8.0 * u_ppp)).a;
+            }
+            al *= seen;
+        }
+        o = vec4(0.0, 0.0, 0.0, al);
+        return;
     }
     if (cov <= 0.0) {
         o = under * mcov;
@@ -529,14 +585,42 @@ void main() {
 }
 "#;
 
-const UNIFORMS_FROST: [&str; 8] = ["u_px", "u_origin", "u_cpx", "u_tpx", "u_r", "u_a", "u_ppp", "u_tex"];
-const UNIFORMS_GLASS: [&str; 29] = [
-    "u_px", "u_origin", "u_pad", "u_cmin", "u_csz", "u_tpx", "u_a", "u_ppp", "u_kind", "u_light", "u_bend", "u_bright", "u_tex",
+const UNIFORMS_FROST: [&str; 9] = ["u_px", "u_origin", "u_cpx", "u_tpx", "u_r", "u_a", "u_ppp", "u_tex", "u_pass"];
+const UNIFORMS_GLASS: [&str; 30] = [
+    "u_px", "u_origin", "u_pad", "u_cmin", "u_reg", "u_tpx", "u_a", "u_ppp", "u_kind", "u_light", "u_bend", "u_bright", "u_tex",
     "u_pow", "u_dark", "u_veil", "u_rad", "u_glow_pos", "u_glow", "u_glow_radius",
     "u_mask_center", "u_mask_half", "u_mask_rad", "u_mask_pow", "u_mask_feather",
-    "u_tint", "u_tint_follow", "u_refract_mul", "u_shadow_mul",
+    "u_tint", "u_tint_follow", "u_refract_mul", "u_shadow_mul", "u_pass",
 ];
 const UNIFORMS_MASK: [&str; 4] = ["u_px", "u_origin", "u_rad", "u_pow"];
+
+// Backdrop probe: measures mean luminance and contrast over an 8x8 grid in the element's rect (rust-glass `stats.wgsl`).
+const STAT_FRAG: &str = r#"
+precision highp float;
+out vec4 o;
+uniform sampler2D u_tex;
+uniform vec4 u_rect;
+uniform float u_lod;
+void main() {
+    float sum = 0.0;
+    float sum_sq = 0.0;
+    for (int y = 0; y < 8; y++) {
+        for (int x = 0; x < 8; x++) {
+            vec2 t = (vec2(float(x), float(y)) + 0.5) / 8.0;
+            vec2 uv = mix(u_rect.xy, u_rect.zw, t);
+            vec3 c = textureLod(u_tex, uv, u_lod).rgb;
+            float l = dot(c, vec3(0.299, 0.587, 0.114));
+            sum += l;
+            sum_sq += l * l;
+        }
+    }
+    float mean = sum / 64.0;
+    float var = max(sum_sq / 64.0 - mean * mean, 0.0);
+    float dev = sqrt(var);
+    o = vec4(clamp(mean, 0.0, 1.0), clamp(dev * 2.0, 0.0, 1.0), 1.0, 1.0);
+}
+"#;
+const UNIFORMS_STAT: [&str; 3] = ["u_tex", "u_rect", "u_lod"];
 
 /// `Theme::DEFAULT_GLASS_TINT` (rust-glass theme.rs). The lifted tab bar selection's veil is `glass_tint * 0.75`.
 pub const DEFAULT_GLASS_TINT: f32 = 0.0;
@@ -591,6 +675,15 @@ pub struct Spec {
     pub refract_mul: f32,
     /// Multiplier for drop shadow opacity.
     pub shadow_mul: f32,
+    /// Optional adaptive backdrop probe key.
+    pub stat_key: Option<u64>,
+}
+
+/// Converts an `egui::Id` to a `u64` key for [`Spec::stat_key`] and [`stat`].
+pub fn id_key(id: egui::Id) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    std::hash::Hash::hash(&id, &mut h);
+    std::hash::Hasher::finish(&h)
 }
 
 impl Spec {
@@ -607,6 +700,7 @@ impl Spec {
             tint: None,
             refract_mul: 1.,
             shadow_mul: 1.,
+            stat_key: None,
         }
     }
     pub fn blob(presence: f32) -> Self {
@@ -660,9 +754,17 @@ impl Spec {
         self.shadow_mul = mul;
         self
     }
+    pub fn stat_key(mut self, key: u64) -> Self {
+        self.stat_key = Some(key);
+        self
+    }
 }
 
-type Prog = (glow::Program, glow::VertexArray, Vec<Option<glow::UniformLocation>>);
+pub(crate) type Prog = (glow::Program, glow::VertexArray, Vec<Option<glow::UniformLocation>>);
+
+/// Only ever touched inside paint callbacks, on the thread that owns the GL context.
+struct Fence(glow::Fence);
+unsafe impl Send for Fence {}
 
 #[derive(Default)]
 struct Gl {
@@ -671,6 +773,21 @@ struct Gl {
     prog: Option<Prog>,
     glass: Option<Prog>,
     mask: Option<Prog>,
+    stat_prog: Option<Prog>,
+    stat_fbo: Option<glow::Framebuffer>,
+    stat_tex: Option<glow::Texture>,
+    /// Surfaces probed in the current pass, in `stat_tex` order.
+    stat_keys: Vec<u64>,
+    stat_buf: Option<glow::Buffer>,
+    /// Probe results on their way back from the GPU, picked up once the fence has passed so that no frame waits for them.
+    stat_wait: Option<(Fence, Vec<u64>)>,
+    /// Whether this pass takes probes, and when the last one that did was drawn.
+    probing: bool,
+    probed: Option<std::time::Instant>,
+    /// Rects each layer of a pass will draw, noted while the UI is built, so a capture covers only those.
+    want: Vec<(u64, u32, Rect)>,
+    /// Captured pixel region of the current layer.
+    region: [i32; 4],
     /// Double-buffered shared screen-sized backdrop textures (`frame & 1`).
     tex: [Option<(glow::Texture, [i32; 2])>; 2],
     pass: u64,
@@ -681,6 +798,17 @@ struct Gl {
     captures: u32,
     blur_passes: u32,
     failed: bool,
+}
+
+static LAST_STATS: std::sync::OnceLock<Mutex<std::collections::HashMap<u64, (f32, f32)>>> = std::sync::OnceLock::new();
+
+fn last_stats() -> &'static Mutex<std::collections::HashMap<u64, (f32, f32)>> {
+    LAST_STATS.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+/// Returns the most recently measured `(mean_luminance, contrast_std_dev)` behind `key`, if available.
+pub fn stat(key: u64) -> Option<(f32, f32)> {
+    last_stats().lock().ok()?.get(&key).copied()
 }
 
 static LAST_CAPTURES: AtomicU32 = AtomicU32::new(0);
@@ -705,7 +833,11 @@ pub fn has_stencil() -> bool {
     STENCIL.load(Ordering::Relaxed) == 2
 }
 
-fn build(gl: &glow::Context, frag: &str, names: &[&str]) -> Result<Prog, String> {
+pub(crate) fn build(gl: &glow::Context, frag: &str, names: &[&str]) -> Result<Prog, String> {
+    build_with(gl, VERT, frag, names)
+}
+
+pub(crate) fn build_with(gl: &glow::Context, vert: &str, frag: &str, names: &[&str]) -> Result<Prog, String> {
     let v = egui_glow::ShaderVersion::get(gl);
     if !v.is_new_shader_interface() {
         return Err("GLSL too old".into());
@@ -722,7 +854,7 @@ fn build(gl: &glow::Context, frag: &str, names: &[&str]) -> Result<Prog, String>
                 Err(gl.get_shader_info_log(s))
             }
         };
-        let (vs, fs) = (compile(glow::VERTEX_SHADER, VERT)?, compile(glow::FRAGMENT_SHADER, frag)?);
+        let (vs, fs) = (compile(glow::VERTEX_SHADER, vert)?, compile(glow::FRAGMENT_SHADER, frag)?);
         let prog = gl.create_program()?;
         gl.attach_shader(prog, vs);
         gl.attach_shader(prog, fs);
@@ -766,6 +898,63 @@ pub fn toggle_liquid() -> bool {
 }
 
 const MIPS: i32 = 5;
+/// How often the brightness behind the glass is measured. Each probe interrupts the frame's render pass, which is costly on phones.
+const PROBE_EVERY: std::time::Duration = std::time::Duration::from_millis(100);
+/// How far past an element its glass reads the backdrop: the bend, the blur and the shadow's light.
+const REACH: f32 = 40.;
+
+impl Gl {
+    /// Hands finished probes to `last_stats` and starts the readback of the ones drawn in the previous pass.
+    unsafe fn collect_stats(&mut self, gl: &glow::Context) {
+        if let Some((fence, keys)) = self.stat_wait.take() {
+            if gl.get_sync_status(fence.0) != glow::SIGNALED {
+                self.stat_wait = Some((fence, keys));
+            } else {
+                gl.delete_sync(fence.0);
+                let mut buf = vec![0u8; keys.len() * 4];
+                gl.bind_buffer(glow::PIXEL_PACK_BUFFER, self.stat_buf);
+                let p = gl.map_buffer_range(glow::PIXEL_PACK_BUFFER, 0, buf.len() as i32, glow::MAP_READ_BIT);
+                if !p.is_null() {
+                    std::ptr::copy_nonoverlapping(p, buf.as_mut_ptr(), buf.len());
+                    gl.unmap_buffer(glow::PIXEL_PACK_BUFFER);
+                    if let Ok(mut map) = last_stats().lock() {
+                        for (key, c) in keys.iter().zip(buf.chunks_exact(4)) {
+                            map.insert(*key, (c[0] as f32 / 255.0, c[1] as f32 / 255.0 * 0.5));
+                        }
+                    }
+                }
+                gl.bind_buffer(glow::PIXEL_PACK_BUFFER, None);
+            }
+        }
+        if self.stat_wait.is_some() || self.stat_keys.is_empty() {
+            return;
+        }
+        let keys = std::mem::take(&mut self.stat_keys);
+        let (Some(fbo), Some(tex)) = (self.stat_fbo, self.stat_tex) else { return };
+        if self.stat_buf.is_none() {
+            self.stat_buf = gl.create_buffer().ok();
+            gl.bind_buffer(glow::PIXEL_PACK_BUFFER, self.stat_buf);
+            gl.buffer_data_size(glow::PIXEL_PACK_BUFFER, 64 * 4, glow::STREAM_READ);
+        }
+        let prev = std::num::NonZeroU32::new(gl.get_parameter_i32(glow::FRAMEBUFFER_BINDING) as u32).map(glow::NativeFramebuffer);
+        gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
+        gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(tex), 0);
+        gl.bind_buffer(glow::PIXEL_PACK_BUFFER, self.stat_buf);
+        gl.read_pixels(0, 0, keys.len() as i32, 1, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::BufferOffset(0));
+        gl.bind_buffer(glow::PIXEL_PACK_BUFFER, None);
+        gl.bind_framebuffer(glow::FRAMEBUFFER, prev);
+        self.stat_wait = gl.fence_sync(glow::SYNC_GPU_COMMANDS_COMPLETE, 0).ok().map(|f| (Fence(f), keys));
+    }
+}
+
+/// The pixel box `[x0, y0, x1, y1]` (y up) around `rects` with `pad` pixels to spare, on a 32 px grid so every blur level lines up.
+fn capture_box(rects: impl Iterator<Item = Rect>, ppp: f32, pad: i32, (w, h): (i32, i32)) -> [i32; 4] {
+    let r = rects.fold(Rect::NOTHING, |a, r| a.union(r));
+    let px = |v: f32| (v * ppp).round() as i32;
+    let x0 = ((px(r.min.x) - pad).max(0) & !31).min(w);
+    let y0 = ((h - px(r.max.y) - pad).max(0) & !31).min(h);
+    [x0, y0, ((px(r.max.x) + pad + 31) & !31).clamp(x0, w), ((h - px(r.min.y) + pad + 31) & !31).clamp(y0, h)]
+}
 
 /// Fills mip levels `1..=max_mip` of the bound backdrop texture within `rect` (`[x0, y0, x1, y1]`) using a scissored
 /// tent-filter downsample chain, restoring framebuffer binding, scissor box, and texture levels.
@@ -983,6 +1172,12 @@ fn emit(painter: &egui::Painter, rect: Rect, radius: f32, opacity: f32, spec: Op
     let epoch = current_epoch(ctx);
     let sh = shared(ctx);
     let slot = (frame & 1) as usize;
+    {
+        let mut st = sh.lock().unwrap();
+        // Kept for this pass and the one before it, which may not have been painted yet.
+        st.want.retain(|w| w.0 + 1 >= pass);
+        st.want.push((pass, epoch, rect));
+    }
     // Glass draws its own shadow, so the quad expands past the element (tightened where shadow alpha < 0.015).
     let grow = match spec {
         Some(s) if s.kind == 0 || s.kind == 3 => 30.,
@@ -1002,7 +1197,12 @@ fn emit(painter: &egui::Painter, rect: Rect, radius: f32, opacity: f32, spec: Op
             STENCIL.store(if bits > 0 { 2 } else { 1 }, Ordering::Relaxed);
         }
         if st.pass != pass {
+            unsafe { st.collect_stats(gl) };
             st.pass = pass;
+            st.probing = st.stat_wait.is_none() && st.probed.is_none_or(|t| t.elapsed() >= PROBE_EVERY);
+            if st.probing {
+                st.probed = Some(std::time::Instant::now());
+            }
             st.last_epoch = epoch;
             st.drawn.clear();
             st.blur_dirty = None;
@@ -1058,17 +1258,20 @@ fn emit(painter: &egui::Painter, rect: Rect, radius: f32, opacity: f32, spec: Op
             gl.active_texture(glow::TEXTURE0);
             gl.bind_texture(glow::TEXTURE_2D, Some(tex));
             if first {
-                gl.copy_tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, 0, 0, cw, ch);
+                let pad = if glass { (REACH * ppp) as i32 } else { 32 };
+                let want = st.want.iter().filter(|w| w.0 == pass && w.1 == epoch).map(|w| w.2);
+                st.region = capture_box(want, ppp, pad, (cw, ch));
+                let [x0, y0, x1, y1] = st.region;
+                if x1 <= x0 || y1 <= y0 {
+                    return;
+                }
+                gl.copy_tex_sub_image_2d(glow::TEXTURE_2D, 0, x0, y0, x0, y0, x1 - x0, y1 - y0);
                 st.captures += 1;
                 LAST_CAPTURES.store(st.captures, Ordering::Relaxed);
-                st.blur_dirty = Some([0, 0, cw, ch]);
+                st.blur_dirty = Some(st.region);
             } else if overlap {
                 // Only re-copy and re-blur this element's padded read region (32px pad aligned outward to 32px).
-                let pad = 32;
-                let x0 = (px(copy.min.x) - pad).max(0) & !31;
-                let y0 = (screen_h - px(copy.max.y) - pad).max(0) & !31;
-                let x1 = ((px(copy.max.x) + pad + 31) & !31).min(cw);
-                let y1 = ((screen_h - px(copy.min.y) + pad + 31) & !31).min(ch);
+                let [x0, y0, x1, y1] = capture_box(std::iter::once(copy), ppp, 32, (cw, ch));
                 if x1 > x0 && y1 > y0 {
                     gl.copy_tex_sub_image_2d(glow::TEXTURE_2D, 0, x0, y0, x0, y0, x1 - x0, y1 - y0);
                     st.captures += 1;
@@ -1085,7 +1288,11 @@ fn emit(painter: &egui::Painter, rect: Rect, radius: f32, opacity: f32, spec: Op
                 }
             }
             st.drawn.push(rect);
-            let need_blur = spec.is_none_or(|s| s.kind != 2);
+            let region = st.region;
+            let stat_key = spec.and_then(|s| s.stat_key).filter(|_| st.probing);
+            let a = crate::finish::alpha();
+            // Window opacity reads the blurred alpha, so it needs the chain even where the colour does not.
+            let need_blur = spec.is_none_or(|s| s.kind != 2) || stat_key.is_some() || a < 1.;
             if need_blur {
                 if let Some(dirty) = st.blur_dirty.take() {
                     if glass {
@@ -1095,18 +1302,99 @@ fn emit(painter: &egui::Painter, rect: Rect, radius: f32, opacity: f32, spec: Op
                         let cx1 = px(clip.max.x).clamp(cx0, screen_w);
                         let cy1 = (screen_h - px(clip.min.y)).clamp(cy0, screen_h);
                         let full_screen = dirty == [0, 0, cw, ch];
-                        let max_mip = if full_screen {
+                        let mut max_mip = if dirty == region {
                             MIPS
                         } else {
                             let half_px = rect.width().min(rect.height()) * 0.5 * ppp;
                             let max_r = (half_px * 1.6).max(14.0 * ppp);
                             ((1.0 + max_r * 0.75).log2().ceil() as i32).clamp(1, MIPS)
                         };
+                        if stat_key.is_some() {
+                            let el_w = (px(rect.max.x) - px(rect.min.x)).max(1) as f32;
+                            let el_h = (px(rect.max.y) - px(rect.min.y)).max(1) as f32;
+                            let stat_mip = (el_w.max(el_h) / 8.0).log2().clamp(0.0, MIPS as f32).ceil() as i32;
+                            max_mip = max_mip.max(stat_mip).clamp(1, MIPS);
+                        }
                         blur_chain(&mut st, gl, tex, tw, th, dirty, full_screen, max_mip, [cx0, cy0, cx1 - cx0, cy1 - cy0]);
                         st.blur_passes += max_mip as u32;
                         LAST_BLUR_PASSES.store(st.blur_passes, Ordering::Relaxed);
                     } else {
                         gl.generate_mipmap(glow::TEXTURE_2D);
+                    }
+                }
+            }
+            if let Some(key) = stat_key {
+                if st.stat_keys.len() < 64 && !st.stat_keys.contains(&key) {
+                    if st.stat_prog.is_none() {
+                        match build(gl, STAT_FRAG, &UNIFORMS_STAT) {
+                            Ok(p) => st.stat_prog = Some(p),
+                            Err(e) => eprintln!("glass stat shader: {e}"),
+                        }
+                    }
+                    if st.stat_fbo.is_none() {
+                        st.stat_fbo = gl.create_framebuffer().ok();
+                    }
+                    if st.stat_tex.is_none() {
+                        if let Ok(t) = gl.create_texture() {
+                            gl.bind_texture(glow::TEXTURE_2D, Some(t));
+                            gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA8 as i32, 64, 1, 0, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(None));
+                            for (k, v) in [(glow::TEXTURE_MIN_FILTER, glow::NEAREST), (glow::TEXTURE_MAG_FILTER, glow::NEAREST), (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE), (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE), (glow::TEXTURE_BASE_LEVEL, 0), (glow::TEXTURE_MAX_LEVEL, 0)] {
+                                gl.tex_parameter_i32(glow::TEXTURE_2D, k, v as i32);
+                            }
+                            gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+                            st.stat_tex = Some(t);
+                        }
+                    }
+                    if let (Some((sprog, svao, su)), Some(sfbo), Some(stex)) = (st.stat_prog.clone(), st.stat_fbo, st.stat_tex) {
+                        let prev_fbo = std::num::NonZeroU32::new(gl.get_parameter_i32(glow::FRAMEBUFFER_BINDING) as u32).map(glow::NativeFramebuffer);
+                        let prev_scissor_on = gl.is_enabled(glow::SCISSOR_TEST);
+                        let mut prev_scissor_box = [0i32; 4];
+                        gl.get_parameter_i32_slice(glow::SCISSOR_BOX, &mut prev_scissor_box);
+                        let prev_blend = gl.is_enabled(glow::BLEND);
+                        let mut prev_viewport = [0i32; 4];
+                        gl.get_parameter_i32_slice(glow::VIEWPORT, &mut prev_viewport);
+
+                        gl.disable(glow::BLEND);
+                        gl.disable(glow::SCISSOR_TEST);
+                        gl.bind_framebuffer(glow::FRAMEBUFFER, Some(sfbo));
+                        gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(stex), 0);
+                        let idx = st.stat_keys.len() as i32;
+                        gl.viewport(idx, 0, 1, 1);
+                        gl.use_program(Some(sprog));
+                        gl.bind_vertex_array(Some(svao));
+                        gl.active_texture(glow::TEXTURE0);
+                        gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+                        gl.uniform_1_i32(su[0].as_ref(), 0);
+
+                        let el_l = px(rect.min.x) as f32;
+                        let el_b = (screen_h - px(rect.max.y)) as f32;
+                        let el_w = (px(rect.max.x) - px(rect.min.x)).max(1) as f32;
+                        let el_h = (px(rect.max.y) - px(rect.min.y)).max(1) as f32;
+                        let x0 = el_l.clamp(0.5, (cw as f32 - 0.5).max(0.5)) / tw as f32;
+                        let y0 = el_b.clamp(0.5, (ch as f32 - 0.5).max(0.5)) / th as f32;
+                        let x1 = (el_l + el_w).clamp(0.5, (cw as f32 - 0.5).max(0.5)) / tw as f32;
+                        let y1 = (el_b + el_h).clamp(0.5, (ch as f32 - 0.5).max(0.5)) / th as f32;
+                        let lod = (el_w.max(el_h) / 8.0).log2().clamp(0.0, MIPS as f32);
+                        gl.uniform_4_f32(su[1].as_ref(), x0, y0, x1, y1);
+                        gl.uniform_1_f32(su[2].as_ref(), lod);
+                        gl.draw_arrays(glow::TRIANGLES, 0, 3);
+                        gl.bind_vertex_array(None);
+
+                        gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, None, 0);
+                        gl.bind_framebuffer(glow::FRAMEBUFFER, prev_fbo);
+                        gl.viewport(prev_viewport[0], prev_viewport[1], prev_viewport[2], prev_viewport[3]);
+                        gl.scissor(prev_scissor_box[0], prev_scissor_box[1], prev_scissor_box[2], prev_scissor_box[3]);
+                        if prev_scissor_on {
+                            gl.enable(glow::SCISSOR_TEST);
+                        } else {
+                            gl.disable(glow::SCISSOR_TEST);
+                        }
+                        if prev_blend {
+                            gl.enable(glow::BLEND);
+                        } else {
+                            gl.disable(glow::BLEND);
+                        }
+                        st.stat_keys.push(key);
                     }
                 }
             }
@@ -1129,7 +1417,7 @@ fn emit(painter: &egui::Painter, rect: Rect, radius: f32, opacity: f32, spec: Op
                 gl.uniform_2_f32(u[1].as_ref(), left as f32, bottom as f32);
                 gl.uniform_2_f32(u[2].as_ref(), (el_l - left) as f32, (el_b - bottom) as f32);
                 gl.uniform_2_f32(u[3].as_ref(), cmin.0, cmin.1);
-                gl.uniform_2_f32(u[4].as_ref(), cw as f32, ch as f32);
+                gl.uniform_4_f32(u[4].as_ref(), region[0] as f32, region[1] as f32, region[2] as f32, region[3] as f32);
                 gl.uniform_2_f32(u[5].as_ref(), tw as f32, th as f32);
                 gl.uniform_1_f32(u[6].as_ref(), s.presence);
                 gl.uniform_1_f32(u[7].as_ref(), ppp);
@@ -1180,7 +1468,27 @@ fn emit(painter: &egui::Painter, rect: Rect, radius: f32, opacity: f32, spec: Op
                 gl.uniform_1_f32(u[6].as_ref(), ppp);
                 gl.uniform_1_i32(u[7].as_ref(), 0);
             }
-            gl.draw_arrays(glow::TRIANGLES, 0, 3);
+            let pass_loc = u[if glass { 29 } else { 8 }].as_ref();
+            gl.uniform_1_f32(pass_loc, 0.);
+            if a < 1. {
+                // Colour, then alpha in two draws: keep `1 - coverage` of it and add coverage times the alpha behind.
+                gl.color_mask(true, true, true, false);
+                gl.draw_arrays(glow::TRIANGLES, 0, 3);
+                gl.color_mask(false, false, false, true);
+                // Popups (thick) take the window's opacity as it is, also over the solid player.
+                gl.blend_color(0., 0., 0., a);
+                let thick = spec.is_some_and(|s| s.kind == 4);
+                let add = if thick { (1., glow::CONSTANT_ALPHA, glow::ONE) } else { (2., glow::ONE, glow::ONE) };
+                for (k, src, dst) in [(1., glow::ZERO, glow::ONE_MINUS_SRC_ALPHA), add] {
+                    gl.uniform_1_f32(pass_loc, k);
+                    gl.blend_func_separate(glow::ONE, glow::ONE_MINUS_SRC_ALPHA, src, dst);
+                    gl.draw_arrays(glow::TRIANGLES, 0, 3);
+                }
+                gl.color_mask(true, true, true, true);
+                gl.blend_func_separate(glow::ONE, glow::ONE_MINUS_SRC_ALPHA, glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
+            } else {
+                gl.draw_arrays(glow::TRIANGLES, 0, 3);
+            }
             gl.bind_vertex_array(None);
         }
     });

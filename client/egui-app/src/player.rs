@@ -289,6 +289,10 @@ pub struct Player {
     alts: std::collections::HashMap<String, Option<Track>>,
     alt_job: Option<(String, Receiver<Result<Option<Track>, String>>)>,
     alt_wait: Option<Instant>,
+    pub in_party: bool,
+    pub party_failed: Option<(String, String)>,
+    pub party_matching: Option<String>,
+    resolve_matching: Option<(u64, std::sync::Arc<std::sync::atomic::AtomicBool>)>,
     fails: usize,
     /// Queue row being dragged by its handle (queue index).
     qdrag: Option<usize>,
@@ -414,13 +418,28 @@ const NO_COPY: &str = "No other source has this song";
 /// Blocking: the stream for a song. A Spotify song has no YouTube id until the daemon matches it.
 /// `off` is set when the song's own source is turned off, holding its stand-in if one is already known.
 pub fn stream(vid: &str, track: &Track, off: Option<Option<Track>>) -> Result<(String, audio::StreamInfo), String> {
+    stream_with_match(vid, track, off, None, None)
+}
+
+fn stream_with_match(
+    vid: &str,
+    track: &Track,
+    off: Option<Option<Track>>,
+    known_alt: Option<Option<Track>>,
+    on_match: Option<&dyn Fn()>,
+) -> Result<(String, audio::StreamInfo), String> {
     if let Some(info) = crate::downloads::stream(track) {
         return Ok((vid.to_string(), info));
     }
     if let Some(known) = off {
         let m = match known {
             Some(m) => m,
-            None => find_copy(track, true)?.ok_or(NO_COPY)?,
+            None => {
+                if let Some(cb) = on_match {
+                    cb();
+                }
+                find_copy(track, true)?.ok_or(NO_COPY)?
+            }
         };
         let info = copy_stream(&m)?;
         let yt = matches!(m.source.as_str(), "youtube" | "yt");
@@ -433,7 +452,16 @@ pub fn stream(vid: &str, track: &Track, off: Option<Option<Track>>) -> Result<(S
     }
     let vid = if vid.is_empty() { crate::data::youtube_match(track)? } else { vid.to_string() };
     let mut info: audio::StreamInfo = backend::get(&format!("/music/stream/{}", backend::enc(&vid))).or_else(|e| match track.source.as_str() {
-        "youtube" if crate::party::fallback() => own_copy(track).ok_or(e),
+        "youtube" if crate::party::fallback() => match known_alt {
+            Some(Some(m)) => copy_stream(&m).map_err(|_| e),
+            Some(None) => Err(e),
+            None => {
+                if let Some(cb) = on_match {
+                    cb();
+                }
+                own_copy(track).ok_or(e)
+            }
+        },
         _ => Err(e),
     })?;
     if info.cache_key.is_empty() {
@@ -475,7 +503,7 @@ fn own_copy(t: &Track) -> Option<audio::StreamInfo> {
 
 impl Player {
     pub fn new(engine: audio::Engine) -> Self {
-        Player { engine, touches: 0, quality: None, queue: vec![], cur: 0, hist: false, played: Default::default(), played_t: f64::NEG_INFINITY, #[cfg(feature = "testctl")] halted: false, tab_t: f64::NEG_INFINITY, cleared: None, playing: false, remote: None, mpos: (0., 0), sent: Default::default(), hold: None, mode_hold: None, pos: 0., loaded: false, scrub: false, seeks: 0, ends: 0, pending: None, req: 0, retried: false, error: None, shuffle: false, repeat: 0, endless: false, radio_off: false, no_dupes: false, skip_on_error: false, off: vec![], alts: Default::default(), alt_job: None, alt_wait: None, fails: 0, qdrag: None, qgen: 0, starts: 0, qgrab: 26., qjump: None, qsettle: None, more: None, seeded: String::new(), radio_job: None, liked: false, like: None, like_event: None, scroll: 0., qscroll: 0., lyr_warm: 0, lyr_anim: LyrAnim::default(), card_scroll: 0., lyr: Lyr::Idle, lyr_alts: vec![], lyr_rx: None, lyr_touched: false, lyr_best: false, lyr_pick: Default::default(), romaji: false, lyr_size: 1., shown: (PlayerView::Art, f64::NEG_INFINITY), ahead: None, queued: None }
+        Player { engine, touches: 0, quality: None, queue: vec![], cur: 0, hist: false, played: Default::default(), played_t: f64::NEG_INFINITY, #[cfg(feature = "testctl")] halted: false, tab_t: f64::NEG_INFINITY, cleared: None, playing: false, remote: None, mpos: (0., 0), sent: Default::default(), hold: None, mode_hold: None, pos: 0., loaded: false, scrub: false, seeks: 0, ends: 0, pending: None, req: 0, retried: false, error: None, shuffle: false, repeat: 0, endless: false, radio_off: false, no_dupes: false, skip_on_error: false, off: vec![], alts: Default::default(), alt_job: None, alt_wait: None, in_party: false, party_failed: None, party_matching: None, resolve_matching: None, fails: 0, qdrag: None, qgen: 0, starts: 0, qgrab: 26., qjump: None, qsettle: None, more: None, seeded: String::new(), radio_job: None, liked: false, like: None, like_event: None, scroll: 0., qscroll: 0., lyr_warm: 0, lyr_anim: LyrAnim::default(), card_scroll: 0., lyr: Lyr::Idle, lyr_alts: vec![], lyr_rx: None, lyr_touched: false, lyr_best: false, lyr_pick: Default::default(), romaji: false, lyr_size: 1., shown: (PlayerView::Art, f64::NEG_INFINITY), ahead: None, queued: None }
     }
 
     /// Drops every stored egui timestamp. A new window's `Context` restarts its clock near zero, so times taken from the
@@ -732,7 +760,7 @@ impl Player {
         }
     }
 
-    /// Looks up stand-ins for queued songs whose source is off, one at a time, the current song and those after it first.
+    /// Looks up stand-ins for queued songs whose source is off (and upcoming party tracks when party fallback is enabled), one at a time.
     fn match_off(&mut self, ctx: &egui::Context) {
         if let Some((id, rx)) = &self.alt_job {
             match rx.try_recv() {
@@ -745,16 +773,27 @@ impl Player {
             }
             self.alt_job = None;
         }
-        if self.off.is_empty() || self.alt_wait.is_some_and(|t| t.elapsed() < Duration::from_secs(10)) {
+        let want_party = self.in_party && (!self.off.is_empty() || crate::party::fallback());
+        if (self.off.is_empty() && !want_party) || self.alt_wait.is_some_and(|t| t.elapsed() < Duration::from_secs(10)) {
             return;
         }
         let at = self.cur.min(self.queue.len());
-        let Some(s) = self.queue[at..].iter().chain(&self.queue[..at]).find(|s| self.source_off(s).is_some() && !self.alts.contains_key(&s.id)) else { return };
+        let picked = self.queue[at..]
+            .iter()
+            .chain(&self.queue[..at])
+            .find(|s| self.source_off(s).is_some() && !self.alts.contains_key(&s.id))
+            .map(|s| (s, true))
+            .or_else(|| {
+                want_party
+                    .then(|| self.queue.iter().skip(at + 1).take(2).find(|s| !self.alts.contains_key(&s.id)).map(|s| (s, self.source_off(s).is_some())))
+                    .flatten()
+            });
+        let Some((s, allow_yt)) = picked else { return };
         let (id, track) = (s.id.clone(), s.track());
         let (tx, rx) = channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(find_copy(&track, true));
+            let _ = tx.send(find_copy(&track, allow_yt));
             ctx.request_repaint();
         });
         self.alt_job = Some((id, rx));
@@ -1067,11 +1106,14 @@ impl Player {
         self.lyr = Lyr::Idle;
         self.retried = false;
         self.error = None;
+        self.party_failed = None;
+        self.party_matching = None;
+        self.resolve_matching = None;
     }
 
     fn resolve(&mut self, ctx: &egui::Context, at: f32) {
         let Some(s) = self.song() else { return };
-        let (idx, id, vid, track, off) = (self.cur, s.id.clone(), s.vid.clone(), s.track(), self.off_copy(s));
+        let (idx, id, vid, track, off, known_alt) = (self.cur, s.id.clone(), s.vid.clone(), s.track(), self.off_copy(s), self.alts.get(&s.id).cloned());
         let ahead = match &self.ahead {
             Some((a, _)) if *a == id => self.ahead.take().map(|(_, rx)| rx),
             _ => None,
@@ -1087,15 +1129,35 @@ impl Player {
         self.loaded = false;
         self.playing = true;
         self.pos = at;
+        self.party_failed = None;
+        self.party_matching = None;
+        let matching = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.resolve_matching = Some((req, matching.clone()));
         let (tx, rx) = channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
+            let notify = || {
+                matching.store(true, std::sync::atomic::Ordering::Relaxed);
+                ctx.request_repaint();
+            };
             // A failed look-ahead gets a fresh try.
-            let r = ahead.and_then(|rx| rx.recv().ok()).filter(Result::is_ok).unwrap_or_else(|| stream(&vid, &track, off));
+            let r = ahead.and_then(|rx| rx.recv().ok()).filter(Result::is_ok).unwrap_or_else(|| stream_with_match(&vid, &track, off, known_alt, Some(&notify)));
             let _ = tx.send((idx, req, r));
             ctx.request_repaint();
         });
         self.pending = Some(rx);
+    }
+
+    pub fn retry_current(&mut self, ctx: &egui::Context) {
+        self.party_failed = None;
+        self.error = None;
+        self.retried = false;
+        if let Some(id) = self.song().map(|s| s.id.clone()) {
+            self.alts.remove(&id);
+        }
+        if self.song().is_some() {
+            self.resolve(ctx, self.pos);
+        }
     }
 
     /// Starts looking up the next song's stream so skipping to it does not wait on the daemon.
@@ -1104,10 +1166,10 @@ impl Player {
         if self.ahead.as_ref().is_some_and(|(id, _)| *id == s.id) {
             return;
         }
-        let (id, vid, track, off) = (s.id.clone(), s.vid.clone(), s.track(), self.off_copy(s));
+        let (id, vid, track, off, known_alt) = (s.id.clone(), s.vid.clone(), s.track(), self.off_copy(s), self.alts.get(&s.id).cloned());
         let (tx, rx) = channel();
         std::thread::spawn(move || {
-            let _ = tx.send(stream(&vid, &track, off));
+            let _ = tx.send(stream_with_match(&vid, &track, off, known_alt, None));
         });
         self.ahead = Some((id, rx));
     }
@@ -1232,6 +1294,13 @@ impl Player {
     fn fail(&mut self, ctx: &egui::Context, e: String) {
         self.playing = false;
         self.loaded = false;
+        if self.in_party {
+            self.engine.pause();
+            let vid = self.song().map(|s| if !s.vid.is_empty() { s.vid.clone() } else { s.id.clone() }).unwrap_or_default();
+            self.party_failed = Some((vid, e.clone()));
+            self.error = Some(e);
+            return;
+        }
         // A queue that is all broken stops after one pass instead of spinning through it.
         if self.skip_on_error && self.cur + 1 < self.queue.len() && self.fails < self.queue.len() {
             self.fails += 1;
@@ -1582,6 +1651,9 @@ impl Player {
         }
         if let Some((idx, req, res)) = self.pending.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.pending = None;
+            if req == self.req {
+                self.resolve_matching = None;
+            }
             if (idx, req) == (self.cur, self.req) {
                 match res {
                     Ok((vid, info)) => {
@@ -1606,8 +1678,16 @@ impl Player {
                         if let Some(id) = self.song().map(|s| s.id.clone()) {
                             self.alts.insert(id, None);
                         }
-                        crate::toast::info(e);
-                        self.auto_next(ctx);
+                        if self.in_party {
+                            self.playing = false;
+                            self.loaded = false;
+                            self.engine.pause();
+                            let vid = self.song().map(|s| if !s.vid.is_empty() { s.vid.clone() } else { s.id.clone() }).unwrap_or_default();
+                            self.party_failed = Some((vid, e));
+                        } else {
+                            crate::toast::info(e);
+                            self.auto_next(ctx);
+                        }
                     }
                     Err(e) => self.fail(ctx, e),
                 }
@@ -1634,6 +1714,18 @@ impl Player {
         self.poll_radio(ctx);
         self.extend_queue(ctx);
         self.match_off(ctx);
+        self.party_matching = if self.in_party {
+            let matching_cur = self
+                .resolve_matching
+                .as_ref()
+                .is_some_and(|(r, f)| *r == self.req && self.pending.is_some() && f.load(std::sync::atomic::Ordering::Relaxed))
+                || self.alt_job.as_ref().is_some_and(|(id, _)| self.song().is_some_and(|s| s.id == *id));
+            matching_cur
+                .then(|| self.song().map(|s| if !s.vid.is_empty() { s.vid.clone() } else { s.id.clone() }).unwrap_or_default())
+                .filter(|v| !v.is_empty())
+        } else {
+            None
+        };
         if self.loaded {
             self.look_ahead();
             self.chain_next();
@@ -1859,18 +1951,25 @@ fn glass_active_tint(lt: &Theme) -> (Color32, f32) {
 fn paint_glass_capsule(
     ui: &egui::Ui,
     lt: &Theme,
+    id: egui::Id,
     body: Rect,
-    kind: crate::phone::liquid::MaterialKind,
+    kind: crate::liquid::MaterialKind,
     alpha: f32,
-    gel: &crate::phone::liquid::PressEffect,
+    gel: &crate::liquid::PressEffect,
     tint: Option<(Color32, f32)>,
-) {
+    adaptive: bool,
+) -> Option<crate::liquid::Backdrop> {
     if alpha <= 0.05 {
-        return;
+        return None;
     }
     let corner = crate::glass::capsule((body.width(), body.height()));
     let radius = body.width().min(body.height()) * 0.5;
-    crate::phone::liquid::surface(ui.painter(), lt, body, corner, radius, kind, alpha, Some(gel), tint);
+    if adaptive {
+        Some(crate::liquid::surface_adaptive(ui.painter(), lt, id, body, corner, radius, kind, alpha, Some(gel), tint, true))
+    } else {
+        crate::liquid::surface(ui.painter(), lt, body, corner, radius, kind, alpha, Some(gel), tint);
+        None
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1889,9 +1988,13 @@ fn glass_circle_button(
 ) -> egui::Response {
     let rect = Rect::from_center_size(center, vec2(size, size));
     let resp = press(ui, key, rect);
-    let gel = crate::phone::liquid::PressEffect::update(ui, &resp, if enabled { 1.0 } else { 0.0 });
+    let gel = crate::liquid::PressEffect::update(ui, &resp, if enabled { 1.0 } else { 0.0 });
     let body = gel.rect;
-    paint_glass_capsule(ui, lt, body, crate::phone::liquid::MaterialKind::Clear, alpha, &gel, tint);
+    let bd = paint_glass_capsule(ui, lt, resp.id, body, crate::liquid::MaterialKind::Clear, alpha, &gel, tint, true);
+    let ink = match (tint.is_none(), bd) {
+        (true, Some(bd)) => bd.adapt_ink(lt, ink),
+        _ => ink,
+    };
     icon_scaled(ui, uri, body.center(), glyph, gel.scale, ink);
     resp
 }
@@ -1912,16 +2015,18 @@ fn glass_play_button(
 ) -> egui::Response {
     let rect = Rect::from_center_size(center, vec2(size, size));
     let resp = press(ui, key, rect);
-    let gel = crate::phone::liquid::PressEffect::update(ui, &resp, if enabled { 1.0 } else { 0.0 });
+    let gel = crate::liquid::PressEffect::update(ui, &resp, if enabled { 1.0 } else { 0.0 });
     let body = gel.rect;
     paint_glass_capsule(
         ui,
         lt,
+        resp.id,
         body,
-        crate::phone::liquid::MaterialKind::Regular,
+        crate::liquid::MaterialKind::Regular,
         ui.opacity(),
         &gel,
         Some((fill.gamma_multiply(0.86), 0.0)),
+        true,
     );
     if buffering {
         crate::page::spinner(ui.painter(), body.center(), 20. * gel.scale, ui.input(|i| i.time) as f32, ink);
@@ -2104,6 +2209,26 @@ pub(crate) struct ArtFade {
     seen: u64,
 }
 
+/// On the desktop card's glass there is no one backdrop to fade a list's ends into, so the rows themselves fade.
+fn fades_itself() -> bool {
+    !crate::phone::is_phone() && crate::glass::liquid_on()
+}
+
+/// Fades what `ui`'s layer painted since shape `first` over the top and bottom `depth` points of `area`.
+fn fade_edges(ui: &egui::Ui, first: usize, area: Rect, depth: [f32; 2]) {
+    let ramp = |d: f32, depth: f32| {
+        let k = if depth > 0. { (d / depth).clamp(0., 1.) } else { 1. };
+        k * k * (3. - 2. * k)
+    };
+    let bends: Vec<f32> = (0..=4).flat_map(|i| [area.min.y + depth[0] * i as f32 / 4., area.max.y - depth[1] * i as f32 / 4.]).collect();
+    crate::gfx::fade_painted(ui.ctx(), ui.layer_id(), first, &bends, |p| ramp(p.y - area.min.y, depth[0]) * ramp(area.max.y - p.y, depth[1]));
+}
+
+/// Where the desktop card leaves its ink for the window buttons that float over it.
+pub(crate) fn head_theme_id() -> egui::Id {
+    egui::Id::NULL.with("pl-head-theme")
+}
+
 /// Opacity of the button backgrounds over the backdrop, low enough for the cover to show through.
 pub(crate) const GLASS: f32 = 0.6;
 /// The unfilled part of a seek or volume bar: the fill's ink at a fraction of its alpha, so the played part reads against any cover.
@@ -2233,25 +2358,29 @@ impl App {
         }
         // Synced: the card is light in a light app and dark in a dark one, whatever the cover; else the cover picks.
         let force = self.opts.sync_player_theme.then_some(!app_theme.dark);
-        self.player_card(ui, slot, open, app_theme.s0, force, None);
+        let behind = if crate::glass::liquid_on() && !app_theme.dark { app_theme.s1 } else { app_theme.s0 };
+        self.player_card(ui, slot, open, (behind, app_theme.dark), force, None);
         self.t = app_theme;
     }
 
-    pub(crate) fn player_card(&mut self, ui: &mut egui::Ui, slot: Rect, open: f32, behind: Color32, force: Option<bool>, ph: Option<PhoneCard>) {
+    pub(crate) fn player_card(&mut self, ui: &mut egui::Ui, slot: Rect, open: f32, (behind, behind_dark): (Color32, bool), force: Option<bool>, ph: Option<PhoneCard>) {
         let t = self.t;
+        let under = ui.painter().clone();
+        let liquid_card = ph.is_none() && crate::glass::liquid_on();
         let mut owned = App::region(ui, slot);
         let view = self.view;
         // Rounded card inset from the slot like the page card; fixed width so closing just slides it out behind the clip.
         let c = if ph.is_some() { slot } else { Rect::from_min_max(pos2(slot.min.x + 10., slot.min.y), pos2(slot.min.x + self.player_w - 10., slot.max.y - 10.)) };
         let (pt, pb) = ph.map_or((0., 0.), |p| (p.top, p.bottom));
-        let rr = ph.map_or(rad(18.), |p| p.radius);
+        let rr = ph.map_or(rad(if liquid_card { 20. } else { 18. }), |p| p.radius);
         let side = if ph.is_some() { 30. } else { 18. };
         let (x0, x1) = (c.min.x + side, c.max.x - side);
         let w = x1 - x0;
         // Content scrolls under the card's rounded corners, so the corners are masked afterwards with whatever lies behind the card.
         let outer = owned.painter().clone();
         let corners = |bg: Color32| {
-            if ph.is_none() {
+            // Glass has the page behind it, not one colour to mask with; everything on it is rounded already.
+            if ph.is_none() && !liquid_card {
                 round_top_corners(&outer, c, 18., bg);
                 round_bottom_corners(&outer, c, 18., bg);
             }
@@ -2293,8 +2422,9 @@ impl App {
         let cards_h = if empty { 0. } else { self.info_cards(ui, c, 0., false) };
         // Lyrics/queue body: shrinks (down to 240) so the controls stay on screen in short windows, caps at 380 so tall ones show the cards.
         let body_h = (c.height() - head - ctrl_h - 6.).clamp(s(240., 120.), 380.);
-        // Framed covers need room for an 18px margin on top and the title row below, so the art view grows past the square.
-        let art_h = c.width() + if self.opts.cover_style == 1 { 42. + pt } else { 0. };
+        // Framed covers need room for a margin on top (on desktop, the header buttons' row) and the title row below, so the art
+        // view grows past the square.
+        let art_h = c.width() + if self.opts.cover_style == 1 { s(78., 42. + pt) } else { 0. };
         let top_h = lerp(art_h..=head + body_h, va).max(c.height() - ctrl_h - 6. - if phone { 0. } else { cards_h });
         let max_sc = (top_h + ctrl_h + 6. + cards_h - c.height()).max(0.);
         let sc = self.pl.card_scroll.clamp(0., max_sc);
@@ -2425,11 +2555,28 @@ impl App {
         // Backdrop: the blurred, dimmed cover lined up with the art view's square cover and reflected below it. Scrolls with the card.
         let bf = ph.map_or(1., |p| p.fade);
         let layers = [old_blur.filter(|_| f < 1.).map(|o| (o, 1.)), cur_blur.map(|b| (b, f))];
+        // On glass it is a stain in the pane: thinner, but not where its ink is the opposite of what the page would call for.
+        let veil = if !liquid_card { 1. } else if lt.dark == behind_dark { 0.55 } else { 0.85 };
+        if liquid_card {
+            crate::liquid::surface(&under, &lt, c, crate::glass::rounded((c.width(), c.height()), 20.), 20., crate::liquid::MaterialKind::Regular, 1., None, None);
+            ctx.data_mut(|d| d.insert_temp(head_theme_id(), lt));
+        }
         for (tex, a) in layers.into_iter().flatten() {
-            egui::Image::new(sized(tex, 1.)).fit_to_exact_size(c.size()).uv(backdrop_uv(square, c)).corner_radius(rr).tint(Color32::WHITE.gamma_multiply(a * bf)).paint_at(ui, c);
+            egui::Image::new(sized(tex, 1.)).fit_to_exact_size(c.size()).uv(backdrop_uv(square, c)).corner_radius(rr).tint(Color32::WHITE.gamma_multiply(a * bf * veil)).paint_at(ui, c);
         }
         if cur_blur.is_none() {
-            ui.painter().rect_filled(c, rr, t.s1.gamma_multiply(bf));
+            ui.painter().rect_filled(c, rr, t.s1.gamma_multiply(bf * veil));
+        }
+        if liquid_card {
+            under.rect_stroke(c, rr, egui::Stroke::new(1., Color32::WHITE.gamma_multiply(if lt.dark { 0.11 } else { 0.55 })), egui::StrokeKind::Inside);
+        }
+
+        if !phone && crate::finish::alpha() < 1. && (cur_blur.is_some() || old_blur.is_some()) {
+            // The whole card counts as artwork: window opacity leaves it solid. Empty, it fades like any other card.
+            let mut m = egui::Mesh::default();
+            let shape = egui::epaint::RectShape::filled(c, rr, Color32::WHITE);
+            egui::epaint::Tessellator::new(ui.ctx().pixels_per_point(), Default::default(), [1, 1], Vec::new()).tessellate_rect(&shape, &mut m);
+            crate::finish::solid(ui.painter(), m);
         }
 
         // MilkDrop fills the whole card, under everything else.
@@ -2439,7 +2586,7 @@ impl App {
             crate::phone::player::set_backdrop(&ctx, Some(crate::phone::player::Backdrop { old: old_blur, cur: cur_blur, fade: f, anchor: square, milk: vz, card: c }));
         }
         if vz > 0.01 {
-            crate::viz_pm::paint(ui, c, &crate::viz::pcm(&self.pl.engine), vz, 18.);
+            crate::viz_pm::paint(ui, c, &crate::viz::pcm(&self.pl.engine), vz, if liquid_card { 20. } else { 18. });
             // Darkens only behind the header and the controls (nothing in between) so white text stays readable over bright presets.
             let mut m = egui::Mesh::default();
             let stops = [(c.min.y, 0.6), (c.min.y + 80., 0.5), (c.min.y + 140., 0.), (scrub.min.y - 80., 0.), (scrub.min.y - 14., 0.62), (c.max.y, 0.72)].map(|(y, a)| (y.clamp(c.min.y, c.max.y), a));
@@ -2463,7 +2610,9 @@ impl App {
         // A video's real ratio differs from its thumbnail's: it is remembered per video, and never eased thumbnail <-> video.
         let known = want.is_some().then(|| self.pl.song().and_then(|s| ctx.data(|d| d.get_temp::<f32>(vratio_id(&s.vid))))).flatten();
         let wide_a = wide.map(|a| frame.as_ref().map(|f| f.1).or(known).unwrap_or(a));
-        let geom = ArtGeom { c, square, slot: Rect::from_min_max(pos2(x0, base + pt + 56.), pos2(x1, art_bottom - 62.)), x0, x1, base: base + pt, body_bottom: art_bottom };
+        // Desktop framed art starts below the header buttons: 10 margin + 32 button + 12.
+        let art_top = s(54., (x0 - c.min.x).max(12.));
+        let geom = ArtGeom { square, x0, x1, base: base + pt, top: art_top, body_bottom: art_bottom };
         let ArtRect { start, wa, fl } = art_rect(&ctx, id, &geom, wide_a, framed, scale);
         // A video keeps its shape in the compact header too.
         let small = Rect::from_min_size(pos2(x0, ident_top), vec2(thumb * wa, thumb));
@@ -2542,6 +2691,16 @@ impl App {
             }
             if let Some(b) = cur_blur {
                 fade_blur_under(&fp, b, c, square, cr.center().y, solid, end, dis * f, 0.);
+            }
+        }
+        if liquid_card && !framed && dis > 0. {
+            // The cover ends in the solid backdrop, which thins out to the glass below it.
+            let r = Rect::from_min_max(pos2(c.min.x, cr.max.y), pos2(c.max.x, (cr.max.y + 170.).min(c.max.y - 20.)));
+            let all = backdrop_uv(square, c);
+            let v = |y: f32| lerp(all.min.y..=all.max.y, (y - c.min.y) / c.height());
+            let uv = Rect::from_min_max(pos2(all.min.x, v(r.min.y)), pos2(all.max.x, v(r.max.y)));
+            for (tex, a) in layers.into_iter().flatten().filter(|_| r.is_positive()) {
+                ui.painter().add(crate::gfx::fading(tex, r, uv, Color32::WHITE.gamma_multiply(a * dis)));
             }
         }
         if let (Some(p), false) = (ph, framed) {
@@ -2651,14 +2810,21 @@ impl App {
         // Spread across the width like the mode row below, so resizing the player keeps them evenly spaced.
         let tr_x = [x0 + w * 0.15, x0 + w * 0.5, x0 + w * 0.85];
         let buffering = pl.buffering();
-        let glass_buttons = phone && self.opts.player_glass_buttons && crate::glass::liquid_on();
+        if crate::glass::liquid_on() {
+            crate::glass::new_layer(ui.ctx());
+        }
+        let glass_buttons = self.opts.player_glass_buttons && crate::glass::liquid_on();
         if glass_buttons {
             let alpha = ui.opacity();
+            let side_sz = s(44., 64.);
+            let side_ic = s(22., 36.);
+            let play_sz = s(56., 80.);
+            let play_ic = s(46., 70.);
             for (i, ic) in [(0usize, icon!("rw")), (2usize, icon!("ff"))] {
                 let at = pos2(tr_x[i], tr_y);
                 let disabled = empty || (i == 0 && pl.neighbour(1.).is_none()) || (i == 2 && pl.neighbour(-1.).is_none());
                 let ink = if disabled { it.tf.gamma_multiply(0.5) } else { it.tx };
-                let hit = glass_circle_button(ui, &lt, ("tr", i), at, 64., ic, 36., ink, None, alpha * if disabled { 0.5 } else { 1.0 }, !disabled);
+                let hit = glass_circle_button(ui, &lt, ("tr", i), at, side_sz, ic, side_ic, ink, None, alpha * if disabled { 0.5 } else { 1.0 }, !disabled);
                 if !disabled && hit.clicked() {
                     if i == 0 {
                         pl.prev(ui.ctx());
@@ -2670,7 +2836,7 @@ impl App {
             let at = pos2(tr_x[1], tr_y);
             let fill = if empty { lt.tf } else { lt.tx };
             let ink = if empty { lt.s0.gamma_multiply(0.5) } else { lt.s0 };
-            if glass_play_button(ui, &lt, ("tr", 1usize), at, 80., 70., fill, ink, pl.playing, buffering, !empty).clicked() && !empty {
+            if glass_play_button(ui, &lt, ("tr", 1usize), at, play_sz, play_ic, fill, ink, pl.playing, buffering, !empty).clicked() && !empty {
                 pl.toggle(ui.ctx());
             }
         } else {
@@ -2790,20 +2956,22 @@ impl App {
             let alpha = ui.opacity();
             let active_tint = glass_active_tint(&lt);
             let (left_cx, right_cx) = (x0 + w * 0.07, x1 - w * 0.07);
+            let mode_sz = s(36., 44.);
+            let mode_ic = s(18., 22.);
             for (i, (v, ic, cx)) in [(PlayerView::Lyrics, icon!("lyr"), left_cx), (PlayerView::Queue, icon!("que"), right_cx)].into_iter().enumerate() {
                 let on = view == v;
                 let col = if on { it.tx } else { dodge_at(pos2(cx, modes_y), 0.67, false) };
-                if glass_circle_button(ui, &lt, ("mode", i), pos2(cx, modes_y), 44., ic, 22., col, on.then_some(active_tint), alpha, true).clicked() {
+                if glass_circle_button(ui, &lt, ("mode", i), pos2(cx, modes_y), mode_sz, ic, mode_ic, col, on.then_some(active_tint), alpha, true).clicked() {
                     self.view = if on { PlayerView::Art } else { v };
                     pl.scroll = 0.;
                     pl.qscroll = 0.;
                 }
             }
-            let step = ((right_cx - left_cx) / 4.).clamp(46., 60.);
+            let step = ((right_cx - left_cx) / 4.).clamp(s(40., 46.), 60.);
             let modes = [(icon!("shuf"), pl.shuffle), (if pl.repeat == 2 { icon!("rep1") } else { icon!("rep") }, pl.repeat != 0), (icon!("inf"), pl.endless)];
             for (i, (ic, on)) in modes.into_iter().enumerate() {
                 let cx = tr_x[1] + (i as f32 - 1.0) * step;
-                if glass_circle_button(ui, &lt, ("pm", i), pos2(cx, modes_y), 44., ic, 22., if on { it.tx } else { it.tm }, on.then_some(active_tint), alpha, true).clicked() {
+                if glass_circle_button(ui, &lt, ("pm", i), pos2(cx, modes_y), mode_sz, ic, mode_ic, if on { it.tx } else { it.tm }, on.then_some(active_tint), alpha, true).clicked() {
                     match i {
                         0 => pl.toggle_shuffle(),
                         1 => pl.toggle_repeat(),
@@ -2826,7 +2994,26 @@ impl App {
             let pill = Rect::from_center_size(pos2(tr_x[1], modes_y), vec2(pw, s(38., 40.)));
             let seg_w = pill.width() / 3.;
             let pr = (pill.height() / 2.) as u8;
-            p.rect_filled(pill, rad(pr as f32), it.s2.gamma_multiply(GLASS));
+            let desktop_liquid = !phone && crate::glass::liquid_on();
+            let pm_bd = if desktop_liquid {
+                let corner = crate::glass::capsule((pill.width(), pill.height()));
+                Some(crate::liquid::surface_adaptive(
+                    &p,
+                    &lt,
+                    ui.scope_id().with("pm-pill"),
+                    pill,
+                    corner,
+                    pill.height() * 0.5,
+                    crate::liquid::MaterialKind::Clear,
+                    ui.opacity(),
+                    None,
+                    None,
+                    true,
+                ))
+            } else {
+                p.rect_filled(pill, rad(pr as f32), it.s2.gamma_multiply(GLASS));
+                None
+            };
             let modes = [(icon!("shuf"), pl.shuffle), (if pl.repeat == 2 { icon!("rep1") } else { icon!("rep") }, pl.repeat != 0), (icon!("inf"), pl.endless)];
             for (i, (ic, on)) in modes.into_iter().enumerate() {
                 let r = Rect::from_min_size(pos2(pill.min.x + i as f32 * seg_w, pill.min.y), vec2(seg_w, pill.height()));
@@ -2835,9 +3022,11 @@ impl App {
                     p.rect_filled(r, cr, it.tx.gamma_multiply(0.24));
                 }
                 if i > 0 {
-                    p.rect_filled(Rect::from_min_size(r.min, vec2(1., r.height())), 0., if phone { it.tx.gamma_multiply(0.12) } else { it.s0.gamma_multiply(GLASS) });
+                    p.rect_filled(Rect::from_min_size(r.min, vec2(1., r.height())), 0., if phone || desktop_liquid { it.tx.gamma_multiply(0.12) } else { it.s0.gamma_multiply(GLASS) });
                 }
-                if glyph_button(ui, ("pm", i), r.center(), r.height().min(seg_w), ic, s(20., 24.), if on { it.tx } else { it.tm }).clicked() {
+                let raw_ink = if on { it.tx } else { it.tm };
+                let ink = pm_bd.map_or(raw_ink, |bd| bd.adapt_ink(&lt, raw_ink));
+                if glyph_button(ui, ("pm", i), r.center(), r.height().min(seg_w), ic, s(20., 24.), ink).clicked() {
                     match i {
                         0 => pl.toggle_shuffle(),
                         1 => pl.toggle_repeat(),
@@ -2858,53 +3047,97 @@ impl App {
             crate::phone::output_ui::caption(ui, &it, pos2((x0 + x1) / 2., modes_y + 46. * g), w, user.as_deref(), mirror.clone());
         }
 
-        // Header: album name (compact views) + hide button.
+        // Header: album name (compact views) + hide/expand/viz/devices controls.
+        let desk_liquid = !phone && crate::glass::liquid_on();
+        // When the window controls capsule floats over the player's top-right corner, move player header controls to the top-left
+        // on the same row, 10pt in from the card's edges.
+        let left_cluster = desk_liquid && self.opts.custom_titlebar;
         let top = base + pt + 12.;
-        // The inset frame takes the header strip: the buttons move into the cover's top-right corner and show on hover.
-        let k = if inset { 1. - va } else { 0. };
-        let hover = ui.ctx().calm_bool_ease(ui.scope_id().with("pl-hdr"), ui.rect_contains_pointer(cr) || ph.is_some(), 0.15, ease_out);
-        // A phone has a grab handle instead of the header buttons; its menu sits by the title.
-        let ha = if phone { 0. } else { lerp(1.0..=hover, k) };
-        let corner = pos2(cr.max.x - 24., cr.min.y + 24.);
-        let hide_at = pos2(x1 - 16., top + 16.).lerp(corner, k);
-        if va < 0.99 && ha > 0. {
-            let disc = disc_fill(light).gamma_multiply((1. - va) * ha);
-            p.circle_filled(hide_at, 16., disc);
+        let (hide_at, step_x) = if left_cluster { (pos2(c.min.x + 26., base + 26.), 38.) } else { (pos2(x1 - 16., top + 16.), -38.) };
+        if desk_liquid {
+            crate::glass::new_layer(ui.ctx());
         }
-        if va > 0.01 && !phone {
+        // A phone has a grab handle instead of the header buttons; its menu sits by the title.
+        let hide_hit = if desk_liquid {
+            glass_circle_button(ui, &lt, "hide", hide_at, 32., icon!("colr"), 16., it.tx, None, ui.opacity(), true).clicked()
+        } else {
+            if va < 0.99 && !phone {
+                let disc = disc_fill(light).gamma_multiply(1. - va);
+                p.circle_filled(hide_at, 16., disc);
+            }
+            !phone && glyph_button(ui, "hide", hide_at, 32., icon!("colr"), 16., if va < 0.5 { it.tx } else { it.tm }).clicked()
+        };
+        if va > 0.01 && !phone && !left_cluster {
             trunc(&p, pos2(x0 + 4., top + 16.), w - if self.opts.viz_style > 0 { 120. } else { 82. } - if show_devs { 38. } else { 0. }, if album.is_empty() { &title } else { &album }, font_w(13., Weight::Semi), it.tx.gamma_multiply(va));
         }
-        let hide_hit = ha > 0.05 && glyph_button(ui, "hide", hide_at, 32., icon!("colr"), 16., (if va < 0.5 { it.tx } else { it.tm }).gamma_multiply(ha)).clicked();
         let hide = hide_hit;
         let mut collapse = false;
         if phone {
-            let at = pos2(c.center().x, base + pt + 16.);
+            // Framed covers centre the handle in the gap below the status-bar gutter; full-bleed covers keep the fixed offset.
+            let y = lerp((base + pt + 16.)..=(base + pt + cr.min.y) * 0.5, fl);
+            let at = pos2(c.center().x, y);
             p.rect_filled(Rect::from_center_size(at, vec2(38., 5.)), rad(2.5), it.tx.gamma_multiply(0.5));
             collapse = press(ui, "pl-collapse", Rect::from_center_size(at, vec2(96., 32.))).clicked();
         }
+        let mut slot_i = 1.;
         if self.opts.viz_style > 0 {
-            let at = hide_at - vec2(38., 0.);
+            let at = hide_at + vec2(step_x * slot_i, 0.);
+            slot_i += 1.;
             let on = view == PlayerView::Viz;
-            let disc = if on { it.tx.gamma_multiply(0.9) } else { disc_fill(light).gamma_multiply(1. - va) };
-            if ha > 0. {
-                p.circle_filled(at, 16., disc.gamma_multiply(ha));
-            }
-            let hit = ha > 0.05 && { let r = glyph_button(ui, "viz", at, 32., icon!("viz"), 16., (if on { it.s1 } else if va < 0.5 { it.tx } else { it.tm }).gamma_multiply(ha)); if let (true, Some(pos)) = (r.secondary_clicked(), r.interact_pointer_pos()) { self.ctx_menu = Some((pos, crate::menu::Target::VizStyle)); } r.clicked() };
+            let hit = if desk_liquid {
+                let r = glass_circle_button(ui, &lt, "viz", at, 32., icon!("viz"), 16., it.tx, on.then_some(glass_active_tint(&lt)), ui.opacity(), true);
+                if let (true, Some(pos)) = (r.secondary_clicked(), r.interact_pointer_pos()) {
+                    self.ctx_menu = Some((pos, crate::menu::Target::VizStyle));
+                }
+                r.clicked()
+            } else {
+                let disc = if on { it.tx.gamma_multiply(0.9) } else { disc_fill(light).gamma_multiply(1. - va) };
+                if !phone {
+                    p.circle_filled(at, 16., disc);
+                }
+                !phone && {
+                    let r = glyph_button(ui, "viz", at, 32., icon!("viz"), 16., if on { it.s1 } else if va < 0.5 { it.tx } else { it.tm });
+                    if let (true, Some(pos)) = (r.secondary_clicked(), r.interact_pointer_pos()) {
+                        self.ctx_menu = Some((pos, crate::menu::Target::VizStyle));
+                    }
+                    r.clicked()
+                }
+            };
             if hit {
                 self.view = if on { PlayerView::Art } else { PlayerView::Viz };
                 pl.scroll = 0.;
                 pl.qscroll = 0.;
             }
         }
-        let at = hide_at - vec2(if self.opts.viz_style > 0 { 76. } else { 38. }, 0.);
-        if ha > 0. && ph.is_none() {
-            p.circle_filled(at, 16., disc_fill(light).gamma_multiply((1. - va) * ha));
-        }
-        let expand = ph.is_none() && ha > 0.05 && glyph_button(ui, "expand", at, 32., icon!("expand"), 16., (if va < 0.5 { it.tx } else { it.tm }).gamma_multiply(ha)).tip(&self.t, "Fullscreen (F)").clicked();
-        if show_devs && ha > 0.05 {
-            let at = at - vec2(38., 0.);
-            p.circle_filled(at, 16., disc_fill(light).gamma_multiply((1. - va) * ha));
-            crate::remote::devices_button(ui, &self.t, &mut self.devs, mirror.is_some(), at, (if va < 0.5 { it.tx } else { it.tm }).gamma_multiply(ha));
+        let at = hide_at + vec2(step_x * slot_i, 0.);
+        slot_i += 1.;
+        let expand = if phone {
+            false
+        } else if desk_liquid {
+            glass_circle_button(ui, &lt, "expand", at, 32., icon!("expand"), 16., it.tx, None, ui.opacity(), true)
+                .tip(&self.t, "Fullscreen (F)")
+                .clicked()
+        } else {
+            p.circle_filled(at, 16., disc_fill(light).gamma_multiply(1. - va));
+            glyph_button(ui, "expand", at, 32., icon!("expand"), 16., if va < 0.5 { it.tx } else { it.tm })
+                .tip(&self.t, "Fullscreen (F)")
+                .clicked()
+        };
+        if show_devs && !phone {
+            let at = hide_at + vec2(step_x * slot_i, 0.);
+            let mut devs_ink = if desk_liquid || va < 0.5 { it.tx } else { it.tm };
+            if desk_liquid {
+                let body = Rect::from_center_size(at, vec2(32., 32.));
+                let gel = crate::liquid::PressEffect { rect: body, scale: 1.0, amount: 0.0, hover: 0.0, bend: 0.0, glow: None };
+                if let Some(bd) = paint_glass_capsule(ui, &lt, ui.scope_id().with("pl-devs-glass"), body, crate::liquid::MaterialKind::Clear, ui.opacity(), &gel, mirror.is_some().then_some(glass_active_tint(&lt)), true) {
+                    if mirror.is_none() {
+                        devs_ink = bd.adapt_ink(&lt, devs_ink);
+                    }
+                }
+            } else {
+                p.circle_filled(at, 16., disc_fill(light).gamma_multiply(1. - va));
+            }
+            crate::remote::devices_button(ui, &self.t, &mut self.devs, mirror.is_some(), at, devs_ink);
         }
         // Identity row; in the art view it sits on the cover's lower edge. Title and artist are links.
         let cy = lerp(art_bottom - 27.0..=ident_top + thumb / 2., va);
@@ -3236,6 +3469,7 @@ impl App {
             save = r.clicked();
         }
         let lp = bp.with_clip_rect(list);
+        let painted = crate::gfx::mark(ui).0;
         let slot = list.min.y - pl.qscroll + 12. * (1. - tk);
         // Skipping slides the rows from where they were (`from` playing) to where they are now: the next song travels up
         // into the header while the old one leaves; going back, the old one travels down out of the header.
@@ -3463,7 +3697,10 @@ impl App {
                 draw(old, head(old).lerp(at_row(old, slot + qpos(auto_at, from, cur)), e), 1.);
             }
         }
-        if let Some(tex) = blur {
+        if blur.is_some() && fades_itself() {
+            let (above, below) = (pl.qscroll > 0.5, pl.qscroll < max_scroll - 0.5);
+            fade_edges(ui, painted, list, [if above { 32. } else { 0. }, if below { 40. } else { 0. }]);
+        } else if let Some(tex) = blur {
             if pl.qscroll > 0.5 {
                 fade_blur(&lp, tex, c, square, list.min.y + 32., list.min.y, op);
             }
@@ -3701,6 +3938,7 @@ impl App {
             }
             ctx.data_mut(|d| d.insert_temp(crate::phone::player::list_top_id(), offs.first().is_none_or(|o| *o <= 1.)));
             let lp = bp.with_clip_rect(area.expand2(vec2(GLOW_ROOM, 0.)));
+            let first = crate::gfx::mark(ui).0;
             let btn = browsing.then(|| {
                 let bw = crate::gfx::text_w(&bp, "Resync", font_w(12., Weight::Semi)) + 28.;
                 Rect::from_min_size(pos2(x1 - bw, area.max.y - 44.), vec2(bw, 30.))
@@ -3803,7 +4041,9 @@ impl App {
                     }
                 }
             }
-            if let Some((tex, c, anchor)) = fade {
+            if fade.is_some() && fades_itself() {
+                fade_edges(ui, first, area, [28.; 2]);
+            } else if let Some((tex, c, anchor)) = fade {
                         let depth = if full { area.height() * 0.18 } else { 28. };
                 let fp = p.with_clip_rect(below.intersect(p.clip_rect()));
                 fade_blur(&fp, tex, c, anchor, area.min.y + depth, area.min.y, 1.);
@@ -3856,16 +4096,16 @@ mod private_host_tests {
     }
 }
 
-/// Where the art view's cover sits: full-bleed, or framed (the inset square for a cover, a floating rect for a video).
+/// Where the art view's cover sits: full-bleed, or framed (fitted at the top of the framed box).
 pub(crate) struct ArtGeom {
-    /// The player's rect, the full-bleed square and the area a floating video centres in.
-    pub c: Rect,
+    /// The full-bleed square.
     pub square: Rect,
-    pub slot: Rect,
     /// Side margins of the content and the top of the art view; `body_bottom` limits a framed cover's height.
     pub x0: f32,
     pub x1: f32,
     pub base: f32,
+    /// Gap between `base` and the framed box.
+    pub top: f32,
     pub body_bottom: f32,
 }
 
@@ -3883,16 +4123,16 @@ pub(crate) fn pause_scale(ctx: &egui::Context, id: egui::Id, paused: bool) -> f3
     lerp(1.0..=0.82, ctx.calm_bool_ease(id, paused, 0.35, ease_out_soft))
 }
 
-/// The framed square: margin `m` on the top and sides (the art view is grown to fit it), top-anchored.
-fn inset_rect(g: &ArtGeom) -> Rect {
-    let m = (g.x0 - g.c.min.x).max(12.);
-    let side = (g.c.width() - 2. * m).min(g.body_bottom - 60. - g.base - m).max(0.);
-    Rect::from_center_size(pos2(g.c.center().x, g.base + m + side / 2.), vec2(side, side))
+/// The framed box: full content width, `top` below the top of the art view and ending above the title row.
+fn framed_box(g: &ArtGeom) -> Rect {
+    let y = g.base + g.top;
+    Rect::from_min_max(pos2(g.x0, y), pos2(g.x1, (g.body_bottom - 60.).max(y)))
 }
 
-/// A video of aspect `a`, as wide as the content or as tall as the slot.
-fn video_size(g: &ArtGeom, a: f32) -> egui::Vec2 {
-    let h = ((g.x1 - g.x0) / a).min(g.slot.height().max(0.));
+/// An item of aspect `a` fitted in the framed box: as wide as the box or as tall.
+fn framed_size(g: &ArtGeom, a: f32) -> egui::Vec2 {
+    let b = framed_box(g);
+    let h = (b.width() / a.max(0.01)).min(b.height()).max(0.);
     vec2(h * a, h)
 }
 
@@ -3902,13 +4142,14 @@ pub(crate) fn art_rect(ctx: &egui::Context, id: egui::Id, g: &ArtGeom, wide: Opt
     let secs = if reduced_motion() { 0. } else { ART_FADE };
     // All change with the song, so they ease instead of snapping.
     let fl = ctx.calm_bool_ease(id.with("framed"), framed, secs, ease_out_soft);
-    let wf = ctx.calm_bool_ease(id.with("wide"), wide.is_some(), secs, ease_out_soft);
     let wa = ease_to(ctx, id.with("wide-a"), wide.unwrap_or(1.), secs);
     // Ease the size itself: easing the ratio would move width and height at different rates (h = w / ratio).
-    let size = video_size(g, wide.unwrap_or(1.));
+    let size = framed_size(g, wide.unwrap_or(1.));
     let size = vec2(ease_to(ctx, id.with("wide-w"), size.x, secs), ease_to(ctx, id.with("wide-h"), size.y, secs));
+    // Every ratio sits in the same box, centred in it both ways.
+    let b = framed_box(g);
+    let float = Rect::from_center_size(b.center(), size);
     let mix = |a: Rect, b: Rect, k: f32| Rect::from_min_max(a.min.lerp(b.min, k), a.max.lerp(b.max, k));
-    let float = mix(inset_rect(g), Rect::from_center_size(g.slot.center(), size), wf);
     let r = mix(g.square, float, fl);
     ArtRect { start: Rect::from_center_size(r.center(), r.size() * lerp(1.0..=scale, fl)), wa, fl }
 }
@@ -3930,7 +4171,8 @@ impl App {
             (false, false) => (icon!("vid"), "Play the video"),
         };
         let dim = if missing { 0.4 } else { 1. };
-        if crate::phone::is_phone() && crate::glass::liquid_on() {
+        if crate::glass::liquid_on() {
+            crate::glass::new_layer(ui.ctx());
             let alpha = a * ui.opacity();
             let vt = Theme::new(0., 0., 0., true);
             let active_tint = (self.video_on && !missing).then_some((Color32::WHITE.gamma_multiply(0.35), 0.35));
@@ -3948,14 +4190,15 @@ impl App {
             let label = format!("{}p", self.video_h);
             let w = text_w(&p, &label, font_w(11., Weight::Semi)) + 16.;
             let pill = Rect::from_center_size(pos2(at.x - 16. - 6. - w / 2., at.y), vec2(w, 24.));
-            let r = if crate::phone::is_phone() && crate::glass::liquid_on() {
+            let r = if crate::glass::liquid_on() {
                 let alpha = a * ui.opacity();
                 let vt = Theme::new(0., 0., 0., true);
                 let r = press(ui, "pl-vq", pill).tip(&self.t, "Video quality (right-click for lower)");
-                let gel = crate::phone::liquid::PressEffect::update(ui, &r, 1.0);
+                let gel = crate::liquid::PressEffect::update(ui, &r, 1.0);
                 let body = gel.rect;
-                paint_glass_capsule(ui, &vt, body, crate::phone::liquid::MaterialKind::Clear, alpha, &gel, None);
-                ui.painter().text(body.center(), Align2::CENTER_CENTER, &label, font_w(11. * gel.scale, Weight::Semi), Color32::WHITE.gamma_multiply(a));
+                let bd = paint_glass_capsule(ui, &vt, r.id, body, crate::liquid::MaterialKind::Clear, alpha, &gel, None, true);
+                let text_ink = bd.map_or(Color32::WHITE.gamma_multiply(a), |bd| bd.adapt_ink(&vt, Color32::WHITE.gamma_multiply(a)));
+                ui.painter().text(body.center(), Align2::CENTER_CENTER, &label, font_w(11. * gel.scale, Weight::Semi), text_ink);
                 r
             } else {
                 p.rect_filled(pill, rad(12.), Color32::from_black_alpha(140).gamma_multiply(a));

@@ -299,6 +299,18 @@ pub fn is_dragging(ctx: &Context) -> bool {
     p.axis != 0 && (p.down || p.up)
 }
 
+type Vetoes = Vec<(u64, eframe::egui::LayerId, Rect)>;
+
+/// [`touch_hold_tap`] reads raw input, so a cover drawn over a control has to say so; lasts into the next pass.
+pub fn veto(ui: &Ui, r: Rect) {
+    let pass = ui.ctx().cumulative_pass_nr();
+    ui.ctx().data_mut(|d| {
+        let v = d.get_temp_mut_or_default::<Vetoes>(key().with("veto"));
+        v.retain(|x| x.0 + 1 >= pass);
+        v.push((pass, ui.layer_id(), r));
+    });
+}
+
 /// Touch hold & tap state for controls without a long-press action: stays held even past `max_click_duration`
 /// until the finger moves off `rect` or starts scrolling (`p.axis != 0`).
 pub fn touch_hold_tap(ui: &Ui, rect: Rect) -> (bool, bool) {
@@ -317,6 +329,10 @@ pub fn touch_hold_tap(ui: &Ui, rect: Rect) -> (bool, bool) {
     let origin = if released { p.tap_origin.or(p.origin) } else { p.origin };
     let Some(o) = origin else { return (false, false) };
     if !rect.contains(o) || !ui.clip_rect().contains(o) || ctx.layer_id_at(o) != Some(ui.layer_id()) {
+        return (false, false);
+    }
+    let pass = ctx.cumulative_pass_nr();
+    if ctx.data(|d| d.get_temp::<Vetoes>(key().with("veto"))).is_some_and(|v| v.iter().any(|x| x.0 + 1 >= pass && x.1 == ui.layer_id() && x.2.contains(o))) {
         return (false, false);
     }
     let cur_pos = if released { pos.or(p.last_pos) } else { pos };
@@ -585,6 +601,7 @@ pub fn pre(ui: &Ui, id: impl std::hash::Hash + std::fmt::Debug, area: ScrollArea
         }
     }
     let area = area.scroll_source(ScrollSource { drag: DragScroll::Never, ..Default::default() }).vertical_scroll_offset(st.off.max(0.));
+    let area = super::home::dev_scroll(area);
     (area, Pending { sid, st, from: (ui.layer_id(), super::morph::next(ui)), modal })
 }
 

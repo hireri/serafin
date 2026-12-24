@@ -236,10 +236,10 @@ fn height(l: &Line) -> f32 {
     }
 }
 
-/// Single-line text made of differently styled runs, ellipsised at `max_w`.
-fn rich(p: &Painter, pos: egui::Pos2, max_w: f32, parts: &[(&str, FontId, Color32)]) {
+/// Single-line text made of differently styled runs, ellipsised at `max_w`. Returns the text's rect.
+fn rich(p: &Painter, pos: egui::Pos2, max_w: f32, parts: &[(&str, FontId, Color32)]) -> Rect {
     if max_w < 8. {
-        return;
+        return Rect::from_min_size(pos, vec2(0., 0.));
     }
     let mut job = LayoutJob::default();
     for (s, f, c) in parts.iter().filter(|p| !p.0.is_empty()) {
@@ -250,7 +250,9 @@ fn rich(p: &Painter, pos: egui::Pos2, max_w: f32, parts: &[(&str, FontId, Color3
     job.wrap.break_anywhere = true;
     job.wrap.overflow_character = Some('…');
     let g = p.layout_job(job);
-    p.galley(Align2::LEFT_CENTER.anchor_size(pos, g.size()).min, g, Color32::WHITE);
+    let rect = Align2::LEFT_CENTER.anchor_size(pos, g.size());
+    p.galley(rect.min, g, Color32::WHITE);
+    rect
 }
 
 /// `s` split around the first case-insensitive occurrence of `q`: (before, match, after). All of it is "before" when absent.
@@ -278,14 +280,19 @@ impl App {
         if self.palette.as_ref().is_some_and(|s| s.closing.is_none()) {
             return;
         }
-        // Search lives on the Search page, so the overlay sits over it (and closing leaves you there, not back where you were).
-        if mode == Mode::Search && !crate::phone::is_phone() {
+        // Search lives on the Search page: from elsewhere this only goes there, where the bar reads as a focused field;
+        // the overlay waits for a click or typing.
+        let elsewhere = mode == Mode::Search && !crate::phone::is_phone() && self.route != Route::Search;
+        if elsewhere {
             self.go(Route::Search);
         }
         self.me_menu = None;
         self.ctx_menu = None;
         self.lib_menu = false;
         self.vol_open = false;
+        if elsewhere {
+            return;
+        }
         // The field reopens on what the bar was showing, selected so typing replaces it; the page under it starts empty.
         let query = if mode == Mode::Search && self.route == Route::Search { self.search_draft.clone() } else { String::new() };
         let id = Id::unique("palette-input");
@@ -346,26 +353,34 @@ impl App {
         if busy {
             return;
         }
-        let typed: String = ctx.input_mut(|i| {
-            if i.modifiers.command {
-                return String::new();
-            }
-            let mut typed = String::new();
+        // Typing, pasting and Backspace continue what the bar already showed.
+        let mut q = self.search_draft.clone();
+        let edited = ctx.input_mut(|i| {
+            let command = i.modifiers.command;
+            let mut edited = false;
             i.events.retain(|e| match e {
-                egui::Event::Text(s) => {
-                    typed.push_str(s);
+                egui::Event::Text(s) if !command => {
+                    q.push_str(s);
+                    edited = true;
+                    false
+                }
+                // Arrives with Ctrl held, unlike the others.
+                egui::Event::Paste(s) => {
+                    q.extend(s.chars().map(|c| if c.is_control() { ' ' } else { c }));
+                    edited = true;
+                    false
+                }
+                egui::Event::Key { key: Key::Backspace, pressed: true, .. } if !command => {
+                    edited |= q.pop().is_some();
                     false
                 }
                 _ => true,
             });
-            typed
+            edited
         });
-        if typed.is_empty() {
+        if !edited {
             return;
         }
-        // Refocus the field with the typed text continuing what it already showed.
-        let mut q = self.search_draft.clone();
-        q.push_str(&typed);
         self.open_palette(ctx, Mode::Search);
         let now = ctx.input(|i| i.time);
         let id = Id::unique("palette-input");
@@ -450,13 +465,14 @@ impl App {
         }
 
         let scr = ctx.content_rect();
+        let liquid = crate::glass::liquid_on();
         let search = st.mode == Mode::Search;
         let w = (if search { SEARCH_W } else { W }).min(scr.width() - 48.);
         let x0 = scr.center().x - w / 2.;
         // Search grows out of the titlebar pill; commands open as a popup below it.
         let top = if search { self.search_bar.min.y } else { scr.min.y + TOP };
         // Search keeps the pill's own height for the input, with a little room under it; its row centre is the pill's.
-        let (inp_h, ic) = if search { (40., top + 16.) } else { (INPUT_H, top + INPUT_H / 2.) };
+        let (inp_h, ic) = if search { (40., top + if liquid { 17. } else { 16. }) } else { (INPUT_H, top + INPUT_H / 2.) };
         let hot0 = self.search_hot;
         let content_h: f32 = lines.iter().map(height).sum();
         let max_h = MAX_H.min(scr.height() - (top - scr.min.y) - 16.).max(inp_h + FOOT_H + 80.);
@@ -464,7 +480,8 @@ impl App {
         let boxr = Rect::from_min_size(pos2(x0, top), vec2(w, inp_h + res_h + FOOT_H));
         // Search reveals its box from the bar it grew out of; the contents stay at their final place and are clipped to it.
         let shown = if search { Rect::from_min_max(self.search_bar.min.lerp(boxr.min, rise), self.search_bar.max.lerp(boxr.max, rise)) } else { boxr };
-        let list_r = Rect::from_min_size(pos2(x0 + 8., top + inp_h), vec2(w - 16., res_h - 8.));
+        let list_inset = if liquid { 6. } else { 8. };
+        let list_r = Rect::from_min_size(pos2(x0 + list_inset, top + inp_h), vec2(w - 2. * list_inset, res_h - 8.));
         let foot_r = Rect::from_min_size(pos2(x0, boxr.max.y - FOOT_H), vec2(w, FOOT_H));
 
         let input_id = Id::unique("palette-input");
@@ -492,186 +509,244 @@ impl App {
             ui.set_opacity(if search { 1. } else { veil });
             ui.allocate_rect(shown, Sense::click_and_drag()); // clicks on the box must not count as outside
             let p = ui.painter().clone().with_clip_rect(scr.expand(80.));
-            let cr = if search { 16. - 4. * rise } else { 12. };
-            shadow(&p, shown, cr, 24, 64, 115);
-            p.rect_filled(shown, rad(cr), if search { t.s2.lerp_to_gamma(t.s3, hot0 * (1. - rise)) } else { t.s2 });
-            p.rect_stroke(shown, rad(cr), Stroke::new(1., t.edge()), StrokeKind::Outside);
+            let cr = if liquid {
+                if search { 17. + rise } else { 18. }
+            } else if search {
+                16. - 4. * rise
+            } else {
+                12.
+            };
+            if liquid {
+                let panel = if !search && rise < 1. {
+                    let s = 0.97 + 0.03 * rise;
+                    let dy = -8. * (1. - rise);
+                    Rect::from_min_size(pos2(boxr.center().x - boxr.width() * 0.5 * s, boxr.min.y + dy), boxr.size() * s)
+                } else {
+                    shown
+                };
+                crate::liquid::popover_bg(&p, &t, panel, cr, if search { 1. } else { veil });
+            } else {
+                shadow(&p, shown, cr, 24, 64, 115);
+                p.rect_filled(shown, rad(cr), if search { t.s2.lerp_to_gamma(t.s3, hot0 * (1. - rise)) } else { t.s2 });
+                p.rect_stroke(shown, rad(cr), Stroke::new(1., t.edge()), StrokeKind::Outside);
+            }
             ui.set_clip_rect(shown);
 
-            // Input row.
-            let (lx, ex) = if search { (shown.min.x + 20., shown.min.x + 36.) } else { (x0 + 24., x0 + 42.) };
-            icon(ui, icon!("search"), pos2(lx, ic), 16., t.tm);
-            let edit = Rect::from_min_max(pos2(ex, ic - 16.), pos2((if search { shown.max.x } else { boxr.max.x }) - 16., ic + 16.));
-            // Guarded: request_focus interrupts the IME, which on Android hides and re-shows the keyboard every frame.
-            if live && !ui.memory(|m| m.has_focus(input_id)) {
-                ui.memory_mut(|m| m.request_focus(input_id)); // modal: typing always goes to the palette
-            }
-            let te = ui.put(edit, egui::TextEdit::singleline(&mut st.query).id(input_id).frame(egui::Frame::NONE).font(font(if search { 13. } else { 15. })).align(Align2::LEFT_CENTER)
-                .hint_text(egui::RichText::new(if search { "Search" } else { "Type a command" }).color(t.tm)).desired_width(edit.width()));
-            if te.changed() {
-                (st.sel, st.typed, st.moved, st.base) = (0, now, false, st.query.clone());
-                ctx.request_repaint(); // the list below was built from the previous text
-            }
+            let mut draw_contents = |ui: &mut egui::Ui| {
+                let on_glass = crate::liquid::is_on_glass();
+                let row_hot = if on_glass { crate::liquid::SurfaceColors::glass_fill(t.dark as u8 as f32) } else { t.s3 };
+                let top_bg = if on_glass { crate::liquid::SurfaceColors::glass_fill(t.dark as u8 as f32).gamma_multiply(0.65) } else { t.s1 };
+                let x_bg = if on_glass { crate::liquid::SurfaceColors::glass_fill(t.dark as u8 as f32) } else { t.s1 };
+                let ph = if on_glass { crate::liquid::SurfaceColors::glass_fill(t.dark as u8 as f32) } else { t.s3 };
+                let div = if on_glass { crate::liquid::SurfaceColors::glass_separator(t.dark as u8 as f32) } else { t.edge() };
 
-            // Rows.
-            let moved = down || up || left || right;
-            let mut lui = App::region(ui, list_r);
-            lui.spacing_mut().item_spacing = vec2(0., 0.);
-            let out = ScrollArea::vertical().id_salt("palette-list").auto_shrink(false).scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden).show(&mut lui, |ui| {
-                let mut k = 0;
-                let mut tile_row = Rect::NOTHING;
-                for (i, line) in lines.iter().enumerate() {
-                    let p = ui.painter().clone();
-                    match line {
-                        Line::Head(s) => {
-                            let (r, _) = ui.allocate_exact_size(vec2(list_r.width(), HEAD), Sense::hover());
-                            let mut job = LayoutJob::single_section(s.to_uppercase(), TextFormat { font_id: font_w(10.5, Weight::Semi), color: t.tf, extra_letter_spacing: 0.735, ..Default::default() });
-                            job.wrap.max_width = r.width() - 20.;
-                            let g = p.layout_job(job);
-                            p.galley(pos2(r.min.x + 10., r.max.y - 4. - g.size().y), g, t.tf);
-                            if *s == "Recent searches" && live {
-                                let cr = Rect::from_min_max(pos2(r.max.x - 56., r.min.y + 4.), pos2(r.max.x - 6., r.max.y));
-                                let ch = ui.interact(cr, ui.scope_id().with("palette-clear"), Sense::click());
-                                if ch.hovered() {
+                // Input row.
+                if liquid && live {
+                    let ring_r = if search {
+                        let h = (shown.height() - 4.).clamp(24., 30.);
+                        Rect::from_center_size(pos2(shown.center().x, ic), vec2((shown.width() - 6.).max(0.), h))
+                    } else {
+                        Rect::from_min_max(pos2(boxr.min.x + 6., boxr.min.y + 6.), pos2(boxr.max.x - 6., boxr.min.y + INPUT_H - 6.))
+                    };
+                    let ring_rad = if search { (ring_r.height() * 0.5).min((cr - 3.).max(6.)) } else { (cr - 6.).max(6.) };
+                    ui.painter().rect_stroke(ring_r, rad(ring_rad), Stroke::new(1.75, t.ax.gamma_multiply(0.85)), StrokeKind::Inside);
+                }
+                let (lx, ex) = if search { (shown.min.x + 20., shown.min.x + 36.) } else { (x0 + 24., x0 + 42.) };
+                icon(ui, icon!("search"), pos2(lx, ic), 16., t.tm);
+                let edit = Rect::from_min_max(pos2(ex, ic - 16.), pos2((if search { shown.max.x } else { boxr.max.x }) - 16., ic + 16.));
+                // Guarded: request_focus interrupts the IME, which on Android hides and re-shows the keyboard every frame.
+                if live && !ui.memory(|m| m.has_focus(input_id)) {
+                    ui.memory_mut(|m| m.request_focus(input_id)); // modal: typing always goes to the palette
+                }
+                {
+                    let vis = ui.visuals_mut();
+                    vis.selection.bg_fill = t.ax.gamma_multiply(0.35);
+                    vis.selection.stroke = Stroke::new(1.5, t.ax);
+                    vis.text_cursor.stroke = Stroke::new(2.0, t.ax);
+                }
+                let te = ui.put(edit, egui::TextEdit::singleline(&mut st.query).id(input_id).frame(egui::Frame::NONE).font(font(if search { 13. } else { 15. })).align(Align2::LEFT_CENTER)
+                    .hint_text(egui::RichText::new(if search { "Search" } else { "Type a command" }).color(t.tm)).desired_width(edit.width()));
+                if te.changed() {
+                    (st.sel, st.typed, st.moved, st.base) = (0, now, false, st.query.clone());
+                    ctx.request_repaint(); // the list below was built from the previous text
+                }
+
+                // Rows.
+                let moved = down || up || left || right;
+                let mut lui = App::region(ui, list_r);
+                lui.spacing_mut().item_spacing = vec2(0., 0.);
+                let out = ScrollArea::vertical().id_salt("palette-list").auto_shrink(false).scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden).show(&mut lui, |ui| {
+                    let mut k = 0;
+                    let mut tile_row = Rect::NOTHING;
+                    for (i, line) in lines.iter().enumerate() {
+                        let p = ui.painter().clone();
+                        match line {
+                            Line::Head(s) => {
+                                let (r, _) = ui.allocate_exact_size(vec2(list_r.width(), HEAD), Sense::hover());
+                                let mut job = LayoutJob::single_section(s.to_uppercase(), TextFormat { font_id: font_w(10.5, Weight::Semi), color: t.tf, extra_letter_spacing: 0.735, ..Default::default() });
+                                job.wrap.max_width = r.width() - 20.;
+                                let g = p.layout_job(job);
+                                p.galley(pos2(r.min.x + 10., r.max.y - 4. - g.size().y), g, t.tf);
+                                if *s == "Recent searches" && live {
+                                    let cr = Rect::from_min_max(pos2(r.max.x - 56., r.min.y + 4.), pos2(r.max.x - 6., r.max.y));
+                                    let ch = ui.interact(cr, ui.scope_id().with("palette-clear"), Sense::click());
+                                    if ch.hovered() {
+                                        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                                    }
+                                    p.text(pos2(cr.max.x - 4., cr.center().y), Align2::RIGHT_CENTER, "Clear", font(12.), if ch.hovered() { t.tx } else { t.tm });
+                                    clear |= ch.clicked();
+                                }
+                            }
+                            Line::Row(kind) => {
+                                let this = k;
+                                k += 1;
+                                let h = height(line);
+                                let (r, resp) = if let Kind::Tile(_, j) = kind {
+                                    if j % 4 == 0 {
+                                        tile_row = ui.allocate_exact_size(vec2(list_r.width(), h), Sense::hover()).0;
+                                    }
+                                    let tx0 = tile_row.min.x + (tile_row.width() - (4. * TILE + 3. * GAP)).max(0.) * 0.5;
+                                    let cell = Rect::from_min_size(pos2(tx0 + (j % 4) as f32 * (TILE + GAP), tile_row.min.y), vec2(TILE, TILE));
+                                    (cell, ui.interact(cell, ui.scope_id().with(("palette-tile", j)), Sense::click()))
+                                } else {
+                                    ui.allocate_exact_size(vec2(list_r.width(), h), Sense::click())
+                                };
+                                let p = p.with_clip_rect(r.intersect(p.clip_rect()));
+                                let vr = match kind {
+                                    Kind::Tile(..) => r,
+                                    Kind::Top(_) => r.shrink2(vec2(0., 4.)),
+                                    _ => Rect::from_min_size(r.min, vec2(r.width(), height(line))),
+                                };
+                                let on = this == st.sel;
+                                if live && resp.hovered() && ctx.input(|i| i.pointer.delta() != egui::Vec2::ZERO) {
+                                    (st.sel, st.moved) = (this, true); // moved keeps the default-selection reset above from undoing it next frame
+                                }
+                                if resp.hovered() && live {
                                     ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                                 }
-                                p.text(pos2(cr.max.x - 4., cr.center().y), Align2::RIGHT_CENTER, "Clear", font(12.), if ch.hovered() { t.tx } else { t.tm });
-                                clear |= ch.clicked();
-                            }
-                        }
-                        Line::Row(kind) => {
-                            let this = k;
-                            k += 1;
-                            let h = height(line);
-                            let (r, resp) = if let Kind::Tile(_, j) = kind {
-                                if j % 4 == 0 {
-                                    tile_row = ui.allocate_exact_size(vec2(list_r.width(), h), Sense::hover()).0;
+                                if on {
+                                    if moved {
+                                        ui.scroll_to_rect(r, None);
+                                    }
+                                    if !matches!(kind, Kind::Tile(..)) {
+                                        p.rect_filled(vr, rad(if on_glass || matches!(kind, Kind::Top(_)) { 12. } else { 8. }), row_hot);
+                                    }
+                                } else if matches!(kind, Kind::Top(_)) {
+                                    p.rect_filled(vr, rad(12.), top_bg);
                                 }
-                                let cell = Rect::from_min_size(pos2(tile_row.min.x + (j % 4) as f32 * (TILE + GAP), tile_row.min.y), vec2(TILE, TILE));
-                                (cell, ui.interact(cell, ui.scope_id().with(("palette-tile", j)), Sense::click()))
-                            } else {
-                                ui.allocate_exact_size(vec2(list_r.width(), h), Sense::click())
-                            };
-                            let p = p.with_clip_rect(r.intersect(p.clip_rect()));
-                            let vr = match kind {
-                                Kind::Tile(..) => r,
-                                Kind::Top(_) => r.shrink2(vec2(0., 4.)),
-                                _ => Rect::from_min_size(r.min, vec2(r.width(), height(line))),
-                            };
-                            let on = this == st.sel;
-                            if live && resp.hovered() && ctx.input(|i| i.pointer.delta() != egui::Vec2::ZERO) {
-                                (st.sel, st.moved) = (this, true); // moved keeps the default-selection reset above from undoing it next frame
-                            }
-                            if resp.hovered() && live {
-                                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
-                            }
-                            if on {
-                                if moved {
-                                    ui.scroll_to_rect(r, None);
-                                }
-                                if !matches!(kind, Kind::Tile(..)) {
-                                    p.rect_filled(vr, rad(if matches!(kind, Kind::Top(_)) { 12. } else { 8. }), t.s3);
-                                }
-                            } else if matches!(kind, Kind::Top(_)) {
-                                p.rect_filled(vr, rad(12.), t.s1);
-                            }
-                            let cy = vr.center().y;
-                            let (icx, tx) = (vr.min.x + 10. + 9., vr.min.x + 10. + 18. + 12.);
-                            let reg = font(13.);
-                            match kind {
-                                Kind::Recent(s) => {
-                                    icon(ui, icon!("histf"), pos2(icx, cy), 18., t.tm);
-                                    // The x shows on hover or selection and takes its own clicks.
-                                    let xr = Rect::from_center_size(pos2(vr.max.x - 10. - 12., cy), vec2(24., 24.));
-                                    let xh = ui.interact(xr, ui.scope_id().with(("palette-rm", i)), Sense::click());
-                                    if live && (on || resp.hovered() || xh.hovered()) {
-                                        if xh.hovered() {
-                                            p.circle_filled(xr.center(), 12., t.s1);
-                                            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                                let cy = vr.center().y;
+                                let (icx, tx) = (vr.min.x + 10. + 9., vr.min.x + 10. + 18. + 12.);
+                                let reg = font(13.);
+                                match kind {
+                                    Kind::Recent(s) => {
+                                        icon(ui, icon!("histf"), pos2(icx, cy), 18., t.tm);
+                                        // The x shows on hover or selection and takes its own clicks.
+                                        let xr = Rect::from_center_size(pos2(vr.max.x - 10. - 12., cy), vec2(24., 24.));
+                                        let xh = ui.interact(xr, ui.scope_id().with(("palette-rm", i)), Sense::click());
+                                        if live && (on || resp.hovered() || xh.hovered()) {
+                                            if xh.hovered() {
+                                                p.circle_filled(xr.center(), 12., x_bg);
+                                                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                                            }
+                                            icon(ui, icon!("x"), xr.center(), 14., if xh.hovered() { t.tx } else { t.tf });
                                         }
-                                        icon(ui, icon!("x"), xr.center(), 14., if xh.hovered() { t.tx } else { t.tf });
+                                        trunc(&p, pos2(tx, cy), vr.max.x - 10. - 24. - 8. - tx, s, reg, t.tx);
+                                        if xh.clicked() && live {
+                                            rm = Some(s.clone());
+                                        } else if resp.clicked() && !xh.hovered() {
+                                            run = Some(kind.clone());
+                                        }
+                                        continue;
                                     }
-                                    trunc(&p, pos2(tx, cy), vr.max.x - 10. - 24. - 8. - tx, s, reg, t.tx);
-                                    if xh.clicked() && live {
-                                        rm = Some(s.clone());
-                                    } else if resp.clicked() && !xh.hovered() {
-                                        run = Some(kind.clone());
+                                    Kind::Search(q) => {
+                                        icon(ui, icon!("search"), pos2(icx, cy), 18., t.tm);
+                                        rich(&p, pos2(tx, cy), vr.max.x - 10. - tx, &[("Search for “", reg.clone(), t.tx), (q, font_w(13., Weight::Semi), t.tx), ("”", reg, t.tx)]);
                                     }
-                                    continue;
-                                }
-                                Kind::Search(q) => {
-                                    icon(ui, icon!("search"), pos2(icx, cy), 18., t.tm);
-                                    rich(&p, pos2(tx, cy), vr.max.x - 10. - tx, &[("Search for “", reg.clone(), t.tx), (q, font_w(13., Weight::Semi), t.tx), ("”", reg, t.tx)]);
-                                }
-                                Kind::Complete(c) => {
-                                    icon(ui, icon!("search"), pos2(icx, cy), 18., t.tm);
-                                    // What was typed stays regular and muted, what YouTube Music adds is bold.
-                                    let (pre, m, post) = split(c, st.base.trim());
-                                    let semi = font_w(13., Weight::Semi);
-                                    rich(&p, pos2(tx, cy), vr.max.x - 10. - tx, &[(pre, semi.clone(), t.tx), (m, reg, t.tm), (post, semi, t.tx)]);
-                                }
-                                Kind::Entity(it) => {
-                                    let cover = Rect::from_min_size(pos2(vr.min.x + 10., cy - 15.), vec2(30., 30.));
-                                    let cr = if it.r#type == "artist" { 15. } else { 6. };
-                                    p.rect_filled(cover, rad(cr), t.s3);
-                                    if let Some(u) = &it.thumbnail {
-                                        paint_cover(ui, &sized_url(u, 96), cover, rad(cr), Color32::WHITE);
+                                    Kind::Complete(c) => {
+                                        icon(ui, icon!("search"), pos2(icx, cy), 18., t.tm);
+                                        // What was typed stays regular and muted, what YouTube Music adds is bold.
+                                        let (pre, m, post) = split(c, st.base.trim());
+                                        let semi = font_w(13., Weight::Semi);
+                                        rich(&p, pos2(tx, cy), vr.max.x - 10. - tx, &[(pre, semi.clone(), t.tx), (m, reg, t.tm), (post, semi, t.tx)]);
                                     }
-                                    let tx = cover.max.x + 12.;
-                                    let (pre, m, post) = split(&it.title, st.base.trim());
-                                    rich(&p, pos2(tx, cy - 8.), vr.max.x - 10. - tx, &[(pre, reg.clone(), t.tx), (m, reg.clone(), t.ax), (post, reg, t.tx)]);
-                                    let sub = [Some(type_label(&it.r#type)).filter(|s| !s.is_empty()), Some(it.sub()).filter(|s| !s.is_empty())].into_iter().flatten().collect::<Vec<_>>().join(" · ");
-                                    trunc(&p, pos2(tx, cy + 8.), vr.max.x - 10. - tx, &sub, font(12.), t.tm);
-                                }
-                                Kind::Tile(it, _) => {
-                                    p.rect_filled(vr, rad(10.), t.s3);
-                                    if let Some(u) = &it.thumbnail {
-                                        paint_cover(ui, &sized_url(u, 256), vr, rad(10.), Color32::WHITE);
+                                    Kind::Entity(it) => {
+                                        let cover = Rect::from_min_size(pos2(vr.min.x + 10., cy - 15.), vec2(30., 30.));
+                                        let cr = if it.r#type == "artist" { 15. } else { 6. };
+                                        p.rect_filled(cover, rad(cr), ph);
+                                        if let Some(u) = &it.thumbnail {
+                                            paint_cover(ui, &sized_url(u, 96), cover, rad(cr), Color32::WHITE);
+                                        }
+                                        let tx = cover.max.x + 12.;
+                                        let (pre, m, post) = split(&it.title, st.base.trim());
+                                        let exp = (it.explicit && it.r#type == "song").then_some((14., t.tm));
+                                        let max_w = vr.max.x - 10. - tx - exp.map_or(0., |(s, _)| s + 5.);
+                                        let r = rich(&p, pos2(tx, cy - 8.), max_w, &[(pre, reg.clone(), t.tx), (m, reg.clone(), t.ax), (post, reg, t.tx)]);
+                                        if let Some((size, tint)) = exp {
+                                            if max_w >= 8. {
+                                                icon(ui, icon!("explicit"), pos2(r.max.x + 5. + size / 2., cy - 8.), size, tint);
+                                            }
+                                        }
+                                        let sub = [Some(type_label(&it.r#type)).filter(|s| !s.is_empty()), Some(it.sub()).filter(|s| !s.is_empty())].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+                                        trunc(&p, pos2(tx, cy + 8.), vr.max.x - 10. - tx, &sub, font(12.), t.tm);
                                     }
-                                    if on {
-                                        p.rect_stroke(vr, rad(10.), Stroke::new(2.5, t.ax), StrokeKind::Inside);
+                                    Kind::Tile(it, _) => {
+                                        p.rect_filled(vr, rad(10.), ph);
+                                        if let Some(u) = &it.thumbnail {
+                                            paint_cover(ui, &sized_url(u, 256), vr, rad(10.), Color32::WHITE);
+                                        }
+                                        if on {
+                                            p.rect_stroke(vr, rad(10.), Stroke::new(2.5, t.ax), StrokeKind::Inside);
+                                        }
+                                        resp.clone().tip(&t, &it.title);
                                     }
-                                    resp.clone().tip(&t, &it.title);
-                                }
-                                Kind::Top(it) => {
-                                    let cover = Rect::from_min_size(pos2(vr.min.x + 14., cy - 32.), vec2(64., 64.));
-                                    let cr = if it.r#type == "artist" { 32. } else { 8. };
-                                    p.rect_filled(cover, rad(cr), t.s3);
-                                    if let Some(u) = &it.thumbnail {
-                                        paint_cover(ui, &sized_url(u, 192), cover, rad(cr), Color32::WHITE);
+                                    Kind::Top(it) => {
+                                        let cover = Rect::from_min_size(pos2(vr.min.x + 14., cy - 32.), vec2(64., 64.));
+                                        let cr = if it.r#type == "artist" { 32. } else { 8. };
+                                        p.rect_filled(cover, rad(cr), ph);
+                                        if let Some(u) = &it.thumbnail {
+                                            paint_cover(ui, &sized_url(u, 192), cover, rad(cr), Color32::WHITE);
+                                        }
+                                        let tx = cover.max.x + 16.;
+                                        let w = vr.max.x - 12. - tx;
+                                        let sub = [Some(type_label(&it.r#type)).filter(|s| !s.is_empty()), Some(it.sub()).filter(|s| !s.is_empty())].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+                                        p.text(pos2(tx, cy - 22.), Align2::LEFT_CENTER, "TOP RESULT", font_w(10.5, Weight::Semi), t.tf);
+                                        title_trunc(ui, &p, pos2(tx, cy - 2.), w, &it.title, font_w(17., Weight::Semi), t.tx, (it.explicit && it.r#type == "song").then_some((15., t.tm)));
+                                        trunc(&p, pos2(tx, cy + 18.), w, &sub, font(12.), t.tm);
                                     }
-                                    let tx = cover.max.x + 16.;
-                                    let w = vr.max.x - 12. - tx;
-                                    let sub = [Some(type_label(&it.r#type)).filter(|s| !s.is_empty()), Some(it.sub()).filter(|s| !s.is_empty())].into_iter().flatten().collect::<Vec<_>>().join(" · ");
-                                    p.text(pos2(tx, cy - 22.), Align2::LEFT_CENTER, "TOP RESULT", font_w(10.5, Weight::Semi), t.tf);
-                                    trunc(&p, pos2(tx, cy - 2.), w, &it.title, font_w(17., Weight::Semi), t.tx);
-                                    trunc(&p, pos2(tx, cy + 18.), w, &sub, font(12.), t.tm);
+                                    Kind::Entry(en) => {
+                                        icon(ui, en.icon, pos2(icx, cy), 18., t.tm);
+                                        let hint_w = if en.hint.is_empty() { 0. } else { text_w(&p, en.hint, FontId::monospace(10.5)) + 12. };
+                                        trunc(&p, pos2(tx, cy), vr.max.x - 10. - hint_w - tx, en.label, reg, t.tx);
+                                        p.text(pos2(vr.max.x - 10., cy), Align2::RIGHT_CENTER, en.hint, FontId::monospace(10.5), t.tf);
+                                    }
                                 }
-                                Kind::Entry(en) => {
-                                    icon(ui, en.icon, pos2(icx, cy), 18., t.tm);
-                                    let hint_w = if en.hint.is_empty() { 0. } else { text_w(&p, en.hint, FontId::monospace(10.5)) + 12. };
-                                    trunc(&p, pos2(tx, cy), vr.max.x - 10. - hint_w - tx, en.label, reg, t.tx);
-                                    p.text(pos2(vr.max.x - 10., cy), Align2::RIGHT_CENTER, en.hint, FontId::monospace(10.5), t.tf);
+                                if resp.clicked() && live {
+                                    run = Some(kind.clone());
                                 }
-                            }
-                            if resp.clicked() && live {
-                                run = Some(kind.clone());
                             }
                         }
                     }
+                });
+                if !on_glass {
+                    scroll_fades(&lui, &out, t.s2);
                 }
-            });
-            scroll_fades(&lui, &out, t.s2);
 
-            // Footer.
-            p.hline(foot_r.x_range(), foot_r.min.y, Stroke::new(1., t.edge()));
-            let mut x = foot_r.min.x + 16.;
-            for (key, what) in [("↑↓", "Navigate"), ("Enter", "Open"), ("Esc", "Close")] {
-                let mono = FontId::monospace(10.5);
-                p.text(pos2(x, foot_r.center().y), Align2::LEFT_CENTER, key, mono.clone(), t.tm);
-                x += text_w(&p, key, mono) + 6.;
-                p.text(pos2(x, foot_r.center().y), Align2::LEFT_CENTER, what, font(12.), t.tf);
-                x += text_w(&p, what, font(12.)) + 16.;
+                // Footer.
+                let fp = if on_glass { ui.painter() } else { &p };
+                fp.hline(foot_r.x_range(), foot_r.min.y, Stroke::new(1., div));
+                let mut x = foot_r.min.x + 16.;
+                for (key, what) in [("↑↓", "Navigate"), ("Enter", "Open"), ("Esc", "Close")] {
+                    let mono = FontId::monospace(10.5);
+                    fp.text(pos2(x, foot_r.center().y), Align2::LEFT_CENTER, key, mono.clone(), t.tm);
+                    x += text_w(fp, key, mono) + 6.;
+                    fp.text(pos2(x, foot_r.center().y), Align2::LEFT_CENTER, what, font(12.), t.tf);
+                    x += text_w(fp, what, font(12.)) + 16.;
+                }
+            };
+            if liquid {
+                crate::liquid::with_on_glass(true, || draw_contents(ui));
+            } else {
+                draw_contents(ui);
             }
         });
         // Scale 0.97 → 1 about the box's top centre while it rises 8px; shapes only, so input keeps its coordinates.

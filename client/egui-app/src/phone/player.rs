@@ -6,6 +6,7 @@
 //! title and artist for every `p > 0` (the mini stops drawing them then) and everything else fades in with `p`.
 //! The lyrics and the queue are the desktop's own (`lyrics_view`, `queue_view`) laid out in a phone-width rect.
 
+use crate::theme::Theme;
 use super::layout::metrics;
 use super::mini::player_drag;
 use super::sheet;
@@ -127,8 +128,12 @@ pub(crate) fn paint_modal_bg(ui: &egui::Ui, rect: Rect, corners: CornerRadius, t
 impl App {
     /// The expanded player for `p = anim.e() > 0`. `full` is the phone frame (from `phone::frame`).
     pub(crate) fn phone_player(&mut self, ui: &mut egui::Ui, full: Rect) {
+        let ctx = ui.ctx().clone();
         if self.pl.song().is_none() {
             self.phone.anim.cancel_drag();
+            if self.im.on {
+                self.set_immersive(&ctx, false);
+            }
             return;
         }
         let want = (self.view != PlayerView::Art) as u8 as f32;
@@ -143,6 +148,19 @@ impl App {
         let e = a.e();
         // A pull that took the card all the way down is still a drag: `player_drag` must see its release, or the drag never ends.
         if e < 0.001 && !a.dragging() {
+            if self.im.on {
+                self.set_immersive(&ctx, false);
+            }
+            return;
+        }
+        // Landscape or a tablet: the fullscreen layout, inside the same swipable card.
+        let wide = wide_layout(self.opts.phone_player_style, full);
+        if wide != self.im.on {
+            set_backdrop(&ctx, None);
+            self.set_immersive(&ctx, wide);
+        }
+        if wide {
+            self.wide_card(ui, full);
             return;
         }
         // The card is always dark: it sits on the cover's blur, so the app's light/dark mode must not leak into it.
@@ -188,12 +206,54 @@ impl App {
         let slot = full.translate(vec2(0., shift));
         let from = self.mini_thumb(&ctx, base);
         let ph = crate::player::PhoneCard { top: mt.top, bottom: mt.bottom, radius: rd, leaving: self.phone.anim.leaving, from, e, shift, fade: fo };
-        self.player_card(ui, slot, full_a, self.t.s0, force, Some(ph));
+        self.player_card(ui, slot, full_a, (self.t.s0, self.t.dark), force, Some(ph));
         // Over the card's controls, in the lane it left for it: the party's room strip, or the "Listen together" nudge.
         if let Some(r) = ctx.data(|d| d.get_temp::<Rect>(room_id())).filter(|r| r.is_positive()) {
             ui.set_opacity(full_a);
             self.room_strip(ui, r);
         }
+    }
+}
+
+/// Whether the expanded player uses the wide layout: only with room for it (landscape, or a tablet's short side of at
+/// least 600 points) and unless the setting pins the plain card (`style` 1). `SERAFIN_PHONE_WIDE` forces it for the
+/// desktop dev phone, which has a phone-sized frame.
+fn wide_layout(style: u8, full: Rect) -> bool {
+    if style == 1 {
+        return false;
+    }
+    static DEV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *DEV.get_or_init(|| std::env::var_os("SERAFIN_PHONE_WIDE").is_some())
+        || full.width() > full.height()
+        || full.width().min(full.height()) >= 600.
+}
+
+impl App {
+    /// The expanded player on a wide screen: the fullscreen layout laid out in the phone's card, so it still grows out
+    /// of the mini pill, a pull closes it, a sideways swipe changes track and the card's edges round off as it opens.
+    fn wide_card(&mut self, ui: &mut egui::Ui, full: Rect) {
+        let ctx = ui.ctx().clone();
+        let e = self.phone.anim.e();
+        let (rect, rd) = (self.phone.anim.rect(full), self.phone.anim.radius_f32());
+        let base = self.phone.anim.mini_rect(full);
+        // The controls fade in over the last quarter, as on the card.
+        let full_a = sm((e - 0.75) / 0.2);
+        // With a panel open the area under the media scrolls instead of closing the card or changing track.
+        let panels = self.im.lyrics || self.im.queue;
+        let skip = if panels { Rect::from_min_max(pos2(full.min.x, full.min.y + full.height() * 0.36), full.max) } else { Rect::NOTHING };
+        let [seek, volume, _] = ctx.data(|d| d.get_temp::<[Rect; 3]>(bars_id())).unwrap_or([Rect::NOTHING; 3]);
+        if let Some(dir) = player_drag(&ctx, &mut self.phone.anim, full, skip, &[seek, volume], e > 0.9, base.min.y - full.min.y) {
+            if let Some(i) = self.pl.neighbour(dir) {
+                self.pl.swipe_to(&ctx, i);
+            }
+        }
+        if e < 0.001 {
+            return;
+        }
+        // Modals over the wide card fall back to a flat surface; the card's own backdrop is the fullscreen one.
+        ctx.data_mut(|d| d.insert_temp(room_id(), Rect::NOTHING));
+        let mut region = App::region(ui, rect);
+        self.immersive_at(&mut region, rect, full_a, rd);
     }
 }
 
@@ -240,6 +300,15 @@ struct Head {
     sub: String,
     art: Option<String>,
     round: bool,
+    /// Id and kind, when it comes up from its row or card.
+    lift: Option<(String, String)>,
+    /// The colours of the page it was opened from, kept while it leaves.
+    theme: Theme,
+}
+
+/// Where a page with its own colours leaves them for the menu opened on it.
+pub(crate) fn menu_theme_id() -> egui::Id {
+    egui::Id::NULL.with("menu-theme")
 }
 
 /// A dismissed track menu, kept so its sheet can slide out after `App::ctx_menu` is already clear: a tap on a ⋯ during the exit
@@ -250,11 +319,19 @@ thread_local! {
     static LEAVING: std::cell::RefCell<Option<Leaving>> = const { std::cell::RefCell::new(None) };
 }
 
-fn menu_sheet(ctx: &Context, t: &crate::theme::Theme, open: &mut bool, head: &Head, items: &[Item<'static>]) -> Option<usize> {
+fn menu_sheet(app: &App, ctx: &Context, open: &mut bool, head: &Head, items: &[Item<'static>]) -> Option<usize> {
+    let t = &head.theme;
     let mut hit = None;
-    sheet::sheet(ctx, t, "ctx-sheet", open, |ui| {
+    let up = head.lift.as_ref().is_some_and(|(id, kind)| super::lift::is_up(ctx, id, kind));
+    // On glass the item stands above the sheet, which then has no heading of its own.
+    let blob = head.lift.is_some() && crate::glass::liquid_on();
+    sheet::sheet_under(ctx, t, "ctx-sheet", open, if blob { super::lift::ROOM } else { 0. }, |ui| {
         ui.spacing_mut().item_spacing.y = 0.;
-        sheet::head(ui, t, &head.title, &head.sub, head.art.as_deref(), head.round, !matches!(items.first(), Some(Item::Quick(_))));
+        let top = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 60.));
+        if !blob {
+            let (title, sub, art) = if up { ("", "", None) } else { (head.title.as_str(), head.sub.as_str(), head.art.as_deref()) };
+            sheet::head(ui, t, title, sub, art, head.round, !matches!(items.first(), Some(Item::Quick(_))));
+        }
         for it in items {
             match it {
                 Item::Divider => sheet::divider(ui, t),
@@ -283,6 +360,9 @@ fn menu_sheet(ctx: &Context, t: &crate::theme::Theme, open: &mut bool, head: &He
                 Item::Seg(_) => {}
             }
         }
+        if up {
+            super::lift::draw(ui, app, t, "ctx-sheet", (!blob).then_some(top));
+        }
     });
     if hit.is_some() {
         *open = false;
@@ -293,14 +373,17 @@ fn menu_sheet(ctx: &Context, t: &crate::theme::Theme, open: &mut bool, head: &He
 /// The track / item menu as a bottom sheet (`context_menu` on a phone). Returns the picked row of `items`.
 pub(crate) fn track_sheet(app: &mut App, ctx: &Context, target: &Target, items: &[Item<'static>]) -> Option<usize> {
     LEAVING.with(|l| l.borrow_mut().take());
-    let song = |t: &crate::data::Track| Head { title: t.title.clone(), sub: t.artists.join(", "), art: t.thumbnail.clone(), round: false };
-    let plain = |title: String| Head { title, sub: String::new(), art: None, round: false };
+    let theme = ctx.data(|d| d.get_temp::<Theme>(menu_theme_id())).unwrap_or(app.t);
+    let lifted = |id: &str, kind: &str| super::lift::is_up(ctx, id, kind).then(|| (id.to_string(), kind.to_string()));
+    let song = |t: &crate::data::Track| Head { title: t.title.clone(), sub: t.artists.join(", "), art: t.thumbnail.clone(), round: false, lift: lifted(&t.id, "song"), theme };
+    let plain = |title: String| Head { title, sub: String::new(), art: None, round: false, lift: None, theme };
     let head = match target {
         Target::Track(t) | Target::PlTrack(t, _) => song(t),
-        Target::Item(i) => Head { title: i.title.clone(), sub: i.sub().to_string(), art: i.thumbnail.clone(), round: i.r#type == "artist" },
+        Target::Item(i) => Head { title: i.title.clone(), sub: i.sub().to_string(), art: i.thumbnail.clone(), round: i.r#type == "artist", lift: lifted(&i.id, &i.r#type), theme },
         Target::Queue(i) => app.pl.track_at(*i).map_or_else(|| plain(String::new()), |t| song(&t)),
         Target::Tracks(ts, _) => plain(format!("{} songs", ts.len())),
         Target::VizStyle => plain("Visualizer".into()),
+        Target::Sort(_) => plain("Sort songs".into()),
     };
     let mut items = items.to_vec();
     if ctx.data(|d| d.get_temp::<bool>(from_player_id())).unwrap_or(false) {
@@ -312,7 +395,7 @@ pub(crate) fn track_sheet(app: &mut App, ctx: &Context, target: &Target, items: 
         ]);
     }
     let mut open = true;
-    let picked = menu_sheet(ctx, &app.t, &mut open, &head, &items);
+    let picked = menu_sheet(app, ctx, &mut open, &head, &items);
     if !open {
         LEAVING.with(|l| *l.borrow_mut() = Some((head, items)));
         ctx.data_mut(|d| d.remove::<bool>(from_player_id()));
@@ -338,7 +421,7 @@ pub(crate) fn track_sheet(app: &mut App, ctx: &Context, target: &Target, items: 
 /// Draws the dismissed track menu sliding out, until it has gone.
 pub(crate) fn track_sheet_leaving(app: &App, ctx: &Context) {
     let Some((head, items)) = LEAVING.with(|l| l.borrow().clone()) else { return };
-    menu_sheet(ctx, &app.t, &mut false, &head, &items);
+    menu_sheet(app, ctx, &mut false, &head, &items);
     if !sheet::visible(ctx, "ctx-sheet") {
         LEAVING.with(|l| l.borrow_mut().take());
     }

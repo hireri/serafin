@@ -404,7 +404,7 @@ pub fn run(ctx: Context, cfg: Cfg, out: Receiver<Vec<u8>>, inbox: Sender<In>, cl
     if cfg.host {
         let (engine, o) = Engine::new(&w.me, &w.name, &w.avatar, now_ms());
         w.host = Some(Hosting::new(engine));
-        let caps = pb::Capabilities { supports_protobuf: true, supports_compression: true, client_version: env!("CARGO_PKG_VERSION").into(), features: vec!["start_gate".into(), "modes".into()] };
+        let caps = pb::Capabilities { supports_protobuf: true, supports_compression: true, client_version: env!("CARGO_PKG_VERSION").into(), features: vec!["start_gate".into(), "modes".into(), "reactions".into(), "member_status".into()] };
         let _ = w.route(o);
         let _ = w.mine(env("client_capabilities", caps.encode_to_vec()));
     }
@@ -635,7 +635,7 @@ impl W {
         let first = !g.ready;
         if first || g.gap || g.announced.as_ref() != Some(&from) {
             (g.ready, g.gap, g.announced) = (true, false, Some(from.clone()));
-            let caps = pb::Capabilities { supports_protobuf: true, supports_compression: true, client_version: env!("CARGO_PKG_VERSION").into(), features: vec!["start_gate".into(), "modes".into()] };
+            let caps = pb::Capabilities { supports_protobuf: true, supports_compression: true, client_version: env!("CARGO_PKG_VERSION").into(), features: vec!["start_gate".into(), "modes".into(), "reactions".into(), "member_status".into()] };
             self.net.tell(&from, &env("client_capabilities", caps.encode_to_vec()))?;
             self.net.tell(&from, &env("avatar", Avatar { png: self.png.clone() }.encode_to_vec()))?;
             if !first {

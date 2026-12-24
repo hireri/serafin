@@ -1,6 +1,6 @@
 //! Tooltips: delayed on first hover, instant while moving between neighbours, faded, never dismissed by scrolling.
 
-use crate::gfx::{ease_out, font_w, rad, shadow, tween, Weight};
+use crate::gfx::{ease_out, font_w, rad, reduced_motion, shadow, tween, Weight};
 use crate::theme::Theme;
 use eframe::egui::{self, pos2, vec2, Align2, Id, LayerId, Order, Rect, Response};
 
@@ -38,9 +38,13 @@ pub fn tip(resp: &Response, t: &Theme, text: &str, pin: bool) {
         ctx.data_mut(|d| d.insert_temp(warm, now));
     }
 
+    let liquid = crate::glass::liquid_on();
     let p = ctx.layer_painter(LayerId::new(Order::Tooltip, id));
-    let g = p.layout_no_wrap(text.to_owned(), font_w(12., Weight::Medium), t.tx.gamma_multiply(k));
-    let size = g.size() + vec2(20., 12.);
+    let scale = if liquid && !reduced_motion() { 0.92 + 0.08 * k } else { 1.0 };
+    let ink = if liquid { crate::liquid::SurfaceColors::glass_text(t.dark as u8 as f32) } else { t.tx };
+    let g = p.layout_no_wrap(text.to_owned(), font_w(12. * scale, Weight::Medium), ink.gamma_multiply(k));
+    let pad = if liquid { vec2(24., 13.) } else { vec2(20., 12.) };
+    let size = (g.size() / scale) + pad;
     let screen = ctx.content_rect().shrink(6.);
     let a = resp.rect;
     let above = a.min.y - 8. - size.y > screen.min.y;
@@ -48,10 +52,15 @@ pub fn tip(resp: &Response, t: &Theme, text: &str, pin: bool) {
     let y = if above { a.min.y - 8. - size.y + rise } else { a.max.y + 8. - rise };
     let x = (a.center().x - size.x / 2.).clamp(screen.min.x, (screen.max.x - size.x).max(screen.min.x));
     let r = Rect::from_min_size(pos2(x, y), size);
-    shadow(&p, r, 8., 4, 14, (70. * k) as u8);
-    p.rect_filled(r, rad(8.), t.s3.gamma_multiply(k));
-    p.rect_stroke(r, rad(8.), egui::Stroke::new(1., t.edge().gamma_multiply(k)), egui::StrokeKind::Inside);
-    p.galley(Align2::CENTER_CENTER.anchor_size(r.center(), g.size()).min, g, t.tx);
+    let r = if scale != 1.0 { Rect::from_center_size(r.center(), r.size() * scale) } else { r };
+    if liquid {
+        crate::liquid::tooltip_bg(&p, t, r, 10., k);
+    } else {
+        shadow(&p, r, 8., 4, 14, (70. * k) as u8);
+        p.rect_filled(r, rad(8.), t.s3.gamma_multiply(k));
+        p.rect_stroke(r, rad(8.), egui::Stroke::new(1., t.edge().gamma_multiply(k)), egui::StrokeKind::Inside);
+    }
+    p.galley(Align2::CENTER_CENTER.anchor_size(r.center(), g.size()).min, g, ink);
 }
 
 pub trait Tip: Sized {

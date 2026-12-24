@@ -101,6 +101,7 @@ const ICONS: &[(&str, &[u8])] = &[
     ("bytes://icons/rw.svg", include_bytes!("../assets/icons/rw.svg")),
     ("bytes://icons/serafin.svg", include_bytes!("../assets/logo/serafin.svg")),
     ("bytes://icons/search.svg", include_bytes!("../assets/icons/search.svg")),
+    ("bytes://icons/sort.svg", include_bytes!("../assets/icons/sort.svg")),
     ("bytes://icons/shuf.svg", include_bytes!("../assets/icons/shuf.svg")),
     ("bytes://icons/radio.svg", include_bytes!("../assets/icons/radio.svg")),
     ("bytes://icons/viz.svg", include_bytes!("../assets/icons/viz.svg")),
@@ -659,7 +660,7 @@ fn corner_wedges(painter: &Painter, rect: Rect, r: f32, bg: Color32, bottom: boo
             mesh.add_triangle(o, n + 1, n);
         }
     }
-    painter.add(mesh);
+    crate::finish::paint_bg(painter, mesh, bg);
 }
 
 /// Dark-theme alphas read as dirty smudges on light surfaces, so they are softened there.
@@ -998,13 +999,17 @@ pub fn no_glint(ctx: &Context, on: bool) {
     ctx.data_mut(|d| d.insert_temp(no_glint_id(), on));
 }
 
+pub fn glint_off(ctx: &Context) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(no_glint_id())).unwrap_or(false)
+}
+
 fn no_glint_id() -> egui::Id {
     egui::Id::NULL.with("no-glint")
 }
 
 /// The hairline edge on every cover, as BitChord's `thumbnailBorder`: 1dp, white at 15% on dark, black on light.
 pub fn glint(ui: &Ui, rect: Rect, corners: CornerRadius, tint: Color32) {
-    if rect.width().min(rect.height()) >= 20. && !ui.ctx().data(|d| d.get_temp::<bool>(no_glint_id())).unwrap_or(false) {
+    if rect.width().min(rect.height()) >= 20. && !glint_off(ui.ctx()) {
         let ink = if ui.visuals().dark_mode { Color32::WHITE } else { Color32::BLACK };
         ui.painter().rect_stroke(rect, corners, egui::Stroke::new(1., ink.gamma_multiply(0.15 * tint.a() as f32 / 255.)), egui::StrokeKind::Inside);
     }
@@ -1114,6 +1119,55 @@ fn pill_union_mesh(pills: &[Rect], color: Color32, px: f32) -> egui::Mesh {
 // ponytail: tessellated with the font atlas size as it is now; a glyph rasterised later this frame that grows the atlas would
 // misplace this text for that one frame.
 pub fn fade_painted(ctx: &Context, layer: egui::LayerId, start: usize, bends: &[f32], alpha: impl Fn(egui::Pos2) -> f32) {
+    let lines: Vec<(usize, f32)> = bends.iter().map(|&y| (1, y)).collect();
+    fade_shapes(ctx, layer, start, |_| true, &lines, alpha);
+}
+
+/// Fades what was painted on `ui`'s layer since `start`, inside `area`, towards its edges, leaving whatever lies beneath
+/// alone. `depth` and `strength` (0..1) go top, bottom, left, right; 0 leaves that side as it is.
+pub fn fade_content(ui: &egui::Ui, start: usize, area: Rect, depth: [f32; 4], strength: [f32; 4]) {
+    let on: [bool; 4] = std::array::from_fn(|i| depth[i] > 0. && strength[i] > 0.);
+    if on == [false; 4] {
+        return;
+    }
+    let inside = area.expand(1.);
+    // Runs every frame, so only what reaches into a fading strip is tessellated.
+    let wanted = |c: &egui::epaint::ClippedShape| {
+        let b = c.shape.visual_bounding_rect().intersect(c.clip_rect);
+        inside.contains_rect(c.clip_rect)
+            && b.is_positive()
+            && (on[0] && b.min.y < area.min.y + depth[0]
+                || on[1] && b.max.y > area.max.y - depth[1]
+                || on[2] && b.min.x < area.min.x + depth[2]
+                || on[3] && b.max.x > area.max.x - depth[3])
+    };
+    fade_shapes(ui.ctx(), ui.layer_id(), start, wanted, &fade_lines(area, depth, on), |p| fade_alpha(p, area, depth, strength));
+}
+
+/// Where the ramps need vertices, as (axis, position).
+fn fade_lines(area: Rect, depth: [f32; 4], on: [bool; 4]) -> Vec<(usize, f32)> {
+    let edges = [(1, area.min.y, 1.), (1, area.max.y, -1.), (0, area.min.x, 1.), (0, area.max.x, -1.)];
+    let mut lines = vec![];
+    for (i, (axis, edge, inward)) in edges.into_iter().enumerate() {
+        if on[i] {
+            // The top ramp stays empty for its first fifth.
+            let from = if i == 0 { 0.2 } else { 0. };
+            lines.extend((0..=6).map(|k| (axis, edge + inward * depth[i] * egui::lerp(from..=1., k as f32 / 6.))));
+        }
+    }
+    lines
+}
+
+fn fade_alpha(p: egui::Pos2, area: Rect, depth: [f32; 4], strength: [f32; 4]) -> f32 {
+    let dist = [p.y - area.min.y, area.max.y - p.y, p.x - area.min.x, area.max.x - p.x];
+    (0..4).filter(|&i| depth[i] > 0.).fold(1., |a, i| {
+        let from = if i == 0 { 0.2 } else { 0. };
+        let k = ((dist[i] / depth[i] - from) / (1. - from)).clamp(0., 1.);
+        a * (1. - strength[i] * (1. - k * k * (3. - 2. * k)))
+    })
+}
+
+fn fade_shapes(ctx: &Context, layer: egui::LayerId, start: usize, wanted: impl Fn(&egui::epaint::ClippedShape) -> bool, lines: &[(usize, f32)], alpha: impl Fn(egui::Pos2) -> f32) {
     let opts = ctx.tessellation_options(|o| *o);
     let mut tess = egui::epaint::Tessellator::new(ctx.pixels_per_point(), opts, ctx.fonts(|f| f.font_image_size()), vec![]);
     ctx.graphics_mut(|g| {
@@ -1121,30 +1175,34 @@ pub fn fade_painted(ctx: &Context, layer: egui::LayerId, start: usize, bends: &[
         for i in start..list.next_idx().0 {
             list.mutate_shape(egui::layers::ShapeIdx(i), |c| {
                 // A callback can't be tessellated, and a mixed group may hold several textures; neither is drawn in a list.
-                if matches!(c.shape, egui::Shape::Callback(_) | egui::Shape::Vec(_) | egui::Shape::Noop) {
+                if matches!(c.shape, egui::Shape::Callback(_) | egui::Shape::Vec(_) | egui::Shape::Noop) || !wanted(c) {
                     return;
                 }
-                let mut m = egui::Mesh::default();
+                let mut m = egui::Mesh { texture_id: c.shape.texture_id(), ..Default::default() };
                 tess.set_clip_rect(c.clip_rect);
                 tess.tessellate_shape(std::mem::replace(&mut c.shape, egui::Shape::Noop), &mut m);
-                // Alpha only changes at vertices, so a tall shape needs some wherever the gradient bends. Without them a row
-                // cut off by the list's edge stays visible there, ending in a hard line.
-                for &y in bends {
-                    split_at(&mut m, y);
-                }
-                for v in &mut m.vertices {
-                    v.color = v.color.gamma_multiply(alpha(v.pos));
-                }
+                mask(&mut m, lines, &alpha);
                 c.shape = egui::Shape::mesh(m);
             });
         }
     });
 }
 
-/// Cuts every triangle crossing height `y` along it, leaving the picture as it was but with vertices on that line.
-fn split_at(m: &mut egui::Mesh, y: f32) {
+/// Alpha only changes at vertices, so a tall shape needs some wherever the gradient bends. Without them a row cut off by
+/// the list's edge stays visible there, ending in a hard line.
+fn mask(m: &mut egui::Mesh, lines: &[(usize, f32)], alpha: impl Fn(egui::Pos2) -> f32) {
+    for &(axis, at) in lines {
+        split_at(m, axis, at);
+    }
+    for v in &mut m.vertices {
+        v.color = v.color.gamma_multiply(alpha(v.pos));
+    }
+}
+
+/// Cuts every triangle crossing the line at `at` on `axis` (0: x, 1: y) along it, leaving the picture as it was but with vertices on that line.
+fn split_at(m: &mut egui::Mesh, axis: usize, at: f32) {
     for t in std::mem::take(&mut m.indices).chunks_exact(3) {
-        let above = [0, 1, 2].map(|k| m.vertices[t[k] as usize].pos.y < y);
+        let above = [0, 1, 2].map(|k| m.vertices[t[k] as usize].pos[axis] < at);
         if above[0] == above[1] && above[1] == above[2] {
             m.indices.extend_from_slice(t);
             continue;
@@ -1154,7 +1212,7 @@ fn split_at(m: &mut egui::Mesh, y: f32) {
         let [a, b, c] = [0, 1, 2].map(|i| t[(k + i) % 3]);
         let mut cut = |to: u32| {
             let (p, q) = (m.vertices[a as usize], m.vertices[to as usize]);
-            let f = (y - p.pos.y) / (q.pos.y - p.pos.y);
+            let f = (at - p.pos[axis]) / (q.pos[axis] - p.pos[axis]);
             let mix = |i: usize| egui::lerp(p.color[i] as f32..=q.color[i] as f32, f).round() as u8;
             m.vertices.push(egui::epaint::Vertex { pos: p.pos.lerp(q.pos, f), uv: p.uv.lerp(q.uv, f), color: Color32::from_rgba_premultiplied(mix(0), mix(1), mix(2), mix(3)) });
             m.vertices.len() as u32 - 1
@@ -1254,30 +1312,6 @@ pub fn wide_aspect(ctx: &Context, url: &str, size: egui::Vec2) -> Option<f32> {
 
 pub fn cover_aspect(ctx: &Context, url: &str, size: egui::Vec2) -> Option<f32> {
     cover_texture(ctx, url, size).map(|t| t.size.x / t.size.y)
-}
-
-/// The cover centre-cropped onto `rect` as ONE textured mesh shaded by vertical colour stops `(fraction 0..1 of the height, tint)`,
-/// then rounded by masking the corners with `bg`. One layer, so no overlay edge can leave a light seam along the card's sides.
-/// Returns false (painting nothing) until the cover has loaded.
-pub fn paint_cover_shaded(ui: &Ui, url: &str, rect: Rect, r: f32, stops: &[(f32, Color32)], bg: Color32) -> bool {
-    let Some(texture) = cover_texture(ui.ctx(), url, rect.size()) else { return false };
-    let uv = crop_uv(texture.size.x / texture.size.y, rect.width() / rect.height());
-    let mut m = egui::Mesh::with_texture(texture.id);
-    for (i, (f, c)) in stops.iter().enumerate() {
-        let (y, v) = (rect.min.y + rect.height() * f, uv.min.y + uv.height() * f);
-        for (x, u) in [(rect.min.x, uv.min.x), (rect.max.x, uv.max.x)] {
-            m.vertices.push(egui::epaint::Vertex { pos: egui::pos2(x, y), uv: egui::pos2(u, v), color: *c });
-        }
-        if i > 0 {
-            let b = (i * 2) as u32;
-            m.indices.extend([b - 2, b - 1, b + 1, b - 2, b + 1, b]);
-        }
-    }
-    ui.painter().add(m);
-    round_top_corners(ui.painter(), rect, r, bg);
-    round_bottom_corners(ui.painter(), rect, r, bg);
-    glint(ui, rect, rad(r), Color32::WHITE);
-    true
 }
 
 /// Starts loading the cover `paint_cover` would draw for a `size` slot, so it is ready when it is shown.
@@ -1486,24 +1520,87 @@ pub fn glow(painter: &Painter, c: Pos2, r: f32, color: Color32) {
 
 /// Vertical fade from transparent to `to` over `rect` (egui has no gradient fill).
 pub fn fade_down(painter: &Painter, rect: Rect, to: Color32) {
-    let mut m = egui::Mesh::default();
-    let (a, b) = (to.gamma_multiply(0.), to);
-    for (p, c) in [(rect.left_top(), a), (rect.right_top(), a), (rect.right_bottom(), b), (rect.left_bottom(), b)] {
-        m.vertices.push(egui::epaint::Vertex { pos: p, uv: egui::epaint::WHITE_UV, color: c });
+    painter.add(fade_v(rect, to.gamma_multiply(0.), to));
+}
+
+/// Light spilling from the picture at `art` onto the page around it: its blurred copy, strongest at the edge and gone half a side out.
+pub fn cover_glow(painter: &Painter, tex: TextureId, art: Rect, alpha: f32) {
+    const N: usize = 16;
+    let r = art.expand(art.height() * 0.5).translate(egui::vec2(0., art.height() * 0.05));
+    let mut m = egui::Mesh::with_texture(tex);
+    for i in 0..=N {
+        for j in 0..=N {
+            let (u, v) = (j as f32 / N as f32, i as f32 / N as f32);
+            let d = egui::vec2(u - 0.5, v - 0.5).length() * 2.;
+            let k = ((1. - d) / 0.72).clamp(0., 1.);
+            // The backdrop texture holds the cover in its top half and a mirror of it below.
+            m.vertices.push(egui::epaint::Vertex { pos: r.lerp_inside(egui::vec2(u, v)), uv: egui::pos2(u, v * 0.5), color: Color32::WHITE.gamma_multiply(k * k * (3. - 2. * k) * alpha) });
+            if i < N && j < N {
+                let a = (i * (N + 1) + j) as u32;
+                let b = a + N as u32 + 1;
+                m.indices.extend([a, a + 1, b, b, a + 1, b + 1]);
+            }
+        }
     }
-    m.indices.extend([0, 1, 2, 0, 2, 3]);
+    painter.add(m);
+}
+
+/// `tex` over `rect`, `uv` of it, its opacity easing from `color` at the top to nothing at the foot.
+pub fn fading(tex: TextureId, rect: Rect, uv: Rect, color: Color32) -> egui::Mesh {
+    const N: u32 = 16;
+    let mut m = egui::Mesh::with_texture(tex);
+    for i in 0..=N {
+        let f = i as f32 / N as f32;
+        let color = color.gamma_multiply(1. - f * f * (3. - 2. * f));
+        for x in [0., 1.] {
+            m.vertices.push(egui::epaint::Vertex { pos: rect.lerp_inside(egui::vec2(x, f)), uv: uv.lerp_inside(egui::vec2(x, f)), color });
+        }
+        if i > 0 {
+            let b = i * 2;
+            m.indices.extend([b - 2, b - 1, b + 1, b - 2, b + 1, b]);
+        }
+    }
+    m
+}
+
+/// Fade from transparent to `to`, down or to the right, easing in and out: over a picture a straight ramp shows where it starts.
+pub fn fade_soft(painter: &Painter, rect: Rect, to: Color32, right: bool) {
+    const N: u32 = 12;
+    let mut m = egui::Mesh::default();
+    for i in 0..=N {
+        let f = i as f32 / N as f32;
+        let c = to.gamma_multiply(f * f * (3. - 2. * f));
+        let ends = if right {
+            let x = egui::lerp(rect.x_range(), f);
+            [egui::pos2(x, rect.min.y), egui::pos2(x, rect.max.y)]
+        } else {
+            let y = egui::lerp(rect.y_range(), f);
+            [egui::pos2(rect.min.x, y), egui::pos2(rect.max.x, y)]
+        };
+        for p in ends {
+            m.colored_vertex(p, c);
+        }
+        if i > 0 {
+            let b = i * 2;
+            m.indices.extend([b - 2, b - 1, b + 1, b - 2, b + 1, b]);
+        }
+    }
     painter.add(m);
 }
 
 /// Vertical fade from `to` at the top to transparent at the bottom.
 pub fn fade_up(painter: &Painter, rect: Rect, to: Color32) {
+    painter.add(fade_v(rect, to, to.gamma_multiply(0.)));
+}
+
+/// A vertical gradient quad from `a` at the top to `b` at the bottom.
+pub fn fade_v(rect: Rect, a: Color32, b: Color32) -> egui::Mesh {
     let mut m = egui::Mesh::default();
-    let (a, b) = (to, to.gamma_multiply(0.));
     for (p, c) in [(rect.left_top(), a), (rect.right_top(), a), (rect.right_bottom(), b), (rect.left_bottom(), b)] {
         m.vertices.push(egui::epaint::Vertex { pos: p, uv: egui::epaint::WHITE_UV, color: c });
     }
     m.indices.extend([0, 1, 2, 0, 2, 3]);
-    painter.add(m);
+    m
 }
 
 /// Fades a scroll area's top and bottom edges into `bg` while more content lies past them. Call right after `show`, with the
@@ -1515,10 +1612,12 @@ pub fn scroll_fades<R>(ui: &egui::Ui, out: &egui::scroll_area::ScrollAreaOutput<
     let bottom = ctx.calm_bool(out.id.with("fade-bottom"), y + r.height() < out.content_size.y - 0.5, 0.15);
     let p = ui.painter();
     if top > 0. {
-        fade_up(p, Rect::from_min_size(r.min, egui::vec2(r.width(), 32.)), bg.gamma_multiply(top));
+        let strip = Rect::from_min_size(r.min, egui::vec2(r.width(), 32.));
+        crate::finish::paint_bg(p, fade_v(strip, bg.gamma_multiply(top), Color32::TRANSPARENT), bg);
     }
     if bottom > 0. {
-        fade_down(p, Rect::from_min_max(egui::pos2(r.min.x, r.max.y - 40.), r.max), bg.gamma_multiply(bottom));
+        let strip = Rect::from_min_max(egui::pos2(r.min.x, r.max.y - 40.), r.max);
+        crate::finish::paint_bg(p, fade_v(strip, Color32::TRANSPARENT, bg.gamma_multiply(bottom)), bg);
     }
 }
 
@@ -1551,15 +1650,16 @@ pub fn page_bar_set(ui: &egui::Ui) -> Option<f32> {
     ui.ctx().data_mut(|d| d.remove_temp(ui.scope_id().with("page-bar-set")))
 }
 
-/// Horizontal fade into `to`: transparent at one edge, solid at the right edge (`solid_right`) or the left one.
-pub fn fade_h(painter: &Painter, rect: Rect, to: Color32, solid_right: bool) {
+/// Horizontal fade into the background `bg` at `strength`: transparent at one edge, solid at the right edge (`solid_right`) or the left one.
+pub fn fade_h(painter: &Painter, rect: Rect, bg: Color32, strength: f32, solid_right: bool) {
+    let to = bg.gamma_multiply(strength);
     let mut m = egui::Mesh::default();
     let (a, b) = if solid_right { (to.gamma_multiply(0.), to) } else { (to, to.gamma_multiply(0.)) };
     for (p, c) in [(rect.left_top(), a), (rect.right_top(), b), (rect.right_bottom(), b), (rect.left_bottom(), a)] {
         m.vertices.push(egui::epaint::Vertex { pos: p, uv: egui::epaint::WHITE_UV, color: c });
     }
     m.indices.extend([0, 1, 2, 0, 2, 3]);
-    painter.add(m);
+    crate::finish::paint_bg(painter, m, bg);
 }
 
 /// Backdrop dimming (0..255 grey multiplier), baked into the textures.
@@ -1709,9 +1809,20 @@ type Fetched = (String, Option<Backdrop>);
 
 const MAX_ARTS: usize = if cfg!(target_os = "android") { 12 } else { 24 };
 
+/// Light over a whole page from one cover, easing over when the cover or the colour changes.
+struct Ambience {
+    /// The cover, whether it is the bright kind, and the colour it was tinted to.
+    of: (String, bool, Option<(f32, f32)>),
+    now: Vec<[f32; 3]>,
+    to: Vec<[f32; 3]>,
+    tex: TextureHandle,
+}
+
+/// Texels across an [`Ambience`].
+const AMBIENT: usize = 48;
+
 pub struct Gfx {
-    /// Header wash and the (s1, accent) it was drawn for.
-    wash: Option<(Color32, Color32, TextureHandle)>,
+    ambience: Option<Ambience>,
     /// Cover URLs asked for (also the ones that failed, so they are not refetched) and the ones that arrived.
     asked: HashSet<String>,
     arts: HashMap<String, Art>,
@@ -1725,7 +1836,7 @@ pub struct Gfx {
 impl Gfx {
     pub fn new() -> Self {
         let (tx, rx) = channel();
-        Gfx { wash: None, asked: HashSet::new(), arts: HashMap::new(), failed: HashMap::new(), tick: 0, tx, rx }
+        Gfx { ambience: None, asked: HashSet::new(), arts: HashMap::new(), failed: HashMap::new(), tick: 0, tx, rx }
     }
 
     #[cfg(target_os = "android")]
@@ -1742,28 +1853,58 @@ impl Gfx {
         }
     }
 
-    /// Header wash tinted by the cover at `url` (the theme's accent until its tone arrives or when it is grey), redrawn as the
-    /// tint or the theme's surface moves. Pages don't transition, so the tint doesn't either.
-    pub fn wash(&mut self, ctx: &Context, t: &Theme, url: Option<&str>) -> TextureId {
-        if let Some(u) = url {
-            self.fetch(ctx, u);
-            self.touch_art(u);
-        }
-        let want = match url.and_then(|u| self.tone(u)) {
-            Some(Some(tone)) => Theme::tinted(tone, t.dark).ax,
-            _ => t.ax,
-        };
-        let ax = want;
-        let img = || gradient(256, 96, 135., mix(t.s1, ax, 0.24), t.s1, 0.64);
-        match &mut self.wash {
-            Some((s1, a, tex)) if (*s1, *a) != (t.s1, ax) => {
-                tex.set(img(), TextureOptions::LINEAR);
-                (*s1, *a) = (t.s1, ax);
+    /// A page's ambient light: the cover at `url` blurred past recognition, in its own colours or in shades of `tone`. Comes up out of
+    /// `bg`. `None` until the first cover has loaded; after that the last one stays until the next has.
+    pub fn ambience(&mut self, ctx: &Context, url: &str, tone: Option<(f32, f32)>, light: bool, bg: Color32) -> Option<TextureId> {
+        self.fetch(ctx, url);
+        let rgb = |c: &Color32| [c.r() as f32, c.g() as f32, c.b() as f32];
+        let image = |px: &[[f32; 3]]| ColorImage::new([AMBIENT; 2], px.iter().map(|p| Color32::from_rgb(p[0].round() as u8, p[1].round() as u8, p[2].round() as u8)).collect());
+        if self.ambience.as_ref().is_none_or(|a| a.of.0 != url || a.of.1 != light || a.of.2 != tone) {
+            if let Some(grid) = self.card_samples(url, Some(light)) {
+                const N: usize = 24;
+                // The upper half is the cover, the lower its mirror image.
+                let mut px: Vec<_> = (0..N * N).map(|i| grid.sample(egui::pos2((i % N) as f32 / (N - 1) as f32, (i / N) as f32 / (N - 1) as f32 * 0.5))).collect();
+                let mean = |f: fn(&[f32; 3]) -> f32| px.iter().map(f).sum::<f32>() / px.len() as f32;
+                let (l, c) = (mean(|p| p[0]), mean(|p| p[1].hypot(p[2])));
+                // A dark or muted cover would light nothing, so all are brought to about the same strength; a grey one stays grey.
+                let (up, gain) = (((if light { 0.86 } else { 0.36 }) - l).max(0.), if c > 0.008 { (0.07 / c).clamp(1., 4.) } else { 1. });
+                for p in &mut px {
+                    p[0] = (p[0] + up).min(if light { 0.95 } else { 0.44 });
+                    (p[1], p[2]) = match tone {
+                        Some((hue, c)) => (0.75 * c * hue.to_radians().cos(), 0.75 * c * hue.to_radians().sin()),
+                        None => (p[1] * gain, p[2] * gain),
+                    };
+                }
+                let px = px.iter().map(|p| crate::theme::oklab_to_srgb(p[0], p[1], p[2]));
+                let to: Vec<_> = blur(&ColorImage::new([N, N], px.collect()), AMBIENT as u32, AMBIENT as u32, 5.).pixels.iter().map(rgb).collect();
+                let of = (url.to_owned(), light, tone);
+                match &mut self.ambience {
+                    Some(a) => (a.of, a.to) = (of, to),
+                    None => {
+                        let now = vec![rgb(&bg); to.len()];
+                        let tex = ctx.load_texture("ambience", image(&now), TextureOptions::LINEAR);
+                        self.ambience = Some(Ambience { of, now, to, tex });
+                    }
+                }
             }
-            Some(_) => {}
-            None => self.wash = Some((t.s1, ax, ctx.load_texture("wash", img(), TextureOptions::LINEAR))),
         }
-        self.wash.as_ref().unwrap().2.id()
+        let a = self.ambience.as_mut()?;
+        if a.now != a.to {
+            let k = if reduced_motion() { 1. } else { 1. - (-6. * ctx.input(|i| i.stable_dt).min(0.05)).exp() };
+            let mut left = 0f32;
+            for (n, t) in a.now.iter_mut().zip(&a.to) {
+                for (n, t) in n.iter_mut().zip(t) {
+                    *n += (t - *n) * k;
+                    left = left.max((t - *n).abs());
+                }
+            }
+            if left < 0.5 {
+                a.now.clone_from(&a.to);
+            }
+            a.tex.set(image(&a.now), TextureOptions::LINEAR);
+            ctx.request_repaint();
+        }
+        Some(a.tex.id())
     }
 
     /// Fetches the blurred backdrop and tone of the cover at `url` on a worker, once per URL.
@@ -1986,22 +2127,6 @@ pub fn list_cover(ctx: &Context, t: &Theme, slot: usize, cover: &str) -> &'stati
     uri
 }
 
-/// CSS-style linear gradient (`angle` 0 = up, clockwise); `end` is where `to` is reached (0..1).
-fn gradient(w: usize, h: usize, angle: f32, from: Color32, to: Color32, end: f32) -> ColorImage {
-    let (s, c) = angle.to_radians().sin_cos();
-    let (dx, dy) = (s, -c);
-    let len = s.abs() + c.abs();
-    let mut px = Vec::with_capacity(w * h);
-    for y in 0..h {
-        for x in 0..w {
-            let (u, v) = (x as f32 / (w - 1) as f32 - 0.5, y as f32 / (h - 1) as f32 - 0.5);
-            let t = ((u * dx + v * dy) / len + 0.5) / end;
-            px.push(mix(from, to, t.clamp(0., 1.)));
-        }
-    }
-    ColorImage::new([w, h], px)
-}
-
 fn blur(src: &ColorImage, w: u32, h: u32, sigma: f32) -> ColorImage {
     let raw: Vec<u8> = src.pixels.iter().flat_map(|p| [p.r(), p.g(), p.b(), 255]).collect();
     let img = image::RgbaImage::from_raw(src.width() as u32, src.height() as u32, raw).expect("size matches");
@@ -2050,7 +2175,7 @@ mod tests {
             let [a, b, c] = [0, 1, 2].map(|k| m.vertices[t[k] as usize].pos);
             ((b - a).x * (c - a).y - (b - a).y * (c - a).x).abs() / 2.
         }).sum::<f32>();
-        split_at(&mut m, 25.);
+        split_at(&mut m, 1, 25.);
         assert!((area(&m) - 1000.).abs() < 0.01);
         // No triangle straddles the line any more.
         assert!(m.indices.chunks_exact(3).all(|t| {

@@ -9,8 +9,8 @@ pub struct Immersive {
     pub on: bool,
     /// Navigation depth on entry; going somewhere else leaves fullscreen.
     pub depth: usize,
-    lyrics: bool,
-    queue: bool,
+    pub(crate) lyrics: bool,
+    pub(crate) queue: bool,
     viz: bool,
     was_fullscreen: bool,
     /// Just opened: whatever changed while closed is shown as it is now, not animated into place.
@@ -238,9 +238,33 @@ fn stage(style: u8, full: Rect, art: Rect, k: f32) -> (Rect, f32) {
     }
 }
 
-/// A round top-bar button; `on` fills it white.
-fn disc(ui: &egui::Ui, key: &str, at: egui::Pos2, uri: &'static str, on: bool, s: f32) -> egui::Response {
-    let hit = press(ui, key, Rect::from_center_size(at, vec2(44., 44.) * s));
+/// A round top-bar button; `on` tints it active.
+fn disc(ui: &egui::Ui, t: &Theme, key: &str, at: egui::Pos2, uri: &'static str, on: bool, s: f32) -> egui::Response {
+    let rect = Rect::from_center_size(at, vec2(44., 44.) * s);
+    let hit = press(ui, key, rect);
+    if crate::glass::liquid_on() {
+        let gel = crate::liquid::PressEffect::update(ui, &hit, 1.0);
+        let body = gel.rect;
+        let corner = crate::glass::capsule((body.width(), body.height()));
+        let radius = body.width().min(body.height()) * 0.5;
+        let tint = on.then_some((Color32::WHITE.gamma_multiply(0.36), 0.35));
+        let bd = crate::liquid::surface_adaptive(
+            ui.painter(),
+            t,
+            hit.id,
+            body,
+            corner,
+            radius,
+            crate::liquid::MaterialKind::Clear,
+            ui.opacity(),
+            Some(&gel),
+            tint,
+            true,
+        );
+        let ink = bd.ink_theme(t).tx;
+        icon_scaled(ui, uri, body.center(), 20. * s, gel.scale, ink);
+        return hit;
+    }
     ui.painter().circle_filled(at, 22. * s, if on { white(0.92) } else { white(if hit.hovered() { 0.24 } else { 0.14 }) });
     icon(ui, uri, at, 20. * s, if on { Color32::from_gray(24) } else { Color32::WHITE });
     hit
@@ -315,24 +339,40 @@ impl App {
             self.im.was_fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
             (self.me_menu, self.party_open, self.ctx_menu, self.vol_open, self.lib_menu) = (None, None, None, false, false);
         }
-        if !self.im.was_fullscreen && (!on || !self.opts.immersive_window) {
+        if !crate::phone::is_phone() && !self.im.was_fullscreen && (!on || !self.opts.immersive_window) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(on));
         }
     }
 
+    /// Leaves the fullscreen player. On a phone the layout lives in the expanded player's card, so leaving slides the
+    /// card down and the phone's own state clears once it is gone.
+    fn close_immersive(&mut self, ctx: &egui::Context) {
+        if crate::phone::is_phone() {
+            self.phone.anim.close();
+            return;
+        }
+        self.set_immersive(ctx, false);
+    }
+
     /// `t` is the opacity: the fullscreen player crossfades with the app under it.
     pub fn immersive(&mut self, ui: &mut egui::Ui, full: Rect, t: f32) {
+        self.immersive_at(ui, full, t, 0.);
+    }
+
+    /// The fullscreen layout in `full`; `round` is the corner radius of the phone's player card it sits in (0 for the
+    /// desktop window), so its backdrop and corner shapes match the card while it is still growing out of the pill.
+    pub(crate) fn immersive_at(&mut self, ui: &mut egui::Ui, full: Rect, t: f32, round: f32) {
         let app_theme = self.t;
         self.t = self.theme_for(true);
         let url = self.pl.song().and_then(|s| s.thumbnail.clone());
         if let Some(Some(Some(tone))) = url.as_deref().map(|u| self.g.tone(u)) {
             self.t = Theme::tinted(tone, true);
         }
-        self.immersive_inner(ui, full, t, url);
+        self.immersive_inner(ui, full, t, url, round);
         self.t = app_theme;
     }
 
-    fn immersive_inner(&mut self, ui: &mut egui::Ui, full: Rect, t: f32, url: Option<String>) {
+    fn immersive_inner(&mut self, ui: &mut egui::Ui, full: Rect, t: f32, url: Option<String>, round: f32) {
         let ctx = ui.ctx().clone();
         let th = self.t;
         let youtube = self.opts.immersive_style == 1;
@@ -406,6 +446,37 @@ impl App {
         let shown = |k: f32| ((k - 0.4) / 0.6).clamp(0., 1.);
         let (la, qa) = (shown(lk), shown(qk));
 
+        // A touch screen has no wheel: dragging a list feeds it wheel delta, coasting after the finger lifts.
+        let touch_scroll = |ui: &mut egui::Ui, area: Rect, key: &str| {
+            if !crate::phone::is_phone() {
+                return;
+            }
+            let ctx = ui.ctx().clone();
+            let r = ui.interact(area, ui.scope_id().with(key), Sense::drag());
+            let vid = ui.scope_id().with((key, "vel"));
+            let dt = ctx.input(|i| i.stable_dt).clamp(0.004, 0.05);
+            let mut v = ctx.data(|d| d.get_temp::<f32>(vid)).unwrap_or(0.);
+            let dy = if r.dragged() {
+                let dy = crate::phone::scroll::dy(&ctx);
+                v = v * 0.6 + dy / dt * 0.4;
+                dy
+            } else if v.abs() > 30. && !ctx.input(|i| i.pointer.any_down()) {
+                v *= (-3. * dt).exp();
+                ctx.request_repaint();
+                v * dt
+            } else {
+                v = 0.;
+                0.
+            };
+            ctx.data_mut(|d| {
+                d.insert_temp(vid, v);
+                d.insert_temp(crate::phone::player::fling_id(), v != 0. && !r.dragged());
+            });
+            if dy != 0. {
+                ctx.input_mut(|i| i.smooth_scroll_delta.y += dy);
+            }
+        };
+
         let gen = self.im.art.2;
         let fade = (ctx.calm_value(ui.scope_id().with("im-gen"), gen as f32, if still { 0. } else { ART_FADE }) - gen.saturating_sub(1) as f32).clamp(0., 1.);
         let old = self.im.art.1.clone().and_then(|u| self.g.backdrop(&ctx, &u));
@@ -415,11 +486,11 @@ impl App {
         let milk_k = if self.opts.viz_style == crate::viz::MILKDROP { vk } else { 0. };
         let milk = milk_k > 0.;
         let layers = [old.filter(|_| fade < 1.).map(|o| (o, 1.)), cur.map(|c| (c, fade))];
-        p.rect_filled(full, 0., if youtube { Color32::from_rgb(12, 9, 16) } else { th.s1 });
+        p.rect_filled(full, rad(round), if youtube { Color32::from_rgb(12, 9, 16) } else { th.s1 });
         for (tex, a) in layers.into_iter().flatten() {
             // The texture comes dimmed to 150/255; ambient mode wants 55% of the undimmed cover.
             let tint = if youtube { Color32::from_rgba_premultiplied((238. * a) as u8, (238. * a) as u8, (238. * a) as u8, (140. * a) as u8) } else { white(a) };
-            egui::Image::new(sized(tex, 1.)).fit_to_exact_size(full.size()).uv(backdrop_uv(fill_anchor(full), full)).tint(tint).paint_at(ui, full);
+            egui::Image::new(sized(tex, 1.)).fit_to_exact_size(full.size()).uv(backdrop_uv(fill_anchor(full), full)).corner_radius(rad(round)).tint(tint).paint_at(ui, full);
         }
         if youtube && milk_k < 1. {
             // Ambient mode follows a playing video live: the room takes its colours and its edges spill out of it as it plays.
@@ -502,6 +573,7 @@ impl App {
                     let body = b.rect(if tall { [60., 370., self.im.wrap, b.h - 685.] } else { [v[LEFT] + v[LEFT + 1] + 57., 90., self.im.wrap, 750.] });
                     (body, body.expand2(vec2(GLOW_ROOM, 0.)), 1.4 * s)
                 };
+                touch_scroll(ui, body, "im-lyr-drag");
                 let mut region = App::region(ui, clip);
                 region.set_opacity(t * la);
                 let edge = cur.filter(|_| !youtube && vk == 0.).map(|tex| (tex, full, fill_anchor(full)));
@@ -590,16 +662,52 @@ impl App {
                 }
             }
         }
+        let liquid = crate::glass::liquid_on();
+        if liquid {
+            crate::glass::new_layer(ui.ctx());
+        }
         let modes = [(icon!("shuf"), pl.shuffle), (if pl.repeat == 2 { icon!("rep1") } else { icon!("rep") }, pl.repeat != 0)];
         for (i, (ic, on)) in modes.into_iter().enumerate() {
             let at = pos2(xs[i], row);
-            if on {
-                p.circle_filled(at, 20. * s, white(0.18));
-            }
-            if glyph_button(ui, ("im-pm", i), at, 44. * s, ic, 20. * s, white(if on { 1. } else { 0.75 })).clicked() {
-                match i {
-                    0 => pl.toggle_shuffle(),
-                    _ => pl.toggle_repeat(),
+            if liquid {
+                let rect = Rect::from_center_size(at, vec2(44., 44.) * s);
+                let hit = press(ui, ("im-pm", i), rect);
+                let gel = crate::liquid::PressEffect::update(ui, &hit, 1.0);
+                let body = gel.rect;
+                let corner = crate::glass::capsule((body.width(), body.height()));
+                let radius = body.width().min(body.height()) * 0.5;
+                let tint = on.then_some((Color32::WHITE.gamma_multiply(0.36), 0.35));
+                let bd = crate::liquid::surface_adaptive(
+                    ui.painter(),
+                    &th,
+                    hit.id,
+                    body,
+                    corner,
+                    radius,
+                    crate::liquid::MaterialKind::Clear,
+                    ui.opacity(),
+                    Some(&gel),
+                    tint,
+                    true,
+                );
+                let ink_t = bd.ink_theme(&th);
+                let ink = if on { ink_t.tx } else { ink_t.tx.gamma_multiply(0.82) };
+                icon_scaled(ui, ic, body.center(), 20. * s, gel.scale, ink);
+                if hit.clicked() {
+                    match i {
+                        0 => pl.toggle_shuffle(),
+                        _ => pl.toggle_repeat(),
+                    }
+                }
+            } else {
+                if on {
+                    p.circle_filled(at, 20. * s, white(0.18));
+                }
+                if glyph_button(ui, ("im-pm", i), at, 44. * s, ic, 20. * s, white(if on { 1. } else { 0.75 })).clicked() {
+                    match i {
+                        0 => pl.toggle_shuffle(),
+                        _ => pl.toggle_repeat(),
+                    }
                 }
             }
         }
@@ -612,10 +720,15 @@ impl App {
         };
         icon(ui, icon!("vlo"), pos2(a + 9. * s, vy), 20. * s, white(0.85));
         icon(ui, icon!("vhi"), pos2(z - 9. * s, vy), 20. * s, white(0.85));
-        if let Some(v) = bar(ui, "im-vol", Rect::from_min_max(pos2(a + 28. * s, vy - 2.5 * s), pos2(z - 28. * s, vy + 2.5 * s)), white(0.25), white(1.), self.volume, false, &[]) {
+        let vol_rect = Rect::from_min_max(pos2(a + 28. * s, vy - 2.5 * s), pos2(z - 28. * s, vy + 2.5 * s));
+        if let Some(v) = bar(ui, "im-vol", vol_rect, white(0.25), white(1.), self.volume, false, &[]) {
             self.volume = v;
             pl.engine.set_volume(v * fade_k);
         }
+        // The scrubber and volume rows, so the phone's card knows a press there is the slider's and not a swipe.
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(crate::phone::player::bars_id(), [scrub.expand2(vec2(0., 14.)), vol_rect.expand2(vec2(0., 14.)), Rect::NOTHING])
+        });
         if let Some(e) = &pl.error {
             trunc(&p, pos2(x0, row.max(vy) + 42. * s), w, e, font(12. * s), white(0.8));
         }
@@ -649,6 +762,7 @@ impl App {
 
         if qa > 0. {
             let area = b.rect(self.im.queue_at).translate(vec2(48. * s * (1. - qk), 0.));
+            touch_scroll(ui, area, "im-queue-drag");
             let mut q = App::region(ui, full);
             q.set_opacity(t * qa);
             if let Some(m) = self.immersive_queue(&mut q, area, s, youtube) {
@@ -663,10 +777,13 @@ impl App {
         let top = full.min.y + 50. * s;
         let edge = 62. * s;
         // Fullscreen inside the window leaves the titlebar covered, so its buttons come along.
-        if self.opts.custom_titlebar && !ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)) {
+        if self.opts.custom_titlebar && !crate::phone::is_phone() && !ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)) {
             self.window_controls(ui, Rect::from_min_size(full.min, vec2(full.width(), 30.)));
         }
-        let leave = disc(ui, "im-leave", pos2(full.min.x + edge, top), icon!("shrink"), false, s).tip(&th, "Leave fullscreen (Esc)").clicked();
+        if liquid {
+            crate::glass::new_layer(ui.ctx());
+        }
+        let leave = disc(ui, &th, "im-leave", pos2(full.min.x + edge, top), icon!("shrink"), false, s).tip(&th, "Leave fullscreen (Esc)").clicked();
         if videos && song_wide {
             // A party pill leaves no room beside it on the narrow board: take a second line.
             let y = if tall && self.party.room.is_some() { top + 52. * s } else { top };
@@ -679,11 +796,49 @@ impl App {
             let q = Rect::from_min_size(pos2(lerp(pill.max.x - qw..=pill.max.x + 8. * s, mk), pill.min.y), vec2(qw, 44. * s));
             let hit = press(ui, "im-vq", q.intersect(Rect::everything_right_of(pill.max.x))).tip(&th, "Video quality (right-click for lower)");
             let live = mk > 0.9;
-            crate::gfx::pill_union(&p, &[pill, q], white(0.14));
-            if live && hit.hovered() {
-                p.rect_filled(q, rad(22. * s), white(0.1));
-            }
-            p.text(q.center(), Align2::CENTER_CENTER, &label, font_w(14. * s, Weight::Semi), white(((mk - 0.5) / 0.5).clamp(0., 1.)));
+            let inactive_ink = if liquid {
+                let pill_bd = crate::liquid::surface_adaptive(
+                    &p,
+                    &th,
+                    ui.scope_id().with("im-media-pill"),
+                    pill,
+                    crate::glass::capsule((pill.width(), pill.height())),
+                    pill.height() * 0.5,
+                    crate::liquid::MaterialKind::Clear,
+                    ui.opacity(),
+                    None,
+                    None,
+                    true,
+                );
+                if mk > 0.35 && q.max.x > pill.max.x + 1.0 {
+                    let q_alpha = ui.opacity() * ((mk - 0.35) / 0.65).clamp(0., 1.);
+                    let gel = crate::liquid::PressEffect::update(ui, &hit, if live { 1.0 } else { 0.0 });
+                    let body = gel.rect;
+                    let q_bd = crate::liquid::surface_adaptive(
+                        &p,
+                        &th,
+                        hit.id,
+                        body,
+                        crate::glass::capsule((body.width(), body.height())),
+                        body.height() * 0.5,
+                        crate::liquid::MaterialKind::Clear,
+                        q_alpha,
+                        Some(&gel),
+                        None,
+                        true,
+                    );
+                    let q_ink = q_bd.ink_theme(&th).tx.gamma_multiply(((mk - 0.5) / 0.5).clamp(0., 1.));
+                    p.text(body.center(), Align2::CENTER_CENTER, &label, font_w(14. * s * gel.scale, Weight::Semi), q_ink);
+                }
+                pill_bd.ink_theme(&th).tx
+            } else {
+                crate::gfx::pill_union(&p, &[pill, q], white(0.14));
+                if live && hit.hovered() {
+                    p.rect_filled(q, rad(22. * s), white(0.1));
+                }
+                p.text(q.center(), Align2::CENTER_CENTER, &label, font_w(14. * s, Weight::Semi), white(((mk - 0.5) / 0.5).clamp(0., 1.)));
+                Color32::WHITE
+            };
             let hs = crate::app::VIDEO_HEIGHTS;
             let i = hs.iter().position(|h| *h == self.video_h).unwrap_or(0);
             if live && hit.clicked() {
@@ -695,7 +850,7 @@ impl App {
             for (i, name) in ["Song", "Video"].into_iter().enumerate() {
                 let r = Rect::from_min_size(pill.min + vec2(3. + i as f32 * 85., 3.) * s, vec2(85., 38.) * s);
                 let on = 1. - (mk - i as f32).abs().min(1.);
-                p.text(r.center(), Align2::CENTER_CENTER, name, font_w(14. * s, Weight::Semi), mix(Color32::WHITE, Color32::from_gray(24), on));
+                p.text(r.center(), Align2::CENTER_CENTER, name, font_w(14. * s, Weight::Semi), mix(inactive_ink, Color32::from_gray(24), on));
                 let missing = i == 1 && crate::app::ffmpeg_missing();
                 let hit = press(ui, ("im-media", i), r);
                 if missing {
@@ -707,22 +862,22 @@ impl App {
         }
         let mut right = full.max.x - edge;
         let step = 52. * s;
-        if disc(ui, "im-queue", pos2(right, top), icon!("que"), que, s).tip(&th, "Queue").clicked() {
+        if disc(ui, &th, "im-queue", pos2(right, top), icon!("que"), que, s).tip(&th, "Queue").clicked() {
             self.im.queue = !que;
             self.im.lyrics &= !(one_panel && !que);
         }
         right -= step;
-        if disc(ui, "im-controls", pos2(right, top), icon!("sliders"), !lyr && !que, s).tip(&th, "Controls only").clicked() {
+        if disc(ui, &th, "im-controls", pos2(right, top), icon!("sliders"), !lyr && !que, s).tip(&th, "Controls only").clicked() {
             (self.im.lyrics, self.im.queue) = (false, false);
         }
         right -= step;
-        if disc(ui, "im-lyrics", pos2(right, top), icon!("lyr"), lyr, s).tip(&th, "Lyrics").clicked() {
+        if disc(ui, &th, "im-lyrics", pos2(right, top), icon!("lyr"), lyr, s).tip(&th, "Lyrics").clicked() {
             self.im.lyrics = !lyr;
             self.im.queue &= !(one_panel && !lyr);
         }
         right -= step;
         if self.opts.viz_style > 0 {
-            let r = disc(ui, "im-viz", pos2(right, top), icon!("viz"), self.im.viz, s).tip(&th, "Visualizer");
+            let r = disc(ui, &th, "im-viz", pos2(right, top), icon!("viz"), self.im.viz, s).tip(&th, "Visualizer");
             if let (true, Some(pos)) = (r.secondary_clicked(), r.interact_pointer_pos()) {
                 self.ctx_menu = Some((pos, Target::VizStyle));
             }
@@ -746,16 +901,16 @@ impl App {
         }
 
         if leave {
-            self.set_immersive(&ctx, false);
+            self.close_immersive(&ctx);
         }
         if open_title {
             if let Some(tr) = self.pl.song().map(Song::track) {
-                self.set_immersive(&ctx, false);
+                self.close_immersive(&ctx);
                 self.open_song(tr);
             }
         }
         if let (true, Some(id)) = (open_artist, &artist_id) {
-            self.set_immersive(&ctx, false);
+            self.close_immersive(&ctx);
             self.open_artist(id);
         }
         if let Some((btn, m)) = menu {

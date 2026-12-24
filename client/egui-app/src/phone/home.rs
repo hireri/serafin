@@ -29,6 +29,23 @@ pub(crate) fn visible_rows(ui: &Ui, vp: Rect, body: Rect, rh: f32, n: usize) -> 
     first..last.max(first)
 }
 
+/// Columns of the quick tiles: three across a tablet.
+fn tile_cols(rect: Rect) -> usize {
+    if rect.width() >= super::layout::WIDE { 3 } else { 2 }
+}
+
+/// Columns a plain list of rows is set in: two across a tablet.
+pub(crate) fn list_cols(rect: Rect) -> usize {
+    if rect.width() >= super::layout::WIDE { 2 } else { 1 }
+}
+
+/// Row `n` of such a list whose first row starts at `top`, reading left to right, then down.
+pub(crate) fn list_cell(rect: Rect, top: f32, rh: f32, cols: usize, n: usize) -> Rect {
+    const GAP: f32 = 32.;
+    let w = (rect.width() - 2. * PAD - GAP * (cols - 1) as f32) / cols as f32;
+    Rect::from_min_size(pos2(rect.min.x + PAD + (n % cols) as f32 * (w + GAP), top + (n / cols) as f32 * rh), vec2(w, rh))
+}
+
 /// Dev: `SERAFIN_PHONE_SCROLL=<px>` pins the page's scroll offset, for screenshots of the lower parts.
 pub(crate) fn dev_scroll(a: ScrollArea) -> ScrollArea {
     static S: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
@@ -126,7 +143,8 @@ impl App {
                 continue;
             }
             let on = i == current;
-            let r = ui.interact(b.intersect(row), ui.scope_id().with((key, "chip", i)), Sense::click());
+            let cid = ui.scope_id().with((key, "chip", i));
+            let r = ui.interact(b.intersect(row), cid, Sense::click());
             if r.hovered() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
@@ -138,11 +156,13 @@ impl App {
                 b.center() + (pe.rect.center() - r.rect.center()),
                 (b.size() + (pe.rect.size() - r.rect.size())).max(vec2(4., 4.)),
             );
-            let corner = crate::glass::capsule((body.width(), body.height()));
             let radius = body.width().min(body.height()) * 0.5;
-            liquid::surface(&p, &t, body, corner, radius, MaterialKind::Regular, 1.0, Some(&pe), on.then_some((t.tx, 0.85)));
+            let base = if on { t.tx } else { t.s2 };
+            let fill = if on { base } else { base.lerp_to_gamma(t.s3, pe.hover.max(pe.amount.clamp(0., 1.))) };
+            p.rect_filled(body, rad(radius), fill);
             let f = if on { font_w(14. * pe.scale, Weight::Semi) } else { font(14. * pe.scale) };
-            p.text(body.center(), Align2::CENTER_CENTER, l, f, if on { t.s0 } else { t.tx });
+            let ink = if on { t.s0 } else { t.tx };
+            p.text(body.center(), Align2::CENTER_CENTER, l, f, ink);
         }
         sel
     }
@@ -196,7 +216,10 @@ impl App {
             let art = Rect::from_min_size(cell.min, vec2(w, CARD));
             let (k, from) = (held(ui, &r), mark(ui));
             let corners = rad(if it.r#type == "artist" { w / 2. } else { 14. });
-            super::morph::card(ui, title, &it.id, art, corners, || cover_at(ui, &t, it.thumbnail.as_deref(), art, corners));
+            let away = self.card_lift(ui, &r, cell, it, art, corners, 0.04 * k, |_| {});
+            super::morph::card(ui, title, &it.id, art, corners, || if !away {
+                cover_at(ui, &t, it.thumbnail.as_deref(), art, corners)
+            });
             let ty = cell.min.y + CARD + 8. + 10.;
             title_trunc(ui, &p, pos2(cell.min.x, ty), w, &it.title, font_w(14., Weight::Semi), t.tx, (it.explicit && it.r#type == "song").then_some((14., t.tm)));
             let dx = self.source_mark_if(ui, (badge || it.unavailable).then_some(it.src()), it.unavailable, cell.min.x, ty + 20., t.tm);
@@ -206,68 +229,130 @@ impl App {
                 self.morph_from(title, &it.id, it.thumbnail.as_deref(), None);
                 self.open_item(ui.ctx(), it);
             }
-            self.card_menu(&r, cell, it);
         }
     }
 
-    /// A song row 60 high: cover, title over `sub` (the artist), a ⋯ button. Play next and queue are in its ⋯ menu.
-    /// True when the row was tapped; playing is up to the caller, which knows the queue.
-    pub(crate) fn song_row(&mut self, ui: &mut Ui, row: Rect, it: &Item, sub: Option<&str>, key: impl std::hash::Hash + std::fmt::Debug, stripe: bool) -> bool {
-        self.song_row_as(ui, row, it, sub, key, stripe, None)
+    /// A song row's height and cover size: 60 with a 48px cover, or 48 with a 40px one under "Row density: Compact".
+    pub(crate) fn row_metrics(&self) -> (f32, f32) {
+        if self.opts.compact { (48., 40.) } else { (60., 48.) }
     }
 
-    /// `song_row`, or with `number` the album layout: the track number where the cover goes, the length before the ⋯.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn song_row_as(&mut self, ui: &mut Ui, row: Rect, it: &Item, sub: Option<&str>, key: impl std::hash::Hash + std::fmt::Debug, stripe: bool, number: Option<u32>) -> bool {
+    /// A song row: cover, title over `sub` (the artist), and the menu. Play next and queue are in its menu.
+    /// True when the row was tapped; playing is up to the caller, which knows the queue.
+    pub(crate) fn song_row(&mut self, ui: &mut Ui, row: Rect, it: &Item, sub: Option<&str>, key: impl std::hash::Hash + std::fmt::Debug) -> bool {
+        self.song_row_as(ui, row, it, sub, key, None)
+    }
+
+    /// `song_row`, or with `number` the album layout: the track number where the cover goes. The trailing side of every row is
+    /// the same: a star when the song is liked (tap to unlike), otherwise its length, then the row's menu.
+    pub(crate) fn song_row_as(&mut self, ui: &mut Ui, row: Rect, it: &Item, sub: Option<&str>, key: impl std::hash::Hash + std::fmt::Debug, number: Option<u32>) -> bool {
         let t = self.t;
         let id = ui.scope_id().with(("song-row", &key));
         let p = ui.painter().clone();
         let body = row;
+        let cy = body.center().y;
+        let (_, art_h) = self.row_metrics();
         let tap = ui.interact(body, id.with("tap"), Sense::click());
         let k = held(ui, &tap);
+        let press = super::lift::press(ui, id, &tap);
         let (from, center) = (mark(ui), body.center());
-        // Even-numbered rows sit on a brighter band, as the desktop's tables do.
-        let base = if stripe { t.s1 } else { t.s0 };
-        if stripe || k > 0. {
-            p.rect_filled(body.expand2(vec2(8., 0.)), rad(12.), base.lerp_to_gamma(t.s3, k));
+        let tr = it.track();
+        let likable = self.sources.can(&tr.source, "like");
+        let liked = likable && self.data.is_liked(&tr);
+        let dur = it.duration_sec;
+        // Tight to the right edge: the menu 12 in, the star or the length in one slot just left of it.
+        let more_x = body.max.x - 12.;
+        let slot_x = body.max.x - 42.;
+        let text_r = slot_x - 20.;
+        let now = self.pl.is_current(&tr);
+        let ink = if now { t.ax } else { t.tx };
+        // Up above its open menu, this place in the list is empty.
+        let up = super::lift::up(ui.ctx(), id);
+        // A held row shows the glass it will lift off on; first, to lie under the rest.
+        if up.is_none() && crate::glass::liquid_on() {
+            super::lift::glass(&p, &t, row.expand2(vec2(6., 0.)), 14., super::lift::press_presence(press));
         }
-        let art = Rect::from_min_size(pos2(body.min.x, body.center().y - 24.), vec2(48., 48.));
+        let away = up.is_some();
+        let mut art_at = None;
         let (tx, mut tw) = match number {
             Some(n) => {
-                p.text(pos2(body.min.x + 16., body.center().y), Align2::CENTER_CENTER, n.to_string(), font_w(15., Weight::Medium), t.tm);
-                (body.min.x + 44., body.max.x - 44. - body.min.x - 44.)
+                if away {
+                } else if now {
+                    let live = self.pl.playing && !crate::gfx::reduced_motion();
+                    crate::page::equaliser(&p, body.min.x + 11., cy, ui.input(|i| i.time) as f32, live, t.ax);
+                    if live {
+                        ui.ctx().request_repaint_after(std::time::Duration::from_millis(66));
+                    }
+                } else {
+                    p.text(pos2(body.min.x + 16., cy), Align2::CENTER_CENTER, n.to_string(), font_w(15., Weight::Medium), t.tm);
+                }
+                (body.min.x + 44., text_r - body.min.x - 44.)
             }
             None => {
-                cover_at(ui, &t, it.thumbnail.as_deref(), art, rad(10.));
-                (art.max.x + 12., body.max.x - 44. - art.max.x - 12.)
+                let art = Rect::from_min_size(pos2(body.min.x, cy - art_h / 2.), crate::live::art_size(it, art_h));
+                if !away {
+                    cover_at(ui, &t, it.thumbnail.as_deref(), art, rad(10.));
+                }
+                art_at = Some(art);
+                (art.max.x + 12., text_r - art.max.x - 12.)
             }
         };
-        if let Some(secs) = it.duration_sec.filter(|_| number.is_some()) {
-            let d = format!("{}:{:02}", secs / 60, secs % 60);
-            let dw = text_w(&p, &d, font(13.));
-            p.text(pos2(body.max.x - 44., body.center().y), Align2::RIGHT_CENTER, d, font(13.), t.tm);
-            tw -= dw + 8.;
-        }
-        if number.is_some() && sub == Some("") {
-            title_trunc(ui, &p, pos2(tx, body.center().y), tw, &it.title, font_w(15., Weight::Semi), t.tx, it.explicit.then_some((14., t.tm)));
+        tw = tw.max(0.);
+        let one_line = number.is_some() && sub == Some("");
+        let sub = sub.unwrap_or(it.sub());
+        if away {
+        } else if one_line {
+            title_trunc(ui, &p, pos2(tx, cy), tw, &it.title, font_w(15., Weight::Semi), ink, it.explicit.then_some((14., t.tm)));
         } else {
-            title_trunc(ui, &p, pos2(tx, body.center().y - 10.), tw, &it.title, font_w(15., Weight::Semi), t.tx, it.explicit.then_some((14., t.tm)));
-            let dx = self.source_mark_if(ui, self.sources.multi().then_some(it.src()), false, tx, body.center().y + 11., t.tm);
-            trunc(&p, pos2(tx + dx + if dx > 0. { 2. } else { 0. }, body.center().y + 11.), tw - dx, sub.unwrap_or(it.sub()), font(13.), t.tm);
+            title_trunc(ui, &p, pos2(tx, cy - 10.), tw, &it.title, font_w(15., Weight::Semi), ink, it.explicit.then_some((14., t.tm)));
+            let dx = self.source_mark_if(ui, self.sources.multi().then_some(it.src()), false, tx, cy + 11., t.tm);
+            trunc(&p, pos2(tx + dx + if dx > 0. { 2. } else { 0. }, cy + 11.), tw - dx, sub, font(13.), t.tm);
         }
-        let more = Rect::from_center_size(pos2(body.max.x - 22., body.center().y), vec2(44., 44.));
+        let length = dur.map(|secs| format!("{}:{:02}", secs / 60, secs % 60));
+        if liked {
+            let star = Rect::from_center_size(pos2(slot_x, cy), vec2(40., 40.));
+            let s = ui.interact(star, id.with("like"), Sense::click());
+            if !away {
+                if s.is_pointer_button_down_on() {
+                    p.circle_filled(star.center(), 20., Color32::from_white_alpha(20));
+                }
+                icon(ui, icon!("starf"), star.center(), 20., t.ax);
+            }
+            if s.clicked() {
+                self.data.like(ui.ctx(), tr.clone(), false);
+            }
+        } else if let Some(len) = length.as_ref().filter(|_| !away) {
+            p.text(pos2(slot_x + 14., cy), Align2::RIGHT_CENTER, len, font(13.), t.tm);
+        }
+        let more = Rect::from_center_size(pos2(more_x, cy), vec2(40., 44.));
         let m = ui.interact(more, id.with("more"), Sense::click());
-        if m.is_pointer_button_down_on() {
-            p.circle_filled(more.center(), 22., Color32::from_white_alpha(20));
+        if !away {
+            if m.is_pointer_button_down_on() {
+                p.circle_filled(more.center(), 20., Color32::from_white_alpha(20));
+            }
+            for dy in [-6.5, 0., 6.5] {
+                p.circle_filled(pos2(more.center().x, cy + dy), 1.9, t.tm);
+            }
         }
-        icon(ui, icon!("more"), more.center(), 24., t.tm);
-        squish(ui, from, center, 1. - 0.02 * k);
-        // Holding the row is the same as its ⋯ (egui reports a long press as a secondary click).
+        squish(ui, from, center, 1. - 0.04 * k);
+        // Holding the row is the same as its menu (egui reports a long press as a secondary click).
         if tap.long_touched() {
             crate::phone::gesture::haptic(crate::phone::gesture::Haptic::Heavy);
         }
-        if m.clicked() || tap.secondary_clicked() {
-            self.ctx_menu = Some((more.center(), crate::menu::Target::Track(it.track())));
+        let opens = m.clicked() || tap.secondary_clicked();
+        if opens || up.is_some() {
+            let mut s = super::lift::Spot::new(&tr.id, "song", &it.title, row);
+            (s.url, s.explicit, s.art, s.glass) = (it.thumbnail.clone(), it.explicit, art_at, row.expand2(vec2(6., 0.)));
+            (s.text, s.number, s.one_line, s.ink) = (Some(Rect::from_min_size(pos2(tx, cy - 24.), vec2(tw, 48.))), number, one_line, ink);
+            (s.eq, s.give, s.press) = (now.then_some(self.pl.playing && !crate::gfx::reduced_motion()), 0.04 * k, press);
+            (s.tail, s.liked, s.length, s.mark_gap) = (true, liked, length, 2.);
+            // Alone on its line in the list, the artist still shows above the menu.
+            s.sub = if one_line { tr.artists.join(", ") } else { sub.to_string() };
+            s.mark = crate::live::source_icon(it.src()).filter(|_| !one_line && self.sources.multi());
+            super::lift::note(ui.ctx(), id, opens, s);
+        }
+        if opens {
+            self.ctx_menu = Some((more.center(), crate::menu::Target::Track(tr)));
         }
         tap.clicked()
     }
@@ -299,38 +384,37 @@ impl App {
                 let cell = Rect::from_min_size(pos2(x, row.min.y + r as f32 * (S + G)), vec2(S, S));
                 let hit = ui.interact(cell.intersect(row), ui.scope_id().with(("mc", c, r)), Sense::click());
                 let (k, from, draw) = (held(ui, &hit), mark(ui), cell);
-                p.rect_filled(draw, rad(14.), t.s2);
-                if let Some(u) = &it.thumbnail {
-                    paint_cover(ui, u, draw, rad(14.), Color32::WHITE);
+                if !self.card_lift(ui, &hit, cell, it, draw, rad(14.), 0.04 * k, |_| {}) {
+                    p.rect_filled(draw, rad(14.), t.s2);
+                    if let Some(u) = &it.thumbnail {
+                        paint_cover(ui, u, draw, rad(14.), Color32::WHITE);
+                    }
                 }
                 squish(ui, from, cell.center(), 1. - 0.04 * k);
                 if hit.clicked() {
                     self.play_item(ui.ctx(), it, &[]);
                 }
-                self.card_menu(&hit, cell, it);
             }
             c += 1;
         }
     }
 
-    /// Greeting, sources line and chips; `avatar` is the account's picture.
+    /// Greeting, sources line and chips. The greeting shares its line with the profile picture.
     fn phone_home_head(&mut self, ui: &mut Ui, rect: Rect, user: Option<&backend::User>) {
         let t = self.t;
         let x = rect.min.x + PAD;
         let f = font_w(30., Weight::Bold);
-        let (_, r) = ui.allocate_space(vec2(rect.width(), TOP + 6. + 34.5 + 38. + 6. + 20.));
-        let mut y = r.min.y + TOP + 6.;
+        let (_, r) = ui.allocate_space(vec2(rect.width(), 9. + 34.5 + 38. + 6. + 20.));
+        let mut y = r.min.y + 9.;
         let w = rect.width() - 2. * PAD;
         match user {
             Some(u) => {
-                trunc(ui.painter(), pos2(x, y + 17.), w, &format!("{},", Self::greeting()), f.clone(), t.tx);
+                trunc(ui.painter(), pos2(x, y + 17.), w - 52., &format!("{},", Self::greeting()), f.clone(), t.tx);
                 y += 34.5;
-                let av = pos2(x + 18., y + 19.);
-                self.avatar(ui, u.avatar_url.as_deref(), av, 18., Some(&u.name));
-                trunc(ui.painter(), pos2(x + 46., y + 19.), w - 46., &u.name, f, t.tx);
+                trunc(ui.painter(), pos2(x, y + 19.), w, &u.name, f, t.tx);
             }
             None => {
-                trunc(ui.painter(), pos2(x, y + 17.), w, Self::greeting(), f, t.tx);
+                trunc(ui.painter(), pos2(x, y + 17.), w - 52., Self::greeting(), f, t.tx);
                 y += 34.5 - 38.;
             }
         }
@@ -346,27 +430,77 @@ impl App {
         ui.add_space(14.);
     }
 
+    /// What was playing last: its cover, the song and what is left of it, and Play in the cover's own colour.
+    fn resume_card(&mut self, ui: &mut Ui, rect: Rect, it: &Item, line: &str) {
+        const ART: f32 = 116.;
+        let t = self.t;
+        let (_, r) = ui.allocate_space(vec2(rect.width(), ART + 18.));
+        let cell = Rect::from_min_size(pos2(rect.min.x + PAD, r.min.y), vec2((rect.width() - 2. * PAD).min(560.), ART));
+        let own = self.page_theme(ui.ctx(), it.thumbnail.as_deref());
+        let hit = ui.interact(cell, ui.scope_id().with("resume"), Sense::click());
+        let (k, from) = (held(ui, &hit), mark(ui));
+        let art = Rect::from_min_size(cell.min, vec2(ART, ART));
+        let badge = crate::live::list_badge(&it.id);
+        let away = self.card_lift(ui, &hit, cell, it, art, rad(16.), 0.02 * k, |s| (s.thumb, s.badge) = (badge.is_some(), badge));
+        super::morph::card(ui, "resume", &it.id, art, rad(16.), || match badge {
+            _ if away => {}
+            Some(_) => self.thumb_l(ui, it.thumbnail.as_deref(), art, 16., false, badge),
+            None => cover_at(ui, &t, it.thumbnail.as_deref(), art, rad(16.)),
+        });
+        let go = Rect::from_center_size(pos2(cell.max.x - 26., cell.center().y), vec2(52., 52.));
+        let (x, w) = (art.max.x + 16., go.min.x - art.max.x - 32.);
+        let g = wrapped(ui.painter(), &it.title, font_w(20., Weight::Bold), t.tx, w, 2);
+        let mut y = cell.center().y - (g.size().y + 44.) / 2.;
+        trunc(ui.painter(), pos2(x, y + 9.), w, "Pick up where you left off", font(13.), t.tm);
+        y += 21.;
+        let h = g.size().y;
+        ui.painter().galley(pos2(x, y), g, t.tx);
+        trunc(ui.painter(), pos2(x, y + h + 13.), w, line, font(13.), t.tm);
+        let (play, gel) = liquid::plain_press_button(ui, &own, "resume-play", go, 26., own.ax, false);
+        icon_scaled(ui, if self.pl.playing { icon!("pause") } else { icon!("play") }, gel.rect.center(), 22., gel.scale, own.on_ax);
+        squish(ui, from, cell.center(), 1. - 0.02 * k);
+        if play.clicked() {
+            self.pl.toggle(ui.ctx());
+        } else if hit.clicked() {
+            self.morph_from("resume", &it.id, it.thumbnail.as_deref(), badge);
+            self.open_item(ui.ctx(), it);
+        }
+    }
+
     fn tiles(&mut self, ui: &mut Ui, rect: Rect, items: &[&Item]) {
         let t = self.t;
-        let w = (rect.width() - 2. * PAD - 8.) / 2.;
-        let rows = items.len().div_ceil(2);
+        let cols = tile_cols(rect);
+        let w = (rect.width() - 2. * PAD - 8. * (cols - 1) as f32) / cols as f32;
+        let rows = items.len().div_ceil(cols);
         let (_, r) = ui.allocate_space(vec2(rect.width(), rows as f32 * 64. - 8.));
         for (n, it) in items.iter().enumerate() {
-            let cell = Rect::from_min_size(pos2(rect.min.x + PAD + (n % 2) as f32 * (w + 8.), r.min.y + (n / 2) as f32 * 64.), vec2(w, 56.));
+            let cell = Rect::from_min_size(pos2(rect.min.x + PAD + (n % cols) as f32 * (w + 8.), r.min.y + (n / cols) as f32 * 64.), vec2(w, 56.));
             let hit = ui.interact(cell, ui.scope_id().with(("tile", n)), Sense::click());
             let k = held(ui, &hit);
             let from = mark(ui);
-            let p = ui.painter();
-            p.rect_filled(cell, rad(12.), t.s2.lerp_to_gamma(t.s3, k));
-            let art = Rect::from_min_size(cell.min, vec2(56., 56.));
+            let art = Rect::from_min_size(cell.min, crate::live::art_size(it, 56.));
             let left = CornerRadius { nw: 12, sw: 12, ne: 0, se: 0 };
             let badge = crate::live::list_badge(&it.id);
-            super::morph::card(ui, "tiles", &it.id, art, if badge.is_some() { rad(12.) } else { left }, || match badge {
+            let corners = if badge.is_some() { rad(12.) } else { left };
+            let fill = t.s2.lerp_to_gamma(t.s3, k);
+            let tw = cell.max.x - art.max.x - 10. - 8.;
+            let away = self.card_lift(ui, &hit, cell, it, art, corners, 0.03 * k, |s| {
+                (s.thumb, s.badge) = (badge.is_some(), badge);
+                (s.text, s.wrapped) = (Some(Rect::from_min_size(pos2(art.max.x + 10., cell.center().y - 24.), vec2(tw, 48.))), true);
+                (s.bg, s.glass) = (Some((cell, fill)), cell);
+            });
+            if !away {
+                ui.painter().rect_filled(cell, rad(12.), fill);
+            }
+            super::morph::card(ui, "tiles", &it.id, art, corners, || match badge {
+                _ if away => {}
                 Some(_) => self.thumb_l(ui, it.thumbnail.as_deref(), art, 12., false, badge),
                 None => cover_at(ui, &t, it.thumbnail.as_deref(), art, left),
             });
-            let g = wrapped(ui.painter(), &it.title, font_w(13., Weight::Semi), t.tx, cell.width() - 56. - 10. - 8., 2);
-            ui.painter().galley(pos2(art.max.x + 10., cell.center().y - g.size().y / 2.), g, t.tx);
+            if !away {
+                let g = wrapped(ui.painter(), &it.title, font_w(13., Weight::Semi), t.tx, tw, 2);
+                ui.painter().galley(pos2(art.max.x + 10., cell.center().y - g.size().y / 2.), g, t.tx);
+            }
             squish(ui, from, cell.center(), 1. - 0.03 * k);
             if hit.clicked() {
                 if it.r#type == "song" {
@@ -377,17 +511,17 @@ impl App {
                     self.open_item(ui.ctx(), it);
                 }
             }
-            self.card_menu(&hit, cell, it);
         }
     }
 
     fn home_bones(&self, ui: &mut Ui, rect: Rect) {
         let t = self.t;
         if CHIPS[self.home_chip].1.is_empty() {
-            let w = (rect.width() - 2. * PAD - 8.) / 2.;
-            let (_, r) = ui.allocate_space(vec2(rect.width(), 3. * 64. - 8.));
+            let cols = tile_cols(rect);
+            let w = (rect.width() - 2. * PAD - 8. * (cols - 1) as f32) / cols as f32;
+            let (_, r) = ui.allocate_space(vec2(rect.width(), (6 / cols) as f32 * 64. - 8.));
             for n in 0..6 {
-                let cell = Rect::from_min_size(pos2(rect.min.x + PAD + (n % 2) as f32 * (w + 8.), r.min.y + (n / 2) as f32 * 64.), vec2(w, 56.));
+                let cell = Rect::from_min_size(pos2(rect.min.x + PAD + (n % cols) as f32 * (w + 8.), r.min.y + (n / cols) as f32 * 64.), vec2(w, 56.));
                 ui.painter().rect_filled(cell, rad(12.), t.s2);
             }
         }
@@ -402,6 +536,7 @@ impl App {
     /// The Home page. `rect` is the whole screen area below the status bar.
     pub(crate) fn phone_home(&mut self, ui: &mut Ui, rect: Rect) {
         let user = self.home_prep(ui);
+        let lead = self.resume(ui.ctx());
         let d = self.data.clone();
         let pr = super::scroll::pull_refresh(ui, ("phone-home", self.home_chip), d.home.is_refreshing());
         if pr.triggered {
@@ -423,6 +558,9 @@ impl App {
         let (area, pend) = super::scroll::pre(ui, ("phone-home", self.home_chip), dev_scroll(ScrollArea::vertical().id_salt(("phone-home", self.home_chip)).auto_shrink(false).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)), false, pr.grabbing);
         let po = area.show(&mut App::region(ui, rect), |ui| {
             ui.spacing_mut().item_spacing = vec2(0., 0.);
+            let lit = lead.as_ref().and_then(|l| l.0.thumbnail.clone()).or_else(|| secs.unwrap_or_default().iter().flat_map(|s| &s.items).find_map(|i| i.thumbnail.clone()));
+            let sky = super::layout::screen(ui.ctx()).intersect(Rect::everything_right_of(rect.min.x)).intersect(Rect::everything_left_of(rect.max.x));
+            self.page_light(ui, None, sky, sky.min.y + ui.cursor().min.y - rect.min.y, lit.as_deref());
             self.phone_home_head(ui, rect, user.as_ref());
             match &*g {
                 State::Failed(e) => {
@@ -430,6 +568,9 @@ impl App {
                     trunc(ui.painter(), pos2(rect.min.x + PAD, r.center().y), rect.width() - 2. * PAD, e, font(13.), self.t.tf);
                 }
                 State::Ready(_) => {
+                    if let Some((it, line)) = lead.as_ref().filter(|_| self.home_chip == 0) {
+                        self.resume_card(ui, rect, it, line);
+                    }
                     if let Some(s) = quick {
                         let items: Vec<&Item> = s.items.iter().take(6).collect();
                         crate::gfx::no_glint(ui.ctx(), true);
@@ -453,12 +594,15 @@ impl App {
                                 self.open_shelf(&s.title, &all);
                             }
                             let songs: Vec<&Item> = items.iter().copied().filter(|i| i.r#type == "song").collect();
+                            let (rh, _) = self.row_metrics();
                             ui.allocate_space(vec2(rect.width(), 8.));
-                            for (n, it) in songs.iter().take(4).enumerate() {
-                                let (_, r) = ui.allocate_space(vec2(rect.width(), 60.));
-                                let row = Rect::from_min_max(pos2(rect.min.x + PAD, r.min.y), pos2(rect.max.x - PAD, r.max.y));
+                            let cols = list_cols(rect);
+                            let shown = songs.len().min(4);
+                            let (_, body) = ui.allocate_space(vec2(rect.width(), shown.div_ceil(cols) as f32 * rh));
+                            for (n, it) in songs.iter().take(shown).enumerate() {
+                                let row = list_cell(rect, body.min.y, rh, cols, n);
                                 if ui.is_rect_visible(row) {
-                                    if self.song_row(ui, row, it, None, ("jump", n), n % 2 == 1) {
+                                    if self.song_row(ui, row, it, None, ("jump", n)) {
                                         self.play_item(ui.ctx(), it, &songs);
                                     }
                                 }
@@ -474,6 +618,7 @@ impl App {
         });
         super::scroll::post(ui.ctx(), pend, &po);
         let _ = po;
+        self.phone.home_off = po.state.clamped_offset().y;
         drop(g);
         if pr.disp > 1. {
             let p = ui.painter().with_clip_rect(Rect::from_min_max(pos2(rect.min.x, rect.min.y + TOP - 4.), rect.max));
@@ -482,12 +627,15 @@ impl App {
             let r = 14. + 6. * alpha;
             let bubble = Rect::from_center_size(center, vec2(r * 2., r * 2.));
             let corner = crate::glass::capsule((bubble.width(), bubble.height()));
-            let tint = (pr.armed || pr.refreshing).then_some((self.t.axc, 0.65));
-            liquid::surface(&p, &self.t, bubble, corner, r, MaterialKind::Regular, alpha, None, tint);
+            let tinted = pr.armed || pr.refreshing;
+            let tint = tinted.then_some((self.t.axc, 0.65));
+            let bid = ui.scope_id().with(("home-pull-bubble", self.home_chip));
+            let bd = liquid::surface_adaptive(&p, &self.t, bid, bubble, corner, r, MaterialKind::Regular, alpha, None, tint, !tinted);
+            let bt = if tinted { self.t } else { bd.ink_theme(&self.t) };
             if pr.refreshing {
-                crate::page::spinner(&p, center, r * 0.55, ui.input(|i| i.time) as f32, self.t.ax.gamma_multiply(alpha));
+                crate::page::spinner(&p, center, r * 0.55, ui.input(|i| i.time) as f32, bt.ax.gamma_multiply(alpha));
             } else {
-                let col = if pr.armed { self.t.ax } else { self.t.tm }.gamma_multiply(alpha);
+                let col = if pr.armed { bt.ax } else { bt.tm }.gamma_multiply(alpha);
                 let k = (pr.disp / 52.).clamp(0., 1.);
                 let start = -std::f32::consts::FRAC_PI_2 + k * 1.6;
                 let sweep = k * std::f32::consts::TAU * 0.78;

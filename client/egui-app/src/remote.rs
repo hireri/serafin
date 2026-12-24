@@ -432,14 +432,26 @@ impl App {
 
     /// The popover under the devices button: this computer and the other devices.
     pub fn devices_popover(&mut self, ctx: &Context) {
-        let (Some(t0), Some(btn)) = (self.devs.open, self.devs.btn) else { return };
-        if !self.remote_on() || ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        let Some(btn) = self.devs.btn else { return };
+        let liquid = crate::glass::liquid_on();
+        let mut open = self.devs.open.is_some();
+        if !liquid && !open {
+            return;
+        }
+        if open && (!self.remote_on() || ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))) {
             self.devs.open = None;
+            open = false;
+        }
+        if !liquid && !open {
             return;
         }
         let (t, now) = (self.t, ctx.input(|i| i.time));
-        let k = if reduced_motion() { 1. } else { ease_out((((now - t0) / 0.14) as f32).min(1.)) };
-        if k < 1. {
+        let k = if let Some(t0) = self.devs.open {
+            if reduced_motion() { 1. } else { ease_out((((now - t0) / 0.14) as f32).min(1.)) }
+        } else {
+            0.
+        };
+        if open && k < 1. {
             ctx.request_repaint();
         }
         let cards = self.dev_cards();
@@ -449,57 +461,93 @@ impl App {
         let scr = ctx.content_rect();
         let x0 = btn.min.x.clamp(scr.min.x + 12., (scr.max.x - 12. - POP_W).max(scr.min.x + 12.));
         // Opens away from the nearer screen edge: down from the player's header, up from the bar at the bottom.
-        let y0 = if btn.center().y < scr.center().y { btn.max.y + 8. - 6. * (1. - k) } else { (btn.min.y - 8. - h).max(scr.min.y + 8.) + 6. * (1. - k) };
-        let rect = Rect::from_min_size(pos2(x0, y0), vec2(POP_W, h));
-        if ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !rect.contains(p) && !btn.contains(p))) {
+        let y_base = if btn.center().y < scr.center().y { btn.max.y + 8. } else { (btn.min.y - 8. - h).max(scr.min.y + 8.) };
+        let full_rect = Rect::from_min_size(pos2(x0, y_base), vec2(POP_W, h));
+        if open && ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !full_rect.contains(p) && !btn.contains(p))) {
             self.devs.open = None;
-            return;
+            open = false;
         }
+        let morph = if liquid {
+            let m = crate::liquid::popup_morph(ctx, Id::unique("devices-pop"), open, btn, full_rect, 16.);
+            if !open && !m.live {
+                return;
+            }
+            Some(m)
+        } else {
+            if !open {
+                return;
+            }
+            None
+        };
         let mut pick: Option<Option<String>> = None;
-        egui::Area::new(Id::unique("devices-pop")).order(egui::Order::Foreground).fixed_pos(rect.min).show(ctx, |ui| {
-            ui.set_opacity(k);
-            ui.allocate_rect(rect, egui::Sense::click_and_drag());
-            let p = ui.painter().clone().with_clip_rect(scr);
-            shadow(&p, rect, 16., 16, 40, 102);
-            p.rect_filled(rect, rad(16.), t.s2);
-            p.rect_stroke(rect, rad(16.), egui::Stroke::new(1., t.edge()), egui::StrokeKind::Inside);
-            let (l, w) = (rect.min.x + pad, POP_W - 2. * pad);
-            let mut y = rect.min.y + pad;
-            trunc(&p, pos2(l, y + 11.), w, "Play on", font_w(15., Weight::Bold), t.tx);
-            y += 34.;
-            let here = if mirroring { "Idle".to_string() } else if self.pl.playing { "Playing here".into() } else { "This device".into() };
-            let dev = |ui: &egui::Ui, key: &str, y: f32, ic: &'static str, name: &str, sub: &str, active: bool, dim: bool| {
-                let r = Rect::from_min_size(pos2(l, y), vec2(w, row - 4.));
-                let hit = press(ui, key, r);
-                if active || hit.hovered() {
-                    p.rect_filled(r, rad(12.), t.tx.gamma_multiply(if active { 0.1 } else { 0.06 }));
-                }
-                let a = if dim { 0.45 } else { 1. };
-                p.circle_filled(pos2(r.min.x + 22., r.center().y), 17., t.tx.gamma_multiply(0.08));
-                icon(ui, ic, pos2(r.min.x + 22., r.center().y), 17., t.tx.gamma_multiply(0.8 * a));
-                trunc(&p, pos2(r.min.x + 50., r.center().y - 8.), w - 50. - 30., name, font_w(13., Weight::Semi), t.tx.gamma_multiply(a));
-                trunc(&p, pos2(r.min.x + 50., r.center().y + 9.), w - 50. - 30., sub, font(11.5), t.tm);
-                if active {
-                    icon(ui, icon!("check"), pos2(r.max.x - 16., r.center().y), 15., t.tx);
-                }
-                hit.clicked() && !dim
-            };
-            let this = if crate::phone::is_phone() { "This phone" } else { "This computer" };
-            if dev(ui, "pop-here", y, if crate::phone::is_phone() { icon!("phone") } else { icon!("desktop") }, this, &here, !mirroring, false) && mirroring {
-                pick = Some(None);
+        let non_liquid_y = if btn.center().y < scr.center().y { y_base - 6. * (1. - k) } else { y_base + 6. * (1. - k) };
+        let non_liquid_rect = Rect::from_min_size(pos2(x0, non_liquid_y), vec2(POP_W, h));
+        let area_pos = morph.map_or(non_liquid_rect.min, |m| m.rect.min);
+        egui::Area::new(Id::unique("devices-pop")).order(egui::Order::Foreground).interactable(open).fixed_pos(area_pos).show(ctx, |ui| {
+            if open {
+                ui.allocate_rect(morph.map_or(non_liquid_rect, |m| m.rect), egui::Sense::click_and_drag());
             }
-            y += row;
-            crate::party::label(&p, &t, pos2(l, y + 10.), w, "Your devices");
-            y += 26.;
-            if cards.is_empty() {
-                trunc(&p, pos2(l, y + 8.), w, "No other devices online", font(12.), t.tm);
-            }
-            for c in &cards {
-                let active = self.pl.remote.as_deref() == Some(&c.dev);
-                if dev(ui, &c.dev, y, c.icon(), &c.name, &c.sub, active, c.off) && !active {
-                    pick = Some(Some(c.dev.clone()));
+            let mut draw_body = |ui: &mut egui::Ui, rect: Rect| {
+                let p = ui.painter().clone();
+                let (l, w) = (rect.min.x + pad, POP_W - 2. * pad);
+                let mut y = rect.min.y + pad;
+                trunc(&p, pos2(l, y + 11.), w, "Play on", font_w(15., Weight::Bold), t.tx);
+                y += 34.;
+                let here = if mirroring { "Idle".to_string() } else if self.pl.playing { "Playing here".into() } else { "This device".into() };
+                let dev = |ui: &egui::Ui, key: &str, y: f32, ic: &'static str, name: &str, sub: &str, active: bool, dim: bool| {
+                    let r = Rect::from_min_size(pos2(l, y), vec2(w, row - 4.));
+                    let hit = if open {
+                        press(ui, key, r)
+                    } else {
+                        ui.interact(r, ui.scope_id().with(key), egui::Sense::hover())
+                    };
+                    if active || (open && hit.hovered()) {
+                        p.rect_filled(r, rad(12.), t.tx.gamma_multiply(if active { 0.1 } else { 0.06 }));
+                    }
+                    let a = if dim { 0.45 } else { 1. };
+                    p.circle_filled(pos2(r.min.x + 22., r.center().y), 17., t.tx.gamma_multiply(0.08));
+                    icon(ui, ic, pos2(r.min.x + 22., r.center().y), 17., t.tx.gamma_multiply(0.8 * a));
+                    trunc(&p, pos2(r.min.x + 50., r.center().y - 8.), w - 50. - 30., name, font_w(13., Weight::Semi), t.tx.gamma_multiply(a));
+                    trunc(&p, pos2(r.min.x + 50., r.center().y + 9.), w - 50. - 30., sub, font(11.5), t.tm);
+                    if active {
+                        icon(ui, icon!("check"), pos2(r.max.x - 16., r.center().y), 15., t.tx);
+                    }
+                    open && hit.clicked() && !dim
+                };
+                let this = if crate::phone::is_phone() { "This phone" } else { "This computer" };
+                if dev(ui, "pop-here", y, if crate::phone::is_phone() { icon!("phone") } else { icon!("desktop") }, this, &here, !mirroring, false) && mirroring {
+                    pick = Some(None);
                 }
                 y += row;
+                crate::party::label(&p, &t, pos2(l, y + 10.), w, "Your devices");
+                y += 26.;
+                if cards.is_empty() {
+                    trunc(&p, pos2(l, y + 8.), w, "No other devices online", font(12.), t.tm);
+                }
+                for c in &cards {
+                    let active = self.pl.remote.as_deref() == Some(&c.dev);
+                    if dev(ui, &c.dev, y, c.icon(), &c.name, &c.sub, active, c.off) && !active {
+                        pick = Some(Some(c.dev.clone()));
+                    }
+                    y += row;
+                }
+            };
+            if let Some(m) = morph {
+                let bg_p = ui.painter().clone().with_clip_rect(scr);
+                crate::liquid::popover_bg(&bg_p, &t, m.rect, m.radius, m.presence);
+                if m.content_alpha > 0.01 {
+                    ui.set_clip_rect(m.rect.shrink(1.0).intersect(scr));
+                    ui.set_opacity(m.content_alpha);
+                    crate::liquid::with_on_glass(true, || draw_body(ui, full_rect.translate(m.content_offset)));
+                }
+            } else {
+                ui.set_opacity(k);
+                let p = ui.painter().clone().with_clip_rect(scr);
+                shadow(&p, non_liquid_rect, 16., 16, 40, 102);
+                p.rect_filled(non_liquid_rect, rad(16.), t.s2);
+                p.rect_stroke(non_liquid_rect, rad(16.), egui::Stroke::new(1., t.edge()), egui::StrokeKind::Inside);
+                ui.set_clip_rect(scr);
+                draw_body(ui, non_liquid_rect);
             }
         });
         if let Some(target) = pick {

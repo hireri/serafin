@@ -3,6 +3,7 @@
 #[macro_use]
 mod gfx;
 mod glass;
+pub mod liquid;
 mod about;
 mod app;
 #[cfg(feature = "testctl")]
@@ -31,6 +32,7 @@ mod media;
 mod menu;
 mod modal;
 mod page;
+mod finish;
 mod float;
 mod palette;
 mod party;

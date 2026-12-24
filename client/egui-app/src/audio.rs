@@ -34,6 +34,10 @@ const OPUS_MAX_FRAME: usize = 5760;
 const RING_SECS: usize = 8;
 #[cfg(not(target_os = "android"))]
 const RING_SECS: usize = 14;
+/// Every cut (skip, seek, pause) fades over this many seconds: stopping mid-wave is heard as a pop.
+const CUT_SECS: f32 = 0.01;
+/// How long the output device keeps running after a pause, so that what it still holds is silence and not the old song.
+const IDLE_AFTER: Duration = Duration::from_millis(400);
 /// How long the decode thread waits on a full ring. Seeks and loads cut the wait short, and the ring holds seconds of audio.
 const POLL: Duration = Duration::from_millis(100);
 /// Default loudness target, in LUFS.
@@ -542,9 +546,8 @@ impl Session {
         Ok(())
     }
 
-    /// Seeks the source and rebases the ring to the actual landing time.
-    /// Returns the ring epoch the decode thread should use from now on.
-    fn seek(&mut self, shared: &Shared, secs: f32) -> Result<u64, String> {
+    /// Seeks the source; returns the time it actually landed on.
+    fn seek(&mut self, secs: f32) -> Result<f64, String> {
         // A playhead past the song's end (one carried over from another device or an earlier run) is the end of it,
         // and one before the start is the start: symphonia refuses either outright, which would fail the whole song.
         let secs = self.duration.map_or(secs, |d| secs.clamp(0., (d - 0.25).max(0.)));
@@ -572,7 +575,7 @@ impl Session {
         if let Some(rs) = self.resample.as_mut() {
             rs.reset();
         }
-        Ok(shared.ring.lock().unwrap().rebase(base))
+        Ok(base)
     }
 
     /// Reads and decodes until there are samples in `pending`. Ok(false) at end of stream.
@@ -636,6 +639,11 @@ struct Ring {
     pending: Option<Boundary>,
     /// Boundaries crossed so far; lets the decode thread tell whether the old track is still the one playing.
     advances: u64,
+    /// What was about to play when the sound was cut, still to be faded out over whatever plays now.
+    cut: VecDeque<f32>,
+    /// Samples left of the fade-in after a cut, and how long both fades are.
+    rise: usize,
+    fade: usize,
 }
 
 /// Where the next track starts in the ring, in `played` frames, and what describes it once it does.
@@ -657,9 +665,16 @@ impl Ring {
     fn rebase(&mut self, base: f64) -> u64 {
         self.pending = None;
         self.samples.clear();
+        self.rise = self.fade;
         self.played = 0;
         self.base = base;
         self.epoch
+    }
+
+    /// Call before the sound jumps or stops while it plays.
+    fn cut(&mut self) {
+        self.cut = self.samples.iter().take(self.fade).copied().collect();
+        self.rise = self.fade;
     }
 
     fn restart(&mut self, base: f64) -> u64 {
@@ -747,9 +762,16 @@ impl Shared {
     /// crossfade). `None` means nothing to chain into, and the caller ends normally.
     fn chain(&self, epoch: u64, mix: &mut Mix) -> Option<(Session, StreamInfo, u64)> {
         let cf = f32::from_bits(self.crossfade.load(Relaxed));
-        if !(self.gapless.load(Relaxed) || cf > 0.) || self.ring.lock().unwrap().pending.is_some() {
+        if !(self.gapless.load(Relaxed) || cf > 0.) {
             return None;
         }
+        let loads = {
+            let r = self.ring.lock().unwrap();
+            if r.epoch != epoch || r.pending.is_some() {
+                return None;
+            }
+            r.loads
+        };
         let info = self.next.lock().unwrap().take()?;
         let mut next = Session::open(&info).ok()?;
         // Now, so a track that cannot play is never chained into.
@@ -757,8 +779,11 @@ impl Shared {
         let mut r = self.ring.lock().unwrap();
         if r.epoch != epoch {
             // A seek came in while the stream opened; the old track is still the one playing, so keep this for its real end.
-            drop(r);
-            *self.next.lock().unwrap() = Some(info);
+            // After another load it would be that track's next instead.
+            if r.loads == loads {
+                drop(r);
+                *self.next.lock().unwrap() = Some(info);
+            }
             return None;
         }
         let ch = self.out_ch;
@@ -825,6 +850,9 @@ fn run(shared: &Shared, rx: &Receiver<f32>, info: &StreamInfo, mut epoch: u64, l
             },
             Err(TryRecvError::Empty) => None,
         };
+        if cmd.is_some() && shared.ring.lock().unwrap().loads != load {
+            return Ok(());
+        }
         if cmd.is_some_and(f32::is_nan) {
             // `clear_next` cut the next track out of the ring: the old one is fully decoded, so just let it drain.
             if let Some((old, _, adv)) = prev.take() {
@@ -846,7 +874,14 @@ fn run(shared: &Shared, rx: &Receiver<f32>, info: &StreamInfo, mut epoch: u64, l
                 }
             }
             mix.left = 0;
-            epoch = s.seek(shared, secs)?;
+            let base = s.seek(secs)?;
+            let mut r = shared.ring.lock().unwrap();
+            if r.loads != load {
+                // Another track was loaded meanwhile, and the ring is its.
+                return Ok(());
+            }
+            epoch = r.rebase(base);
+            drop(r);
             pending.clear();
             eos = false;
             ended = false;
@@ -921,6 +956,14 @@ fn fill<T: FromSample<f32>>(shared: &Shared, data: &mut [T]) {
         let raw = &mut raw[..block.len()];
         for v in raw.iter_mut() {
             *v = if playing { r.samples.pop_front().inspect(|_| got += 1).unwrap_or(0.) } else { 0. };
+            let fade = r.fade as f32;
+            if playing && r.rise > 0 {
+                *v *= 1. - r.rise as f32 / fade;
+                r.rise -= 1;
+            }
+            if let Some(old) = r.cut.pop_front() {
+                *v += old * (r.cut.len() + 1) as f32 / fade;
+            }
         }
         dsp.process(raw);
         let mut acc = 0.;
@@ -1020,10 +1063,9 @@ pub struct Engine {
     device: Option<(cpal::Device, SupportedStreamConfig)>,
     /// Opened and started by the first play: PipeWire counts even a never-started stream as running, which keeps the card awake.
     stream: Arc<OnceLock<Option<cpal::Stream>>>,
-    /// Android: the thread that starts and pauses `stream` (AAudio waits for the state change inside the call).
-    #[cfg(target_os = "android")]
+    /// The thread that starts and pauses `stream`.
     ctl: OnceLock<Sender<(Arc<OnceLock<Option<cpal::Stream>>>, bool)>>,
-    /// Whether the device stream is running; redundant play() calls on a running ALSA stream raise I/O errors.
+    /// Whether the device stream was last told to run.
     stream_on: AtomicBool,
     tx: Mutex<Option<Sender<f32>>>,
 }
@@ -1062,6 +1104,9 @@ impl Engine {
                 loads: 0,
                 pending: None,
                 advances: 0,
+                cut: VecDeque::new(),
+                rise: 0,
+                fade: (out_rate as f32 * CUT_SECS) as usize * out_ch,
             }),
             tap: Mutex::new(Tap { buf: [0.; TAP], pos: 0 }),
             dsp: Mutex::new(crate::eq::Dsp::new(out_rate, out_ch)),
@@ -1078,7 +1123,7 @@ impl Engine {
             lost: AtomicBool::new(false),
             wake: Arc::new(wake),
         });
-        Engine { shared, device, stream: Arc::default(), #[cfg(target_os = "android")] ctl: OnceLock::new(), stream_on: AtomicBool::new(false), tx: Mutex::new(None) }
+        Engine { shared, device, stream: Arc::default(), ctl: OnceLock::new(), stream_on: AtomicBool::new(false), tx: Mutex::new(None) }
     }
 
     /// True once the output device has disappeared; the engine is then silent and should be replaced.
@@ -1097,6 +1142,9 @@ impl Engine {
             r.cache = None;
             r.loads += 1;
             *self.shared.next.lock().unwrap() = None;
+            if self.is_playing() {
+                r.cut();
+            }
             (r.restart(start_secs as f64), r.loads)
         };
         let (tx, rx) = mpsc::channel();
@@ -1125,7 +1173,12 @@ impl Engine {
     /// Pausing the device stream stops the output callback and lets the sound server idle the node. `played` only advances
     /// in the callback, so the position stays put. Errors are ignored: where a backend can't pause, the `playing` flag still silences it.
     pub fn pause(&self) {
-        self.shared.playing.store(false, Relaxed);
+        {
+            let mut r = self.shared.ring.lock().unwrap();
+            if self.shared.playing.swap(false, Relaxed) {
+                r.cut();
+            }
+        }
         if self.stream.get().is_some_and(|s| s.is_some()) && self.stream_on.swap(false, Relaxed) {
             self.drive(false);
         }
@@ -1147,32 +1200,36 @@ impl Engine {
         }
     }
 
-    /// Starts or pauses the opened device stream. On Android a worker does it, in order: AAudio blocks 100-400 ms in the call, which
-    /// froze the UI on every play and pause tap.
+    /// Starts or pauses the opened device stream, on a worker and in order: AAudio blocks 100-400 ms in the call, and a pause
+    /// waits until the device has played out what it holds. Paused with that still in it, it would open the next song with it.
     fn drive(&self, on: bool) {
-        #[cfg(target_os = "android")]
-        {
-            let tx = self.ctl.get_or_init(|| {
-                let (tx, rx) = std::sync::mpsc::channel::<(Arc<OnceLock<Option<cpal::Stream>>>, bool)>();
-                std::thread::spawn(move || {
-                    for (cell, on) in rx {
-                        if let Some(Some(s)) = cell.get() {
-                            if let Err(e) = if on { s.play() } else { s.pause() } {
-                                eprintln!("audio: {e}");
-                            }
+        let tx = self.ctl.get_or_init(|| {
+            let (tx, rx) = mpsc::channel::<(Arc<OnceLock<Option<cpal::Stream>>>, bool)>();
+            let shared = self.shared.clone();
+            thread::spawn(move || {
+                // Redundant play() calls on a running ALSA stream raise I/O errors.
+                let mut running = false;
+                for (cell, on) in rx {
+                    if !on {
+                        thread::sleep(IDLE_AFTER);
+                        if shared.playing.load(Relaxed) {
+                            continue;
                         }
                     }
-                });
-                tx
+                    if on == running {
+                        continue;
+                    }
+                    if let Some(Some(s)) = cell.get() {
+                        if let Err(e) = if on { s.play() } else { s.pause() } {
+                            eprintln!("audio: {e}");
+                        }
+                        running = on;
+                    }
+                }
             });
-            let _ = tx.send((self.stream.clone(), on));
-        }
-        #[cfg(not(target_os = "android"))]
-        if let Some(Some(s)) = self.stream.get() {
-            if let Err(e) = if on { s.play() } else { s.pause() } {
-                eprintln!("audio: {e}");
-            }
-        }
+            tx
+        });
+        let _ = tx.send((self.stream.clone(), on));
     }
 
     pub fn seek(&self, secs: f32) {
@@ -1188,10 +1245,16 @@ impl Engine {
             // Already decoded: drop the samples in between instead of re-seeking the stream.
             if !r.samples.is_empty() && (secs as f64) >= cursor && (secs as f64) < cursor + ahead {
                 let frames = ((secs as f64 - cursor) * self.shared.out_rate as f64) as usize;
+                if self.is_playing() {
+                    r.cut();
+                }
                 r.samples.drain(..frames * self.shared.out_ch);
                 r.played += frames as u64;
                 drop(r);
                 return (self.shared.wake)();
+            }
+            if self.is_playing() {
+                r.cut();
             }
             r.restart(secs as f64);
         }
@@ -1206,7 +1269,13 @@ impl Engine {
         if self.tx.lock().unwrap().is_none() {
             return false;
         }
-        self.shared.ring.lock().unwrap().restart(0.0);
+        {
+            let mut r = self.shared.ring.lock().unwrap();
+            if self.is_playing() {
+                r.cut();
+            }
+            r.restart(0.0);
+        }
         self.shared.events.lock().unwrap().retain(|e| !matches!(e, Event::Ended));
         if self.tx.lock().unwrap().as_ref().is_none_or(|tx| tx.send(0.0).is_err()) {
             return false;
@@ -1268,10 +1337,12 @@ impl Engine {
 
     pub fn stop(&self) {
         *self.tx.lock().unwrap() = None;
-        self.shared.playing.store(false, Relaxed);
         *self.shared.next.lock().unwrap() = None;
         {
             let mut r = self.shared.ring.lock().unwrap();
+            if self.shared.playing.swap(false, Relaxed) {
+                r.cut();
+            }
             r.duration = None;
             r.cache = None;
             r.loads += 1;
@@ -1372,7 +1443,7 @@ mod tests {
         use std::sync::atomic::{AtomicBool, AtomicU32};
         use std::sync::Mutex;
         let shared = Shared {
-            ring: Mutex::new(Ring { samples: [1.; 4].into(), cap: 100, played: 0, base: 0., duration: None, cache: None, epoch: 0, loads: 0, pending: None, advances: 0 }),
+            ring: Mutex::new(Ring { samples: [1.; 4].into(), cap: 100, played: 0, base: 0., duration: None, cache: None, epoch: 0, loads: 0, pending: None, advances: 0, cut: Default::default(), rise: 0, fade: 0 }),
             events: Mutex::new(vec![]),
             playing: AtomicBool::new(true),
             volume: AtomicU32::new(0),
@@ -1490,5 +1561,26 @@ mod tests {
         crate::backend::stop();
         println!("playing {a:.2} paused {b:.2} after seek (paused) {c:.2} resumed {d:.2}");
         assert!(a > 2. && (b - a).abs() < 0.05 && (c - 60.).abs() < 1.5 && d > c + 2.);
+    }
+    #[test]
+    fn a_cut_fades_instead_of_stopping_mid_wave() {
+        let e = super::Engine::with_device(|| {}, None);
+        e.shared.ring.lock().unwrap().samples = [1.; 48_000].into();
+        e.shared.playing.store(true, std::sync::atomic::Ordering::Relaxed);
+        let mut out = vec![];
+        let mut pump = |e: &super::Engine| {
+            let mut b = [0f32; 2048];
+            super::fill(&e.shared, &mut b);
+            out.extend(b);
+        };
+        pump(&e);
+        e.pause();
+        pump(&e);
+        e.play();
+        pump(&e);
+        e.stop();
+        pump(&e);
+        assert_eq!((out[2047], out[4095], out[6143], out[8191]), (1., 0., 1., 0.));
+        assert!(out.windows(3).all(|w| (w[2] - w[0]).abs() < 0.01));
     }
 }

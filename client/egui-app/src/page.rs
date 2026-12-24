@@ -8,16 +8,26 @@ use eframe::egui::{self, pos2, vec2, Align2, Color32, Painter, Rect, ScrollArea}
 use std::sync::Arc;
 use std::time::Duration;
 
-pub const ROW_H: f32 = 44.;
-const COVER_ROW_H: f32 = 60.;
+pub const ROW_H: f32 = 46.;
+const COVER_ROW_H: f32 = 56.;
 const COVER_ROW_COMPACT: f32 = 48.;
 /// Cover rows are 14px taller than their cover.
 const COVER_PAD: f32 = 14.;
 const PRELOAD_ROWS: usize = 8;
-/// Hero height at the top of the page and height of the floating sticky bar once scrolled past it.
-pub const HERO_H: f32 = 248.;
+/// Height of the floating sticky bar once the header has scrolled away.
 pub const HERO_MIN: f32 = 60.;
-pub const HEAD: f32 = 32.;
+/// The sort and search strip between a page's header and its songs.
+pub const HEAD: f32 = 72.;
+/// Content width from which an album's songs are set in two columns, and from which playlist rows get an album column.
+const TWO_COLS: f32 = 820.;
+const ALBUM_COL: f32 = 700.;
+/// What the sort menu offers, by `view`'s column numbers; 0 is the list's own order.
+pub const SORTS: [&str; 5] = ["In order", "Title", "Artist", "Album", "Length"];
+
+/// Distance of a page's text and covers from its edges. Song rows reach 10 further out, so what is in them lines up with the rest.
+pub(crate) fn page_x() -> f32 {
+    if crate::phone::is_phone() { 22. } else { 32. }
+}
 /// Offline listening: the storage strip between the header and the table.
 const STRIP_H: f32 = 104.;
 /// The source chips under it, when there is more than one source.
@@ -30,14 +40,30 @@ const FIND_W: f32 = 220.;
 pub struct Look {
     pub cover_w: f32,
     pub open: bool,
-    /// Adds an ALBUM column (playlists, whose songs come from many albums).
+    /// Adds an album column where there is room (playlists, whose songs come from many albums).
     pub album: bool,
 }
 
-impl Look {
-    fn num(self) -> f32 {
-        if self.cover_w > 0. { 30. + self.cover_w } else { 36. }
+/// Where things sit in a song row: title and album (x, width), then the right-hand controls (centres, but the time's right edge).
+struct Cells {
+    title: (f32, f32),
+    album: Option<(f32, f32)>,
+    star: f32,
+    dur: f32,
+    more: f32,
+}
+
+fn cells(row: Rect, look: Look) -> Cells {
+    let more = row.max.x - 20.;
+    let dur = more - 26.;
+    let star = dur - 72.;
+    let x = row.min.x + 10. + if look.cover_w > 0. { look.cover_w + 12. } else { 34. };
+    let w = (star - 28. - x).max(0.);
+    if look.album && row.width() >= ALBUM_COL + 20. {
+        let tw = (w - 20.) * 0.56;
+        return Cells { title: (x, tw), album: Some((x + tw + 20., w - 20. - tw)), star, dur, more };
     }
+    Cells { title: (x, w), album: None, star, dur, more }
 }
 
 /// A playlist's header search, kept per page like the sort.
@@ -78,7 +104,7 @@ impl Acts {
 }
 
 /// Centre of the number slot from the column's left edge; the number, play icon and equaliser all sit on it.
-const NUM_X: f32 = 9.;
+const NUM_X: f32 = 17.;
 /// Height of the "Disc N" divider above the first song of each disc.
 const DISC_H: f32 = 34.;
 
@@ -91,26 +117,8 @@ fn disc_breaks(tracks: &[Track]) -> Vec<usize> {
     (0..tracks.len()).filter(|&i| tracks[i].disc.is_some() && (i == 0 || tracks[i - 1].disc != tracks[i].disc)).collect()
 }
 
-/// Width reserved right of the time column for the fav and "more" buttons.
-const ACT_W: f32 = 64.;
-
-/// Column x-ranges inside a row of width `w`: # (`num` wide) | title (1.6) | artist (1) | album (1, `album` only; else zero wide) | time | buttons.
-fn columns(left: f32, w: f32, num: f32, album: bool) -> [(f32, f32); 6] {
-    let gaps = if album { 40. } else { 32. };
-    let flex = (w - 24. - num - 52. - ACT_W - gaps).max(0.);
-    let units = if album { 3.6 } else { 2.6 };
-    let (tw, aw) = (flex * 1.6 / units, flex / units);
-    let alw = if album { aw } else { 0. };
-    let n = left + 12.;
-    let title = n + num + 8.;
-    let artist = title + tw + 8.;
-    let alb = artist + aw + 8.;
-    let dur = alb + if album { alw + 8. } else { 0. };
-    [(n, num), (title, tw), (artist, aw), (alb, alw), (dur, 52.), (dur + 52. + 8., ACT_W)]
-}
-
 /// Three bars with their left edge at `x`, bottoms at `cy + 6`; bouncing while `playing`, otherwise static.
-fn equaliser(p: &Painter, x: f32, cy: f32, time: f32, playing: bool, col: Color32) {
+pub(crate) fn equaliser(p: &Painter, x: f32, cy: f32, time: f32, playing: bool, col: Color32) {
     for b in 0..3 {
         let h = if playing { 3. + 9. * (0.5 + 0.5 * (time * 6. + b as f32 * 2.1).sin()) } else { [5., 9., 6.][b] };
         let bx = x + b as f32 * 4.;
@@ -131,7 +139,7 @@ pub fn spinner(p: &Painter, center: egui::Pos2, r: f32, time: f32, col: Color32)
 
 /// Indices into `tracks` of the rows to show: those matching every word of `query` (in the title, artists or album),
 /// ordered by `sort` = (column: 1 title, 2 artist, 3 album, 4 time; ascending), case-insensitively; blanks first when ascending.
-fn view(tracks: &[Track], query: &str, sort: Option<(usize, bool)>) -> Vec<usize> {
+pub(crate) fn view(tracks: &[Track], query: &str, sort: Option<(usize, bool)>) -> Vec<usize> {
     let query = query.to_lowercase();
     let mut v: Vec<usize> = (0..tracks.len()).collect();
     if !query.trim().is_empty() {
@@ -155,29 +163,137 @@ fn view(tracks: &[Track], query: &str, sort: Option<(usize, bool)>) -> Vec<usize
     v
 }
 
+/// Where a page keeps the slot for its light, painted beneath a list that is drawn before the header knows how far it has scrolled.
+pub(crate) fn light_bed() -> egui::Id {
+    egui::Id::NULL.with("page-light")
+}
+
+fn lit_id() -> egui::Id {
+    egui::Id::NULL.with("page-lit")
+}
+
+/// Height of the artist's banner, from the top of the page.
+fn banner_h(ctx: &egui::Context) -> f32 {
+    (ctx.content_rect().height() * 0.46).clamp(270., 420.)
+}
+
 impl App {
-    /// Shared card shell for every route: shadow, rounded panel, routed content, bottom fade and corner fix (scrolled content is only clipped to a rect).
+    /// Background colour of the desktop page canvas (`s0` dark / `s1` light full-bleed when liquid glass is on, `s1` card otherwise).
+    pub(crate) fn page_bg(&self) -> Color32 {
+        if crate::glass::liquid_on() && self.t.dark { self.t.s0 } else { self.t.s1 }
+    }
+
+    /// Top inset reserved for the floating glass toolbar over full-bleed desktop pages.
+    pub(crate) fn page_top_inset(&self) -> f32 {
+        if crate::glass::liquid_on() && !crate::phone::is_phone() { crate::app::TB_H + 4. } else { 0. }
+    }
+
+    /// A detail page's header: its height, the size of its picture, and the artist's banner when there is one to show.
+    pub(crate) fn hero_box(&self, ctx: &egui::Context, card: Rect) -> (f32, f32, Option<String>) {
+        let w = card.width() - 2. * page_x();
+        let kind = self.sel.as_ref().map_or("", |s| s.0);
+        if let (Route::Artist, true, Some((kind, id))) = (self.route, self.opts.artist_banner, &self.sel) {
+            if let Some(b) = self.data.detail(ctx, kind, id).ready().and_then(|d| d.item.banner.clone()) {
+                let side = (w * 0.17).clamp(112., 148.);
+                return (banner_h(ctx) - 96. + side, side, Some(b));
+            }
+        }
+        let side = if matches!(kind, "artists" | "local-artist") { (w * 0.24).clamp(140., 216.) } else { (w * 0.29).clamp(160., 264.) };
+        (self.page_top_inset() + 32. + side, side, None)
+    }
+
+    /// The app's theme with the accent taken from the open page's cover.
+    fn page_accent(&mut self, ctx: &egui::Context) -> crate::theme::Theme {
+        let url = match &self.sel {
+            Some(("song", _)) => self.song.as_ref().and_then(|s| s.thumbnail.clone()),
+            Some((kind, id)) => self.data.detail(ctx, kind, id).ready().and_then(|d| d.item.thumbnail.clone()),
+            None => None,
+        };
+        let p = self.page_theme(ctx, url.as_deref());
+        crate::theme::Theme { ax: p.ax, on_ax: p.on_ax, ..self.t }
+    }
+
+    /// Notes that the page has light (or a banner) behind its content this frame.
+    pub(crate) fn mark_lit(ctx: &egui::Context) {
+        let pass = ctx.cumulative_pass_nr();
+        ctx.data_mut(|d| d.insert_temp(lit_id(), pass));
+    }
+
+    /// Desktop glass with light behind the content: edges must fade the content itself, as a strip of page colour would
+    /// show as a dark band. Last frame's counts, since album and artist pages draw their list before their light.
+    pub(crate) fn lit_glass(ctx: &egui::Context) -> bool {
+        crate::glass::liquid_on() && !crate::phone::is_phone() && ctx.data(|d| d.get_temp::<u64>(lit_id())).is_some_and(|p| p + 1 >= ctx.cumulative_pass_nr())
+    }
+
+    /// Depth of the fade under the floating toolbar, over a view `h` tall.
+    fn top_fade_h(&self, h: f32) -> f32 {
+        (self.page_top_inset() + 20.).min(h * 0.45)
+    }
+
+    /// Scroll edge fades for desktop pages: a softer, deeper top feather when content scrolls behind the floating glass toolbar.
+    pub(crate) fn page_scroll_fades<R>(&self, ui: &egui::Ui, out: &egui::scroll_area::ScrollAreaOutput<R>) {
+        let bg = self.page_bg();
+        if !crate::glass::liquid_on() || crate::phone::is_phone() {
+            return scroll_fades(ui, out, bg);
+        }
+        let (r, y) = (out.inner_rect, out.state.clamped_offset().y);
+        let ctx = ui.ctx();
+        let top = ctx.calm_bool(out.id.with("fade-top"), y > 2.0, 0.16);
+        let bottom = ctx.calm_bool(out.id.with("fade-bottom"), y + r.height() < out.content_size.y - 0.5, 0.15);
+        let h = self.top_fade_h(r.height());
+        if let Some(bed) = ctx.data(|d| d.get_temp::<egui::layers::ShapeIdx>(light_bed())).filter(|_| Self::lit_glass(ctx)) {
+            // Past the light's, the mark's and the banner's slots everything is content.
+            return crate::gfx::fade_content(ui, bed.0 + 3, r, [h, 44., 0., 0.], [top, bottom, 0., 0.]);
+        }
+        let p = ui.painter();
+        if top > 0. {
+            let strip = Rect::from_min_size(r.min, egui::vec2(r.width(), h));
+            crate::finish::paint_bg(p, fade_v(strip, bg.gamma_multiply(top * 0.92), Color32::TRANSPARENT), bg);
+        }
+        if bottom > 0. {
+            let strip = Rect::from_min_max(egui::pos2(r.min.x, r.max.y - 44.), r.max);
+            crate::finish::paint_bg(p, fade_v(strip, Color32::TRANSPARENT, bg.gamma_multiply(bottom)), bg);
+        }
+    }
+
+    /// Shared page shell for every route: full-bleed edge-to-edge canvas when liquid glass is on, or rounded tonal card otherwise.
     pub fn page(&mut self, ui: &mut egui::Ui, card: Rect) {
         self.pl_ctx = None; // set again below by a playlist page the user can edit
         if crate::phone::is_phone() && self.phone_page(ui, card) {
             return;
         }
         let t = self.t;
-        let mut owned = App::region(ui, card.expand(40.));
+        let liquid = crate::glass::liquid_on();
+        let mut owned = App::region(ui, if liquid { card } else { card.expand(40.) });
         let ui = &mut owned;
         let p = ui.painter().clone();
 
-        // Card: shadow outside, panel fill and rounded clip inside.
-        shadow(&p, card, 18., 10, 32, 61);
-        p.rect_filled(card, rad(18.), t.s1);
+        if !liquid {
+            // Card: shadow outside, panel fill and rounded clip inside.
+            shadow(&p, card, 18., 10, 32, 61);
+            p.rect_filled(card, rad(18.), t.s1);
+        }
         let mut ui = App::region(ui, card);
         let ui = &mut ui;
         let p = ui.painter().clone();
 
+        // Slots beneath the content: the page's light, the window-opacity mark (over the light, under the picture), then an artist's banner.
+        let bed = p.add(egui::Shape::Noop);
+        let mark = p.add(egui::Shape::Noop);
+        if crate::finish::alpha() < 1. {
+            let win = ui.ctx().content_rect();
+            let mut wp = p.clone();
+            wp.set_clip_rect(win);
+            wp.set(mark, crate::finish::mark_background(&wp, win));
+        }
+        p.add(egui::Shape::Noop);
+        ui.ctx().data_mut(|d| d.insert_temp(light_bed(), bed));
         match self.route {
             Route::Album | Route::Artist if self.sel.is_some() => {
                 let (kind, id) = self.sel.clone().unwrap();
+                self.t = self.page_accent(ui.ctx());
                 self.live_detail(ui, card, kind, &id);
+                self.t = t;
             }
             Route::Discography if self.sel.is_some() => {
                 let id = self.sel.clone().unwrap().1;
@@ -192,7 +308,9 @@ impl App {
             Route::Local => self.local_page(ui, card),
             r => self.plain(ui, card, r),
         }
-        round_corners_shadowed(&p, card, 18., t.s0, 10, 32, 61);
+        if !liquid {
+            round_corners_shadowed(&p, card, 18., t.s0, 10, 32, 61);
+        }
     }
 
     /// Plain header (title + subtitle) over a track table, a card grid, or a placeholder.
@@ -202,6 +320,7 @@ impl App {
         }
         let t = self.t;
         let p = ui.painter().clone();
+        let inset = self.page_top_inset();
         let shelf = self.sel.as_ref().map(|s| s.1.clone()).unwrap_or_default();
         let (title, sub) = match r {
             Route::Home => ("Home", ""),
@@ -214,11 +333,12 @@ impl App {
         };
         // Home draws its own header inside its scroll area so it scrolls with the feed.
         let home = r == Route::Home;
+        let y0 = card.min.y + inset;
         if !home {
-            trunc(&p, pos2(card.min.x + 22., card.min.y + 38.), card.width() - 44., title, font_w(26., Weight::Bold), t.tx);
-            trunc(&p, pos2(card.min.x + 22., card.min.y + 66.), card.width() - 44., sub, font(13.), t.tm);
+            trunc(&p, pos2(card.min.x + page_x(), y0 + 30. + if inset > 0. { 0. } else { 8. }), card.width() - 2. * page_x(), title, font_w(26., Weight::Bold), t.tx);
+            trunc(&p, pos2(card.min.x + page_x(), y0 + 58. + if inset > 0. { 0. } else { 8. }), card.width() - 2. * page_x(), sub, font(13.), t.tm);
         }
-        let top = if home { card.min.y } else { card.min.y + 90. };
+        let top = if home { card.min.y } else { y0 + if inset > 0. { 82. } else { 90. } };
         match r {
             Route::Import => self.import_page(ui, card, top),
             Route::Local => {}
@@ -235,18 +355,17 @@ impl App {
         ui.painter().rect_filled(Rect::from_min_size(pos2(x, y), vec2(w, h)), rad(h / 2.), self.t.s2);
     }
 
-    /// Track-row placeholders from `y` to the bottom of the card, laid out on the real table columns.
+    /// Track-row placeholders from `y` to the bottom of the card, laid out like the real rows.
     fn row_bones(&self, ui: &egui::Ui, card: Rect, y: f32) {
         let rh = if self.opts.compact { 34. } else { ROW_H };
-        let cols = columns(card.min.x + 6., card.width() - 12., 36., false);
         let (mut y, mut i) = (y, 0);
         while y + rh <= card.max.y {
-            let k = [0.8, 0.55, 0.9, 0.65, 0.45][i % 5];
-            let cy = y + rh / 2.;
-            self.bone(ui, cols[0].0 + NUM_X - 5., cy - 3., 10., 6.);
-            self.bone(ui, cols[1].0, cy - 5., cols[1].1 * k, 10.);
-            self.bone(ui, cols[2].0, cy - 5., cols[2].1 * k * 0.7, 10.);
-            self.bone(ui, cols[4].0 + cols[4].1 - 28., cy - 5., 28., 10.);
+            let k = [0.4, 0.28, 0.45, 0.32, 0.22][i % 5];
+            let row = Rect::from_min_max(pos2(card.min.x + page_x() - 10., y), pos2(card.max.x - page_x() + 10., y + rh));
+            let (c, cy) = (cells(row, Look { cover_w: 0., open: false, album: false }), row.center().y);
+            self.bone(ui, row.min.x + NUM_X - 5., cy - 3., 10., 6.);
+            self.bone(ui, c.title.0, cy - 5., c.title.1 * k, 10.);
+            self.bone(ui, c.dur - 28., cy - 5., 28., 10.);
             y += rh;
             i += 1;
         }
@@ -255,18 +374,17 @@ impl App {
     /// An album, playlist or artist page while it loads: the real hero from what the opened card already told us, then placeholder rows.
     pub fn detail_skeleton(&mut self, ui: &mut egui::Ui, card: Rect, kind: &str, title: &str, cover: Option<&str>, sub: &str) {
         let (head, round) = match kind { "artists" => ("Artist", true), "playlists" | "spotify" => ("Playlist", false), _ => ("Album", false) };
+        let hero_h = self.hero_box(ui.ctx(), card).0;
         self.hero(ui, card, round, head, title, None, sub, cover, &[], None, 0.);
         if kind == "artists" {
-            return self.cards_skeleton(ui, card, card.min.y + HERO_H, 1);
+            return self.cards_skeleton(ui, card, card.min.y + hero_h, 1);
         }
-        let look = Look { cover_w: 0., open: false, album: false };
-        self.table_head(ui, card.min.y + HERO_H + 14., card.min.x + 6., card.max.x - 6., look, None);
-        self.row_bones(ui, card, card.min.y + HERO_H + HEAD);
+        self.row_bones(ui, card, card.min.y + hero_h + HEAD);
     }
 
     /// `rows` rows of cover-and-two-lines cards on the full-shelf grid; 0 for as many as fit.
     fn cards_skeleton(&self, ui: &egui::Ui, card: Rect, top: f32, rows: usize) {
-        let (l, w) = (card.min.x + 14., card.width() - 28.);
+        let (l, w) = (card.min.x + page_x() - 8., card.width() - 2. * page_x() + 16.);
         let (cols, cw) = crate::live::grid(w, 160., self.gap());
         let (mut y, mut n) = (top + 8., 0);
         while y + cw < card.max.y && (rows == 0 || n < rows) {
@@ -287,7 +405,7 @@ impl App {
 
     /// Quick-pick tiles (on the "All" chip) and a shelf of cards under the home header, which ends at `y`.
     pub fn home_skeleton(&self, ui: &egui::Ui, card: Rect, y: f32) {
-        let (l, w) = (card.min.x + 14., card.width() - 28.);
+        let (l, w) = (card.min.x + page_x() - 8., card.width() - 2. * page_x() + 16.);
         let mut y = y;
         if crate::live::CHIPS[self.home_chip].1.is_empty() {
             let cols = (((w + self.gap()) / 240.) as usize).clamp(2, 4);
@@ -304,7 +422,7 @@ impl App {
 
     /// The totals tiles, then placeholder rows.
     pub fn stats_skeleton(&self, ui: &egui::Ui, card: Rect, top: f32) {
-        self.bone(ui, card.min.x + 22., top + 50., 280., 36.);
+        self.bone(ui, card.min.x + page_x(), top + 50., 280., 36.);
         self.row_bones(ui, card, top + 110.);
     }
 
@@ -336,77 +454,129 @@ impl App {
             }
             _ => None,
         };
-        let banner = page_item.as_ref().filter(|_| self.route == Route::Artist && self.opts.artist_banner).and_then(|i| i.banner.as_deref());
+        let (hero_h, side, banner) = self.hero_box(ui.ctx(), card);
         let badge = match page_item.as_ref() {
             Some(i) if i.r#type == "playlist" => crate::live::list_badge(&i.id),
             None if self.route == Route::Downloads => crate::live::list_badge(crate::library::OFFLINE),
             _ => None,
         };
-        let searchable = self.route == Route::Downloads || self.route == Route::Album && matches!(self.sel.as_ref().map(|s| s.0), Some("playlists" | "spotify"));
-        let find_open = searchable && ui.ctx().data(|d| d.get_temp::<Find>(self.find_id())).is_some_and(|f| f.open);
-        let bar_a = tween(ui.ctx(), ui.scope_id().with("hero-bar"), if off > HERO_H - 72. { 1. } else { 0. }, if reduced_motion() { 0. } else { 0.22 }, |t| bezier(0.22, 1., 0.36, 1., t));
+        let searchable = matches!(self.route, Route::Downloads | Route::Album | Route::Local) && tracks.len() > 1;
+        let inset = self.page_top_inset();
+        let bar_a = tween(ui.ctx(), ui.scope_id().with("hero-bar"), if off > hero_h - 72. - inset { 1. } else { 0. }, if reduced_motion() { 0. } else { 0.22 }, |t| bezier(0.22, 1., 0.36, 1., t));
+
+        // The page's light, under the list too. A banner has it come up from where the picture starts to dissolve.
+        let liquid_bleed = crate::glass::liquid_on() && !crate::phone::is_phone();
+        if let Some(bed) = ui.ctx().data(|d| d.get_temp(light_bed())).filter(|_| liquid_bleed || self.opts.viz_ambient) {
+            let area = if liquid_bleed { ui.ctx().content_rect() } else { card };
+            let top = card.min.y - off + banner.as_ref().map_or(0., |_| banner_h(ui.ctx()) * 0.42);
+            let url = banner.as_deref().or(cover_url).or_else(|| tracks.first().and_then(|t| t.thumbnail.as_deref()));
+            self.page_light(ui, Some(bed), area, top, url);
+        }
+
+        // A banner would be banded by painted fades just as the light is.
+        if banner.is_some() && liquid_bleed {
+            Self::mark_lit(ui.ctx());
+        }
+        // Scrolled under the toolbar, the header fades like the list (which `page_scroll_fades` did).
+        let lit = Self::lit_glass(ui.ctx());
+        let scrolled = ui.ctx().calm_bool(ui.scope_id().with("hero-fade"), off > 2., 0.16);
+        let fade_h = self.top_fade_h(card.height());
 
         // 1. Full hero scrolling away with the page.
-        if off < HERO_H + 16. {
+        if off < hero_h + 16. {
             let y0 = card.min.y - off;
-            let full = Rect::from_min_size(pos2(card.min.x, y0), vec2(card.width(), HERO_H));
-            let wash_tex = self.g.wash(ui.ctx(), &t, banner.or(cover_url));
-            if let Some(url) = banner {
-                ui.painter().rect_filled(full, rad(0.), t.s1);
-                paint_cover(ui, url, full, rad(0.), Color32::WHITE);
-            }
-            if self.opts.tint {
-                let veil = Color32::WHITE.gamma_multiply(if banner.is_some() { 0.5 } else { 1. });
-                egui::Image::new(sized(wash_tex, 1.)).fit_to_exact_size(full.size()).tint(veil).paint_at(ui, full);
-                if self.opts.viz_ambient {
-                    // The header glow, drawn again on top as added light that swells with the music.
-                    let lv = crate::viz::levels(ui.ctx(), &self.pl.engine);
-                    crate::viz::repaint(ui.ctx(), &lv);
-                    let g = (lv.gate() * (0.1 + 0.4 * lv.bass + 0.9 * lv.punch + 0.5 * lv.kick) * 255.).min(255.) as u8;
-                    for _ in 0..3 {
-                        if g > 0 {
-                            egui::Image::new(sized(wash_tex, 1.)).fit_to_exact_size(full.size()).tint(Color32::from_rgba_premultiplied(g, g, g, 0)).paint_at(ui, full);
-                        }
+            let full = Rect::from_min_size(pos2(card.min.x, y0), vec2(card.width(), hero_h));
+            let win = ui.ctx().content_rect();
+            let wash_rect = if liquid_bleed {
+                Rect::from_min_size(pos2(win.min.x, y0), vec2(win.width(), hero_h))
+            } else {
+                full
+            };
+            let mut wui = ui.new_child(egui::UiBuilder::new().id_salt("hero-wash").max_rect(wash_rect));
+            wui.set_clip_rect(if liquid_bleed { win } else { card.intersect(ui.clip_rect()) });
+            if let Some(url) = &banner {
+                let r = wash_rect.with_max_y(y0 + banner_h(ui.ctx()));
+                if let Some(tex) = crate::gfx::cover_texture(wui.ctx(), url, r.size()) {
+                    let uv = crate::gfx::crop_uv(tex.size.x / tex.size.y, r.width() / r.height());
+                    // Solid to 42% down, then it dissolves into the page's light instead of ending on it.
+                    let (y, v) = (egui::lerp(r.y_range(), 0.42), egui::lerp(uv.y_range(), 0.42));
+                    let mut m = crate::gfx::fading(tex.id, r.with_min_y(y), uv.with_min_y(v), Color32::WHITE);
+                    m.add_rect_with_uv(r.with_max_y(y), uv.with_max_y(v), Color32::WHITE);
+                    // Under the content on glass, so the list's fades leave it be.
+                    match ui.ctx().data(|d| d.get_temp::<egui::layers::ShapeIdx>(light_bed())).filter(|_| liquid_bleed) {
+                        Some(bed) => wui.painter().set(egui::layers::ShapeIdx(bed.0 + 2), m),
+                        None => drop(wui.painter().add(m)),
                     }
                 }
-            } else if banner.is_none() {
-                ui.painter().rect_filled(full, rad(0.), t.s2);
-            }
-            if banner.is_some() {
-                fade_down(ui.painter(), full, t.s1);
             }
 
-            // When the sticky bar is active, clip the hero child UI below HERO_MIN so clicks on the bar never hit the hero underneath.
+            // When the sticky bar is active, clip the hero child UI below it so clicks on the bar never hit the hero underneath.
             let hero_clip = if bar_a > 0.5 {
-                Rect::from_min_max(pos2(card.min.x, card.min.y + HERO_MIN), card.max)
+                Rect::from_min_max(pos2(card.min.x, card.min.y + inset + HERO_MIN), card.max)
             } else {
                 card
             }
             .intersect(ui.clip_rect());
             let mut hui = ui.new_child(egui::UiBuilder::new().id_salt("hero-full").max_rect(full));
             hui.set_clip_rect(hero_clip);
-            self.hero_full(&mut hui, card, full, round, title, by, sub, cover_url, badge, tracks, save, &page_item, searchable && bar_a <= 0.5, find_open);
+            let start = crate::gfx::mark(&hui).0;
+            self.hero_full(&mut hui, card, full, (round, side, banner.is_none()), title, by, sub, cover_url, badge, tracks, save, &page_item);
+            if lit {
+                crate::gfx::fade_content(&hui, start, card, [fade_h, 0., 0., 0.], [scrolled, 0., 0., 0.]);
+            }
         }
 
-        // 2. Solid sticky bar.
+        // 2. Solid sticky bar (or floating rounded glass bar below the floating top toolbar when liquid glass is on).
         if bar_a > 0.01 {
             let dy = -6. * (1. - bar_a);
-            let bar = Rect::from_min_size(pos2(card.min.x, card.min.y + dy), vec2(card.width(), HERO_MIN));
-            let [r, g, b, _] = t.s1.to_array();
-            ui.painter().rect_filled(bar, rad(0.), Color32::from_rgba_unmultiplied(r, g, b, (255. * bar_a).round() as u8));
-            ui.painter().line_segment(
-                [pos2(bar.min.x, bar.max.y - 0.5), pos2(bar.max.x, bar.max.y - 0.5)],
-                egui::Stroke::new(1., t.edge().gamma_multiply(bar_a)),
-            );
+            let liquid = crate::glass::liquid_on();
+            let bar = if liquid {
+                Rect::from_min_size(pos2(card.min.x + 16., card.min.y + inset + 4. + dy), vec2((card.width() - 32.).max(80.), HERO_MIN - 8.))
+            } else {
+                Rect::from_min_size(pos2(card.min.x, card.min.y + dy), vec2(card.width(), HERO_MIN))
+            };
+            let saved_t = self.t;
+            if liquid {
+                crate::glass::new_layer(ui.ctx());
+                let bd = crate::liquid::surface_adaptive(
+                    ui.painter(),
+                    &t,
+                    ui.scope_id().with("hero-sticky"),
+                    bar,
+                    crate::glass::rounded((bar.width(), bar.height()), 20.),
+                    20.,
+                    crate::liquid::MaterialKind::Regular,
+                    bar_a,
+                    None,
+                    None,
+                    true,
+                );
+                self.t = bd.ink_theme(&t);
+            } else {
+                let [r, g, b, _] = t.s1.to_array();
+                ui.painter().rect_filled(bar, rad(0.), Color32::from_rgba_unmultiplied(r, g, b, (255. * bar_a).round() as u8));
+                ui.painter().line_segment(
+                    [pos2(bar.min.x, bar.max.y - 0.5), pos2(bar.max.x, bar.max.y - 0.5)],
+                    egui::Stroke::new(1., t.edge().gamma_multiply(bar_a)),
+                );
+            }
             let mut bui = ui.new_child(egui::UiBuilder::new().id_salt("hero-bar").max_rect(bar));
             bui.set_clip_rect(bar.intersect(card).intersect(ui.clip_rect()));
             bui.set_opacity(bar_a);
-            self.hero_bar(&mut bui, bar, round, title, by, sub, cover_url, badge, tracks, &page_item, searchable, bar_a > 0.5, find_open);
+            if liquid {
+                bui.interact(bar, bui.scope_id().with("hero-sticky-block"), egui::Sense::click_and_drag());
+                crate::liquid::with_on_glass(true, || {
+                    self.hero_bar(&mut bui, bar, round, title, by, sub, cover_url, badge, tracks, &page_item, searchable && off > hero_h - inset);
+                });
+                self.t = saved_t;
+            } else {
+                self.hero_bar(&mut bui, bar, round, title, by, sub, cover_url, badge, tracks, &page_item, searchable && off > hero_h - inset);
+            }
         }
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn hero_full(&mut self, ui: &mut egui::Ui, card: Rect, full: Rect, round: bool, title: &str, by: Option<(&str, Option<&str>)>, sub: &str, cover_url: Option<&str>, badge: Option<&'static str>, tracks: &[Track], save: Option<(&'static str, &str, bool)>, page_item: &Option<Item>, show_find: bool, find_open: bool) {
+    fn hero_full(&mut self, ui: &mut egui::Ui, card: Rect, full: Rect, (round, side, lit): (bool, f32, bool), title: &str, by: Option<(&str, Option<&str>)>, sub: &str, cover_url: Option<&str>, badge: Option<&'static str>, tracks: &[Track], save: Option<(&'static str, &str, bool)>, page_item: &Option<Item>) {
         let t = self.t;
         let p = ui.painter().clone();
         let wash_hit = ui.interact(full, ui.scope_id().with("wash"), egui::Sense::click());
@@ -414,17 +584,19 @@ impl App {
             self.ctx_menu = Some((pos, Target::Item(it.clone())));
         }
 
-        let y0 = full.min.y;
-        let side = 176.;
         // A video's wide thumbnail keeps its shape instead of being cropped square.
         let wide = cover_url.filter(|_| !round).and_then(|u| wide_aspect(ui.ctx(), u, vec2(side, side))).filter(|a| *a > 1.3);
-        let art = Rect::from_min_size(pos2(card.min.x + 26., y0 + 36.), vec2(side * wide.unwrap_or(1.), side));
+        let art = Rect::from_min_size(pos2(card.min.x + page_x(), full.max.y - side), vec2((side * wide.unwrap_or(1.)).min(card.width() * 0.45), side));
         let ar = if round { side / 2. } else { 12. };
+        // The cover lights the page around it; over a banner the banner does that.
+        if let Some(tex) = cover_url.filter(|_| lit && self.opts.tint).and_then(|u| self.g.card_backdrop(ui.ctx(), u, Some(!t.dark))) {
+            cover_glow(&p, tex, art, if t.dark { 0.9 } else { 0.6 });
+        }
         // While the picture is enlarged it has left its slot; the viewer flies back to wherever the slot is now.
         match self.viewer.as_mut().filter(|v| Some(v.url.as_str()) == cover_url) {
             Some(v) => (v.from, v.radius) = (art, ar),
             None => {
-                shadow(&p, art, ar, 6, 22, 71);
+                shadow(&p, art, ar, 12, 36, 77);
                 self.thumb_l(ui, cover_url, art, ar, false, badge);
             }
         }
@@ -437,16 +609,16 @@ impl App {
                 self.ctx_menu = Some((pos, Target::Item(it.clone())));
             }
         }
-        let (mx, bottom) = (art.max.x + 24., art.max.y);
-
-        let mw = (card.max.x - 26. - mx).max(0.);
-        let ay = bottom - 35.;
-        let by_y = ay - 22.;
-
-        // Title (no kicker above it).
-        let title_f = font_w(if title.chars().count() > 26 { 32. } else { 40. }, Weight::Bold);
-        let title_cy = by_y - 16. - title_f.size * 0.55;
-        trunc(&p, pos2(mx, title_cy), mw, title, title_f, t.tx);
+        let cw = card.width() - 2. * page_x();
+        let mx = art.max.x + (cw * 0.034).clamp(22., 40.);
+        let right = card.max.x - page_x();
+        let mw = (right - mx).max(0.);
+        const PLAY_H: f32 = 42.;
+        let ay = art.max.y - PLAY_H;
+        let by_y = ay - 20. - 12.;
+        let g = wrapped(&p, title, font_w((cw * 0.048).clamp(28., 46.), Weight::Bold), t.tx, mw, 2);
+        let title_b = if by.is_none() && sub.is_empty() { ay - 16. } else { by_y - 19. };
+        p.galley(pos2(mx, title_b - g.size().y), g, t.tx);
 
         // Metadata row: source mark + artist avatar + clickable artist link + · + sub.
         let (name, aid) = by.unzip();
@@ -459,10 +631,10 @@ impl App {
             let own = page_item.as_ref().and_then(|i| i.author_avatar.clone());
             if own.is_some() || aid.is_some() || page_item.as_ref().is_some_and(|i| i.author.is_some()) {
                 let pic = own.or_else(|| self.data.detail(ui.ctx(), "artists", aid?).ready().and_then(|d| d.item.thumbnail.clone()));
-                self.avatar(ui, pic.as_deref(), pos2(x + 10., by_y), 10., Some(n));
-                x += 27.;
+                self.avatar(ui, pic.as_deref(), pos2(x + 12., by_y), 12., Some(n));
+                x += 33.;
             }
-            let r = trunc(&p, pos2(x, by_y), (card.max.x - 26. - x).max(0.), n, nf, t.tx);
+            let r = trunc(&p, pos2(x, by_y), (right - x).max(0.), n, nf, t.tx);
             if let Some(id) = aid {
                 let link = Rect::from_min_max(pos2(ax0, r.min.y), r.max);
                 let hit = ui.interact(link.expand2(vec2(2., 4.)), ui.scope_id().with("hero-artist"), egui::Sense::click());
@@ -474,115 +646,111 @@ impl App {
                     self.open_artist(id);
                 }
             }
-            x = r.max.x + 6.;
-            if !sub.is_empty() {
-                p.text(pos2(x, by_y), Align2::LEFT_CENTER, "·", font(14.), t.tm);
-                x += 14.;
-            }
+            x = r.max.x + 9.;
         }
-        trunc(&p, pos2(x, by_y), (card.max.x - 26. - x).max(0.), sub, font(13.5), t.tm);
+        trunc(&p, pos2(x, by_y), (right - x).max(0.), sub, font(13.5), t.tm);
 
-        // Action row directly below metadata.
-        let play_w = 14. + 16. + 8. + text_w(&p, "Play", font_w(13., Weight::Semi)) + 18.;
-        let play = Rect::from_min_size(pos2(mx, ay), vec2(play_w, 35.));
-        let r = ui.interact(play, ui.scope_id().with("play"), egui::Sense::click());
-        p.rect_filled(play, rad(17.5), if r.is_pointer_button_down_on() { t.ax.gamma_multiply(0.85) } else { t.ax });
-        icon(ui, icon!("play"), pos2(play.min.x + 22., play.center().y), 16., t.on_ax);
-        p.text(pos2(play.min.x + 14. + 16. + 8., play.center().y), Align2::LEFT_CENTER, "Play", font_w(13., Weight::Semi), t.on_ax);
-        if r.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
+        // Play is the one filled button; everything else is an icon that says what it does when pointed at.
+        let ours = tracks.iter().any(|x| self.pl.is_current(x));
+        let (word, ic) = if ours && self.pl.playing { ("Pause", icon!("pause")) } else { ("Play", icon!("play")) };
+        let play = Rect::from_min_size(pos2(mx, ay), vec2(text_w(&p, word, font_w(14., Weight::Semi)) + 58., PLAY_H));
+        let r = press(ui, "play", play);
+        p.rect_filled(play, rad(PLAY_H / 2.), if r.is_pointer_button_down_on() { t.ax.gamma_multiply(0.85) } else if r.hovered() { t.ax.lerp_to_gamma(t.tx, 0.12) } else { t.ax });
+        icon(ui, ic, pos2(play.min.x + 25., play.center().y), 18., t.on_ax);
+        p.text(pos2(play.min.x + 39., play.center().y), Align2::LEFT_CENTER, word, font_w(14., Weight::Semi), t.on_ax);
         if r.clicked() {
-            self.touch_page();
-            self.pl.play_tracks(ui.ctx(), tracks, 0, false);
+            self.play_page(ui.ctx(), tracks, ours);
         }
-        let mut x = play.max.x + 8.;
-        if icon_button(ui, &t, "page-shuffle", pos2(x + 17.5, ay + 17.5), 35., icon!("shuf"), 18., t.tm).clicked() {
-            self.touch_page();
-            self.pl.play_tracks(ui.ctx(), tracks, 0, true);
+        let is = |k: &[&str]| page_item.as_ref().is_some_and(|i| k.contains(&i.r#type.as_str()));
+        let mut acts: Vec<(&str, &'static str, &str, bool)> = vec![("shuffle", icon!("shuf"), "Shuffle", false)];
+        if is(&["album", "artist", "playlist"]) && !self.sources.with_cap("radio").is_empty() {
+            acts.push(("radio", icon!("radio"), "Start radio", false));
         }
-        x += 43.;
-        let radio = page_item.as_ref().filter(|i| matches!(i.r#type.as_str(), "album" | "artist" | "playlist") && !self.sources.with_cap("radio").is_empty());
-        if let Some(it) = radio {
-            let hit = icon_button(ui, &t, "page-radio", pos2(x + 17.5, ay + 17.5), 35., icon!("radio"), 18., t.tm);
-            if hit.on_hover_text("Start radio").clicked() {
-                self.touch_page();
-                self.pl.item_radio(ui.ctx(), &it.r#type, &it.id, it.source.as_deref().unwrap_or("yt"));
-            }
-            x += 43.;
+        if self.route == Route::Artist {
+            acts.push(("disco", icon!("alb"), "Discography", false));
         }
-        let mut labels = Vec::new();
         if let Some((kind, id, saved)) = save {
-            let owned = page_item.as_ref().is_some_and(|i| i.editable || i.mine)
-                || (kind == "playlists" && self.data.library_item(id).is_some_and(|i| i.editable || i.mine));
+            let owned = page_item.as_ref().is_some_and(|i| i.editable || i.mine) || (kind == "playlists" && self.data.library_item(id).is_some_and(|i| i.editable || i.mine));
             if !owned {
-                let label = if page_item.as_ref().is_some_and(|i| i.saved.is_some()) {
-                    if saved { "Favorited" } else { "Favorite" }
-                } else if saved {
-                    "Saved"
-                } else {
-                    "Save"
-                };
-                labels.push(label);
+                let fav = page_item.as_ref().is_some_and(|i| i.saved.is_some());
+                let tip = match (fav, saved) { (true, true) => "Remove from favourites", (true, false) => "Add to favourites", (_, true) => "Remove from library", _ => "Save to library" };
+                acts.push(("save", if saved { icon!("starf") } else { icon!("star") }, tip, saved));
             }
         }
         if matches!(self.sel.as_ref().map(|s| s.0), Some("spotify")) {
-            labels.push("Export");
+            acts.push(("export", icon!("mopen"), "Export", false));
         }
         // ponytail: checks every song against the downloads each frame; cache if a huge playlist's header lags.
-        let saveable: Vec<&Track> = tracks.iter().filter(|t| crate::downloads::can(t)).collect();
-        if page_item.as_ref().is_some_and(|i| matches!(i.r#type.as_str(), "album" | "playlist" | "spotify")) && !saveable.is_empty() {
-            labels.push(if saveable.iter().all(|t| crate::downloads::has(t)) { "Remove downloads" } else { "Download" });
+        if is(&["album", "playlist", "spotify"]) && tracks.iter().any(crate::downloads::can) {
+            let all = tracks.iter().filter(|t| crate::downloads::can(t)).all(crate::downloads::has);
+            acts.push(("download", if all { icon!("check") } else { icon!("imp") }, if all { "Remove downloads" } else { "Download" }, all));
         }
-        if self.route == Route::Artist {
-            labels.push("Discography");
-        }
-        for label in labels {
-            let w = text_w(&p, label, font(13.)) + 24.;
-            let b = Rect::from_min_size(pos2(x, ay), vec2(w, 35.));
-            let disco = label == "Discography";
-            let hot = tonal(ui, &t, label, b, 8., disco.then(|| t.ax.gamma_multiply(0.22)));
-            if hot.clicked() {
-                if label == "Export" {
-                    self.data.export_spotify(ui.ctx(), title, tracks);
-                } else if label == "Download" || label == "Remove downloads" {
-                    crate::downloads::toggle_all(tracks);
-                } else if label == "Discography" {
+        const B: f32 = 38.;
+        let mut x = play.max.x + 8.;
+        let more_w = if page_item.is_some() { B + 2. } else { 0. };
+        for (key, ic, tip, on) in acts {
+            // What has no room is in the page's menu too.
+            if x + B + more_w > right + 8. {
+                break;
+            }
+            let hit = icon_button(ui, &t, ("page", key), pos2(x + B / 2., ay + PLAY_H / 2.), B, ic, 19., if on { t.ax } else { t.tm });
+            crate::tip::tip(&hit, &t, tip, false);
+            x += B + 2.;
+            if !hit.clicked() {
+                continue;
+            }
+            match (key, save) {
+                ("shuffle", _) => {
+                    self.touch_page();
+                    self.pl.play_tracks(ui.ctx(), tracks, 0, true);
+                }
+                ("radio", _) => {
+                    if let Some(it) = page_item {
+                        self.touch_page();
+                        self.pl.item_radio(ui.ctx(), &it.r#type, &it.id, it.source.as_deref().unwrap_or("yt"));
+                    }
+                }
+                ("disco", _) => {
                     if let Some((_, id)) = self.sel.clone() {
                         self.open(Route::Discography, Some(("discography", id)));
                     }
-                } else if let Some((kind, id, saved)) = save {
-                    self.data.save(ui.ctx(), kind, id, !saved);
                 }
+                ("save", Some((kind, id, saved))) => self.data.save(ui.ctx(), kind, id, !saved),
+                ("export", _) => self.data.export_spotify(ui.ctx(), title, tracks),
+                _ => crate::downloads::toggle_all(tracks),
             }
-            p.text(b.center(), Align2::CENTER_CENTER, label, font(13.), if hot.hovered() { t.tx } else if disco { t.ax } else { t.tm });
-            x += w + 8.;
         }
         if let Some(it) = page_item {
-            let more = Rect::from_min_size(pos2(x, ay), vec2(35., 35.));
-            if icon_button(ui, &t, "page-more", more.center(), 35., icon!("more"), 18., t.tm).clicked() {
+            let more = Rect::from_min_size(pos2(x, ay + 2.), vec2(B, B));
+            let hit = icon_button(ui, &t, "page-more", more.center(), B, icon!("more"), 19., t.tm);
+            crate::tip::tip(&hit, &t, "More", false);
+            if hit.clicked() {
                 self.toggle_menu(Some(more), (pos2(more.min.x, more.max.y + 6.), Target::Item(it.clone())));
             }
-            x += 43.;
-        }
-        if show_find {
-            let find_w = if find_open { FIND_W } else { 35. };
-            let right = card.max.x - 26.;
-            let w = find_w.min(right - x).max(35.);
-            self.find_box(ui, Rect::from_min_size(pos2(right - w, ay), vec2(w, 35.)));
         }
     }
 
+    /// The page's Play button: plays its songs, or pauses and resumes while one of them is up.
+    fn play_page(&mut self, ctx: &egui::Context, tracks: &[Track], ours: bool) {
+        if ours {
+            return self.pl.toggle(ctx);
+        }
+        self.touch_page();
+        self.pl.play_tracks(ctx, tracks, 0, false);
+    }
+
     #[allow(clippy::too_many_arguments)]
-    fn hero_bar(&mut self, ui: &mut egui::Ui, bar: Rect, round: bool, title: &str, by: Option<(&str, Option<&str>)>, sub: &str, cover_url: Option<&str>, badge: Option<&'static str>, tracks: &[Track], page_item: &Option<Item>, searchable: bool, show_find: bool, find_open: bool) {
+    fn hero_bar(&mut self, ui: &mut egui::Ui, bar: Rect, round: bool, title: &str, by: Option<(&str, Option<&str>)>, sub: &str, cover_url: Option<&str>, badge: Option<&'static str>, tracks: &[Track], page_item: &Option<Item>, searchable: bool) {
         let t = self.t;
         let p = ui.painter().clone();
         let cy = bar.center().y;
         let ay = cy - 16.;
 
         // Right-side compact controls (32px tall): Play pill, Shuffle, More, and playlist find_box.
-        let play_w = 12. + 14. + 6. + text_w(&p, "Play", font_w(12.5, Weight::Semi)) + 16.;
-        let bar_find_w = if !searchable { 0. } else if find_open { FIND_W.min((bar.width() * 0.35).max(120.)) } else { 32. };
+        let ours = tracks.iter().any(|x| self.pl.is_current(x));
+        let (word, ic) = if ours && self.pl.playing { ("Pause", icon!("pause")) } else { ("Play", icon!("play")) };
+        let play_w = 12. + 14. + 6. + text_w(&p, word, font_w(12.5, Weight::Semi)) + 16.;
+        let bar_find_w = if !searchable { 0. } else { egui::lerp(32.0..=FIND_W.min((bar.width() * 0.35).max(120.)), self.find_k(ui.ctx())) };
         let acts_w = play_w
             + 8. + 32.
             + if page_item.is_some() { 8. + 32. } else { 0. }
@@ -609,30 +777,47 @@ impl App {
         // Right controls.
         let play = Rect::from_min_size(pos2(rx0, ay), vec2(play_w, 32.));
         let r = ui.interact(play, ui.scope_id().with("bar-play"), egui::Sense::click());
-        p.rect_filled(play, rad(16.), if r.is_pointer_button_down_on() { t.ax.gamma_multiply(0.85) } else { t.ax });
-        icon(ui, icon!("play"), pos2(play.min.x + 19., cy), 14., t.on_ax);
-        p.text(pos2(play.min.x + 12. + 14. + 6., cy), Align2::LEFT_CENTER, "Play", font_w(12.5, Weight::Semi), t.on_ax);
+        if crate::liquid::is_on_glass() {
+            let pe = crate::liquid::PressEffect::update(ui, &r, 1.0);
+            let body = pe.rect;
+            p.rect_filled(body, rad(body.height() * 0.5), if r.is_pointer_button_down_on() { t.ax.gamma_multiply(0.85) } else { t.ax });
+            icon(ui, ic, pos2(body.min.x + 19., body.center().y), 14. * pe.scale, t.on_ax);
+            p.text(pos2(body.min.x + 12. + 14. + 6., body.center().y), Align2::LEFT_CENTER, word, font_w(12.5 * pe.scale, Weight::Semi), t.on_ax);
+        } else {
+            p.rect_filled(play, rad(16.), if r.is_pointer_button_down_on() { t.ax.gamma_multiply(0.85) } else { t.ax });
+            icon(ui, ic, pos2(play.min.x + 19., cy), 14., t.on_ax);
+            p.text(pos2(play.min.x + 12. + 14. + 6., cy), Align2::LEFT_CENTER, word, font_w(12.5, Weight::Semi), t.on_ax);
+        }
         if r.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         if r.clicked() {
-            self.touch_page();
-            self.pl.play_tracks(ui.ctx(), tracks, 0, false);
+            self.play_page(ui.ctx(), tracks, ours);
         }
         let mut x = play.max.x + 8.;
-        if icon_button(ui, &t, "bar-shuffle", pos2(x + 16., cy), 32., icon!("shuf"), 16., t.tm).clicked() {
+        let shuf_hit = if crate::liquid::is_on_glass() {
+            crate::liquid::desktop_icon_button(ui, &t, "bar-shuffle", Rect::from_center_size(pos2(x + 16., cy), vec2(32., 32.)), icon!("shuf"), 16., crate::liquid::MaterialKind::Regular, None, t.tm, false)
+        } else {
+            icon_button(ui, &t, "bar-shuffle", pos2(x + 16., cy), 32., icon!("shuf"), 16., t.tm)
+        };
+        if shuf_hit.clicked() {
             self.touch_page();
             self.pl.play_tracks(ui.ctx(), tracks, 0, true);
         }
         x += 40.;
         if let Some(it) = page_item {
             let more = Rect::from_min_size(pos2(x, ay), vec2(32., 32.));
-            if icon_button(ui, &t, "bar-more", more.center(), 32., icon!("more"), 16., t.tm).clicked() {
+            let more_hit = if crate::liquid::is_on_glass() {
+                crate::liquid::desktop_icon_button(ui, &t, "bar-more", more, icon!("more"), 16., crate::liquid::MaterialKind::Regular, None, t.tm, false)
+            } else {
+                icon_button(ui, &t, "bar-more", more.center(), 32., icon!("more"), 16., t.tm)
+            };
+            if more_hit.clicked() {
                 self.toggle_menu(Some(more), (pos2(more.min.x, more.max.y + 6.), Target::Item(it.clone())));
             }
             x += 40.;
         }
-        if searchable && show_find {
+        if searchable {
             self.find_box(ui, Rect::from_min_size(pos2(x, ay), vec2(bar_find_w, 32.)));
         }
     }
@@ -647,13 +832,13 @@ impl App {
         let covers = offline || local_artist || self.route == Route::Album && matches!(self.sel.as_ref().map(|s| s.0), Some("playlists" | "spotify"));
         let look = if covers { Look { cover_w: self.cover_px(), open: !(offline || local_artist), album: true } } else { Look { cover_w: 0., open: false, album: false } };
         let rh = if covers { self.cover_row_h() } else if self.opts.compact { 34. } else { ROW_H };
-        let (tl, tr) = (card.min.x + 6., card.max.x - 6.);
+        let (tl, tr) = (card.min.x + page_x() - 10., card.max.x - page_x() + 10.);
         let list = card;
         let mut lui = App::region(ui, list);
         lui.spacing_mut().item_spacing = vec2(0., 0.);
-        // Header clicks sort the list: (column, ascending); kept per page so it survives a visit elsewhere.
+        // How the list is sorted: (column, ascending), set by the sort menu; kept per page so it survives a visit elsewhere.
         let sort_id = ui.scope_id().with(("sort", self.route, &self.sel));
-        let mut sort: Option<(usize, bool)> = ui.ctx().data(|d| d.get_temp(sort_id)).flatten();
+        let sort: Option<(usize, bool)> = ui.ctx().data(|d| d.get_temp(sort_id)).flatten();
         if self.pick_scope != Some(sort_id) {
             self.picked.clear();
             self.pick_scope = Some(sort_id);
@@ -679,41 +864,49 @@ impl App {
         });
         let order = shown.as_ref().map(|v| &v.0);
         let tracks = shown.as_ref().map_or(tracks, |v| &v.1[..]);
-        let shown_sort = sort;
-        let n = tracks.len();
+        let (all, n) = (order.map_or(tracks.len(), |_| usize::MAX), tracks.len());
         let breaks = if order.is_none() { disc_breaks(tracks) } else { vec![] };
         // Offline listening: one chip per source (with "All" first) once the downloads come from more than one.
         let chips_id = egui::Id::unique("offline-chips");
         let (labels, cur_chip): (Vec<String>, usize) = if offline { ui.ctx().data(|d| d.get_temp(chips_id)).unwrap_or_default() } else { Default::default() };
         let chips_h = if labels.len() > 2 { CHIPS_H } else { 0. };
         let strip = if offline { STRIP_H + chips_h } else { 0. };
-        let base = HERO_H + strip + HEAD;
+        // An album's songs fill a wide page in two columns, read down the first and then the second; discs keep to one.
+        let cols = if !covers && breaks.is_empty() && n > 3 && tr - tl >= TWO_COLS + 20. { 2 } else { 1 };
+        let lines = n.div_ceil(cols);
+        let hero_h = self.hero_box(ui.ctx(), card).0;
+        let inset = self.page_top_inset();
+        // A lone song has nothing to sort or search.
+        let head_h = if all > 1 { HEAD } else { 28. };
+        let base = hero_h + strip + head_h;
         let sa = ScrollArea::vertical().id_salt(("tracks", self.route, &self.sel)).auto_shrink(false).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
         let sa = match crate::gfx::page_bar_set(&lui) {
             Some(o) => sa.vertical_scroll_offset(o),
             None => sa,
         };
         let out = sa.show_viewport(&mut lui, |ui, vp| {
-            ui.add_space(HERO_H);
+            ui.add_space(hero_h);
             if offline {
                 let (_, r) = ui.allocate_space(vec2(list.width(), STRIP_H));
-                self.storage_strip(ui, Rect::from_min_max(pos2(tl + 16., r.min.y + 6.), pos2(tr - 16., r.max.y - 12.)));
+                self.storage_strip(ui, Rect::from_min_max(pos2(tl + 10., r.min.y + 6.), pos2(tr - 10., r.max.y - 12.)));
                 if chips_h > 0. {
                     let (_, r) = ui.allocate_space(vec2(list.width(), chips_h));
                     let names: Vec<&str> = labels.iter().map(String::as_str).collect();
-                    let sel = self.chips(ui, "offline-src", tl + 16., r.min.y, &names, cur_chip);
+                    let sel = self.chips(ui, "offline-src", tl + 10., r.min.y, &names, cur_chip);
                     if sel != cur_chip {
                         ui.ctx().data_mut(|d| d.insert_temp(chips_id, (labels.clone(), sel)));
                         ui.ctx().request_repaint();
                     }
                 }
             }
-            let (_, head) = ui.allocate_space(vec2(list.width(), HEAD));
-            self.table_head(ui, head.min.y + 14., tl, tr, look, Some(&mut sort));
+            let (_, head) = ui.allocate_space(vec2(list.width(), head_h));
+            if all > 1 {
+                self.sort_strip(ui, Rect::from_min_size(pos2(tl + 10., head.min.y + 28.), vec2(tr - tl - 20., 36.)), sort_id, sort, vp.min.y <= hero_h - inset);
+            }
             // Rows are virtualized by hand (not `show_rows`) so the footer can follow the last one.
             // Dividers make rows later than the first disc sit lower, so the range errs wide: starting as if all of them were above, ending as if none were.
             let pad = DISC_H * breaks.len() as f32;
-            let (first, last) = ((((vp.min.y - base - pad).max(0.) / rh) as usize).min(n), ((((vp.max.y - base).max(0.) / rh).ceil() as usize) + 1).min(n));
+            let (first, last) = ((((vp.min.y - base - pad).max(0.) / rh) as usize).min(lines), ((((vp.max.y - base).max(0.) / rh).ceil() as usize) + 1).min(lines));
             if let Some((kind, id)) = self.sel.as_ref().map(|s| (s.0, s.1.as_str())).filter(|(kind, id)| *kind == "spotify" || id.starts_with("spotify:")) {
                 let pad = 16;
                 let start = first.saturating_sub(pad);
@@ -736,47 +929,74 @@ impl App {
                 if breaks.binary_search(&w[0]).is_ok() {
                     self.disc_divider(ui, tracks[w[0]].disc.unwrap_or(0), (tl, tr));
                 }
-                acts.merge(self.track_rows(ui, "table", tracks, w[0]..w[1], (tl, tr), rh, look));
+                acts.merge(self.track_grid(ui, "table", tracks, w[0]..w[1], (tl, tr), rh, look, cols));
             }
-            ui.add_space((n - last) as f32 * rh + DISC_H * (breaks.len() - breaks.partition_point(|&b| b < last)) as f32);
+            ui.add_space((lines - last) as f32 * rh + DISC_H * (breaks.len() - breaks.partition_point(|&b| b < last)) as f32);
             if n == 0 && !query.is_empty() {
                 let (_, r) = ui.allocate_space(vec2(list.width(), ROW_H));
-                trunc(ui.painter(), pos2(tl + 12., r.center().y), tr - tl - 24., "No songs match your search.", font(13.), self.t.tm);
+                trunc(ui.painter(), pos2(tl + 10., r.center().y), tr - tl - 20., "No songs match your search.", font(13.), self.t.tm);
             }
             if let Some((artist_id, own, note)) = footer {
-                self.track_footer(ui, (card.min.x + 14., card.width() - 28., list.width()), tracks, artist_id, own, note);
+                self.track_footer(ui, (card.min.x + page_x() - 8., card.width() - 2. * page_x() + 16., list.width()), tracks, artist_id, own, note);
             }
             ui.add_space(crate::gfx::MINI_GUTTER);
             acts
         });
-        scroll_fades(&lui, &out, self.t.s1);
-        crate::gfx::page_bar(&lui, out.id, &out, card.min.y + (HERO_H - out.state.clamped_offset().y).max(HERO_MIN), self.t.tf);
+        self.page_scroll_fades(&lui, &out);
+        crate::gfx::page_bar(&lui, out.id, &out, card.min.y + (hero_h - out.state.clamped_offset().y).max(inset + HERO_MIN), self.t.tf);
         self.apply_acts(ui, tracks, out.inner, look);
         self.table_keys(ui, tracks);
         // A new query starts from the first match, not from wherever the full list was scrolled to.
         if find.query != find.seen {
-            if out.state.clamped_offset().y > HERO_H - HERO_MIN {
-                ui.ctx().data_mut(|d| d.insert_temp(lui.scope_id().with("page-bar-set"), HERO_H - HERO_MIN));
+            if out.state.clamped_offset().y > hero_h - inset - HERO_MIN {
+                ui.ctx().data_mut(|d| d.insert_temp(lui.scope_id().with("page-bar-set"), hero_h - inset - HERO_MIN));
                 ui.ctx().request_repaint();
             }
             ui.ctx().data_mut(|d| d.get_temp_mut_or_default::<Find>(find_id).seen = find.query.clone());
         }
-        if sort != shown_sort {
-            ui.ctx().data_mut(|d| d.insert_temp(sort_id, sort));
-            ui.ctx().request_repaint();
-        }
         out.state.clamped_offset().y
+    }
+
+    /// Above a song list: how it is sorted, which opens a menu, and its search at the right end (`find`: while the pinned bar has none).
+    fn sort_strip(&mut self, ui: &mut egui::Ui, r: Rect, id: egui::Id, sort: Option<(usize, bool)>, find: bool) {
+        let t = self.t;
+        let (col, asc) = sort.unwrap_or((0, true));
+        let label = match col { 0 => SORTS[0].to_string(), c => format!("{} {}", SORTS[c], if asc { "↑" } else { "↓" }) };
+        let lw = text_w(ui.painter(), &label, font(14.));
+        let b = Rect::from_min_size(r.min, vec2(lw + 20., r.height()));
+        let hit = press(ui, "sort", b.expand2(vec2(8., 0.)));
+        if self.ctx_menu.is_none() {
+            crate::tip::tip(&hit, &t, "Sort songs", false);
+        }
+        let c = if hit.hovered() { t.tx } else { t.tm };
+        ui.painter().text(b.left_center(), Align2::LEFT_CENTER, label, font(14.), c);
+        icon(ui, icon!("sort"), pos2(b.max.x - 7., b.center().y), 14., c);
+        if hit.clicked() {
+            self.toggle_menu(Some(b), (b.left_bottom(), Target::Sort(id)));
+        }
+        if find {
+            let k = self.find_k(ui.ctx());
+            let w = egui::lerp(36.0..=FIND_W.min(r.width() - b.width() - 24.), k);
+            let right = r.max.x + 8. * (1. - k);
+            self.find_box(ui, Rect::from_min_max(pos2(right - w, r.min.y), pos2(right, r.max.y)));
+        }
     }
 
     fn disc_divider(&self, ui: &mut egui::Ui, disc: u32, (tl, tr): (f32, f32)) {
         let (_, r) = ui.allocate_space(vec2(tr - tl + 12., DISC_H));
-        let (x, y) = (tl + NUM_X + 16., r.center().y + 4.);
+        let (x, y) = (tl + NUM_X, r.center().y + 4.);
         icon(ui, icon!("alb"), pos2(x, y), 14., self.t.tf);
         ui.painter().text(pos2(x + 14., y), Align2::LEFT_CENTER, format!("Disc {disc}"), font_w(11.5, Weight::Semi), self.t.tf);
     }
 
     fn find_id(&self) -> egui::Id {
         egui::Id::unique(("find", self.route, &self.sel))
+    }
+
+    /// How far the song search has grown from its icon into its field.
+    fn find_k(&self, ctx: &egui::Context) -> f32 {
+        let open = ctx.data(|d| d.get_temp::<Find>(self.find_id())).is_some_and(|f| f.open);
+        ctx.calm_bool_ease(self.find_id().with("grow"), open, 0.18, ease_out)
     }
 
     /// Playlist search at the right end of the header, in `r`: an icon until clicked (or Ctrl F), then a field.
@@ -796,21 +1016,37 @@ impl App {
         }
         if !f.open {
             let s = r.height();
-            if icon_button(ui, &t, "find", pos2(r.max.x - s / 2., r.center().y), s, icon!("search"), if s <= 32. { 16. } else { 18. }, t.tm).clicked() {
+            // Still shrinking: keep the field's fill behind the icon.
+            if r.width() > s + 0.5 {
+                let bg = if crate::liquid::is_on_glass() { crate::liquid::SurfaceColors::glass_fill(t.dark as u8 as f32) } else { t.s2 };
+                ui.painter().rect_filled(r, rad(s * 0.5), bg);
+            }
+            let hit = if crate::liquid::is_on_glass() {
+                crate::liquid::desktop_icon_button(ui, &t, "find", Rect::from_center_size(pos2(r.min.x + s / 2., r.center().y), vec2(s, s)), icon!("search"), if s <= 32. { 16. } else { 18. }, crate::liquid::MaterialKind::Regular, None, t.tm, false)
+            } else {
+                icon_button(ui, &t, "find", pos2(r.min.x + s / 2., r.center().y), s, icon!("search"), if s <= 32. { 16. } else { 18. }, t.tm)
+            };
+            if hit.clicked() {
                 (f.open, f.grab) = (true, true);
             }
         } else {
             if std::mem::take(&mut f.grab) {
                 ui.memory_mut(|m| m.request_focus(id));
             }
-            ui.painter().rect_filled(r, rad(8.), t.s2);
+            let on_glass = crate::liquid::is_on_glass();
+            let fr = r.height() * 0.5;
+            let bg = if on_glass { crate::liquid::SurfaceColors::glass_fill(t.dark as u8 as f32) } else { t.s2 };
+            ui.painter().rect_filled(r, rad(fr), bg);
             if ui.memory(|m| m.has_focus(id)) {
-                ui.painter().rect_stroke(r, rad(8.), egui::Stroke::new(2., t.ax), egui::StrokeKind::Inside);
+                ui.painter().rect_stroke(r, rad(fr), egui::Stroke::new(2., t.ax), egui::StrokeKind::Inside);
             }
             icon(ui, icon!("search"), pos2(r.min.x + 18., r.center().y), 16., t.tm);
-            let edit = Rect::from_min_max(pos2(r.min.x + 34., r.min.y), pos2(r.max.x - 8., r.max.y));
-            ui.put(edit, egui::TextEdit::singleline(&mut f.query).id(id).frame(egui::Frame::NONE).align(Align2::LEFT_CENTER)
-                .font(font(12.5)).hint_text(egui::RichText::new("Search in playlist").color(t.tm)).desired_width(edit.width()));
+            let edit = Rect::from_min_max(pos2(r.min.x + 34., r.min.y), pos2((r.max.x - 12.).max(r.min.x + 35.), r.max.y));
+            // A child ui: `put` on the page's own would move its cursor and pull the list up.
+            let mut field = ui.new_child(egui::UiBuilder::new().max_rect(edit));
+            field.set_clip_rect(r.intersect(ui.clip_rect()));
+            field.put(edit, egui::TextEdit::singleline(&mut f.query).id(id).frame(egui::Frame::NONE).align(Align2::LEFT_CENTER)
+                .font(font(12.5)).hint_text(egui::RichText::new("Find a song").color(t.tm)).desired_width(edit.width()));
             f.open = !f.query.is_empty() || ui.memory(|m| m.has_focus(id));
         }
         if (f.query.clone(), f.open) != before {
@@ -859,7 +1095,7 @@ impl App {
         let (labels, picked, songs, ready, sub) = &*page;
         ui.ctx().data_mut(|d| d.insert_temp(chips_id, (labels.clone(), *picked)));
         let off = if songs.is_empty() {
-            self.note(ui, card, card.min.y + HERO_H - 30., "Nothing saved yet. Right-click a song and pick Download.");
+            self.note(ui, card, card.min.y + self.hero_box(ui.ctx(), card).0, "Nothing saved yet. Right-click a song and pick Download.");
             0.
         } else {
             self.tracks_table(ui, card, songs, None)
@@ -937,50 +1173,6 @@ impl App {
         }
     }
 
-    /// "# TITLE ARTIST TIME" with its rule, centred on `hy`. With `sort`, the labels are buttons: a click on a column
-    /// cycles ascending, descending, off; "#" turns sorting off.
-    pub fn table_head(&self, ui: &egui::Ui, hy: f32, tl: f32, tr: f32, look: Look, mut sort: Option<&mut Option<(usize, bool)>>) {
-        let (t, p) = (self.t, ui.painter());
-        let cols = columns(tl, tr - tl, look.num(), look.album);
-        let head = font_w(11., Weight::Semi);
-        let cur = sort.as_deref().copied().flatten();
-        for (i, label) in ["#", "TITLE", "ARTIST", "ALBUM", "TIME"].iter().enumerate() {
-            let (cx, cw) = cols[i];
-            if i == 3 && !look.album {
-                continue;
-            }
-            let hit = sort.is_some().then(|| press(ui, ("head", i), Rect::from_min_size(pos2(cx - 4., hy - 12.), vec2(cw + 8., 24.))));
-            let active = cur.filter(|c| c.0 == i);
-            let col = if active.is_some() || hit.as_ref().is_some_and(|h| h.hovered()) { t.tx } else { t.tf };
-            if i == 0 {
-                p.text(pos2(cx + NUM_X, hy), Align2::CENTER_CENTER, label, head.clone(), col);
-            } else if i == 4 {
-                p.text(pos2(cx + cw, hy), Align2::RIGHT_CENTER, label, head.clone(), col);
-            } else {
-                p.text(pos2(cx, hy), Align2::LEFT_CENTER, label, head.clone(), col);
-            }
-            if let Some((_, asc)) = active {
-                // Caret beside the label (left of it for the right-aligned TIME).
-                let w = text_w(p, label, head.clone());
-                let x = if i == 4 { cx + cw - w - 9. } else { cx + w + 9. };
-                let d = if asc { -2. } else { 2. };
-                p.add(egui::Shape::line(vec![pos2(x - 3.5, hy - d), pos2(x, hy + d), pos2(x + 3.5, hy - d)], (1.5, t.tx)));
-            }
-            if let (Some(s), Some(h)) = (sort.as_deref_mut(), hit) {
-                if h.clicked() {
-                    *s = match (i, *s) {
-                        (0, _) => None,
-                        (_, Some((c, true))) if c == i => Some((i, false)),
-                        (_, Some((c, false))) if c == i => None,
-                        _ => Some((i, true)),
-                    };
-                }
-            }
-        }
-        p.line_segment([pos2(tl + 12., hy + 14.), pos2(tr - 12., hy + 14.)], (1., t.s2));
-    }
-
-    /// Rows `range` of `tracks`, stacked down `ui` between x `tl..tr`; `sid` keeps two tables on a page apart.
     /// Row height of lists with covers (search songs, playlists), following the density setting.
     pub fn cover_row_h(&self) -> f32 {
         if self.opts.compact { COVER_ROW_COMPACT } else { COVER_ROW_H }
@@ -999,136 +1191,162 @@ impl App {
         }
     }
 
-    pub fn track_rows(&mut self, ui: &mut egui::Ui, sid: &'static str, tracks: &[Track], range: std::ops::Range<usize>, (tl, tr): (f32, f32), rh: f32, look: Look) -> Acts {
-        let t = self.t;
-        let cols = columns(tl, tr - tl, look.num(), look.album);
-        let time = ui.ctx().input(|i| i.time) as f32;
-        let mut a = Acts::default();
+    /// Rows `range` of `tracks`, stacked down `ui` between x `tl..tr`; `sid` keeps two tables on a page apart.
+    pub fn track_rows(&mut self, ui: &mut egui::Ui, sid: &'static str, tracks: &[Track], range: std::ops::Range<usize>, x: (f32, f32), rh: f32, look: Look) -> Acts {
+        self.track_grid(ui, sid, tracks, range, x, rh, look, 1)
+    }
+
+    /// `track_rows` in `cols` columns, each read top to bottom; `lines` are the lines across them all.
+    #[allow(clippy::too_many_arguments)]
+    pub fn track_grid(&mut self, ui: &mut egui::Ui, sid: &'static str, tracks: &[Track], lines: std::ops::Range<usize>, (tl, tr): (f32, f32), rh: f32, look: Look, cols: usize) -> Acts {
+        const GAP: f32 = 44.;
+        let mut a = Acts { table: sid == "table", ..Default::default() };
         // A playlist or album from one source says so once, in its header; rows only say it when the list mixes sources.
         let mixed = crate::sources::mixed(tracks.iter().map(|t| t.source.as_str()));
-        for ix in range {
+        let (per, w) = (tracks.len().div_ceil(cols), (tr - tl - GAP * (cols - 1) as f32) / cols as f32);
+        for line in lines {
             let (_, r) = ui.allocate_space(vec2(tr - tl + 12., rh));
-            let row = Rect::from_min_max(pos2(tl, r.min.y), pos2(tr, r.max.y));
-            // Even-numbered rows (2nd, 4th, ...) sit on a brighter band. Hover is read off the pointer position, not the
-            // row's own response, so the row stays lit while the pointer is over a button or link inside it.
-            let hot = ui.rect_contains_pointer(row);
-            let band = if hot { t.s2 } else { t.s1.lerp_to_gamma(t.s2, 0.5) };
-            let table = sid == "table";
-            a.table = table;
-            let chosen = table && self.picked.contains(&tracks[ix].id);
-            let band = if chosen { t.s1.lerp_to_gamma(t.ax, if hot { 0.34 } else { 0.26 }) } else { band };
-            let hit = tonal(ui, &t, (sid, "row", ix), row, 8., (hot || chosen || ix % 2 == 1).then_some(band));
-            if hit.clicked() {
-                let m = ui.input(|i| i.modifiers);
-                if table && (m.command || m.shift) {
-                    self.pick(tracks, ix, m);
-                } else {
-                    a.clicked = Some(ix);
-                    if table {
-                        self.picked.clear();
-                        self.pick_anchor = ix;
-                    }
-                }
-            }
-            if let (true, Some(pos)) = (hit.secondary_clicked(), hit.interact_pointer_pos()) {
-                a.menu = Some((pos, ix));
-            }
-            let tk = &tracks[ix];
-            let pending = tk.resolving;
-            // Offline listening: a song still downloading shows its progress on the cover and can't be played yet.
-            let dl = if self.route == Route::Downloads { crate::downloads::live(tk) } else { None };
-            let dim = pending || tk.unavailable || dl.is_some_and(|d| d.done.is_none());
-            let cur = self.pl.is_current(tk);
-            let playing = cur && self.pl.playing;
-            // The equaliser is the only continuous animation, repainted at ~30fps.
-            a.playing |= playing;
-            let cy = row.center().y;
-            let p = &ui.painter().clone();
-            if look.cover_w > 0. {
-                let mut cover = Rect::from_min_size(pos2(cols[0].0 + 26., cy - (rh - COVER_PAD) / 2.), vec2(look.cover_w, rh - COVER_PAD));
-                p.text(pos2(cols[0].0 + NUM_X, cy), Align2::CENTER_CENTER, tk.track_no.map_or(ix + 1, |n| n as usize), font(13.), if dim { t.tf } else { t.tm });
-                // A wide thumbnail (a video) is shown whole, letterboxed in its slot, instead of cropped to fill it.
-                let wide = tk.thumbnail.as_deref().and_then(|u| wide_aspect(ui.ctx(), u, cover.size())).filter(|a| *a > 1.3 && look.cover_w <= rh - COVER_PAD);
-                if let Some(a) = wide {
-                    cover = Rect::from_center_size(cover.center(), vec2(cover.width(), cover.width() / a));
-                }
-                if let Some(d) = dl {
-                    self.download_cover(ui, tk.thumbnail.as_deref(), cover, d);
-                } else {
-                    self.thumb(ui, tk.thumbnail.as_deref(), cover, 6.);
-                    if dim {
-                        p.rect_filled(cover, rad(6.), Color32::from_black_alpha(150));
-                        if pending {
-                            spinner(p, cover.center(), (rh - COVER_PAD) * 0.22, time, Color32::WHITE);
-                        }
-                    } else if cur {
-                        p.rect_filled(cover, rad(6.), Color32::from_black_alpha(120));
-                        equaliser(p, cover.center().x - 5., cy, time, playing, Color32::WHITE);
-                    } else if hot {
-                        p.rect_filled(cover, rad(6.), Color32::from_black_alpha(120));
-                        icon(ui, icon!("play"), cover.center(), 18., Color32::WHITE);
-                    }
-                }
-                // Rows with their own cover open the song's album; the cover plays it.
-                if hot && !dim && press(ui, (sid, "row-play", ix), cover).clicked() {
-                    a.play = Some(ix);
-                }
-            } else if cur {
-                equaliser(p, cols[0].0 + NUM_X - 5., cy, time, playing, t.ax);
-            } else if pending {
-                spinner(p, pos2(cols[0].0 + NUM_X, cy), 7., time, Color32::WHITE);
-            } else if hot {
-                icon(ui, icon!("play"), pos2(cols[0].0 + NUM_X, cy), 14., t.tx);
-            } else {
-                p.text(pos2(cols[0].0 + NUM_X, cy), Align2::CENTER_CENTER, tk.track_no.map_or(ix + 1, |n| n as usize), font(13.), t.tm);
-            }
-            let title_col = if dim { t.tf } else if cur { t.ax } else { t.tx };
-            title_trunc(ui, p, pos2(cols[1].0, cy), cols[1].1, &tk.title, if cur && !dim { font_w(14., Weight::Semi) } else { font_w(14., Weight::Medium) }, title_col, tk.explicit.then_some((15., if dim { t.tf } else { t.tm })));
-            // The first artist links to its page; the rest of the credit follows in plain text.
-            let known = tk.artists.first().filter(|a| !a.is_empty());
-            let first_artist = known.map_or(crate::data::UNKNOWN_ARTIST, String::as_str);
-            let rest = if tk.artists.len() > 1 { format!(", {}", tk.artists[1..].join(", ")) } else { String::new() };
-            // Saved for offline listening (from this or another source); the list that is the downloads says so already.
-            let saved = self.route != Route::Downloads && tk.source != crate::local::SOURCE && crate::downloads::has(tk);
-            let bw = if saved { downloaded_badge(ui, &t, pos2(cols[2].0 + 7., cy)) } else { 0. };
-            let sdx = bw + self.source_mark(ui, mixed.then_some(tk.source.as_str()), cols[2].0 + bw, cy, if dim { t.tf } else { t.tm });
-            let (ax0, aw) = (cols[2].0 + sdx, cols[2].1 - sdx);
-            let fw = text_w(p, first_artist, font(13.)).min(aw);
-            let ar = Rect::from_min_size(pos2(ax0, cy - 9.), vec2(fw, 18.));
-            let link = !dim && tk.artist_id.is_some() && known.is_some();
-            let over = link && ui.rect_contains_pointer(ar);
-            let p = ui.painter();
-            trunc(p, pos2(ax0, cy), aw, first_artist, font(13.), if over { t.tx } else if dim { t.tf } else { t.tm });
-            if over {
-                p.line_segment([ar.left_bottom() + vec2(0., -1.), ar.right_bottom() + vec2(0., -1.)], (1., t.tx));
-            }
-            if fw < aw - 8. {
-                trunc(p, pos2(ax0 + fw, cy), aw - fw, &rest, font(13.), if dim { t.tf } else { t.tm });
-            }
-            if link && press(ui, (sid, "row-artist", ix), ar).clicked() {
-                a.artist = tk.artist_id.clone();
-            }
-            if look.album {
-                trunc(ui.painter(), pos2(cols[3].0, cy), cols[3].1, tk.album.as_deref().unwrap_or(""), font(13.), if dim { t.tf } else { t.tm });
-            }
-            ui.painter().text(pos2(cols[4].0 + cols[4].1, cy), Align2::RIGHT_CENTER, tk.dur(), font(13.), if dim { t.tf } else { t.tm });
-            // Fav and more: shown on hover (the fav star stays while liked).
-            let likable = self.sources.can(&tk.source, "like");
-            let liked = likable && self.data.is_liked(tk);
-            if hot || liked {
-                if likable {
-                    let col = if liked { t.ax } else { t.tm };
-                    if icon_button(ui, &t, (sid, "row-fav", ix), pos2(cols[5].0 + 14., cy), 28., if liked { icon!("starf") } else { icon!("star") }, 16., col).clicked() {
-                        a.like = Some(ix);
-                    }
-                }
-                let more = pos2(cols[5].0 + 46., cy);
-                if icon_button(ui, &t, (sid, "row-more", ix), more, 28., icon!("more"), 16., t.tm).clicked() {
-                    a.menu = Some((pos2(more.x - 14., more.y + 16.), ix));
+            for c in 0..cols {
+                let ix = line + c * per;
+                if ix < tracks.len() {
+                    let row = Rect::from_min_size(pos2(tl + c as f32 * (w + GAP), r.min.y), vec2(w, r.height()));
+                    self.track_row(ui, sid, tracks, ix, row, look, self.opts.stripes && line % 2 == 1, mixed, &mut a);
                 }
             }
         }
         a
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn track_row(&mut self, ui: &mut egui::Ui, sid: &'static str, tracks: &[Track], ix: usize, row: Rect, look: Look, stripe: bool, mixed: bool, a: &mut Acts) {
+        let (t, rh, c) = (self.t, row.height(), cells(row, look));
+        let tk = &tracks[ix];
+        // Hover is read off the pointer position, not the row's own response, so the row stays lit while the pointer is
+        // over a button or link inside it.
+        let hot = ui.rect_contains_pointer(row);
+        let chosen = a.table && self.picked.contains(&tk.id);
+        let hit = ui.interact(row, ui.scope_id().with((sid, "row", ix)), egui::Sense::click());
+        let band = if chosen { t.ax.gamma_multiply(if hot { 0.34 } else { 0.26 }) } else { t.tx.gamma_multiply(if hit.is_pointer_button_down_on() { 0.13 } else if hot { 0.09 } else if stripe { 0.04 } else { 0. }) };
+        ui.painter().rect_filled(row, rad(10.), band);
+        if hit.clicked() {
+            let m = ui.input(|i| i.modifiers);
+            if a.table && (m.command || m.shift) {
+                self.pick(tracks, ix, m);
+            } else {
+                a.clicked = Some(ix);
+                if a.table {
+                    self.picked.clear();
+                    self.pick_anchor = ix;
+                }
+            }
+        }
+        if let (true, Some(pos)) = (hit.secondary_clicked(), hit.interact_pointer_pos()) {
+            a.menu = Some((pos, ix));
+        }
+        let pending = tk.resolving;
+        // Offline listening: a song still downloading shows its progress on the cover and can't be played yet.
+        let dl = if self.route == Route::Downloads { crate::downloads::live(tk) } else { None };
+        let dim = pending || tk.unavailable || dl.is_some_and(|d| d.done.is_none());
+        let cur = self.pl.is_current(tk);
+        let playing = cur && self.pl.playing;
+        // The equaliser is the only continuous animation, repainted at ~30fps.
+        a.playing |= playing;
+        let time = ui.input(|i| i.time) as f32;
+        let cy = row.center().y;
+        let p = &ui.painter().clone();
+        let faint = if dim { t.tf } else { t.tm };
+        if look.cover_w > 0. {
+            let mut cover = Rect::from_min_size(pos2(row.min.x + 10., cy - (rh - COVER_PAD) / 2.), vec2(look.cover_w, rh - COVER_PAD));
+            // A wide thumbnail (a video) is shown whole, letterboxed in its slot, instead of cropped to fill it.
+            let wide = tk.thumbnail.as_deref().and_then(|u| wide_aspect(ui.ctx(), u, cover.size())).filter(|a| *a > 1.3 && look.cover_w <= rh - COVER_PAD);
+            if let Some(a) = wide {
+                cover = Rect::from_center_size(cover.center(), vec2(cover.width(), cover.width() / a));
+            }
+            if let Some(d) = dl {
+                self.download_cover(ui, tk.thumbnail.as_deref(), cover, d);
+            } else {
+                self.thumb(ui, tk.thumbnail.as_deref(), cover, 7.);
+                if dim {
+                    p.rect_filled(cover, rad(7.), Color32::from_black_alpha(150));
+                    if pending {
+                        spinner(p, cover.center(), (rh - COVER_PAD) * 0.22, time, Color32::WHITE);
+                    }
+                } else if cur {
+                    p.rect_filled(cover, rad(7.), Color32::from_black_alpha(120));
+                    equaliser(p, cover.center().x - 5., cy, time, playing, Color32::WHITE);
+                } else if hot {
+                    p.rect_filled(cover, rad(7.), Color32::from_black_alpha(120));
+                    icon(ui, icon!("play"), cover.center(), 18., Color32::WHITE);
+                }
+            }
+            // Rows with their own cover open the song's album; the cover plays it.
+            if hot && !dim && press(ui, (sid, "row-play", ix), cover).clicked() {
+                a.play = Some(ix);
+            }
+        } else {
+            let at = pos2(row.min.x + NUM_X, cy);
+            if cur {
+                equaliser(p, at.x - 5., cy, time, playing, t.ax);
+            } else if pending {
+                spinner(p, at, 7., time, Color32::WHITE);
+            } else if hot {
+                icon(ui, icon!("play"), at, 14., t.tx);
+            } else {
+                p.text(at, Align2::CENTER_CENTER, tk.track_no.map_or(ix + 1, |n| n as usize), font(13.5), t.tm);
+            }
+        }
+
+        // Under the title: the artist, whose page it links to. An album's rows name one only when it is not the album's own,
+        // and an artist's top songs name their album instead.
+        let (x, mut w) = c.title;
+        // Saved for offline listening (from this or another source); the list that is the downloads says so already.
+        if self.route != Route::Downloads && tk.source != crate::local::SOURCE && crate::downloads::has(tk) {
+            downloaded_badge(ui, &t, pos2(c.star - 26., cy));
+            if c.album.is_none() {
+                w -= 24.;
+            }
+        }
+        let album = tk.album.as_deref().unwrap_or("");
+        let under_album = sid == "top-songs";
+        let named = if under_album { !album.is_empty() } else { look.cover_w > 0. || tk.artists.len() > 1 || tk.artists.first() != tracks[0].artists.first() };
+        let two = named && rh >= 40.;
+        let title_col = if dim { t.tf } else if cur { t.ax } else { t.tx };
+        title_trunc(ui, p, pos2(x, if two { cy - 9. } else { cy }), w, &tk.title, font_w(14.5, if cur && !dim { Weight::Semi } else { Weight::Medium }), title_col, tk.explicit.then_some((15., faint)));
+        if two && under_album {
+            trunc(p, pos2(x, cy + 10.), w, album, font(13.), faint);
+        } else if two {
+            let sy = cy + 10.;
+            let known = tk.artists.first().filter(|a| !a.is_empty());
+            let first_artist = known.map_or(crate::data::UNKNOWN_ARTIST, String::as_str);
+            let sdx = self.source_mark(ui, mixed.then_some(tk.source.as_str()), x, sy, faint);
+            let (ax0, aw) = (x + sdx, w - sdx);
+            let ar = trunc(p, pos2(ax0, sy), aw, first_artist, font(13.), Color32::TRANSPARENT);
+            let link = !dim && tk.artist_id.is_some() && known.is_some();
+            let over = link && ui.rect_contains_pointer(ar);
+            trunc(p, pos2(ax0, sy), aw, first_artist, font(13.), if over { t.tx } else { faint });
+            if over {
+                p.line_segment([ar.left_bottom() + vec2(0., -1.), ar.right_bottom() + vec2(0., -1.)], (1., t.tx));
+            }
+            if tk.artists.len() > 1 && ar.width() < aw - 8. {
+                trunc(p, pos2(ar.max.x, sy), aw - ar.width(), &format!(", {}", tk.artists[1..].join(", ")), font(13.), faint);
+            }
+            if link && press(ui, (sid, "row-artist", ix), ar).clicked() {
+                a.artist = tk.artist_id.clone();
+            }
+        }
+        if let Some((x, w)) = c.album {
+            trunc(p, pos2(x, cy), w - 24., album, font(13.5), faint);
+        }
+        p.text(pos2(c.dur, cy), Align2::RIGHT_CENTER, tk.dur(), font(13.5), faint);
+        // Fav and more: shown on hover (the fav star stays while liked).
+        let likable = self.sources.can(&tk.source, "like");
+        let liked = likable && self.data.is_liked(tk);
+        if (hot || liked) && likable && icon_button(ui, &t, (sid, "row-fav", ix), pos2(c.star, cy), 32., if liked { icon!("starf") } else { icon!("star") }, 17., if liked { t.ax } else { t.tm }).clicked() {
+            a.like = Some(ix);
+        }
+        if hot && icon_button(ui, &t, (sid, "row-more", ix), pos2(c.more, cy), 32., icon!("more"), 17., t.tm).clicked() {
+            a.menu = Some((pos2(c.more - 14., cy + 16.), ix));
+        }
     }
 
     /// Ctrl click toggles a row, Shift click picks everything from the last clicked row (Ctrl Shift adds it to the rest).

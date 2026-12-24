@@ -14,8 +14,9 @@ pub mod history;
 pub mod ime;
 pub mod home;
 pub mod layout;
+mod lift;
 pub mod library;
-pub mod liquid;
+pub(crate) use crate::liquid;
 pub mod motion;
 pub mod scroll;
 pub mod search;
@@ -44,25 +45,16 @@ pub fn is_phone() -> bool {
 /// Window size of the dev phone: Pixel 9 in CSS px.
 pub const DEV_SIZE: [f32; 2] = [411., 923.];
 
-/// Where the dev phone sits in the window, in points. Tiling compositors ignore the requested window size, so on desktop the
-/// 411x923 frame is centered in whatever window there is, and the points-per-pixel scale is set so it fills it.
+/// Where the phone UI was drawn and at what scale, so screenshots crop to it.
 static FRAME: std::sync::Mutex<Option<(Rect, f32)>> = std::sync::Mutex::new(None);
 
-/// The rect the phone UI is laid out in. On Android this is `full`; on desktop the centered dev frame.
+/// The rect the phone UI is laid out in. On Android this is `full`; on desktop too, so `SERAFIN_PHONE` fills the window
+/// and its size can be changed freely to check other phones and tablets.
 pub fn frame(ctx: &egui::Context, full: Rect) -> Rect {
-    if cfg!(target_os = "android") {
-        return full;
+    if !cfg!(target_os = "android") {
+        *FRAME.lock().unwrap() = Some((full, ctx.pixels_per_point()));
     }
-    let ppp = ctx.pixels_per_point();
-    let (pw, ph) = (full.width() * ppp, full.height() * ppp);
-    let k = (pw / DEV_SIZE[0]).min(ph / DEV_SIZE[1]).max(0.5);
-    if (k - ppp).abs() > 0.01 {
-        ctx.set_pixels_per_point(k);
-        ctx.request_repaint();
-    }
-    let r = Rect::from_center_size(full.center(), egui::vec2(DEV_SIZE[0], DEV_SIZE[1]));
-    *FRAME.lock().unwrap() = Some((r, ppp));
-    r
+    full
 }
 
 /// Saves a screenshot and exits when `SERAFIN_SHOT` is set. Called every frame.
@@ -97,6 +89,8 @@ pub struct State {
     pub dock: shell::Dock,
     pub anim: mini::PlayerAnim,
     pub party: party_ui::PartyUi,
+    /// How far Home is scrolled.
+    pub home_off: f32,
     /// The system's back gesture is holding the player part way down.
     peek: bool,
 }
@@ -170,6 +164,9 @@ impl App {
         let top = full.min.y + m.top;
         let page = Rect::from_min_max(pos2(full.min.x, top), full.max);
         self.phone_search_tick(&ctx);
+        if self.ctx_menu.is_none() {
+            ctx.data_mut(|d| d.remove::<crate::theme::Theme>(player::menu_theme_id()));
+        }
         self.phone_content(ui, page, swipe);
         self.phone_dock_scroll(&ctx);
         let e0 = self.phone.anim.e();
@@ -188,7 +185,7 @@ impl App {
         crate::glass::new_layer(&ctx);
         let (k, dk) = self.phone_dock(ui, full, lift, e, ime);
         self.phone.anim.dock_k = dk;
-        crate::glass::new_layer(&ctx);
+        // The mini player shares the dock's capture; where it covers the dock, the overlap takes its own.
         self.phone_mini(ui, full, 0., shell::lift_for_ime(full, ime, lift) * k);
         crate::glass::new_layer(&ctx);
         self.phone_player(ui, full);
@@ -372,8 +369,15 @@ impl App {
         };
         let full = page.with_min_y(layout::screen(&ctx).min.y);
         let same_bar = !has_detail_header(from == 3, loc.route(), loc.id().is_some()) && !has_detail_header(here.search(), here.route(), here.id().is_some());
-        let fade_r = if same_bar { page.with_min_y(page.min.y + shell::TOP_H) } else { full };
-        ui.painter().rect_filled(fade_r, 0., self.t.s0.gamma_multiply(hidden));
+        let veil = self.t.s0.gamma_multiply(hidden);
+        if same_bar {
+            // All but the corner with the profile picture, which both pages share.
+            let x = page.max.x - 60.;
+            ui.painter().rect_filled(full.with_max_x(x), 0., veil);
+            ui.painter().rect_filled(Rect::from_min_max(pos2(x, page.min.y + shell::TOP_H), full.max), 0., veil);
+        } else {
+            ui.painter().rect_filled(full, 0., veil);
+        }
     }
 
     /// Draws the page `loc`, `dx` to the side of where it rests.
@@ -429,8 +433,15 @@ impl App {
     fn phone_page_top_bar(&mut self, ui: &mut egui::Ui, page: Rect) {
         let status_top = layout::screen(ui.ctx()).min.y;
         let bar = Rect::from_min_size(page.min, vec2(page.width(), shell::TOP_H));
-        ui.painter().rect_filled(bar.with_min_y(status_top), 0., self.t.s0);
-        crate::gfx::fade_up(ui.painter(), Rect::from_min_size(pos2(page.min.x, bar.max.y), vec2(page.width(), 10.)), self.t.s0);
+        // Only the status bar's own text is protected: the page scrolls on under the floating picture.
+        let status = Rect::from_min_max(pos2(page.min.x, status_top), pos2(page.max.x, page.min.y));
+        // At the top of Home there is only its light under the status bar.
+        let k = if self.route == crate::app::Route::Home { (self.phone.home_off / 24.).clamp(0., 1.) } else { 1. };
+        ui.painter().rect_filled(status, 0., self.t.s0.gamma_multiply(0.8 * k));
+        crate::gfx::fade_up(ui.painter(), Rect::from_min_size(status.left_bottom(), vec2(page.width(), 10.)), self.t.s0.gamma_multiply(0.8 * k));
+        if crate::glass::liquid_on() {
+            crate::glass::new_layer(ui.ctx());
+        }
         self.phone_top_bar(ui, bar);
     }
 

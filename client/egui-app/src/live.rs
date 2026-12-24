@@ -6,7 +6,7 @@ use crate::backend;
 use crate::data::{Item, Section, State, Track};
 use crate::gfx::*;
 use crate::menu::Target;
-use crate::page::{Look, HEAD, HERO_H, HERO_MIN};
+use crate::page::{page_x, Look, HERO_MIN};
 use eframe::egui::{self, pos2, Image, vec2, Align2, Color32, Rect, ScrollArea};
 use std::sync::{Arc, Weak};
 
@@ -94,7 +94,7 @@ fn flow(items: &[&Item], w: f32, cw: f32, gap: f32) -> Vec<Vec<(usize, f32, f32)
 
 impl App {
     pub fn note(&self, ui: &egui::Ui, card: Rect, top: f32, text: &str) {
-        trunc(ui.painter(), pos2(card.min.x + 22., top + 20.), card.width() - 44., text, font(13.), self.t.tf);
+        trunc(ui.painter(), pos2(card.min.x + page_x(), top + 20.), card.width() - 2. * page_x(), text, font(13.), self.t.tf);
     }
 
     /// Thumbnail from a URL (loaded and cached by egui), over a placeholder fill.
@@ -258,9 +258,11 @@ impl App {
         if r.clicked() {
             self.open_item(ui.ctx(), it);
         }
-        self.card_menu(&r, cell, it);
         let art = Rect::from_min_size(cell.min + vec2(8., 8.), vec2(cell.width() - 16., cell.height() - 56.));
-        self.thumb(ui, it.thumbnail.as_deref(), art, if it.r#type == "artist" { art.width() / 2. } else { 6. });
+        let ar = if it.r#type == "artist" { art.width() / 2. } else { 10. };
+        if !self.card_lift(ui, &r, cell, it, art, rad(ar), 0., |s| s.thumb = true) {
+            self.thumb(ui, it.thumbnail.as_deref(), art, ar);
+        }
         if self.play_badge(ui, cell, pos2(art.max.x - 10. - 24., art.max.y - 10. - 24.), 48., ("card-play", key)) {
             self.play_item(ui.ctx(), it, queue);
         }
@@ -359,6 +361,7 @@ impl App {
             area = area.horizontal_scroll_offset(shown);
             ui.ctx().request_repaint();
         }
+        let start = crate::gfx::mark(&rui).0;
         let out = area.show(&mut rui, |ui| {
             ui.spacing_mut().item_spacing = vec2(0., 0.);
             let (_, r) = ui.allocate_space(vec2(total.max(w), view.height()));
@@ -373,19 +376,24 @@ impl App {
         let off = out.state.clamped_offset().x;
         ui.ctx().data_mut(|d| d.insert_temp(id, off));
         let (left, right) = (ui.ctx().calm_bool(id.with("fade-l"), off > 1., 0.15), ui.ctx().calm_bool(id.with("fade-r"), off < max_off - 1., 0.15));
+        let bg = self.page_bg();
+        if App::lit_glass(ui.ctx()) {
+            crate::gfx::fade_content(&rui, start, view, [0., 0., 48., 48.], [0., 0., left, right]);
+            return chip_asked;
+        }
         if left > 0. {
             // The fades run a pixel past the row: at a fractional edge the clip keeps a last column of the card, which would show as a line.
-            fade_h(&p, Rect::from_min_size(view.min - vec2(1., 0.), vec2(49., view.height())), t.s1.gamma_multiply(left), false);
+            fade_h(&p, Rect::from_min_size(view.min - vec2(1., 0.), vec2(49., view.height())), bg, left, false);
         }
         if right > 0. {
-            fade_h(&p, Rect::from_min_max(pos2(view.max.x - 48., view.min.y), view.max + vec2(1., 0.)), t.s1.gamma_multiply(right), true);
+            fade_h(&p, Rect::from_min_max(pos2(view.max.x - 48., view.min.y), view.max + vec2(1., 0.)), bg, right, true);
         }
         chip_asked
     }
 
     /// Every item of a shelf in a wrapped grid, virtualised by row.
     pub fn wall(&mut self, ui: &mut egui::Ui, card: Rect, top: f32, items: &[&Item], salt: &str) {
-        let (l, w) = (card.min.x + 14., card.width() - 28.);
+        let (l, w) = (card.min.x + page_x() - 8., card.width() - 2. * page_x() + 16.);
         let (_, cw) = grid(w, 160., self.gap());
         let rh = cw + 48.;
         let flow = flow(items, w, cw, self.gap());
@@ -414,7 +422,7 @@ impl App {
             }
             ui.add_space((rows - last) as f32 * rh + crate::gfx::MINI_GUTTER);
         });
-        scroll_fades(&lui, &out, self.t.s1);
+        scroll_fades(&lui, &out, self.page_bg());
     }
 
     /// A home shelf listed in full, honouring the home page's type chip.
@@ -432,47 +440,156 @@ impl App {
         self.wall(ui, card, top, &items, "shelf");
     }
 
-    /// Titled carousels, one per section, under the collapsible hero; returns the scroll offset.
-    pub fn sections(&mut self, ui: &mut egui::Ui, card: Rect, secs: &[Section]) -> f32 {
-        let (l, w) = (card.min.x + 14., card.width() - 28.);
-        let area = card;
-        let mut lui = App::region(ui, area);
+    /// An artist's page under its header: top songs beside the latest release, what you have played of them, then a shelf
+    /// per section. Returns the scroll offset.
+    pub fn sections(&mut self, ui: &mut egui::Ui, card: Rect, name: &str, secs: &[Section]) -> f32 {
+        let dims = (card.min.x + page_x() - 8., card.width() - 2. * page_x() + 16., card.width());
+        let mut lui = App::region(ui, card);
         let sa = ScrollArea::vertical().id_salt(("sections", &self.sel)).auto_shrink(false).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
         let sa = match crate::gfx::page_bar_set(&lui) {
             Some(o) => sa.vertical_scroll_offset(o),
             None => sa,
         };
+        let hero_h = self.hero_box(ui.ctx(), card).0;
+        let inset = self.page_top_inset();
+        let artist = self.route == Route::Artist;
+        let top = secs.iter().position(|s| artist && s.title == "Top songs" && s.items.iter().all(|i| i.r#type == "song"));
         let out = sa.show(&mut lui, |ui| {
             ui.spacing_mut().item_spacing = vec2(0., 0.);
-            ui.add_space(HERO_H);
-            for (si, s) in secs.iter().enumerate() {
-                if self.route == Route::Artist && s.title == "Top songs" && s.items.iter().all(|i| i.r#type == "song") {
-                    self.top_songs(ui, (l, w, area.width()), card, &s.items);
-                    self.library_card(ui, (l, w, area.width()));
-                } else {
-                    self.carousel_from(ui, (l, w, area.width()), &s.title, s.source.as_deref(), s.items.iter(), si, true);
-                }
+            ui.add_space(hero_h + 18.);
+            if let Some(i) = top {
+                self.top_songs(ui, dims, &secs[i].items, latest_release(secs));
+            }
+            if artist {
+                self.you_and(ui, dims, name);
+            }
+            for (si, s) in secs.iter().enumerate().filter(|(si, _)| Some(*si) != top) {
+                self.carousel_from(ui, dims, &s.title, s.source.as_deref(), s.items.iter(), si, true);
             }
             ui.add_space(crate::gfx::MINI_GUTTER);
         });
-        scroll_fades(&lui, &out, self.t.s1);
+        self.page_scroll_fades(&lui, &out);
         let off = out.state.clamped_offset().y;
-        crate::gfx::page_bar(&lui, out.id, &out, card.min.y + (HERO_H - off).max(HERO_MIN), self.t.tf);
+        crate::gfx::page_bar(&lui, out.id, &out, card.min.y + (hero_h - off).max(inset + HERO_MIN), self.t.tf);
         off
     }
 
-    /// An artist's Top songs as a vertical track list.
-    fn top_songs(&mut self, ui: &mut egui::Ui, (l, w, full): (f32, f32, f32), card: Rect, items: &[Item]) {
-        let tracks: Vec<Track> = items.iter().map(Item::track).collect();
+    /// A shelf's title row; `x` is where the title starts.
+    fn shelf_head(&self, ui: &mut egui::Ui, x: f32, w: f32, full: f32, title: &str) -> Rect {
         let (_, hd) = ui.allocate_space(vec2(full, 44.));
-        trunc(ui.painter(), pos2(l + 8., hd.center().y + 6.), w - 16., "Top songs", font_w(17., Weight::Bold), self.t.tx);
-        let (tl, tr) = (card.min.x + 16., card.max.x - 16.);
-        let look = Look { cover_w: self.cover_px(), open: false, album: false };
-        let (_, head) = ui.allocate_space(vec2(full, HEAD));
-        self.table_head(ui, head.min.y + 14., tl, tr, look, None);
-        let acts = self.track_rows(ui, "top-songs", &tracks, 0..tracks.len(), (tl, tr), self.cover_row_h(), look);
+        trunc(ui.painter(), pos2(x, hd.center().y + 6.), w, title, font_w(17., Weight::Bold), self.t.tx);
+        hd
+    }
+
+    /// An artist's Top songs as a list, with their latest release beside it, or below where there is no room.
+    fn top_songs(&mut self, ui: &mut egui::Ui, (l, w, full): (f32, f32, f32), items: &[Item], latest: Option<(&Item, String)>) {
+        let t = self.t;
+        let tracks: Vec<Track> = items.iter().take(5).map(Item::track).collect();
+        let (x, cw) = (l + 8., w - 16.);
+        let pic = (cw * 0.27).clamp(190., 300.);
+        let side = latest.is_some() && cw >= 620.;
+        let lw = if side { cw - pic - (cw * 0.05).clamp(28., 64.) } else { cw };
+        let hd = self.shelf_head(ui, x, lw, full, "Top songs");
+        let rh = if self.opts.compact { 34. } else { crate::page::ROW_H };
+        let look = Look { cover_w: 0., open: false, album: false };
+        let rows_h = tracks.len() as f32 * rh;
+        let (_, r) = ui.allocate_space(vec2(full, if side { rows_h.max(pic + 58.) } else { rows_h }));
+        let mut rui = App::region(ui, Rect::from_min_size(pos2(x - 10., r.min.y), vec2(lw + 32., rows_h)));
+        rui.spacing_mut().item_spacing = vec2(0., 0.);
+        let acts = self.track_rows(&mut rui, "top-songs", &tracks, 0..tracks.len(), (x - 10., x + lw + 10.), rh, look);
         self.apply_acts(ui, &tracks, acts, look);
         ui.add_space(16.);
+        let Some((it, line)) = latest else { return };
+        let art = if side {
+            let x = x + cw - pic;
+            trunc(ui.painter(), pos2(x, hd.center().y + 6.), pic, "Latest release", font_w(17., Weight::Bold), t.tx);
+            Rect::from_min_size(pos2(x, r.min.y + 4.), vec2(pic, pic))
+        } else {
+            self.shelf_head(ui, x, cw, full, "Latest release");
+            let (_, r) = ui.allocate_space(vec2(full, 104. + 20.));
+            Rect::from_min_size(pos2(x, r.min.y + 4.), vec2(104., 104.))
+        };
+        let text = if side { pos2(art.min.x, art.max.y + 20.) } else { pos2(art.max.x + 18., art.center().y - 10.) };
+        let tw = if side { pic } else { x + cw - text.x };
+        let cell = art.union(Rect::from_min_size(text - vec2(0., 10.), vec2(if side { pic } else { tw.min(260.) }, 40.)));
+        let hit = press(ui, "latest", cell);
+        self.thumb(ui, it.thumbnail.as_deref(), art, 12.);
+        title_trunc(ui, ui.painter(), text, tw, &it.title, font_w(15., Weight::Semi), t.tx, None);
+        trunc(ui.painter(), text + vec2(0., 20.), tw, &line, font(14.), t.tm);
+        if self.play_badge(ui, art, art.max - vec2(34., 34.), 48., "latest-play") {
+            self.play_item(ui.ctx(), it, &[it]);
+        } else if hit.clicked() {
+            self.open_item(ui.ctx(), it);
+        }
+        self.card_menu(&hit, cell, it);
+    }
+
+    /// What the play log says about you and the artist `name`; worked out again only when the log has grown.
+    pub(crate) fn you(&self, ctx: &egui::Context, name: &str) -> Option<std::sync::Arc<crate::data::You>> {
+        self.data.ensure_history(ctx);
+        let g = self.data.history.lock();
+        let State::Ready(log) = &*g else { return None };
+        let key = egui::Id::unique(("you", name));
+        if let Some((n, v)) = ctx.data(|d| d.get_temp::<(usize, Option<std::sync::Arc<crate::data::You>>)>(key)) {
+            if n == log.0.len() {
+                return v;
+            }
+        }
+        let v = log.with_artist(name).map(std::sync::Arc::new);
+        ctx.data_mut(|d| d.insert_temp(key, (log.0.len(), v.clone())));
+        v
+    }
+
+    /// "You and {artist}": the song you play most, your liked songs, how much you have listened, and where they rank. Nothing
+    /// for an artist you have neither played nor liked.
+    fn you_and(&mut self, ui: &mut egui::Ui, (l, w, full): (f32, f32, f32), name: &str) {
+        let Some(("artists", id)) = self.sel.clone() else { return };
+        let (you, liked) = (self.you(ui.ctx(), name), self.liked_by(ui.ctx(), &id));
+        if you.is_none() && liked.is_empty() {
+            return;
+        }
+        let t = self.t;
+        let (x, cw) = (l + 8., w - 16.);
+        let pic = self.data.detail(ui.ctx(), "artists", &id).ready().and_then(|d| d.item.thumbnail.clone());
+        // (key, picture, round, title, line)
+        let mut cells: Vec<(&str, Option<String>, bool, String, String)> = vec![];
+        if let Some(y) = &you {
+            cells.push(("song", y.top.thumbnail.clone(), false, y.top.title.clone(), format!("Your most played, {}", times(y.top_plays))));
+        }
+        if !liked.is_empty() {
+            cells.push(("liked", pic, true, format!("{} liked song{}", liked.len(), if liked.len() == 1 { "" } else { "s" }), "From your library".into()));
+        }
+        if let Some(y) = &you {
+            cells.push(("", None, false, format!("{} play{}", y.plays, if y.plays == 1 { "" } else { "s" }), y.time_since()));
+            cells.push(("", None, false, y.rank(), "Among your artists".into()));
+        }
+        self.shelf_head(ui, x, cw, full, &format!("You and {name}"));
+        const H: f32 = 64.;
+        const GAP: f32 = 28.;
+        let cols = (((cw + GAP) / (210. + GAP)) as usize).clamp(1, cells.len());
+        // Four cells go in one line or two even ones, never three and a straggler.
+        let cols = if cells.len() == 4 && cols == 3 { 2 } else { cols };
+        let cell_w = (cw - GAP * (cols - 1) as f32) / cols as f32;
+        let (_, r) = ui.allocate_space(vec2(full, cells.len().div_ceil(cols) as f32 * (H + 6.) + 10.));
+        for (i, (key, pic, round, title, line)) in cells.into_iter().enumerate() {
+            let c = Rect::from_min_size(pos2(x + (i % cols) as f32 * (cell_w + GAP), r.min.y + (i / cols) as f32 * (H + 6.)), vec2(cell_w, H));
+            let mut tx = c.min.x;
+            if !key.is_empty() {
+                let hit = tonal(ui, &t, ("you", key), c.expand2(vec2(10., 0.)), 12., None);
+                let art = Rect::from_min_size(pos2(c.min.x, c.center().y - 24.), vec2(48., 48.));
+                self.thumb(ui, pic.as_deref(), art, if round { 24. } else { 8. });
+                tx = art.max.x + 14.;
+                if hit.clicked() && key == "song" {
+                    if let Some(y) = &you {
+                        self.pl.play_tracks(ui.ctx(), std::slice::from_ref(&y.top), 0, false);
+                    }
+                } else if hit.clicked() {
+                    self.open(Route::LibraryTracks, Some(("library", id.clone())));
+                }
+            }
+            trunc(ui.painter(), pos2(tx, c.center().y - 10.), c.max.x - tx, &title, font_w(15., Weight::Semi), t.tx);
+            trunc(ui.painter(), pos2(tx, c.center().y + 11.), c.max.x - tx, &line, font(13.), t.tm);
+        }
     }
 
     /// The artist's songs among the user's Liked songs (empty until that page loads).
@@ -484,53 +601,32 @@ impl App {
         }
     }
 
-    /// "From your library" card under Top songs; opens the liked songs by this artist. Hidden when there are none.
-    fn library_card(&mut self, ui: &mut egui::Ui, (l, w, full): (f32, f32, f32)) {
-        let Some(("artists", id)) = self.sel.clone() else { return };
-        let liked = self.liked_by(ui.ctx(), &id);
-        let Some(first) = liked.first() else { return };
-        let t = self.t;
-        let (_, r) = ui.allocate_space(vec2(full, 88. + 16.));
-        let card = Rect::from_min_size(pos2(l + 8., r.min.y + 8.), vec2(w - 16., 80.));
-        let hit = tonal(ui, &t, "library-card", card, 14., Some(t.s2));
-        let art = Rect::from_min_size(card.min + vec2(12., 12.), vec2(if is_wide(first.thumbnail.as_deref()) { (56. * WIDE).round() } else { 56. }, 56.));
-        self.thumb(ui, first.thumbnail.as_deref(), art, 8.);
-        let p = ui.painter();
-        let tx = art.max.x + 16.;
-        trunc(p, pos2(tx, card.center().y - 11.), card.max.x - tx - 48., "From your library", font_w(15., Weight::Bold), t.tx);
-        trunc(p, pos2(tx, card.center().y + 11.), card.max.x - tx - 48., &summary(&liked), font(13.), t.tm);
-        icon(ui, icon!("fwd"), pos2(card.max.x - 28., card.center().y), 18., t.tm);
-        if hit.clicked() {
-            self.open(Route::LibraryTracks, Some(("library", id)));
-        }
-    }
-
     /// The user's liked songs by one artist, as a cover track list.
     /// A header, then every song in one table (rows virtualized, as on playlist pages); the full list of Local Music.
     pub fn songs_page(&mut self, ui: &mut egui::Ui, card: Rect, salt: &'static str, title: &str, sub: &str, tracks: &[Track], empty: &str) {
         let t = self.t;
         let p = ui.painter().clone();
-        trunc(&p, pos2(card.min.x + 22., card.min.y + 38.), card.width() - 44., title, font_w(26., Weight::Bold), t.tx);
-        trunc(&p, pos2(card.min.x + 22., card.min.y + 66.), card.width() - 44., sub, font(13.), t.tm);
+        let inset = self.page_top_inset();
+        let y0 = card.min.y + inset;
+        trunc(&p, pos2(card.min.x + page_x(), y0 + 38.), card.width() - 2. * page_x(), title, font_w(26., Weight::Bold), t.tx);
+        trunc(&p, pos2(card.min.x + page_x(), y0 + 66.), card.width() - 2. * page_x(), sub, font(13.), t.tm);
         if tracks.is_empty() {
-            return self.note(ui, card, card.min.y + 90., empty);
+            return self.note(ui, card, y0 + 90., empty);
         }
-        let list = Rect::from_min_max(pos2(card.min.x, card.min.y + 90.), card.max);
+        let list = Rect::from_min_max(pos2(card.min.x, y0 + 90.), card.max);
         let mut lui = App::region(ui, list);
-        let (tl, tr) = (card.min.x + 16., card.max.x - 16.);
+        let (tl, tr) = (card.min.x + page_x() - 10., card.max.x - page_x() + 10.);
         let look = Look { cover_w: self.cover_px(), open: false, album: false };
         let (rh, n) = (self.cover_row_h(), tracks.len());
         let out = ScrollArea::vertical().id_salt(("songs-page", salt)).auto_shrink(false).show_viewport(&mut lui, |ui, vp| {
             ui.spacing_mut().item_spacing = vec2(0., 0.);
-            let (_, head) = ui.allocate_space(vec2(list.width(), HEAD));
-            self.table_head(ui, head.min.y + 14., tl, tr, look, None);
-            let (first, last) = ((((vp.min.y - HEAD).max(0.) / rh) as usize).min(n), ((((vp.max.y - HEAD).max(0.) / rh).ceil() as usize) + 1).min(n));
+            let (first, last) = (((vp.min.y / rh) as usize).min(n), (((vp.max.y / rh).ceil() as usize) + 1).min(n));
             ui.add_space(first as f32 * rh);
             let acts = self.track_rows(ui, salt, tracks, first..last, (tl, tr), rh, look);
             ui.add_space((n - last) as f32 * rh + crate::gfx::MINI_GUTTER);
             acts
         });
-        scroll_fades(&lui, &out, t.s1);
+        scroll_fades(&lui, &out, self.page_bg());
         self.apply_acts(ui, tracks, out.inner, look);
     }
 
@@ -538,25 +634,25 @@ impl App {
         let t = self.t;
         let name = self.data.detail(ui.ctx(), "artists", artist_id).ready().map(|d| d.item.title.clone()).unwrap_or_default();
         let p = ui.painter().clone();
-        trunc(&p, pos2(card.min.x + 22., card.min.y + 38.), card.width() - 44., "From your library", font_w(26., Weight::Bold), t.tx);
-        trunc(&p, pos2(card.min.x + 22., card.min.y + 66.), card.width() - 44., &name, font(13.), t.tm);
+        let inset = self.page_top_inset();
+        let y0 = card.min.y + inset;
+        trunc(&p, pos2(card.min.x + page_x(), y0 + 38.), card.width() - 2. * page_x(), "From your library", font_w(26., Weight::Bold), t.tx);
+        trunc(&p, pos2(card.min.x + page_x(), y0 + 66.), card.width() - 2. * page_x(), &name, font(13.), t.tm);
         let tracks = self.liked_by(ui.ctx(), artist_id);
         if tracks.is_empty() {
-            return self.note(ui, card, card.min.y + 90., "No liked songs by this artist.");
+            return self.note(ui, card, y0 + 90., "No liked songs by this artist.");
         }
-        let list = Rect::from_min_max(pos2(card.min.x, card.min.y + 90.), card.max);
+        let list = Rect::from_min_max(pos2(card.min.x, y0 + 90.), card.max);
         let mut lui = App::region(ui, list);
-        let (tl, tr) = (card.min.x + 16., card.max.x - 16.);
+        let (tl, tr) = (card.min.x + page_x() - 10., card.max.x - page_x() + 10.);
         let look = Look { cover_w: self.cover_px(), open: false, album: false };
         let out = ScrollArea::vertical().id_salt(("library-tracks", artist_id)).auto_shrink(false).show(&mut lui, |ui| {
             ui.spacing_mut().item_spacing = vec2(0., 0.);
-            let (_, head) = ui.allocate_space(vec2(list.width(), HEAD));
-            self.table_head(ui, head.min.y + 14., tl, tr, look, None);
             let acts = self.track_rows(ui, "library-tracks", &tracks, 0..tracks.len(), (tl, tr), self.cover_row_h(), look);
             self.apply_acts(ui, &tracks, acts, look);
             ui.add_space(crate::gfx::MINI_GUTTER);
         });
-        scroll_fades(&lui, &out, t.s1);
+        scroll_fades(&lui, &out, self.page_bg());
     }
 
     /// Compact quick-pick tile: cover flush left, title beside it.
@@ -578,66 +674,21 @@ impl App {
         }
     }
 
-    /// Large portrait card: cover-filled backdrop under a dark wash, small cover + title on top, "With A, B and more" at the bottom.
-    /// `label` sits above the card and says why it is shown (the section title); `queue` is the shelf, its first item is the card.
-    /// `one` is the source the whole shelf comes from, shown beside `label`; without it the shelf mixes sources and the card badges its own.
-    fn feature_card(&mut self, ui: &mut egui::Ui, cell: Rect, label: &str, one: Option<&str>, queue: &[&Item], key: usize) {
-        let t = self.t;
-        let Some(&it) = queue.first() else { return };
-        let names: Vec<&str> = queue.iter().skip(1).take(3).map(|i| i.title.as_str()).collect();
-        let with = if names.is_empty() { String::new() } else { format!("With {} and more", names.join(", ")) };
-        let r = ui.interact(cell, ui.scope_id().with(("feat", key)), egui::Sense::click());
-        let p = ui.painter().clone();
-        let ld = self.source_mark(ui, one, cell.min.x, cell.min.y - 12., t.tm);
-        trunc(&p, pos2(cell.min.x + ld, cell.min.y - 12.), cell.width() - ld, label, font(12.5), t.tm);
-        // Grey tints multiply the cover: 145 is the 110-alpha black wash, fading to 31 at the bottom; hover brightens it.
-        let g = Color32::from_gray;
-        let stops = if r.hovered() { [(0., g(160)), (0.5, g(160)), (1., g(40))] } else { [(0., g(145)), (0.5, g(145)), (1., g(31))] };
-        let shaded = it.thumbnail.as_deref().is_some_and(|u| paint_cover_shaded(ui, u, cell, 14., &stops, t.s1));
-        if !shaded {
-            p.rect_filled(cell, rad(14.), t.s3);
-        }
-        if r.hovered() {
-            self.prefetch(ui.ctx(), it);
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
-        let art = Rect::from_min_size(cell.min + vec2(16., 16.), art_size(it, 64.));
-        shadow(&p, art, 8., 4, 14, 90);
-        self.thumb(ui, it.thumbnail.as_deref(), art, 8.);
-        let tx = art.max.x + 12.;
-        let tw = (cell.max.x - 16. - tx).max(0.);
-        trunc(&p, pos2(tx, art.min.y + 20.), tw, &it.title, font_w(19., Weight::Bold), t.tx);
-        let kind = match it.r#type.as_str() { "album" => "Album", "playlist" => "Playlist", "artist" => "Artist", _ => "Song" };
-        let dx = self.source_mark(ui, one.is_none().then_some(it.src()), tx, art.min.y + 46., t.tm);
-        trunc(&p, pos2(tx + dx, art.min.y + 46.), tw - dx, &kind_line(kind, it.sub()), font(12.5), t.tm);
-        if !with.is_empty() {
-            let g = wrapped(&p, &with, font(12.5), t.tm, cell.width() - 32. - 48., 2);
-            p.galley(pos2(cell.min.x + 16., cell.max.y - 16. - g.size().y), g, t.tm);
-        }
-        if self.play_badge(ui, cell, pos2(cell.max.x - 16. - 24., cell.max.y - 16. - 24.), 48., ("feat-play", key)) {
-            self.play_item(ui.ctx(), it, queue);
-        } else if r.clicked() {
-            self.open_item(ui.ctx(), it);
-        }
-        self.card_menu(&r, cell, it);
-    }
-
-    /// Pill chips from `x0`; returns the selected index, which a click changes. `key` keeps two rows on one page apart.
+    /// Text tabs from `x0`; returns the selected index, which a click changes. `key` keeps two rows on one page apart.
     pub(crate) fn chips(&self, ui: &mut egui::Ui, key: &str, x0: f32, top: f32, labels: &[&str], current: usize) -> usize {
         let t = self.t;
         let (mut sel, mut x) = (current, x0);
         for (i, label) in labels.iter().enumerate() {
-            let w = text_w(ui.painter(), label, font(13.)) + 28.;
+            // Measured at its heavier weight, so choosing a tab moves nothing.
+            let w = text_w(ui.painter(), label, font_w(14., Weight::Semi));
             let b = Rect::from_min_size(pos2(x, top), vec2(w, 32.));
             let on = current == i;
-            let r = press(ui, (key, i), b);
-            let fill = if on { t.tx } else if r.is_pointer_button_down_on() { t.s2 } else if r.hovered() { t.s3 } else { t.s2 };
-            ui.painter().rect_filled(b, rad(16.), fill);
+            let r = press(ui, (key, i), b.expand2(vec2(10., 0.)));
             if r.clicked() {
                 sel = i;
             }
-            ui.painter().text(b.center(), Align2::CENTER_CENTER, label, if on { font_w(13., Weight::Medium) } else { font(13.) }, if on { t.s0 } else if r.hovered() { t.tx } else { t.tm });
-            x += w + self.gap();
+            ui.painter().text(b.left_center(), Align2::LEFT_CENTER, label, if on { font_w(14., Weight::Semi) } else { font(14.) }, if on || r.hovered() { t.tx } else { t.tm });
+            x += w + 20.;
         }
         sel
     }
@@ -666,9 +717,9 @@ impl App {
     /// Greeting row, the sources line and the chips, starting at `y`; returns the y below them. Scrolls with the feed.
     fn home_head(&mut self, ui: &mut egui::Ui, card: Rect, y: f32, user: Option<&backend::User>) -> f32 {
         let t = self.t;
-        let x = card.min.x + 22.;
+        let x = card.min.x + page_x();
         // The right end is left for the feed's shuffle button.
-        let (w, f) = (card.width() - 44. - 40., font_w(26., Weight::Bold));
+        let (w, f) = (card.width() - 2. * page_x() - 40., font_w(26., Weight::Bold));
         match user {
             Some(u) => {
                 let hi = format!("{},", Self::greeting());
@@ -682,7 +733,7 @@ impl App {
         }
         let names = self.sources.names_for("home");
         let from = if names.is_empty() { String::new() } else { format!("From {}", names.join(", ")) };
-        trunc(ui.painter(), pos2(x, y + 70.), (card.width() - 44.).max(0.), &from, font(13.), t.tm);
+        trunc(ui.painter(), pos2(x, y + 70.), (card.width() - 2. * page_x()).max(0.), &from, font(13.), t.tm);
         let labels: Vec<&str> = CHIPS.iter().map(|c| c.0).collect();
         self.home_chip = self.chips(ui, "chip", x, y + 100., &labels, self.home_chip);
         y + self.home_head_h()
@@ -749,59 +800,186 @@ impl App {
         match &*g {
             State::Ready(s) => self.home_feed(ui, card, top, s, user.as_ref()),
             State::Failed(e) => {
-                let y = self.home_head(ui, card, top, user.as_ref());
+                let y = self.home_head(ui, card, top + self.page_top_inset(), user.as_ref());
                 self.note(ui, card, y, e)
             }
             _ => {
-                let y = self.home_head(ui, card, top, user.as_ref());
+                let y = self.home_head(ui, card, top + self.page_top_inset(), user.as_ref());
                 self.home_skeleton(ui, card, y)
             }
         }
     }
 
-    /// Quick picks from the first shelf, three carousels, then one large card per remaining shelf (shelf title as its label).
+    /// What was playing last, to go on with: the list it is from when that is known (else the song itself), and a line with the
+    /// song and what is left of it.
+    pub(crate) fn resume(&mut self, ctx: &egui::Context) -> Option<(Item, String)> {
+        let song = self.pl.song()?.track();
+        let left = (self.pl.dur() - self.pl.pos).max(0.) as u32;
+        let left = if left > 0 { format!(", {}:{:02} left", left / 60, left % 60) } else { String::new() };
+        if self.lib_items.is_empty() {
+            self.sync_library(ctx);
+        }
+        // The last list played from, but only if this song is on it: songs are also played from search and shelves.
+        let list = self.lib_played.first().and_then(|id| self.lib_items.iter().find(|i| i.id == *id && i.kind < 3 && i.off.is_none())).map(|i| (i.item(), i.endpoint()));
+        if let Some((it, kind)) = list {
+            if let Some(d) = self.data.detail(ctx, kind, &it.id).ready().filter(|d| d.tracks.iter().any(|t| t.id == song.id)) {
+                let thumbnail = d.item.thumbnail.clone().or(it.thumbnail);
+                return Some((Item { thumbnail, ..it }, format!("{}{left}", song.title)));
+            }
+        }
+        let line = format!("{}{left}", song.artists.join(", "));
+        Some((song.item(), line))
+    }
+
+    /// Top of Home: what was playing last, large, beside the first shelf as a short list. With nothing to resume the shelf is tiles.
+    fn home_top(&mut self, ui: &mut egui::Ui, (l, w, full): (f32, f32, f32), lead: Option<(Item, String)>, items: &[Item]) {
+        let t = self.t;
+        let all: Vec<&Item> = items.iter().collect();
+        let (x, cw) = (l + 8., w - 16.);
+        let Some((it, line)) = lead else {
+            let cols = (((w + self.gap()) / 240.) as usize).clamp(2, 4);
+            let tw = (cw - self.gap() * (cols - 1) as f32) / cols as f32;
+            let (_, r) = ui.allocate_space(vec2(full, 56. * 2. + self.gap() + 16.));
+            for (n, it) in items.iter().take(cols * 2).enumerate() {
+                let cell = Rect::from_min_size(pos2(x + (n % cols) as f32 * (tw + self.gap()), r.min.y + (n / cols) as f32 * (56. + self.gap())), vec2(tw, 56.));
+                self.quick_tile(ui, cell, it, &all, n);
+            }
+            return;
+        };
+        const ROW: f32 = 54.;
+        let side = cw > 640.;
+        let gap = (cw * 0.05).clamp(28., 64.);
+        let left_w = if side { (cw - gap) * 0.574 } else { cw };
+        let (qx, qw) = if side { (x + left_w + gap, cw - left_w - gap) } else { (x, cw) };
+        let qcols = if (!side && cw >= 440.) || cw >= 1200. { 2 } else { 1 };
+        let n = items.len().min(4 * if side { qcols } else { 1 });
+        let list_h = n.div_ceil(qcols) as f32 * ROW;
+        let pic = (cw * 0.25).clamp(168., 264.);
+        let (_, r) = ui.allocate_space(vec2(full, if side { pic.max(list_h) + 28. } else { pic + 24. + list_h + 12. }));
+        let mid = r.min.y + 8. + if side { pic.max(list_h) } else { pic } / 2.;
+
+        let art = Rect::from_min_size(pos2(x, mid - pic / 2.), vec2(pic, pic));
+        let p = ui.painter().clone();
+        let own = self.page_theme(ui.ctx(), it.thumbnail.as_deref());
+        if let Some(tex) = it.thumbnail.as_deref().filter(|_| self.opts.tint).and_then(|u| self.g.card_backdrop(ui.ctx(), u, Some(!t.dark))) {
+            cover_glow(&p, tex, art, if t.dark { 0.9 } else { 0.6 });
+        }
+        shadow(&p, art, 12., 12, 36, 77);
+        self.thumb_l(ui, it.thumbnail.as_deref(), art, 12., false, list_badge(&it.id));
+        let tx = art.max.x + (cw * 0.03).clamp(20., 34.);
+        let tw = (x + left_w - tx).max(0.);
+        let g = wrapped(&p, &it.title, font_w((cw * 0.033).clamp(23., 34.), Weight::Bold), t.tx, tw, 2);
+        let mut y = mid - (22. + g.size().y + 26. + 14. + 42.) / 2.;
+        trunc(&p, pos2(tx, y + 8.), tw, "Pick up where you left off", font(14.), t.tm);
+        y += 22.;
+        let gh = g.size().y;
+        p.galley(pos2(tx, y), g, t.tx);
+        y += gh + 4.;
+        trunc(&p, pos2(tx, y + 10.), tw, &line, font(14.), t.tm);
+        y += 22. + 14.;
+        let (word, ic) = if self.pl.playing { ("Pause", icon!("pause")) } else { ("Play", icon!("play")) };
+        let b = Rect::from_min_size(pos2(tx, y), vec2(text_w(&p, word, font_w(14., Weight::Semi)) + 58., 42.));
+        let r_play = press(ui, "resume", b);
+        p.rect_filled(b, rad(21.), if r_play.is_pointer_button_down_on() { own.ax.gamma_multiply(0.85) } else if r_play.hovered() { own.ax.lerp_to_gamma(t.tx, 0.12) } else { own.ax });
+        icon(ui, ic, pos2(b.min.x + 25., b.center().y), 18., own.on_ax);
+        p.text(pos2(b.min.x + 39., b.center().y), Align2::LEFT_CENTER, word, font_w(14., Weight::Semi), own.on_ax);
+        if r_play.clicked() {
+            self.pl.toggle(ui.ctx());
+        }
+        let open = press(ui, "resume-open", art);
+        if open.clicked() {
+            self.open_item(ui.ctx(), &it);
+        }
+        self.card_menu(&open, art, &it);
+
+        let top = if side { mid - list_h / 2. } else { art.max.y + 24. };
+        let cell_w = (qw - 28. * (qcols - 1) as f32) / qcols as f32;
+        for (i, it) in items.iter().take(n).enumerate() {
+            let c = Rect::from_min_size(pos2(qx + (i % qcols) as f32 * (cell_w + 28.), top + (i / qcols) as f32 * ROW), vec2(cell_w, ROW));
+            let hit = tonal(ui, &t, ("quick", i), c.expand2(vec2(10., 0.)), 10., None);
+            if hit.hovered() {
+                self.prefetch(ui.ctx(), it);
+            }
+            let s = art_size(it, 42.);
+            let art = Rect::from_min_size(pos2(c.min.x, c.center().y - s.y / 2.), s);
+            self.thumb(ui, it.thumbnail.as_deref(), art, if it.r#type == "artist" { s.y / 2. } else { 8. });
+            let tx = art.max.x + 14.;
+            trunc(ui.painter(), pos2(tx, c.center().y - 9.), c.max.x - tx - 34., &it.title, font_w(14., Weight::Medium), t.tx);
+            trunc(ui.painter(), pos2(tx, c.center().y + 10.), c.max.x - tx - 34., it.sub(), font(13.), t.tm);
+            if self.play_badge(ui, c, pos2(c.max.x - 16., c.center().y), 32., ("quick-play", i)) {
+                self.play_item(ui.ctx(), it, &all);
+            } else if hit.clicked() {
+                self.open_item(ui.ctx(), it);
+            }
+            self.card_menu(&hit, c, it);
+        }
+    }
+
+    /// The greeting, what to resume beside the first shelf, then a carousel per remaining shelf.
+    /// Light over the top of a page from the cover or banner at `url`; with Ambient glow on it swells with the music. `top` is where it
+    /// starts, so it scrolls away with the page; `area` is what it may cover. Goes in the slot `bed` when what lies over it is already painted.
+    pub(crate) fn page_light(&mut self, ui: &egui::Ui, bed: Option<egui::layers::ShapeIdx>, area: Rect, top: f32, url: Option<&str>) {
+        let Some(url) = url.filter(|_| self.opts.tint) else { return };
+        // Set even once scrolled out of sight, so the edge fades don't change kind halfway down.
+        App::mark_lit(ui.ctx());
+        let r = Rect::from_min_size(pos2(area.min.x, top), vec2(area.width(), (area.height() * 0.8).min(680.)));
+        if r.max.y <= area.min.y {
+            return;
+        }
+        let (tone, dark, phone) = (self.accent_tone(), self.t.dark, crate::phone::is_phone());
+        let bg = if phone { self.t.s0 } else { self.page_bg() };
+        let Some(tex) = self.g.ambience(ui.ctx(), url, tone, !dark, bg) else { return };
+        let uv = Rect::from_min_max(pos2(0., 0.1), pos2(1., 0.9));
+        let mut m = crate::gfx::fading(tex, r, uv, Color32::WHITE.gamma_multiply(if dark { 0.75 } else { 0.6 }));
+        if self.opts.viz_ambient && !phone {
+            let lv = crate::viz::levels(ui.ctx(), &self.pl.engine);
+            crate::viz::repaint(ui.ctx(), &lv);
+            let g = (lv.gate() * (0.1 + 0.4 * lv.bass + 0.9 * lv.punch + 0.5 * lv.kick)).clamp(0., 0.8);
+            // Added light on a dark page; on a bright one that would only wash out to white, so there the colour deepens.
+            let v = (g * 255.) as u8;
+            m.append(crate::gfx::fading(tex, r, uv, if dark { Color32::from_rgba_premultiplied(v, v, v, 0) } else { Color32::WHITE.gamma_multiply(g) }));
+        }
+        // Past the page's own edges, so not `with_clip_rect`, which stays inside them.
+        let mut p = ui.painter().clone();
+        p.set_clip_rect(area);
+        match bed {
+            Some(i) => p.set(i, m),
+            None => drop(p.add(m)),
+        }
+    }
+
     fn home_feed(&mut self, ui: &mut egui::Ui, card: Rect, top: f32, secs: &[Section], user: Option<&backend::User>) {
         let kind = CHIPS[self.home_chip].1;
         let ok = move |i: &&Item| kind.is_empty() || i.r#type == kind;
         let mut shelves = secs.iter().filter(|s| s.items.iter().any(|i| ok(&i)));
         let quick = if kind.is_empty() { shelves.next() } else { None };
-        let (l, w) = (card.min.x + 14., card.width() - 28.);
+        let (l, w) = (card.min.x + page_x() - 8., card.width() - 2. * page_x() + 16.);
         let area = Rect::from_min_max(pos2(card.min.x, top), card.max);
         let mut lui = App::region(ui, area);
+        let inset = self.page_top_inset();
+        let lead = self.resume(ui.ctx());
+        let lit = lead.as_ref().and_then(|l| l.0.thumbnail.clone()).or_else(|| secs.iter().flat_map(|s| &s.items).find_map(|i| i.thumbnail.clone()));
+        // Behind floating glass it runs on under the sidebars, which have nothing to show otherwise.
+        let sky = if crate::glass::liquid_on() { ui.ctx().content_rect() } else { card };
         let out = ScrollArea::vertical().id_salt(("home", self.home_chip)).auto_shrink(false).show(&mut lui, |ui| {
             ui.spacing_mut().item_spacing = vec2(0., 0.);
+            // In the slot beneath the content, so the edge fades never take the light with them.
+            let bed = ui.ctx().data(|d| d.get_temp(crate::page::light_bed())).filter(|_| !crate::phone::is_phone());
+            self.page_light(ui, bed, sky, sky.min.y + ui.cursor().min.y - area.min.y, lit.as_deref());
+            if inset > 0. {
+                ui.add_space(inset);
+            }
             let (_, hr) = ui.allocate_space(vec2(area.width(), self.home_head_h()));
             self.home_head(ui, card, hr.min.y, user);
             if let Some(s) = quick {
-                let cols = (((w + self.gap()) / 240.) as usize).clamp(2, 4);
-                let cw = (w - 16. - self.gap() * (cols - 1) as f32) / cols as f32;
-                let (_, r) = ui.allocate_space(vec2(area.width(), 56. * 2. + self.gap() + 16.));
-                let all: Vec<&Item> = s.items.iter().collect();
-                for (n, it) in s.items.iter().take(cols * 2).enumerate() {
-                    let cell = Rect::from_min_size(pos2(l + 8. + (n % cols) as f32 * (cw + self.gap()), r.min.y + (n / cols) as f32 * (56. + self.gap())), vec2(cw, 56.));
-                    self.quick_tile(ui, cell, it, &all, n);
-                }
+                self.home_top(ui, (l, w, area.width()), lead, &s.items);
             }
-            let rest: Vec<&Section> = shelves.collect();
-            for (si, s) in rest.iter().take(3).enumerate() {
+            for (si, s) in shelves.enumerate() {
                 self.carousel_from(ui, (l, w, area.width()), &s.title, s.source.as_deref(), s.items.iter().filter(ok), si, true);
-            }
-            let feats = &rest[rest.len().min(3)..];
-            let fcols = (((w + self.gap()) / 300.) as usize).clamp(1, 4);
-            let cw = (w - 16. - self.gap() * (fcols - 1) as f32) / fcols as f32;
-            let ch = (cw * 1.2).clamp(260., 420.);
-            for (row, chunk) in feats.chunks(fcols).enumerate() {
-                let (_, r) = ui.allocate_space(vec2(area.width(), 28. + ch + 14.));
-                for (c, s) in chunk.iter().enumerate() {
-                    let shelf: Vec<&Item> = s.items.iter().filter(ok).collect();
-                    let cell = Rect::from_min_size(pos2(l + 8. + c as f32 * (cw + self.gap()), r.min.y + 28.), vec2(cw, ch));
-                    let one = s.source.as_deref().or_else(|| shared(shelf.iter().map(|i| i.src())));
-                    self.feature_card(ui, cell, &s.title, one, &shelf, row * 4 + c);
-                }
             }
             ui.add_space(crate::gfx::MINI_GUTTER);
         });
-        scroll_fades(&lui, &out, self.t.s1);
+        self.page_scroll_fades(&lui, &out);
     }
 
     /// Album, playlist or artist selected from a card.
@@ -825,7 +1003,7 @@ impl App {
                 // The list scrolls under the hero, which shrinks as it does, so the list is drawn first to know the offset.
                 // Rows of a playlist the user can edit get "Remove from this playlist" in their menu.
                 self.pl_ctx = (kind == "playlists" && p.item.editable).then(|| id.to_string());
-                let off = if p.tracks.is_empty() { self.sections(ui, card, &p.sections) } else { self.tracks_table(ui, card, &p.tracks, album.then(|| (by.and_then(|b| b.1).unwrap_or(""), p.sections.as_slice(), note))) };
+                let off = if p.tracks.is_empty() { self.sections(ui, card, &p.item.title, &p.sections) } else { self.tracks_table(ui, card, &p.tracks, album.then(|| (by.and_then(|b| b.1).unwrap_or(""), p.sections.as_slice(), note))) };
                 let own = Self::detail_playable(ui.ctx(), kind, id, &p);
                 let playable = own.as_deref().map_or(&p.tracks[..], Vec::as_slice);
                 self.hero(ui, card, round, head, &p.item.title, by, sub, p.item.thumbnail.as_deref(), playable, save, off);
@@ -840,16 +1018,21 @@ impl App {
 
     /// The Search page before a query: title and the idle shelves, with no requests made.
     fn search_empty(&mut self, ui: &mut egui::Ui, card: Rect) {
-        let (t, l, full) = (self.t, card.min.x + 22., card.width());
+        let (t, l, full) = (self.t, card.min.x + page_x(), card.width());
+        let inset = self.page_top_inset();
         let mut area = App::region(ui, card);
-        ScrollArea::vertical().id_salt("search-idle").auto_shrink(false).show(&mut area, |ui| {
+        let out = ScrollArea::vertical().id_salt("search-idle").auto_shrink(false).show(&mut area, |ui| {
             ui.spacing_mut().item_spacing = vec2(0., 0.);
+            if inset > 0. {
+                ui.add_space(inset);
+            }
             let (_, hr) = ui.allocate_space(vec2(full, 90.));
             let p = ui.painter().clone();
             trunc(&p, pos2(l, hr.min.y + 28.), full - 44., "Search", font_w(26., Weight::Bold), t.tx);
-            trunc(&p, pos2(l, hr.min.y + 62.), full - 44., "Press Ctrl K or click the search box above", font(13.), t.tm);
+            trunc(&p, pos2(l, hr.min.y + 62.), full - 44., "Type to search, or click the box above for suggestions", font(13.), t.tm);
             self.search_idle(ui, card);
         });
+        self.page_scroll_fades(&area, &out);
     }
 
     /// The whole search page is one scroll area: title, type chips, then a section per kind of result.
@@ -857,7 +1040,7 @@ impl App {
     pub fn search_page(&mut self, ui: &mut egui::Ui, card: Rect) {
         let t = self.t;
         let (d, q) = (self.data.clone(), self.submitted.clone());
-        let (l, full) = (card.min.x + 22., card.width());
+        let (l, full) = (card.min.x + page_x(), card.width());
         if q.is_empty() {
             return self.search_empty(ui, card);
         }
@@ -902,9 +1085,13 @@ impl App {
             // Not before the first page is in: later pages continue from it.
             more &= [songs.is_ok(), videos.is_ok(), albums.is_ok(), artists.is_ok(), playlists.is_ok(), podcasts.is_ok()][cur - 1];
         }
+        let inset = self.page_top_inset();
         let mut area = App::region(ui, card);
         let out = ScrollArea::vertical().id_salt(("search", &q, cur, self.search_n)).auto_shrink(false).show(&mut area, |ui| {
             ui.spacing_mut().item_spacing = vec2(0., 0.);
+            if inset > 0. {
+                ui.add_space(inset);
+            }
             let (_, hr) = ui.allocate_space(vec2(full, 100.));
             let p = ui.painter().clone();
             let names = self.sources.names_for("search");
@@ -951,17 +1138,15 @@ impl App {
                 match &songs {
                     Ok(v) => {
                         let n = if all { v.len().min(5) } else { v.len() };
-                        let block = HEAD + n as f32 * self.cover_row_h();
+                        let block = n as f32 * self.cover_row_h();
                         let (_, br) = ui.allocate_space(vec2(full, if side { block.max(col_h) } else { block }));
-                        let (tl, tr) = if side { (l + TOP_W + 20. - 6., card.max.x - 16.) } else { (card.min.x + 16., card.max.x - 16.) };
+                        let (tl, tr) = if side { (l + TOP_W + 20. - 6., card.max.x - page_x() + 10.) } else { (card.min.x + page_x() - 10., card.max.x - page_x() + 10.) };
                         if side {
                             self.top_column(ui, pos2(l, br.min.y), TOP_W, top_main, top_artist);
                         }
                         let mut tui = App::region(ui, Rect::from_min_max(pos2(tl - 6., br.min.y), pos2(tr + 6., br.max.y)));
                         tui.spacing_mut().item_spacing = vec2(0., 0.);
                         let look = Look { cover_w: self.cover_px(), open: true, album: false };
-                        let (_, head) = tui.allocate_space(vec2(tr - tl, HEAD));
-                        self.table_head(&tui, head.min.y + 14., tl, tr, look, None);
                         let acts = self.track_rows(&mut tui, "songs", v, 0..n, (tl, tr), self.cover_row_h(), look);
                         self.apply_acts(ui, v, acts, look);
                     }
@@ -978,10 +1163,8 @@ impl App {
                     let (_, hd) = ui.allocate_space(vec2(full, 44.));
                     let dx = self.source_mark(ui, shared(tracks.iter().map(|t| t.source.as_str())), l, hd.center().y + 6., t.tm);
                     heading(ui, l + dx, "Videos", hd);
-                    let (tl, tr) = (card.min.x + 16., card.max.x - 16.);
+                    let (tl, tr) = (card.min.x + page_x() - 10., card.max.x - page_x() + 10.);
                     let look = Look { cover_w: self.cover_px() * 16. / 9., open: false, album: false };
-                    let (_, head) = ui.allocate_space(vec2(full, HEAD));
-                    self.table_head(ui, head.min.y + 14., tl, tr, look, None);
                     let acts = self.track_rows(ui, "videos", &tracks, 0..n, (tl, tr), self.cover_row_h(), look);
                     self.apply_acts(ui, &tracks, acts, look);
                     ui.add_space(16.);
@@ -997,7 +1180,7 @@ impl App {
                 }
                 match v {
                     Ok(v) if all => {
-                        if self.carousel(ui, (card.min.x + 14., card.width() - 28., full), title, v.iter(), si, true) {
+                        if self.carousel(ui, (card.min.x + page_x() - 8., card.width() - 2. * page_x() + 16., full), title, v.iter(), si, true) {
                             ui.ctx().data_mut(|m| m.insert_temp(chip_id, kind));
                             ui.ctx().request_repaint();
                         }
@@ -1020,12 +1203,12 @@ impl App {
                 ui.ctx().request_repaint();
             }
         });
-        scroll_fades(&area, &out, self.t.s1);
+        self.page_scroll_fades(&area, &out);
     }
 
     /// Every item in a wrapped grid inside the current scroll area.
     fn item_grid(&mut self, ui: &mut egui::Ui, card: Rect, items: &[&Item], si: usize) {
-        let (l, w) = (card.min.x + 14., card.width() - 28.);
+        let (l, w) = (card.min.x + page_x() - 8., card.width() - 2. * page_x() + 16.);
         let (_, cw) = grid(w, 160., self.gap());
         let badge = crate::sources::mixed(items.iter().map(|i| i.src()));
         for r in flow(items, w, cw, self.gap()) {
@@ -1086,7 +1269,7 @@ impl App {
     /// The search page before anything is typed, one column of sections sharing the title's left edge: recent searches,
     /// then the Browse tiles, then the shelves (most played, then the charts). The phone stacks the same parts.
     fn search_idle(&mut self, ui: &mut egui::Ui, card: Rect) {
-        let (l, full) = (card.min.x + 22., card.width());
+        let (l, full) = (card.min.x + page_x(), card.width());
         let w = full - 44.;
         // The carousels inset their titles and art by 8, as on Home; widening the strip puts them on the same edge as the rest.
         let dims = (l - 8., w + 16., full);
@@ -1462,7 +1645,7 @@ fn kind_line(kind: &str, sub: &str) -> String {
     if sub.is_empty() { kind.into() } else { format!("{kind} · {sub}") }
 }
 
-fn is_year(s: &str) -> bool {
+pub(crate) fn is_year(s: &str) -> bool {
     s.len() == 4 && s.bytes().all(|b| b.is_ascii_digit())
 }
 
@@ -1486,9 +1669,11 @@ impl App {
         let t = self.t;
         let name = self.data.detail(ui.ctx(), "artists", artist_id).ready().map(|d| d.item.title.clone()).unwrap_or_default();
         let p = ui.painter().clone();
-        trunc(&p, pos2(card.min.x + 22., card.min.y + 38.), card.width() - 44., "Discography", font_w(26., Weight::Bold), t.tx);
-        trunc(&p, pos2(card.min.x + 22., card.min.y + 66.), card.width() - 44., &name, font(13.), t.tm);
-        let top = card.min.y + 90.;
+        let inset = self.page_top_inset();
+        let y0 = card.min.y + inset;
+        trunc(&p, pos2(card.min.x + page_x(), y0 + 38.), card.width() - 2. * page_x(), "Discography", font_w(26., Weight::Bold), t.tx);
+        trunc(&p, pos2(card.min.x + page_x(), y0 + 66.), card.width() - 2. * page_x(), &name, font(13.), t.tm);
+        let top = y0 + 90.;
         let all = match &*self.data.discography(ui.ctx(), artist_id).lock() {
             State::Ready(v) => v.clone(),
             State::Failed(e) => return self.note(ui, card, top, e),
@@ -1496,7 +1681,7 @@ impl App {
         };
         let chip_id = ui.scope_id().with(("disco-chip", artist_id));
         let cur = ui.ctx().data(|m| m.get_temp::<usize>(chip_id)).unwrap_or(0);
-        let chip = self.chips(ui, "chip", card.min.x + 22., top, &DISCO_CHIPS, cur);
+        let chip = self.chips(ui, "chip", card.min.x + page_x(), top, &DISCO_CHIPS, cur);
         if chip != cur {
             ui.ctx().data_mut(|m| m.insert_temp(chip_id, chip));
         }
@@ -1510,14 +1695,14 @@ impl App {
         }
         let list = Rect::from_min_max(pos2(card.min.x, top + 48.), card.max);
         let mut lui = App::region(ui, list);
-        let (tl, tr) = (card.min.x + 6., card.max.x - 6.);
+        let (tl, tr) = (card.min.x + page_x() - 10., card.max.x - page_x() + 10.);
         let rh = if self.opts.compact { 34. } else { crate::page::ROW_H };
         let look = Look { cover_w: 0., open: false, album: false };
         let out = ScrollArea::vertical().id_salt(("disco", artist_id, chip)).auto_shrink(false).show_viewport(&mut lui, |ui, vp| {
             ui.spacing_mut().item_spacing = vec2(0., 0.);
             let mut y = 0.;
             for d in &shown {
-                let h = DISCO_HEAD + HEAD + d.tracks.len() as f32 * rh + 28.;
+                let h = DISCO_HEAD + d.tracks.len() as f32 * rh + 28.;
                 let visible = y + h >= vp.min.y && y <= vp.max.y;
                 y += h;
                 if !visible {
@@ -1527,11 +1712,11 @@ impl App {
                 ui.push_id(("disco-release", &d.item.id), |ui| {
                     let (_, hr) = ui.allocate_space(vec2(list.width(), DISCO_HEAD));
                     let p = ui.painter().clone();
-                    let art = Rect::from_min_size(pos2(card.min.x + 22., hr.min.y + 14.), vec2(96., 96.));
+                    let art = Rect::from_min_size(pos2(card.min.x + page_x(), hr.min.y + 14.), vec2(96., 96.));
                     shadow(&p, art, 6., 4, 14, 50);
                     self.thumb(ui, d.item.thumbnail.as_deref(), art, 6.);
                     let tx = art.max.x + 18.;
-                    let title_r = trunc(&p, pos2(tx, art.min.y + 26.), (card.max.x - 22. - tx).max(0.), &d.item.title, font_w(20., Weight::Bold), t.tx);
+                    let title_r = trunc(&p, pos2(tx, art.min.y + 26.), (card.max.x - page_x() - tx).max(0.), &d.item.title, font_w(20., Weight::Bold), t.tx);
                     let open = ui.interact(art.union(title_r), ui.scope_id().with("open"), egui::Sense::click());
                     if open.hovered() {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -1542,7 +1727,7 @@ impl App {
                     }
                     let year = d.item.subtitle.as_deref().and_then(|s| s.rsplit(" · ").next()).filter(|y| is_year(y));
                     let meta = [Some(release_kind(&d.tracks)), year].into_iter().flatten().map(String::from).chain([summary(&d.tracks)]).collect::<Vec<_>>().join(" · ");
-                    trunc(&p, pos2(tx, art.min.y + 54.), (card.max.x - 22. - tx).max(0.), &meta, font(13.), t.tm);
+                    trunc(&p, pos2(tx, art.min.y + 54.), (card.max.x - page_x() - tx).max(0.), &meta, font(13.), t.tm);
                     let pb = Rect::from_center_size(pos2(tx + 16., art.max.y - 16.), vec2(32., 32.));
                     let pr = ui.interact(pb, ui.scope_id().with("play"), egui::Sense::click());
                     p.circle_filled(pb.center(), 16., if pr.is_pointer_button_down_on() { t.ax.gamma_multiply(0.85) } else { t.ax });
@@ -1554,8 +1739,6 @@ impl App {
                         self.touch_page();
                         self.pl.play_tracks(ui.ctx(), &d.tracks, 0, false);
                     }
-                    let (_, head) = ui.allocate_space(vec2(list.width(), HEAD));
-                    self.table_head(ui, head.min.y + 14., tl, tr, look, None);
                     let acts = self.track_rows(ui, "disco", &d.tracks, 0..d.tracks.len(), (tl, tr), rh, look);
                     self.apply_acts(ui, &d.tracks, acts, look);
                     ui.add_space(28.);
@@ -1563,8 +1746,26 @@ impl App {
             }
             ui.add_space(crate::gfx::MINI_GUTTER);
         });
-        scroll_fades(&lui, &out, t.s1);
+        scroll_fades(&lui, &out, self.page_bg());
     }
+}
+
+pub(crate) fn times(n: usize) -> String {
+    if n == 1 { "once".into() } else { format!("{n} times") }
+}
+
+/// An artist's newest release and a line like "Album, 2026", from the shelves of their page; the first listed wins a tie.
+/// `None` when no release says its year.
+pub(crate) fn latest_release(secs: &[Section]) -> Option<(&Item, String)> {
+    let year = |i: &Item| i.subtitle.as_deref().and_then(|s| s.rsplit(" · ").next()).filter(|y| is_year(y)).map(String::from);
+    let all = secs.iter().filter(|s| !s.title.eq_ignore_ascii_case("Appears on")).flat_map(|s| s.items.iter().map(move |i| (s, i)));
+    let mut best: Option<(&Section, &Item, String)> = None;
+    for (s, i) in all.filter(|(_, i)| i.r#type == "album") {
+        if let Some(y) = year(i).filter(|y| best.as_ref().is_none_or(|b| *y > b.2)) {
+            best = Some((s, i, y));
+        }
+    }
+    best.map(|(s, i, y)| (i, format!("{}, {y}", if s.title.to_lowercase().contains("single") { "Single" } else { "Album" })))
 }
 
 /// "12 songs, 41 min 5 sec" over the tracks' durations.
@@ -1650,10 +1851,12 @@ impl App {
         // Albums read "Artist · 2026 · 12 songs, 41 min"; the artist is a link, so it leaves the subtitle.
         let year = p.item.subtitle.as_deref().and_then(|s| s.rsplit(" · ").next()).filter(|y| is_year(y)).map(String::from);
         let note = year.as_deref().map(|y| format!("Released {y}")).unwrap_or_default();
+        // An artist's line is their monthly audience, or their subscribers when that is unknown.
+        let monthly = p.monthly_listeners.clone().filter(|_| kind == "artists" && self.opts.show_monthly);
         let sub = if album {
             [year, Some(summary(&p.tracks))].into_iter().flatten().collect::<Vec<_>>().join(" · ")
         } else {
-            [p.item.subtitle.clone().filter(|_| p.item.author.is_none() && (kind != "artists" || self.opts.show_subs)), (!p.tracks.is_empty()).then(|| summary(&p.tracks))].into_iter().flatten().collect::<Vec<_>>().join(" · ")
+            [p.item.subtitle.clone().filter(|_| p.item.author.is_none() && (kind != "artists" || self.opts.show_subs)).filter(|_| monthly.is_none()), monthly, (!p.tracks.is_empty()).then(|| summary(&p.tracks))].into_iter().flatten().collect::<Vec<_>>().join(" · ")
         };
         let first = p.tracks.first();
         // The album's own artist (its subtitle before the year), not the first track's, which may be a featured guest.

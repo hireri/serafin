@@ -72,15 +72,30 @@ pub fn show(ctx: &Context, t: &Theme, id: &'static str, width: f32, add: impl Fn
         ui.allocate_rect(scr, egui::Sense::click_and_drag());
         ui.painter().rect_filled(scr, 0., Color32::from_black_alpha((55. * k) as u8));
     });
+    let liquid = crate::glass::liquid_on();
+    let scale = if liquid && !reduced_motion() { 1.0 + 0.08 * (1.0 - k) } else { 1.0 };
+    let draw_rect = if scale != 1.0 { Rect::from_center_size(rect.center(), rect.size() * scale) } else { rect };
     egui::Area::new(Id::NULL.with(("modal-card", id))).order(egui::Order::Foreground).fixed_pos(rect.min).show(ctx, |ui| {
         ui.set_opacity(if h > 0. { k * (1. - 0.5 * crate::phone::scroll::peek(ctx)) } else { 0. });
         ui.allocate_rect(rect, egui::Sense::click_and_drag());
         let p = ui.painter().clone().with_clip_rect(scr);
-        shadow(&p, rect, 16., 16, 40, 102);
-        crate::phone::player::paint_modal_bg(ui, rect, rad(16.), t);
-        let mut c = Card { ui, t, p, l: x0 + PAD, w: width - 2. * PAD, y: rect.min.y + PAD };
-        add(&mut c);
-        let nh = c.y + PAD - rect.min.y;
+        if !liquid {
+            shadow(&p, rect, 16., 16, 40, 102);
+        }
+        crate::phone::player::paint_modal_bg(ui, draw_rect, rad(16.), t);
+        let start = mark(ui);
+        let nh = {
+            let mut c = Card { ui, t, p, l: x0 + PAD, w: width - 2. * PAD, y: rect.min.y + PAD };
+            if liquid {
+                crate::liquid::with_on_glass(true, || add(&mut c));
+            } else {
+                add(&mut c);
+            }
+            c.y + PAD - rect.min.y
+        };
+        if scale != 1.0 {
+            squish(ui, start, rect.center(), scale);
+        }
         if (nh - h).abs() > 0.5 {
             ctx.data_mut(|d| d.insert_temp(hid, nh));
             ctx.request_repaint();
@@ -136,7 +151,13 @@ impl Card<'_> {
         self.y += 14.;
         let r = Rect::from_min_size(pos2(self.l, self.y), vec2(self.w, 36.));
         let fid = self.ui.scope_id().with(id);
-        let field_bg = if crate::phone::player::has_backdrop(self.ui.ctx()) { self.t.tx.gamma_multiply(0.08) } else { self.t.s1 };
+        let field_bg = if crate::liquid::is_on_glass() {
+            crate::liquid::SurfaceColors::glass_fill(self.t.dark as u8 as f32)
+        } else if crate::phone::player::has_backdrop(self.ui.ctx()) {
+            self.t.tx.gamma_multiply(0.08)
+        } else {
+            self.t.s1
+        };
         self.p.rect_filled(r, rad(10.), field_bg);
         let focused = self.ui.memory(|m| m.has_focus(fid));
         if focused {
@@ -163,16 +184,32 @@ impl Card<'_> {
         if btn(self.ui, t, "m-cancel", no, "Cancel", false) {
             out = Some(false);
         }
-        let hit = press(self.ui, "m-ok", ok);
-        let (bg, fg) = match kind {
-            Kind::Primary => (t.tx, t.s0),
-            Kind::Danger => (Color32::from_rgb(0xc6, 0x28, 0x28), Color32::WHITE),
-        };
-        let k = if !enabled { 0.4 } else if hit.hovered() { 0.88 } else { 1. };
-        self.p.rect_filled(ok, rad(10.), bg.gamma_multiply(k));
-        self.p.text(ok.center(), Align2::CENTER_CENTER, confirm, f, fg.gamma_multiply(if enabled { 1. } else { 0.6 }));
-        if enabled && hit.clicked() {
-            out = Some(true);
+        if crate::glass::liquid_on() {
+            let hit = press(self.ui, "m-ok", ok);
+            let gel = crate::liquid::PressEffect::update(self.ui, &hit, if enabled { 1.0 } else { 0.0 });
+            let body = gel.rect;
+            let (bg, fg) = match kind {
+                Kind::Primary => (t.tx, t.s0),
+                Kind::Danger => (Color32::from_rgb(0xc6, 0x28, 0x28), Color32::WHITE),
+            };
+            let k = if !enabled { 0.4 } else if hit.hovered() { 0.88 } else { 1. };
+            self.p.rect_filled(body, rad(body.height() * 0.5), bg.gamma_multiply(k));
+            self.p.text(body.center(), Align2::CENTER_CENTER, confirm, font_w(13. * gel.scale, Weight::Semi), fg.gamma_multiply(if enabled { 1. } else { 0.6 }));
+            if enabled && hit.clicked() {
+                out = Some(true);
+            }
+        } else {
+            let hit = press(self.ui, "m-ok", ok);
+            let (bg, fg) = match kind {
+                Kind::Primary => (t.tx, t.s0),
+                Kind::Danger => (Color32::from_rgb(0xc6, 0x28, 0x28), Color32::WHITE),
+            };
+            let k = if !enabled { 0.4 } else if hit.hovered() { 0.88 } else { 1. };
+            self.p.rect_filled(ok, rad(10.), bg.gamma_multiply(k));
+            self.p.text(ok.center(), Align2::CENTER_CENTER, confirm, f, fg.gamma_multiply(if enabled { 1. } else { 0.6 }));
+            if enabled && hit.clicked() {
+                out = Some(true);
+            }
         }
         self.y += 32.;
         out
@@ -184,8 +221,15 @@ impl Card<'_> {
         let w = text_w(&self.p, label, f.clone()) + 28.;
         let r = Rect::from_min_size(pos2(self.l + self.w - w, self.y), vec2(w, 32.));
         let hit = press(self.ui, "m-done", r);
-        self.p.rect_filled(r, rad(10.), self.t.tx.gamma_multiply(if hit.hovered() { 0.88 } else { 1. }));
-        self.p.text(r.center(), Align2::CENTER_CENTER, label, f, self.t.s0);
+        if crate::glass::liquid_on() {
+            let gel = crate::liquid::PressEffect::update(self.ui, &hit, 1.0);
+            let body = gel.rect;
+            self.p.rect_filled(body, rad(body.height() * 0.5), self.t.tx.gamma_multiply(if hit.hovered() { 0.88 } else { 1. }));
+            self.p.text(body.center(), Align2::CENTER_CENTER, label, font_w(13. * gel.scale, Weight::Semi), self.t.s0);
+        } else {
+            self.p.rect_filled(r, rad(10.), self.t.tx.gamma_multiply(if hit.hovered() { 0.88 } else { 1. }));
+            self.p.text(r.center(), Align2::CENTER_CENTER, label, f, self.t.s0);
+        }
         self.y += 32.;
         hit.clicked()
     }
@@ -201,7 +245,8 @@ impl Card<'_> {
         for (n, g) in gs.into_iter().enumerate() {
             let h = g.size().y.max(22.);
             let c = pos2(x + 11., y + 11.);
-            self.p.circle_filled(c, 11., self.t.s3);
+            let badge_bg = if crate::liquid::is_on_glass() { crate::liquid::SurfaceColors::glass_strong_fill(self.t.dark as u8 as f32) } else { self.t.s3 };
+            self.p.circle_filled(c, 11., badge_bg);
             self.p.text(c, Align2::CENTER_CENTER, (n + 1).to_string(), font_w(12., Weight::Bold), self.t.tx);
             self.p.galley(pos2(x + 30., y + 11. - g.rows.first().map_or(8., |r| r.height() / 2.)), g, self.t.tx);
             y += h + 14.;
@@ -215,7 +260,13 @@ impl Card<'_> {
         let g = self.p.layout(code.into(), egui::FontId::monospace(12.), self.t.tm, self.w - bw - 32.);
         let h = (g.size().y + 20.).max(44.);
         let r = Rect::from_min_size(pos2(self.l, self.y), vec2(self.w, h));
-        let bg = if crate::phone::player::has_backdrop(self.ui.ctx()) { self.t.tx.gamma_multiply(0.08) } else { self.t.s1 };
+        let bg = if crate::liquid::is_on_glass() {
+            crate::liquid::SurfaceColors::glass_fill(self.t.dark as u8 as f32)
+        } else if crate::phone::player::has_backdrop(self.ui.ctx()) {
+            self.t.tx.gamma_multiply(0.08)
+        } else {
+            self.t.s1
+        };
         self.p.rect_filled(r, rad(10.), bg);
         self.p.galley(pos2(r.min.x + 12., r.center().y - g.size().y / 2.), g, self.t.tm);
         let b = Rect::from_center_size(pos2(r.max.x - 6. - bw / 2., r.center().y), vec2(bw, 32.));

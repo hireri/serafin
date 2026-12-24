@@ -2,7 +2,7 @@
 //! top artists and songs, then the play log by day. Same numbers and painters as the desktop page (`stats.rs`).
 
 use super::home::{BOTTOM, CHIP_H, PAD, TOP};
-use super::liquid::{self, MaterialKind, PressEffect};
+use super::liquid::{self, PressEffect};
 use crate::app::{App, Route};
 use crate::data::{Item, Range, State, Track};
 use crate::gfx::*;
@@ -43,12 +43,14 @@ impl App {
         let shown_max = self.stats_ui.shown;
         let selected = self.stats_ui.src.clone();
         let (area, pend) = super::scroll::pre(ui, "phone-history", super::home::dev_scroll(ScrollArea::vertical().id_salt("phone-history").auto_shrink(false).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)), false, false);
-        let po = area.show(&mut App::region(ui, rect), |ui| {
+        let page = rect;
+        let rect = super::layout::column(page, super::layout::WIDE);
+        let po = area.show(&mut App::region(ui, page), |ui| {
             ui.spacing_mut().item_spacing = vec2(0., 0.);
             let w = rect.width();
             let (l, iw) = (rect.min.x + PAD, w - 2. * PAD);
-            let (_, r) = ui.allocate_space(vec2(w, TOP + 2. + 34.5));
-            trunc(ui.painter(), pos2(l, r.max.y - 17.), iw, "History & stats", font_w(30., Weight::Bold), t.tx);
+            let (_, r) = ui.allocate_space(vec2(w, TOP));
+            trunc(ui.painter(), pos2(l, r.center().y), iw - 52., "History & stats", font_w(30., Weight::Bold), t.tx);
             let note = |ui: &mut Ui, text: &str| {
                 let (_, r) = ui.allocate_space(vec2(w, 120.));
                 let g = wrapped(ui.painter(), text, font(14.), t.tm, iw, 4);
@@ -100,8 +102,8 @@ impl App {
                     b.center() + (pe.rect.center() - hit.rect.center()),
                     (b.size() + (pe.rect.size() - hit.rect.size())).max(vec2(4., 4.)),
                 );
-                let corner = crate::glass::rounded((body.width(), body.height()), 14.0);
-                liquid::surface(&sp, &t, body, corner, 14.0, MaterialKind::Regular, 1.0, Some(&pe), on.then_some((t.tx, 0.85)));
+                let fill = if on { t.tx } else { t.s2.lerp_to_gamma(t.s3, pe.hover.max(pe.amount.clamp(0., 1.))) };
+                sp.rect_filled(body, rad(14.0), fill);
                 let ink = if on { t.s0 } else { t.tx };
                 let s = pe.scale;
                 let ic = pos2(body.min.x + 25. * s, body.center().y);
@@ -286,8 +288,9 @@ impl App {
                 p.text(pos2(l, h.max.y - 12.), Align2::LEFT_CENTER, title, font_w(13., Weight::Bold), t.tm);
                 p.text(pos2(l + iw, h.max.y - 12.), Align2::RIGHT_CENTER, format!("{} · {}", plural(plays.len(), "play"), if dh > 0 { format!("{dh}h {dm}m") } else { format!("{dm}m") }), font(12.5), t.tm);
                 for pl in plays.iter().take(left) {
-                    let (_, rr) = ui.allocate_space(vec2(w, 60.));
-                    let row = Rect::from_min_size(pos2(l, rr.min.y), vec2(iw, 60.));
+                    let (rh, _) = self.row_metrics();
+                    let (_, rr) = ui.allocate_space(vec2(w, rh));
+                    let row = Rect::from_min_size(pos2(l, rr.min.y), vec2(iw, rh));
                     if ui.is_rect_visible(row) {
                         let it = pl.track.item();
                         let at = {
@@ -295,7 +298,7 @@ impl App {
                             chrono::Local.timestamp_millis_opt(pl.at).single().map_or(String::new(), |d| d.format("%H:%M").to_string())
                         };
                         let sub = format!("{} · {at}", it.sub());
-                        if self.song_row(ui, row, &it, Some(&sub), ("hist", n), n % 2 == 1) {
+                        if self.song_row(ui, row, &it, Some(&sub), ("hist", n)) {
                             play = Some((recent.clone(), n));
                         }
                     }
@@ -308,7 +311,9 @@ impl App {
                 let (_, r) = ui.allocate_space(vec2(w, 44.));
                 let label = format!("Show more · {} left", st.plays - shown_max);
                 let b = Rect::from_center_size(r.center(), vec2(text_w(&p, &label, font_w(14., Weight::Semi)) + 40., 40.));
-                more = liquid::pill_button(ui, &t, "hist-more", b, &label, MaterialKind::Regular, None, t.tx, 14.).clicked();
+                let (hit, gel) = liquid::plain_press_button(ui, &t, "hist-more", b, 20., t.s2, false);
+                ui.painter().text(gel.rect.center(), Align2::CENTER_CENTER, &label, font_w(14. * gel.scale, Weight::Semi), t.tx);
+                more = hit.clicked();
             }
             ui.add_space(BOTTOM);
         });

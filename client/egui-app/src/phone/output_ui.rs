@@ -465,7 +465,7 @@ pub fn show(ctx: &Context, t: &Theme, app: &mut App) {
         let shown_vol = app.volume;
         let vol_ic = if shown_vol > 0.01 { icon!("vhi") } else { icon!("vlo") };
         icon(ui, vol_ic, pos2(r.min.x + 24., r.center().y), 18., t.tm);
-        volume = if crate::phone::is_phone() {
+        volume = if crate::phone::is_phone() && crate::glass::liquid_on() {
             let mut v = shown_vol;
             let slider_rect = Rect::from_min_max(pos2(r.min.x + 48., r.min.y + 8.), pos2(r.max.x - 18., r.max.y - 8.));
             super::liquid::slider(ui, t, "out-vol", slider_rect, &mut v, 0.0, 1.0, 0.0).then_some(v)

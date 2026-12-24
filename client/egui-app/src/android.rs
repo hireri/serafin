@@ -132,9 +132,10 @@ fn android_main(app: AndroidApp) {
     *APP.lock().unwrap() = Some(app.clone());
     DESTROYED.store(false, Ordering::Relaxed);
     SAVED.store(false, Ordering::Relaxed);
-    // A new activity has no back callback yet.
+    // A new activity has no back callback or shake listener yet.
     BACK_ON.store(2, Ordering::Relaxed);
     *BACK.lock().unwrap() = (None, false);
+    SHAKE_LISTEN.store(false, Ordering::Relaxed);
     ONCE.call_once(|| {
         forward_stdio_to_logcat();
         VM.store(app.vm_as_ptr() as usize, Ordering::Relaxed);
@@ -805,6 +806,31 @@ pub fn wake_ui() {
 
 pub fn open_cast() {
     call_activity("openCast", "()V", &[]);
+}
+
+static SHAKE_LISTEN: AtomicBool = AtomicBool::new(false);
+static SHAKE_PENDING: AtomicBool = AtomicBool::new(false);
+
+/// Enables or disables the accelerometer shake listener while a timed sleep timer is active.
+pub fn set_shake_listen(on: bool) {
+    if SHAKE_LISTEN.swap(on, Ordering::Relaxed) != on {
+        if !on {
+            SHAKE_PENDING.store(false, Ordering::Relaxed);
+        }
+        call_activity("setShakeListen", "(Z)V", &[jni::objects::JValue::Bool(on as u8)]);
+    }
+}
+
+/// Returns `true` once if a shake was detected since the last check.
+pub fn take_shake() -> bool {
+    SHAKE_PENDING.swap(false, Ordering::AcqRel)
+}
+
+/// Kotlin's accelerometer listener: a crisp shake was detected.
+#[no_mangle]
+pub extern "system" fn Java_fish_aveline_serafin_Playback_nativeShake(_env: jni::JNIEnv, _class: jni::objects::JClass) {
+    SHAKE_PENDING.store(true, Ordering::Release);
+    wake_ui();
 }
 
 /// Soft keyboard height in physical pixels, pushed by the activity's insets listener; -1 until the first push.

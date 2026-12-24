@@ -175,7 +175,7 @@ impl PlayerAnim {
 
     /// Continuous corner radius in points for [`rect`](Self::rect): `H_MINI * 0.5` (`32.0`, or `28.0` when docked) at `e = 0`, morphing smoothly to `0.0` at full screen (`e = 1`).
     pub fn radius_f32(&self) -> f32 {
-        let r0 = lerp((H_MINI * 0.5)..=(super::shell::DOCK_H_MINI * 0.5), self.dock_k);
+        let r0 = lerp((H_MINI * 0.5)..=(super::shell::DOCK_H_MINI * 0.5), self.dock_k.clamp(0., 1.));
         lerp(r0..=0., self.e())
     }
 
@@ -216,6 +216,7 @@ impl PlayerAnim {
 
 /// The resting mini pill inside `full`; `lift` is the extra bottom inset beyond the mockup's.
 pub fn mini_rect(full: Rect, lift: f32) -> Rect {
+    let full = super::layout::column(full, super::shell::DOCK_MAX);
     let b = full.max.y - BOTTOM - lift;
     Rect::from_min_max(pos2(full.min.x + SIDE, b - H_MINI), pos2(full.max.x - SIDE, b))
 }
@@ -223,7 +224,8 @@ pub fn mini_rect(full: Rect, lift: f32) -> Rect {
 /// The resting mini pill inside `full`, interpolating between floating (`dock_k = 0`) and docked between the two circles (`dock_k = 1`).
 pub fn mini_rect_at(full: Rect, lift: f32, dock_k: f32) -> Rect {
     let normal = mini_rect(full, lift);
-    if dock_k <= 0. {
+    let full = super::layout::column(full, super::shell::DOCK_MAX);
+    if dock_k.abs() < 1e-4 {
         return normal;
     }
     let inset = super::shell::DOCK_SIDE + super::shell::DOCK_H_MINI + super::shell::DOCK_MINI_GAP;
@@ -358,7 +360,7 @@ impl App {
             let _ = self.g.card_backdrop(&ctx, &u, None);
             crate::gfx::preload_cover(&ctx, &u, vec2(full.width(), full.width()));
         }
-        let dk = self.phone.anim.dock_k;
+        let dk = self.phone.anim.dock_k.clamp(0., 1.);
         let base = self.phone.anim.mini_rect(full);
         let a = &mut self.phone.anim;
         let e = a.e();
@@ -389,6 +391,9 @@ impl App {
         if e < 0.02 {
             rect = rect.translate(vec2(0., drop));
         }
+        if e < 0.05 {
+            super::lift::under_bar(&ctx, rect.min.y);
+        }
         let op = if e < 0.02 { fade } else { 1. };
 
         let ui = &mut App::region(ui, Rect::from_min_max(full.min, full.max));
@@ -412,16 +417,19 @@ impl App {
             shadow(&p, rect, rd, 6, 24, (alpha * solid) as u8);
         }
         // Frosted while closed; the glass thickens into the player's solid surface as it opens, so the fill never snaps.
-        let darkness = t.dark as u8 as f32;
+        let mini_id = Id::NULL.with("phone-mini-glass");
+        let on_glass = crate::glass::liquid_on() && solid < 0.5;
+        let bd = super::liquid::backdrop(&ctx, mini_id, t.dark, on_glass);
+        let darkness = bd.darkness;
+        let mt = if solid > 0.01 { bd.ink_theme(&t).lerp(&t, solid) } else { bd.ink_theme(&t) };
         let size = (rect.width(), rect.height());
         let ((cx, cy), cp) = crate::glass::capsule(size);
         let ((rx, ry), rp) = crate::glass::rounded(size, r);
         let corner_k = (e / 0.15).clamp(0., 1.);
         let corner = ((lerp(cx..=rx, corner_k), lerp(cy..=ry, corner_k)), lerp(cp..=rp, corner_k));
-        let spec = crate::glass::Spec::regular(op * (1. - solid))
-            .corner(corner)
-            .dark(darkness);
+        let spec = crate::glass::Spec::regular(op * (1. - solid)).corner(corner);
         let spec = if let Some(pe) = pe { pe.apply(spec, darkness) } else { spec };
+        let spec = bd.apply(spec, crate::glass::id_key(mini_id));
         let tint = if crate::glass::liquid_on() { t.s2.gamma_multiply(0.22) } else { t.s2 };
         crate::glass::glass(&p, rect, r, tint, t.tx.gamma_multiply(0.09), spec);
         if solid > 0.01 {
@@ -434,107 +442,109 @@ impl App {
         // Beside the pause button once another device is there to play on (or is playing).
         let show_devs = self.devices_shown() && (self.pl.remote.is_some() || !self.dev_cards().is_empty());
         let devs_r = egui::Rect::from_center_size(pause.center() - vec2(44., 0.), vec2(44., 46.));
-        if e < 0.25 {
-            let h = rect.height();
-            let s = h / H_MINI;
-            let thumb_base = self.mini_thumb(&ctx, base);
-            let ta = if thumb_base.height() > 0. { thumb_base.width() / thumb_base.height() } else { 1. };
-            let thumb = Rect::from_min_size(rect.min + vec2(9. * s, 9. * s), vec2(46. * ta, 46.) * s);
-            let extra = 46. * (ta - 1.) * s;
-            let (title, artist) = self.pl.song().map_or((String::new(), String::new()), |s| (s.title.clone(), s.artist_line().to_string()));
-            let artist = match self.mirror_of() {
-                Some((name, _)) => format!("On {name} · {artist}"),
-                None => artist,
-            };
-            let url = self.pl.song().and_then(|s| s.thumbnail.clone());
-            let fo = op * (1. - e / 0.25);
-            let ui2 = &mut *ui;
-            ui2.set_opacity(fo);
-            if e < 0.001 {
-                // From here on the player draws its cover, flying out of the pill.
-                self.thumb(ui2, url.as_deref(), thumb, 17. * s);
-                self.phone_video(ui2, thumb, rad(17. * s), false, egui::Color32::WHITE.gamma_multiply(fo));
-            }
-            let pp = ui2.painter().clone();
-            let left_pad = lerp(66.0..=56., dk);
-            let right_pad = lerp(64.0..=52., dk) + if show_devs { 44. } else { 0. };
-            let (tx, tw) = (rect.min.x + left_pad + extra, (base.width() - left_pad - extra - right_pad).max(0.));
-            let column = Rect::from_min_max(pos2(tx, rect.min.y), pos2(tx + tw, rect.max.y));
-            let turn = self.phone.anim.k.x;
-            let pitch = tw + 21.;
-            let step_a = (-turn).floor() as isize;
-            let slots: [(isize, Option<(String, String)>); 2] = if turn == 0. {
-                [(0, Some((title, artist))), (0, None)]
-            } else {
-                [step_a, step_a + 1].map(|step| {
-                    let info = if step == 0 {
-                        Some((title.clone(), artist.clone()))
-                    } else {
-                        self.pl.neighbour_step(step).and_then(|i| self.pl.track_at(i)).map(|tr| (tr.title, tr.artists.join(", ")))
-                    };
-                    (step, info)
-                })
-            };
-            slid(ui2, column, 11., turn * pitch, |ui, dx| {
-                for (step, info) in &slots {
-                    if let Some((t_str, a_str)) = info {
-                        let x = tx + dx + *step as f32 * pitch;
-                        trunc(ui.painter(), pos2(x, rect.min.y + 20.5 * s), tw, t_str, font_w(lerp(14.0..=13., dk), Weight::Bold), t.tx);
-                        trunc(ui.painter(), pos2(x, rect.min.y + 38. * s), tw, a_str, font(lerp(12.0..=11., dk)), t.tm);
-                    }
+        super::liquid::with_on_glass(on_glass, || {
+            if e < 0.25 {
+                let h = rect.height();
+                let s = h / H_MINI;
+                let thumb_base = self.mini_thumb(&ctx, base);
+                let ta = if thumb_base.height() > 0. { thumb_base.width() / thumb_base.height() } else { 1. };
+                let thumb = Rect::from_min_size(rect.min + vec2(9. * s, 9. * s), vec2(46. * ta, 46.) * s);
+                let extra = 46. * (ta - 1.) * s;
+                let (title, artist) = self.pl.song().map_or((String::new(), String::new()), |s| (s.title.clone(), s.artist_line().to_string()));
+                let artist = match self.mirror_of() {
+                    Some((name, _)) => format!("On {name} · {artist}"),
+                    None => artist,
+                };
+                let url = self.pl.song().and_then(|s| s.thumbnail.clone());
+                let fo = op * (1. - e / 0.25);
+                let ui2 = &mut *ui;
+                ui2.set_opacity(fo);
+                if e < 0.001 {
+                    // From here on the player draws its cover, flying out of the pill.
+                    self.thumb(ui2, url.as_deref(), thumb, 17. * s);
+                    self.phone_video(ui2, thumb, rad(17. * s), false, egui::Color32::WHITE.gamma_multiply(fo));
                 }
-            });
-            let bar = Rect::from_min_max(pos2(tx, rect.max.y - 13. * s), pos2(rect.max.x - right_pad, rect.max.y - 10. * s));
-            if self.pl.remote.is_some() {
-                let inset = rd.nw.max(rd.sw) as f32;
-                pp.rect_filled(Rect::from_min_max(pos2(rect.min.x + inset, rect.max.y - 2.), pos2(rect.max.x - inset, rect.max.y)), 0., t.ax);
+                let pp = ui2.painter().clone();
+                let left_pad = lerp(66.0..=56., dk);
+                let right_pad = lerp(64.0..=52., dk) + if show_devs { 44. } else { 0. };
+                let (tx, tw) = (rect.min.x + left_pad + extra, (base.width() - left_pad - extra - right_pad).max(0.));
+                let column = Rect::from_min_max(pos2(tx, rect.min.y), pos2(tx + tw, rect.max.y));
+                let turn = self.phone.anim.k.x;
+                let pitch = tw + 21.;
+                let step_a = (-turn).floor() as isize;
+                let slots: [(isize, Option<(String, String)>); 2] = if turn == 0. {
+                    [(0, Some((title, artist))), (0, None)]
+                } else {
+                    [step_a, step_a + 1].map(|step| {
+                        let info = if step == 0 {
+                            Some((title.clone(), artist.clone()))
+                        } else {
+                            self.pl.neighbour_step(step).and_then(|i| self.pl.track_at(i)).map(|tr| (tr.title, tr.artists.join(", ")))
+                        };
+                        (step, info)
+                    })
+                };
+                slid(ui2, column, 11., turn * pitch, |ui, dx| {
+                    for (step, info) in &slots {
+                        if let Some((t_str, a_str)) = info {
+                            let x = tx + dx + *step as f32 * pitch;
+                            trunc(ui.painter(), pos2(x, rect.min.y + 20.5 * s), tw, t_str, font_w(lerp(14.0..=13., dk), Weight::Bold), mt.tx);
+                            trunc(ui.painter(), pos2(x, rect.min.y + 38. * s), tw, a_str, font(lerp(12.0..=11., dk)), mt.tm);
+                        }
+                    }
+                });
+                let bar = Rect::from_min_max(pos2(tx, rect.max.y - 13. * s), pos2(rect.max.x - right_pad, rect.max.y - 10. * s));
+                if self.pl.remote.is_some() {
+                    let inset = rd.nw.max(rd.sw) as f32;
+                    pp.rect_filled(Rect::from_min_max(pos2(rect.min.x + inset, rect.max.y - 2.), pos2(rect.max.x - inset, rect.max.y)), 0., t.ax);
+                }
+                pp.rect_filled(bar, rad(2.), mt.s3);
+                pp.rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * self.pl.frac(), bar.height())), rad(2.), mt.tx);
+                ui2.set_opacity(op);
             }
-            pp.rect_filled(bar, rad(2.), t.s3);
-            pp.rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * self.pl.frac(), bar.height())), rad(2.), t.tx);
-            ui2.set_opacity(op);
-        }
 
-        // Pause button, fading as the player opens.
-        let bo = (1. - e * 4.).clamp(0., 1.);
-        if bo > 0. {
-            ui.set_opacity(op * bo);
-            let buf = self.pl.buffering();
-            let hit = ui.interact(pause, ui.scope_id().with("mini-pause"), egui::Sense::click());
-            if hit.hovered() {
-                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
-            }
-            let pfx = super::liquid::PressEffect::update(ui, &hit, 1.0);
-            let hl_base = if t.dark { egui::Color32::WHITE } else { egui::Color32::BLACK };
-            let hl = hl_base.gamma_multiply(0.05 * pfx.hover + 0.09 * pfx.amount.max(0.0));
-            if hl.a() > 0 {
-                ui.painter().circle_filled(pfx.rect.center(), lerp(22.0..=19., dk) * pfx.scale, hl);
-            }
-            if buf {
-                crate::page::spinner(ui.painter(), pfx.rect.center(), 11., ctx.input(|i| i.time) as f32, t.tx);
-            } else {
-                crate::gfx::icon_scaled(ui, if self.pl.playing { icon!("pause") } else { icon!("play") }, pfx.rect.center(), 24., lerp(1.0..=21. / 24., dk) * pfx.scale, t.tx);
-            }
-            if hit.clicked() {
-                self.pl.toggle(&ctx);
-            }
-            if show_devs {
-                let on = self.pl.remote.is_some();
-                let hit = ui.interact(devs_r, ui.scope_id().with("mini-devices"), egui::Sense::click());
+            // Pause button, fading as the player opens.
+            let bo = (1. - e * 4.).clamp(0., 1.);
+            if bo > 0. {
+                ui.set_opacity(op * bo);
+                let buf = self.pl.buffering();
+                let hit = ui.interact(pause, ui.scope_id().with("mini-pause"), egui::Sense::click());
                 if hit.hovered() {
                     ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
-                let dfx = super::liquid::PressEffect::update(ui, &hit, 1.0);
-                let hl = hl_base.gamma_multiply(0.05 * dfx.hover + 0.09 * dfx.amount.max(0.0));
+                let pfx = super::liquid::PressEffect::update(ui, &hit, 1.0);
+                let hl_base = if mt.dark { egui::Color32::WHITE } else { egui::Color32::BLACK };
+                let hl = hl_base.gamma_multiply(0.05 * pfx.hover + 0.09 * pfx.amount.max(0.0));
                 if hl.a() > 0 {
-                    ui.painter().circle_filled(dfx.rect.center(), lerp(22.0..=19., dk) * dfx.scale, hl);
+                    ui.painter().circle_filled(pfx.rect.center(), lerp(22.0..=19., dk) * pfx.scale, hl);
                 }
-                crate::gfx::icon_scaled(ui, icon!("speaker"), dfx.rect.center(), 22., lerp(1.0..=20. / 22., dk) * dfx.scale, if on { t.ax } else { t.tx });
+                if buf {
+                    crate::page::spinner(ui.painter(), pfx.rect.center(), 11., ctx.input(|i| i.time) as f32, mt.tx);
+                } else {
+                    crate::gfx::icon_scaled(ui, if self.pl.playing { icon!("pause") } else { icon!("play") }, pfx.rect.center(), 24., lerp(1.0..=21. / 24., dk) * pfx.scale, mt.tx);
+                }
                 if hit.clicked() {
-                    super::output_ui::open(&ctx);
+                    self.pl.toggle(&ctx);
                 }
+                if show_devs {
+                    let on = self.pl.remote.is_some();
+                    let hit = ui.interact(devs_r, ui.scope_id().with("mini-devices"), egui::Sense::click());
+                    if hit.hovered() {
+                        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    let dfx = super::liquid::PressEffect::update(ui, &hit, 1.0);
+                    let hl = hl_base.gamma_multiply(0.05 * dfx.hover + 0.09 * dfx.amount.max(0.0));
+                    if hl.a() > 0 {
+                        ui.painter().circle_filled(dfx.rect.center(), lerp(22.0..=19., dk) * dfx.scale, hl);
+                    }
+                    crate::gfx::icon_scaled(ui, icon!("speaker"), dfx.rect.center(), 22., lerp(1.0..=20. / 22., dk) * dfx.scale, if on { mt.ax } else { mt.tx });
+                    if hit.clicked() {
+                        super::output_ui::open(&ctx);
+                    }
+                }
+                ui.set_opacity(op);
             }
-            ui.set_opacity(op);
-        }
+        });
         let fall = base.min.y - full.min.y;
         self.phone_mini_gesture(&ctx, rest_rect, if show_devs { pause.union(devs_r) } else { pause }, e, fall);
         true
