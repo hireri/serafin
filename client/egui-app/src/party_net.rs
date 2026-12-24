@@ -423,6 +423,9 @@ pub fn run(ctx: Context, cfg: Cfg, out: Receiver<Vec<u8>>, inbox: Sender<In>, cl
                 w.net.ws = Some(ws);
                 w.guest.gap |= connected_before;
                 connected_before = true;
+                if let Some(h) = &mut w.host {
+                    h.beacon = None;
+                }
                 match w.session(&out) {
                     Exit::Done => {
                         if let Some(ws) = w.net.ws.as_mut() {
@@ -573,8 +576,13 @@ impl W {
         let now = Instant::now();
         if let Some(h) = &mut self.host {
             if h.beacon.is_none_or(|t| now - t >= BEACON_EVERY) {
-                h.beacon = Some(now);
+                let first = h.beacon.replace(now).is_none();
                 self.net.send_beacon()?;
+                // After whatever was queued while away, so party.rs has heard its own changes by then.
+                if first {
+                    let _ = self.inbox.send(In::Back);
+                    self.ctx.request_repaint();
+                }
             }
             if now - h.tick >= TICK_EVERY {
                 h.tick = now;
@@ -861,6 +869,21 @@ mod tests {
                 assert_ne!(k, "sync_playback", "a kicked guest still hears the room");
             }
         }
+    }
+
+    #[test]
+    fn a_host_is_back_after_a_drop() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let host = connect(&format!("ws://{}/ws", l.local_addr().unwrap()), &hex(&random::<32>()), true, "host");
+        let next = || host.inbox.recv_timeout(Duration::from_secs(15)).expect("nothing from the worker within 15s");
+        drop(tungstenite::accept(l.accept().unwrap().0).unwrap());
+        while !matches!(next(), In::Lost) {}
+        send(&host, "profile", &pb::User { username: "New".into(), ..Default::default() });
+        let _ws = tungstenite::accept(l.accept().unwrap().0).unwrap();
+        // Only the change made meanwhile, then back: no `reconnected` or playback that would move the host's player.
+        let In::Msg(kind, b) = next() else { panic!("the profile change was lost") };
+        assert_eq!((kind.as_str(), pb::User::decode(&b[..]).unwrap().username.as_str()), ("profile", "New"));
+        assert!(matches!(next(), In::Back));
     }
 
     #[test]

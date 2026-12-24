@@ -506,6 +506,8 @@ pub(crate) enum In {
     Msg(String, Vec<u8>),
     /// The connection dropped; the worker is retrying.
     Lost,
+    /// Host: the room is on the relay (again). A guest hears `reconnected` from the host instead.
+    Back,
     /// The worker gave up.
     Failed(String),
 }
@@ -906,6 +908,7 @@ impl App {
                 // What we sent last may not have made it out, so the profile goes again.
                 In::Lost if self.party.room.is_some() => (self.party.reconnecting, self.party.profile) = (true, None),
                 In::Lost => {}
+                In::Back => self.party.reconnecting = false,
                 In::Failed(_) if self.party.rejoining.is_some() => self.party.leave(),
                 In::Failed(e) => {
                     crate::toast::error(e.clone());
