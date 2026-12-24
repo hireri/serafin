@@ -5,16 +5,7 @@
 A *magical* music player for everyone and everything!
 </div>
 
-<table>
-  <tr>
-    <td><img src="assets/1.png" width="100%"></td>
-    <td><img src="assets/2.png" width="100%"></td>
-    <td><img src="assets/3.png" width="100%"></td>
-  <tr>
-    <td><img src="assets/fs.png" width="100%"></td>
-    <td><img src="assets/fs2.png" width="100%"></td>
-  </tr>
-</table>
+big things coming 👀
 
 Serafin is a [rust](https://rust-lang.org/)-based media player with Spotify, Youtube Music and SoundClound integration, Search songs everywhere at once, like and party like crazy.
 
