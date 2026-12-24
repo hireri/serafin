@@ -487,6 +487,9 @@ impl W {
 
     /// A frame from this app's own party.rs.
     fn mine(&mut self, frame: Vec<u8>) -> R {
+        if pb::Envelope::decode(&frame[..]).is_ok_and(|e| e.r#type == "profile") {
+            self.new_picture()?;
+        }
         if let Some(h) = &mut self.host {
             let o = h.engine.handle(&self.me, &frame, now_ms());
             self.route(o)?;
@@ -496,6 +499,25 @@ impl W {
             Some(host) => Ok(self.net.tell(&host, &frame)?),
             None => Ok(()),
         }
+    }
+
+    /// Ships a changed profile picture, ahead of the roster update that names it.
+    fn new_picture(&mut self) -> R {
+        let png = crate::profile::shared().1.unwrap_or_default();
+        if png == self.png {
+            return Ok(());
+        }
+        let msg = env("avatar", Avatar { png: png.clone() }.encode_to_vec());
+        let to = match &self.host {
+            Some(h) => h.engine.connected(),
+            None => self.guest.host.clone().into_iter().collect(),
+        };
+        for id in to.iter().filter(|i| **i != self.me) {
+            self.net.tell(id, &msg)?;
+        }
+        // Only once it is out: a dropped connection sends it again.
+        self.png = png;
+        Ok(())
     }
 
     /// Sends the engine's output: to this app's party.rs, or sealed to the member.

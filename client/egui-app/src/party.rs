@@ -632,6 +632,8 @@ pub enum Closed {
 
 #[derive(Default)]
 pub struct Party {
+    /// The name and picture the room last got from us.
+    profile: Option<(String, String)>,
     out: Option<Sender<Vec<u8>>>,
     inbox: Option<Receiver<In>>,
     clock: Arc<Mutex<Clock>>,
@@ -877,6 +879,15 @@ impl App {
             #[cfg(target_os = "android")]
             crate::phone::party_ui::open_room_sheet(self);
         }
+        if self.party.room.is_some() {
+            let now = Some((self.party_name(), self.party_avatar()));
+            if now != self.party.profile {
+                if let Some((username, avatar_url)) = now.clone() {
+                    self.party.send("profile", Some(&pb::User { user_id: String::new(), username, avatar_url }));
+                }
+                self.party.profile = now;
+            }
+        }
         let Some(inbox) = &self.party.inbox else { return };
         let mut msgs = vec![];
         loop {
@@ -892,7 +903,8 @@ impl App {
         for m in msgs {
             match m {
                 In::Msg(kind, payload) => self.party_msg(ctx, &kind, &payload),
-                In::Lost if self.party.room.is_some() => self.party.reconnecting = true,
+                // What we sent last may not have made it out, so the profile goes again.
+                In::Lost if self.party.room.is_some() => (self.party.reconnecting, self.party.profile) = (true, None),
                 In::Lost => {}
                 In::Failed(_) if self.party.rejoining.is_some() => self.party.leave(),
                 In::Failed(e) => {
@@ -1102,6 +1114,8 @@ impl App {
                     room.host_id = room.me.clone();
                 }
                 (self.party.room, self.party.reconnecting) = (Some(room), false);
+                // The room may still have what we first joined with.
+                self.party.profile = None;
                 (self.party.busy, self.party.rejoining) = (None, None);
                 self.party_join_state(ctx, s.state);
             }
@@ -1147,6 +1161,12 @@ impl App {
                 }
                 if kind == "user_joined" {
                     self.party_alert(ctx, self.opts.notify_people, "Listening party", &format!("{name} joined"));
+                }
+            }
+            "profile" => {
+                let u = user();
+                if let Some(m) = self.party.room.as_mut().and_then(|r| r.members.iter_mut().find(|m| m.id == u.user_id)) {
+                    (m.name, m.avatar) = (u.username, crate::room_engine::avatar(&u.avatar_url));
                 }
             }
             "user_left" | "user_disconnected" => {
@@ -1253,8 +1273,8 @@ impl App {
                 if expired || (e.code == "not_in_room" && self.party.room.is_some()) {
                     self.party.close(Closed::Ended);
                     self.party_alert(ctx, self.opts.notify_ended, "Listening party", "The party has ended");
-                } else if matches!(e.code.as_str(), "stale_track" | "stale_action" | "rate_limited") {
-                    // Someone changed the song a moment before us, or a reaction was throttled.
+                } else if matches!(e.code.as_str(), "stale_track" | "stale_action" | "rate_limited" | "unknown_message_type") {
+                    // Someone changed the song a moment before us, a reaction was throttled, or the host runs an older build.
                 } else {
                     let msg = if e.message.is_empty() { e.code.clone() } else { e.message };
                     if self.party.room.is_none() {

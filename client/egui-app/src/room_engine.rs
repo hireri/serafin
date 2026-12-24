@@ -771,6 +771,7 @@ impl Engine {
         match kind {
             "join_room" => self.join(p),
             "reconnect" => self.reconnect(),
+            "profile" => self.profile(p),
             "leave_room" => self.leave(),
             "approve_join" => self.approve(p),
             "reject_join" => self.reject(p),
@@ -909,6 +910,19 @@ impl Engine {
         if let Some(c) = change {
             self.deliver(c, Some(&me));
         }
+    }
+
+    /// A member's new name or picture. The roster keeps what they joined with, so this also brings a returning one up to date.
+    fn profile(&mut self, p: &[u8]) {
+        let Ok(u) = pb::User::decode(p) else { return self.err("invalid_payload", "Invalid profile payload") };
+        let (me, name, av) = (self.cur.clone(), clean(&u.username, 50), avatar(&u.avatar_url));
+        let Some(m) = self.mem_mut(&me).filter(|m| m.connected) else { return };
+        let name = if name.is_empty() { m.name.clone() } else { name };
+        if (&m.name, &m.avatar) == (&name, &av) {
+            return;
+        }
+        (m.name, m.avatar) = (name.clone(), av.clone());
+        self.all("profile", &pb::User { user_id: me, username: name, avatar_url: av });
     }
 
     fn leave(&mut self) {
@@ -1522,6 +1536,19 @@ mod tests {
 
     fn do_act(e: &mut Engine, who: &str, a: w::Action, now: i64) -> Out {
         e.handle(who, &frame("playback_action", &a), now)
+    }
+
+    #[test]
+    fn a_new_profile_reaches_everyone_and_the_roster() {
+        let mut e = room(&["g"]);
+        let new = pb::User { username: "New".into(), avatar_url: "bytes://avatar/ab12.png".into(), ..Default::default() };
+        let out = e.handle("g", &frame("profile", &new), T0);
+        for who in ["h", "g"] {
+            let u: pb::User = get(&e, &out, who, "profile");
+            assert_eq!((u.user_id.as_str(), u.username.as_str(), u.avatar_url.as_str()), ("g", "New", "bytes://avatar/ab12.png"));
+        }
+        assert!(e.state().users.iter().any(|u| u.user_id == "g" && u.username == "New" && u.avatar_url == new.avatar_url));
+        assert!(e.handle("g", &frame("profile", &new), T0).is_empty(), "unchanged");
     }
 
     #[test]
