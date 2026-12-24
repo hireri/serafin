@@ -79,7 +79,7 @@ data class BrowseEndpoint(
 
 @Serializable
 data class SearchEndpoint(
-    val params: String?,
+    val params: String? = null,
     val query: String,
 ) : Endpoint()
 
@@ -107,8 +107,8 @@ data class ShareEntityEndpoint(
 
 @Serializable
 data class DefaultServiceEndpoint(
-    var subscribeEndpoint: SubscribeEndpoint?,
-    var feedbackEndpoint: FeedbackEndpoint?
+    var subscribeEndpoint: SubscribeEndpoint? = null,
+    var feedbackEndpoint: FeedbackEndpoint? = null
 ) : Endpoint() {
     @Serializable
     data class SubscribeEndpoint(
@@ -119,5 +119,5 @@ data class DefaultServiceEndpoint(
 
 @Serializable
 data class ToggledServiceEndpoint(
-    var feedbackEndpoint: FeedbackEndpoint?
+    var feedbackEndpoint: FeedbackEndpoint? = null
 ) : Endpoint()

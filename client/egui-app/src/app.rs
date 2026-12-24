@@ -81,25 +81,6 @@ pub enum Route {
     LibraryTracks,
 }
 
-#[derive(Clone, Copy, PartialEq, Default)]
-enum IslState {
-    #[default]
-    Idle,
-    Import,
-    Done,
-}
-
-/// What the titlebar island shows: its state, the text it keeps while collapsing and bar fill.
-#[derive(Default)]
-struct Isl {
-    st: IslState,
-    label: String,
-    bar: bool,
-    frac: f32,
-    since: f64,
-    rect: Option<Rect>,
-}
-
 /// A page in the back/forward history: the route plus what it shows.
 #[derive(Clone)]
 pub struct Loc {
@@ -179,6 +160,8 @@ pub struct App {
     custom_seen: Option<std::time::SystemTime>,
     pub g: Gfx,
     pub lib_open: bool,
+    /// Set on entering Settings, so the accounts (and Spotify Premium) are checked again.
+    pub(crate) recheck_login: bool,
     pub player_open: bool,
     /// Width the player is drawn at: `player_pref` squeezed to fit the window.
     pub player_w: f32,
@@ -228,6 +211,10 @@ pub struct App {
     pub lib_shuffle: Option<(u32, bool, std::sync::mpsc::Receiver<Result<Vec<Track>, String>>)>,
     /// The card last opened, so its page can show the cover and title while it loads.
     pub peek: Option<Item>,
+    /// The page last drawn as a skeleton, and in which pass.
+    pub(crate) loading: Option<(Option<(&'static str, String)>, u64)>,
+    /// The page last drawn in full, and its cover.
+    pub(crate) shown_cover: Option<(Option<(&'static str, String)>, String)>,
     /// Phone: the shown page's [`Loc`] origin, and the one for the page about to be opened.
     pub origin: Option<crate::phone::morph::Origin>,
     pub next_origin: Option<crate::phone::morph::Origin>,
@@ -255,8 +242,6 @@ pub struct App {
     pub(crate) eq_name: Option<String>,
     /// Items of the carousel whose "Show all" opened the shelf page, with its subtitle.
     pub shelf: Option<(String, String, Vec<crate::data::Item>)>,
-    /// Titlebar status island.
-    isl: Isl,
     pub home_chip: usize,
     pub pl: Player,
     pub volume: f32,
@@ -426,6 +411,14 @@ pub fn anim(ctx: &Context, id: &str, on: bool) -> f32 {
     ctx.calm_bool_ease(Id::unique(id), on, 0.3, |t| 1. - (1. - t).powi(4))
 }
 
+/// The album `t` is on, going by itself or by what was looked up for it (`info`). What the song says of it stands in until the
+/// album's page has loaded.
+fn album_of(t: &Track, info: Option<&Track>) -> Option<crate::data::Item> {
+    let on = std::iter::once(t).chain(info).find(|t| t.album_id.is_some())?;
+    let title = on.album.as_ref().or(t.album.as_ref()).unwrap_or(&t.title).clone();
+    Some(crate::data::Item { r#type: "album".into(), id: on.album_id.clone()?, title, subtitle: t.artists.first().cloned(), thumbnail: t.thumbnail.clone(), ..Default::default() })
+}
+
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         install(&cc.egui_ctx);
@@ -492,6 +485,7 @@ impl App {
             custom_seen: crate::theme::mtime(),
             g: Gfx::new(),
             lib_open: prefs.lib_open,
+            recheck_login: false,
             player_open: prefs.player_open,
             player_w: prefs.player_w,
             player_pref: prefs.player_w,
@@ -525,6 +519,8 @@ impl App {
             song: None,
             want_play: None, opening: None, lib_shuffle: None,
             peek: None,
+            loading: None,
+            shown_cover: None,
             origin: None,
             next_origin: None,
             ctx_menu: None,
@@ -540,7 +536,6 @@ impl App {
             search_hot: 0.,
             eq_name: None,
             shelf: None,
-            isl: Isl::default(),
             home_chip: 0,
             pl,
             volume,
@@ -688,7 +683,6 @@ impl App {
                 self.me_btn,
                 self.eq_btn,
                 self.party_btn,
-                self.isl.rect.unwrap_or(Rect::NOTHING),
                 nav_zone,
                 wc_zone,
             ];
@@ -836,7 +830,7 @@ impl App {
         };
 
         // Right cluster, laid out from the right edge of the floating canvas (respecting window controls when the player is closed).
-        self.data.status.ensure(&ctx, || crate::backend::get("/auth/status"));
+        self.data.status.ensure(&ctx, crate::backend::status);
         if matches!(&*self.data.status.lock(), State::Ready(_)) {
             let me = (self.profile_name().unwrap_or_default(), crate::profile::picture_uri().unwrap_or_default());
             if self.me != me {
@@ -900,10 +894,9 @@ impl App {
             self.toggle_eq(&ctx);
         }
         let party_w = self.party_button(ui, eqb.min.x - 6., cy, false);
-        self.island(ui, eqb.min.x - 6. - party_w - 4., cy);
 
         // Middle: a search pill and the commands button, centred in the floating canvas (liquid) or window (classic).
-        let right_left = self.isl.rect.map_or(eqb.min.x - 6. - party_w, |ir| ir.min.x) - 12.;
+        let right_left = eqb.min.x - 6. - party_w - 12.;
         let pill_h = if liquid { 34. } else { 32. };
         let (cx, w) = if liquid {
             let span = (right_left - (nav_right + 12.)).max(0.);
@@ -1006,119 +999,6 @@ impl App {
             }
         } else if r.clicked() {
             self.open_palette(&ctx, crate::palette::Mode::Search);
-        }
-    }
-
-    /// Moves the status island between idle, importing and done from the Spotify matcher's real progress.
-    pub(crate) fn island_tick(&mut self, ctx: &Context) {
-        let now = ctx.input(|i| i.time);
-        let (done, pending) = self.data.import_progress();
-        let isl = &mut self.isl;
-        if pending > 0 {
-            (isl.st, isl.bar) = (IslState::Import, true);
-            isl.label = format!("{done} / {}", done + pending);
-            isl.frac = done as f32 / (done + pending) as f32;
-        } else if isl.st == IslState::Import {
-            let n = self.data.import_collect();
-            (isl.st, isl.bar, isl.since, isl.frac) = (IslState::Done, false, now, 1.);
-            isl.label = format!("Imported {n} song{}", if n == 1 { "" } else { "s" });
-        }
-        if isl.st == IslState::Done {
-            if now - isl.since >= 3.2 {
-                isl.st = IslState::Idle;
-            } else {
-                ctx.request_repaint_after(std::time::Duration::from_secs_f64(3.2 - (now - isl.since)));
-            }
-        }
-    }
-
-    /// Spotify import status island in the titlebar. Grows leftwards from `right`.
-    fn island(&mut self, ui: &mut Ui, right: f32, cy: f32) {
-        let (t, ctx, st) = (self.t, ui.ctx().clone(), self.isl.st);
-        let p = ui.painter().clone();
-        let on = if st == IslState::Idle { 0. } else { 1. };
-        let spring = |x| bezier(0.16, 1., 0.3, 1., x);
-        // Digits measure as 8s so the island holds still while the count ticks (Allo's digits are proportional).
-        let probe: String = self.isl.label.chars().map(|c| if c.is_ascii_digit() { '8' } else { c }).collect();
-        let lw = text_w(&p, &probe, font(12.));
-        let full = 32. + lw + if self.isl.bar { 8. + 44. } else { 0. } + 12.;
-        let w = lerp(32.0..=full, tween(&ctx, Id::unique("isl-w"), on, 0.32, |x| bezier(0.32, 0.72, 0., 1., x)));
-        if st == IslState::Idle && w < 32.5 {
-            self.isl.rect = None;
-            return;
-        }
-        let rect = Rect::from_min_size(pos2(right - w, cy - 16.), vec2(w, 32.));
-        self.isl.rect = Some(rect);
-        let resp = ui.interact(rect, ui.scope_id().with("isl"), egui::Sense::click());
-        if resp.hovered() {
-            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
-        let hot = tween(&ctx, Id::unique("isl-h"), resp.hovered() as u8 as f32, 0.12, ease_out);
-        let fill = tween(&ctx, Id::unique("isl-f"), on, 0.24, ease_out);
-        let base_fg = t.tm.lerp_to_gamma(t.tx, hot);
-        let fg = if crate::glass::liquid_on() {
-            let pe = crate::liquid::PressEffect::update(ui, &resp, 1.0);
-            let body = pe.rect;
-            let bd = crate::liquid::surface_adaptive(
-                ui.painter(),
-                &t,
-                resp.id,
-                body,
-                crate::glass::capsule((body.width(), body.height())),
-                16.,
-                crate::liquid::MaterialKind::Regular,
-                fill,
-                Some(&pe),
-                None,
-                true,
-            );
-            let h_a = hot * (1. - fill);
-            if h_a > 0.005 {
-                p.rect_filled(body, rad(16.), crate::liquid::SurfaceColors::glass_fill(bd.darkness).gamma_multiply(h_a));
-            }
-            bd.adapt_ink(&t, base_fg)
-        } else {
-            p.rect_filled(rect, rad(16.), t.s2.gamma_multiply(hot * (1. - fill)));
-            p.rect_filled(rect, rad(16.), t.s1.gamma_multiply(fill));
-            base_fg
-        };
-
-        // Import arrow and check cross-fade in place, each scaling up from 0.6.
-        let c = pos2(rect.min.x + 16., cy);
-        for (i, (uri, shown)) in [(icon!("impf"), IslState::Import), (icon!("check"), IslState::Done)].into_iter().enumerate() {
-            let to = (st == shown) as u8 as f32;
-            let (a, s) = (tween(&ctx, Id::unique(("isl-a", i)), to, 0.16, ease_out), tween(&ctx, Id::unique(("isl-s", i)), to, 0.28, spring));
-            if a > 0.01 {
-                icon_scaled(ui, uri, c, 16., 0.6 + 0.4 * s, if shown == IslState::Done { t.ax } else { fg }.gamma_multiply(a));
-            }
-        }
-
-        // Label fades in 90ms after the width starts opening (200ms), and out first when closing (120ms).
-        let k = tween(&ctx, Id::unique("isl-l"), on, 0.29, |x| x);
-        let a = if st == IslState::Idle { 1. - (1. - k) * 0.29 / 0.12 } else { (k * 0.29 - 0.09) / 0.2 }.clamp(0., 1.);
-        if a > 0. {
-            let pc = p.with_clip_rect(rect);
-            pc.text(pos2(rect.min.x + 32., cy), egui::Align2::LEFT_CENTER, &self.isl.label, font(12.), fg.gamma_multiply(a));
-            if self.isl.bar {
-                let track = Rect::from_min_size(pos2(rect.min.x + 32. + lw + 8., cy - 1.5), vec2(44., 3.));
-                pc.rect_filled(track, rad(2.), t.s3.gamma_multiply(a));
-                let f = tween(&ctx, Id::unique("isl-p"), self.isl.frac, 0.32, |x| x);
-                pc.rect_filled(Rect::from_min_size(track.min, vec2(track.width() * f, 3.)), rad(2.), t.ax.gamma_multiply(a));
-            }
-        }
-
-        let clicked = resp.clicked();
-        match st {
-            IslState::Import => {
-                resp.tip(&t, "Matching Spotify songs");
-                if clicked {
-                    self.go(Route::Import);
-                }
-            }
-            IslState::Done => {
-                resp.tip(&t, "Spotify songs matched");
-            }
-            IslState::Idle => {}
         }
     }
 
@@ -1537,6 +1417,7 @@ impl App {
             (self.settings_pick, self.proxy_buf, self.lfm_buf, self.settings_q) = (None, None, None, String::new());
             self.reload_custom();
             self.data.settings.reset();
+            self.recheck_login = true;
         }
         if l.route == Route::Search && !crate::phone::is_phone() {
             self.submitted = l.query.clone();
@@ -1609,20 +1490,28 @@ impl App {
     pub fn open_song(&mut self, t: Track) {
         // A single's page turns into its album once that is looked up, so ask for the same one here, or opening the song
         // again would not match the page shown and would stack another copy in the history.
-        let found = || self.data.song_infos.lock().unwrap().get(&t.id).and_then(|r| match &*r.lock() {
-            State::Ready(i) => i.album_id.clone(),
-            _ => None,
-        });
-        match t.album_id.clone().or_else(found) {
-            Some(id) => {
-                // What the song says of its album stands in until the page has loaded.
-                self.peek = t.album.clone().map(|title| crate::data::Item { r#type: "album".into(), id: id.clone(), title, subtitle: t.artists.first().cloned(), thumbnail: t.thumbnail.clone(), ..Default::default() });
+        let found = self.data.song_infos.lock().unwrap().get(&t.id).cloned().and_then(|r| r.ready());
+        match album_of(&t, found.as_deref()) {
+            Some(it) => {
+                let id = it.id.clone();
+                self.peek = Some(it);
                 self.open_album(&id)
             }
             None => {
                 let sel = Some(("song", t.id.clone()));
                 self.open_with(Route::Album, sel, Some(t));
             }
+        }
+    }
+
+    /// Feed items rarely say which album they are on; once that is looked up, the song's page becomes that album's. Done before
+    /// anything of the page is drawn, so there is no frame without either.
+    pub(crate) fn song_to_album(&mut self, ctx: &egui::Context) {
+        let Some(t) = self.song.as_ref().filter(|t| matches!(self.sel, Some(("song", _))) && matches!(t.source.as_str(), "yt" | "youtube") && !t.id.is_empty()) else { return };
+        if let Some(it) = album_of(t, self.data.song_info(ctx, &t.id).ready().as_deref()) {
+            self.sel = Some(("albums", it.id.clone()));
+            self.song = None;
+            self.peek = Some(it);
         }
     }
 
@@ -1847,7 +1736,7 @@ impl App {
 
     /// Backfills missing artist/album ids on a YouTube song (from a party or a resumed queue); retries automatically after transient failures.
     fn fill_current_song(&mut self, ctx: &Context) {
-        let Some(vid) = self.pl.song().filter(|s| s.source() == "yt" && !s.vid().is_empty() && s.artist_id.is_none()).map(|s| s.vid().to_string()) else {
+        let Some(vid) = self.pl.song().filter(|s| s.source() == "yt" && !s.vid().is_empty() && s.artist_id.is_none() && self.pl.off_of(s).is_none()).map(|s| s.vid().to_string()) else {
             return;
         };
         if self.filled_song == vid {
@@ -2353,7 +2242,6 @@ impl eframe::App for App {
         if im_t > 0. {
             self.immersive(ui, full, im_t);
         }
-        self.island_tick(&ctx);
         if crate::glass::liquid_on() {
             crate::glass::new_layer(&ctx);
         }
@@ -2419,7 +2307,7 @@ pub struct NameAsk {
 
 #[cfg(test)]
 mod tests {
-    use super::Narrow;
+    use super::{album_of, Narrow, Track};
 
     #[test]
     fn narrow_window_collapses_and_restores() {
@@ -2435,6 +2323,17 @@ mod tests {
         // Closing it by hand sticks; the other comes back.
         assert_eq!(n.fit(800., [false, false]), [false, true]);
         assert_eq!(n.fit(1200., [false, true]), [false, true]);
+    }
+
+    #[test]
+    fn a_songs_album_comes_with_its_cover() {
+        let song = Track { id: "s".into(), title: "Song".into(), thumbnail: Some("cover".into()), ..Default::default() };
+        assert!(album_of(&song, None).is_none() && album_of(&song, Some(&song)).is_none());
+        let info = Track { album: Some("Album".into()), album_id: Some("a".into()), ..Default::default() };
+        let it = album_of(&song, Some(&info)).unwrap();
+        assert_eq!((it.id.as_str(), it.title.as_str(), it.thumbnail.as_deref()), ("a", "Album", Some("cover")));
+        // Its page's title is unknown, so the song's stays up.
+        assert_eq!(album_of(&song, Some(&Track { album: None, ..info })).unwrap().title, "Song");
     }
 }
 

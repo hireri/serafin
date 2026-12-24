@@ -23,6 +23,7 @@ const TWO_COLS: f32 = 820.;
 const ALBUM_COL: f32 = 700.;
 /// What the sort menu offers, by `view`'s column numbers; 0 is the list's own order.
 pub const SORTS: [&str; 5] = ["In order", "Title", "Artist", "Album", "Length"];
+const SORT_ICONS: [&str; 5] = [icon!("sorder"), icon!("stitle"), icon!("martist"), icon!("alb"), icon!("slength")];
 
 /// Distance of a page's text and covers from its edges. Song rows reach 10 further out, so what is in them lines up with the rest.
 pub(crate) fn page_x() -> f32 {
@@ -193,20 +194,43 @@ impl App {
         let w = card.width() - 2. * page_x();
         let kind = self.sel.as_ref().map_or("", |s| s.0);
         if let (Route::Artist, true, Some((kind, id))) = (self.route, self.opts.artist_banner, &self.sel) {
-            if let Some(b) = self.data.detail(ctx, kind, id).ready().and_then(|d| d.item.banner.clone()) {
+            if let Some(b) = self.data.detail(ctx, kind, id).ready().and_then(|d| d.item.banner.clone()).filter(|b| !crate::gfx::banner_broken(ctx, b, vec2(card.width(), banner_h(ctx)))) {
                 let side = (w * 0.17).clamp(112., 148.);
                 return (banner_h(ctx) - 96. + side, side, Some(b));
             }
         }
-        let side = if matches!(kind, "artists" | "local-artist") { (w * 0.24).clamp(140., 216.) } else { (w * 0.29).clamp(160., 264.) };
+        let side = if matches!(kind, "artists" | "local-artist") { (w * 0.24).clamp(140., 216.) } else { (w * 0.29).clamp(160., crate::gfx::PAGE_COVER) };
         (self.page_top_inset() + 32. + side, side, None)
+    }
+
+    /// The cover of the card the open page came from.
+    pub(crate) fn peek_cover(&self) -> Option<String> {
+        let (kind, id) = self.sel.as_ref()?;
+        self.peek.as_ref().filter(|i| i.id == *id && !(*kind == "artists" && id.starts_with("UC"))).and_then(|i| i.thumbnail.clone())
+    }
+
+    /// The open page's cover is the one at `url` from here on. It carries on from the one its slot had: an earlier one of the
+    /// page itself, the card's (whether or not there was time for a skeleton), or a skeleton's stand-in.
+    pub(crate) fn hand_over(&mut self, ctx: &egui::Context, url: &str) {
+        let of = self.shown_cover.take().filter(|s| s.0 == self.sel);
+        if of.as_ref().is_none_or(|s| s.1 != url) {
+            let had = of.map(|s| s.1).or_else(|| self.peek_cover());
+            let bare = self.loading.as_ref().is_some_and(|l| l.0 == self.sel && l.1 + 1 >= ctx.cumulative_pass_nr());
+            if had.is_some() || bare {
+                crate::gfx::continue_as(ctx, had.as_deref(), url);
+            }
+        }
+        self.shown_cover = Some((self.sel.clone(), url.to_owned()));
     }
 
     /// The app's theme with the accent taken from the open page's cover.
     fn page_accent(&mut self, ctx: &egui::Context) -> crate::theme::Theme {
         let url = match &self.sel {
             Some(("song", _)) => self.song.as_ref().and_then(|s| s.thumbnail.clone()),
-            Some((kind, id)) => self.data.detail(ctx, kind, id).ready().and_then(|d| d.item.thumbnail.clone()),
+            Some((kind, id)) => match self.data.detail(ctx, kind, id).ready() {
+                Some(d) => d.item.thumbnail.clone().inspect(|u| self.hand_over(ctx, u)),
+                None => self.peek_cover(),
+            },
             None => None,
         };
         let p = self.page_theme(ctx, url.as_deref());
@@ -259,6 +283,7 @@ impl App {
     /// Shared page shell for every route: full-bleed edge-to-edge canvas when liquid glass is on, or rounded tonal card otherwise.
     pub fn page(&mut self, ui: &mut egui::Ui, card: Rect) {
         self.pl_ctx = None; // set again below by a playlist page the user can edit
+        self.song_to_album(ui.ctx());
         if crate::phone::is_phone() && self.phone_page(ui, card) {
             return;
         }
@@ -375,6 +400,7 @@ impl App {
     pub fn detail_skeleton(&mut self, ui: &mut egui::Ui, card: Rect, kind: &str, title: &str, cover: Option<&str>, sub: &str) {
         let (head, round) = match kind { "artists" => ("Artist", true), "playlists" | "spotify" => ("Playlist", false), _ => ("Album", false) };
         let hero_h = self.hero_box(ui.ctx(), card).0;
+        self.loading = Some((self.sel.clone(), ui.ctx().cumulative_pass_nr()));
         self.hero(ui, card, round, head, title, None, sub, cover, &[], None, 0.);
         if kind == "artists" {
             return self.cards_skeleton(ui, card, card.min.y + hero_h, 1);
@@ -470,7 +496,9 @@ impl App {
             let area = if liquid_bleed { ui.ctx().content_rect() } else { card };
             let top = card.min.y - off + banner.as_ref().map_or(0., |_| banner_h(ui.ctx()) * 0.42);
             let url = banner.as_deref().or(cover_url).or_else(|| tracks.first().and_then(|t| t.thumbnail.as_deref()));
-            self.page_light(ui, Some(bed), area, top, url);
+            // The last page's light stays until a page still loading knows what lights it.
+            let last = self.loading.as_ref().is_some_and(|l| l.1 == ui.ctx().cumulative_pass_nr()).then(|| self.g.lit_by()).flatten();
+            self.page_light(ui, Some(bed), area, top, url.or(last.as_deref()));
         }
 
         // A banner would be banded by painted fades just as the light is.
@@ -496,17 +524,29 @@ impl App {
             wui.set_clip_rect(if liquid_bleed { win } else { card.intersect(ui.clip_rect()) });
             if let Some(url) = &banner {
                 let r = wash_rect.with_max_y(y0 + banner_h(ui.ctx()));
-                if let Some(tex) = crate::gfx::cover_texture(wui.ctx(), url, r.size()) {
-                    let uv = crate::gfx::crop_uv(tex.size.x / tex.size.y, r.width() / r.height());
-                    // Solid to 42% down, then it dissolves into the page's light instead of ending on it.
+                let (cover, up) = crate::gfx::cover_layers(wui.ctx(), url, r.size());
+                // Solid to 42% down, then it dissolves into the page's light instead of ending on it.
+                let dissolving = |l: crate::gfx::Layer, uv: Rect, ink: Color32| {
                     let (y, v) = (egui::lerp(r.y_range(), 0.42), egui::lerp(uv.y_range(), 0.42));
-                    let mut m = crate::gfx::fading(tex.id, r.with_min_y(y), uv.with_min_y(v), Color32::WHITE);
-                    m.add_rect_with_uv(r.with_max_y(y), uv.with_max_y(v), Color32::WHITE);
-                    // Under the content on glass, so the list's fades leave it be.
-                    match ui.ctx().data(|d| d.get_temp::<egui::layers::ShapeIdx>(light_bed())).filter(|_| liquid_bleed) {
-                        Some(bed) => wui.painter().set(egui::layers::ShapeIdx(bed.0 + 2), m),
-                        None => drop(wui.painter().add(m)),
-                    }
+                    let ink = |m: f32| ink.gamma_multiply(m * l.share(m));
+                    let mut m = crate::gfx::faded(l.tex, r.with_min_y(y), uv.with_min_y(v), ink);
+                    m.add_rect_with_uv(r.with_max_y(y), uv.with_max_y(v), ink(1.));
+                    egui::Shape::from(m)
+                };
+                // The page's own colour until it is clear the picture has to be fetched: it hides where the light starts.
+                let page = egui::TextureId::default();
+                let blobs = crate::gfx::blobs(&wui, 0).id();
+                let (aspect, layers) = cover.unwrap_or((1., vec![]));
+                let shapes = crate::gfx::stack([(page, 1.), (blobs, 0.7 * up)].into_iter().chain(layers)).into_iter().map(|l| match l.tex {
+                    tex if tex == page => dissolving(l, Rect::from_min_max(egui::epaint::WHITE_UV, egui::epaint::WHITE_UV), self.page_bg()),
+                    tex if tex == blobs => dissolving(l, Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)), Color32::WHITE),
+                    _ => dissolving(l, crate::gfx::crop_uv(aspect, r.width() / r.height()), Color32::WHITE),
+                });
+                let shapes = egui::Shape::Vec(shapes.collect());
+                // Under the content on glass, so the list's fades leave it be.
+                match ui.ctx().data(|d| d.get_temp::<egui::layers::ShapeIdx>(light_bed())).filter(|_| liquid_bleed) {
+                    Some(bed) => wui.painter().set(egui::layers::ShapeIdx(bed.0 + 2), shapes),
+                    None => drop(wui.painter().add(shapes)),
                 }
             }
 
@@ -589,8 +629,11 @@ impl App {
         let art = Rect::from_min_size(pos2(card.min.x + page_x(), full.max.y - side), vec2((side * wide.unwrap_or(1.)).min(card.width() * 0.45), side));
         let ar = if round { side / 2. } else { 12. };
         // The cover lights the page around it; over a banner the banner does that.
-        if let Some(tex) = cover_url.filter(|_| lit && self.opts.tint).and_then(|u| self.g.card_backdrop(ui.ctx(), u, Some(!t.dark))) {
-            cover_glow(&p, tex, art, if t.dark { 0.9 } else { 0.6 });
+        if let Some(u) = cover_url.filter(|_| lit && self.opts.tint) {
+            let k = crate::gfx::cover_shown(ui.ctx(), u, art.size());
+            if let Some(tex) = self.g.card_backdrop(ui.ctx(), u, Some(!t.dark)) {
+                cover_glow(&p, tex, art, k * if t.dark { 0.9 } else { 0.6 });
+            }
         }
         // While the picture is enlarged it has left its slot; the viewer flies back to wherever the slot is now.
         match self.viewer.as_mut().filter(|v| Some(v.url.as_str()) == cover_url) {
@@ -957,22 +1000,31 @@ impl App {
         out.state.clamped_offset().y
     }
 
-    /// Above a song list: how it is sorted, which opens a menu, and its search at the right end (`find`: while the pinned bar has none).
+    /// Above a song list: how it is sorted, which opens a menu, an arrow that turns the order around, and its search at the right end (`find`: while the pinned bar has none).
     fn sort_strip(&mut self, ui: &mut egui::Ui, r: Rect, id: egui::Id, sort: Option<(usize, bool)>, find: bool) {
         let t = self.t;
         let (col, asc) = sort.unwrap_or((0, true));
-        let label = match col { 0 => SORTS[0].to_string(), c => format!("{} {}", SORTS[c], if asc { "↑" } else { "↓" }) };
-        let lw = text_w(ui.painter(), &label, font(14.));
-        let b = Rect::from_min_size(r.min, vec2(lw + 20., r.height()));
-        let hit = press(ui, "sort", b.expand2(vec2(8., 0.)));
+        let lw = text_w(ui.painter(), SORTS[col], font(14.));
+        let mut b = Rect::from_min_size(r.min, vec2(24. + lw, r.height()));
+        let hit = press(ui, "sort", Rect::from_min_max(b.min - vec2(8., 0.), b.max + vec2(4., 0.)));
         if self.ctx_menu.is_none() {
             crate::tip::tip(&hit, &t, "Sort songs", false);
         }
         let c = if hit.hovered() { t.tx } else { t.tm };
-        ui.painter().text(b.left_center(), Align2::LEFT_CENTER, label, font(14.), c);
-        icon(ui, icon!("sort"), pos2(b.max.x - 7., b.center().y), 14., c);
+        icon(ui, SORT_ICONS[col], pos2(b.min.x + 8., b.center().y), 16., c);
+        ui.painter().text(pos2(b.min.x + 24., b.center().y), Align2::LEFT_CENTER, SORTS[col], font(14.), c);
         if hit.clicked() {
             self.toggle_menu(Some(b), (b.left_bottom(), Target::Sort(id)));
+        }
+        if col > 0 {
+            let (uri, tip) = if asc { (icon!("aup"), "Ascending") } else { (icon!("adown"), "Descending") };
+            let flip = icon_button(ui, &t, "sort-dir", pos2(b.max.x + 18., b.center().y), 28., uri, 14., t.tm);
+            crate::tip::tip(&flip, &t, tip, false);
+            if flip.clicked() {
+                ui.ctx().data_mut(|d| d.insert_temp(id, Some((col, !asc))));
+                ui.ctx().request_repaint();
+            }
+            b.max.x += 32.;
         }
         if find {
             let k = self.find_k(ui.ctx());

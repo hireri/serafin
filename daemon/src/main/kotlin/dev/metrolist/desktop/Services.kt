@@ -39,7 +39,6 @@ object Services {
 
     private val matchGate = RateGate(permits = 2, spacingMs = 350)
     private val writeGate = RateGate(permits = 1, spacingMs = 200, backoffBaseMs = 2_000)
-    private val matchCache = MatchCache()
 
     init {
         InnerTubeXPlayer.initialize(context)
@@ -55,7 +54,7 @@ object Services {
      */
     suspend fun matchTrack(id: String?, title: String, artist: String, durationSec: Int?, album: String?): Result<TrackDto?> {
         val key = matchKey(id, title, artist, durationSec, album)
-        matchCache.get(key)?.let { return Result.success(it.track) }
+        spotifyMatches.get(key)?.let { return Result.success(it.track) }
 
         val primary = artist.split(",").firstOrNull()?.trim().orEmpty()
         val queries = listOf(listOf(title, primary).filter { it.isNotBlank() }.joinToString(" "), title.trim())
@@ -73,12 +72,12 @@ object Services {
             val best = hits.mapNotNull { s -> matchScore(s.title, s.artists.map { it.name }, s.duration, s.album?.name, title, artist, durationSec, album)?.let { s to it } }.maxByOrNull { it.second }
             if (best != null) {
                 val track = best.first.toDto()
-                matchCache.put(key, track)
+                spotifyMatches.put(key, track)
                 return Result.success(track)
             }
         }
         if (failed) return Result.failure(IllegalStateException("YouTube search failed"))
-        matchCache.put(key, null)
+        spotifyMatches.put(key, null)
         return Result.success(null)
     }
 

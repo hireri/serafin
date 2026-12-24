@@ -42,16 +42,22 @@ class SpotifyAuthTest {
         assertEquals(1, runs) // and the helper is not started again straight away
         assertEquals(true, SpotifyAuth.signedIn)
         SpotifyAuth.retryAfterMs = 0
-        answer = 0 to """{"bearer":"b","clientToken":"c","expiresIn":3600}"""
+        answer = 0 to """{"bearer":"b","clientToken":"c","expiresIn":3600,"premium":false}"""
         assertEquals("b", assertNotNull(SpotifyAuth.tokens()).bearer)
+        assertEquals(false, SpotifyAuth.tokens()?.premium)
         SpotifyAuth.tokens()
         assertEquals(2, runs) // cached
+        SpotifyAuth.recheckAfterMs = 0
+        answer = 0 to """{"bearer":"b","clientToken":"c","expiresIn":3600,"premium":true}"""
+        assertEquals(true, SpotifyAuth.tokens(recheck = true)?.premium) // a login check sees an upgrade
+        assertEquals(3, runs)
+        SpotifyAuth.recheckAfterMs = 10_000
 
         SpotifyAuth.set(SpotifyLogin("device", JsonObject(emptyMap())))
         answer = 2 to ""
         assertNull(SpotifyAuth.tokens())
         assertNull(SpotifyAuth.tokens())
-        assertEquals(3, runs) // a refused login is not retried
+        assertEquals(4, runs) // a refused login is not retried
         assertEquals(false, SpotifyAuth.signedIn)
         SpotifyAuth.set(null)
         SpotifyAuth.retryAfterMs = 5_000

@@ -35,67 +35,67 @@ data class MusicResponsiveHeaderRenderer(
 
 @Serializable
 data class AvatarStackViewModel(
-    val avatars: List<Avatar>?,
-    val text: AvatarText?,
-    val rendererContext: RendererContext?,
+    val avatars: List<Avatar>? = null,
+    val text: AvatarText? = null,
+    val rendererContext: RendererContext? = null,
 ) {
     @Serializable
     data class Avatar(
-        val avatarViewModel: AvatarViewModel?,
+        val avatarViewModel: AvatarViewModel? = null,
     )
 
     @Serializable
     data class AvatarViewModel(
-        val image: AvatarImage?,
+        val image: AvatarImage? = null,
     )
 
     @Serializable
     data class AvatarImage(
-        val sources: List<ImageSource>?,
+        val sources: List<ImageSource>? = null,
     )
 
     @Serializable
     data class ImageSource(
-        val url: String?,
+        val url: String? = null,
     )
 
     @Serializable
     data class AvatarText(
-        val content: String?,
+        val content: String? = null,
     )
 
     @Serializable
     data class RendererContext(
-        val commandContext: CommandContext?,
+        val commandContext: CommandContext? = null,
     )
 
     @Serializable
     data class CommandContext(
-        val onTap: OnTap?,
+        val onTap: OnTap? = null,
     )
 
     @Serializable
     data class OnTap(
-        val innertubeCommand: InnerTubeBrowseCommand?,
+        val innertubeCommand: InnerTubeBrowseCommand? = null,
     )
 
     @Serializable
     data class InnerTubeBrowseCommand(
-        val browseEndpoint: BrowseEndpoint?,
+        val browseEndpoint: BrowseEndpoint? = null,
     )
 
     @Serializable
     data class BrowseEndpoint(
-        val browseId: String?,
+        val browseId: String? = null,
     )
 }
 
 @Serializable
 data class DescriptionWrapper(
-    val musicDescriptionShelfRenderer: MusicDescriptionShelfRenderer?,
+    val musicDescriptionShelfRenderer: MusicDescriptionShelfRenderer? = null,
 )
 
 @Serializable
 data class FacepileWrapper(
-    val avatarStackViewModel: AvatarStackViewModel?,
+    val avatarStackViewModel: AvatarStackViewModel? = null,
 )

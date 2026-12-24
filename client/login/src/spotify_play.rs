@@ -99,6 +99,9 @@ pub async fn session(shared: &Mutex<Option<Session>>) -> Result<Session, String>
         .await
         .map_err(|_| "Couldn't reach Spotify")?
         .map_err(|e| format!("Spotify: {e}"))?;
+    if crate::spotify::premium(&s).await == Some(false) {
+        return Err("Spotify needs Premium for this".into());
+    }
     *current = Some(s.clone());
     Ok(s)
 }

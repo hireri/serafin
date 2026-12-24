@@ -465,12 +465,24 @@ fn failure(e: ureq::Error) -> String {
     }
 }
 
+/// `/auth/status`, noting whether Spotify may stream.
+pub fn status() -> Result<Status, String> {
+    let status: Status = get("/auth/status")?;
+    // A check that couldn't reach Spotify keeps the last answer.
+    if let Some(premium) = status.spotify.premium.or((!status.spotify.logged_in).then_some(true)) {
+        crate::spotify::set_premium(premium);
+    }
+    Ok(status)
+}
+
 #[derive(serde::Deserialize, Clone, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Service {
     pub logged_in: bool,
     pub user: Option<User>,
     pub error: Option<String>,
+    /// Spotify only; None while unknown.
+    pub premium: Option<bool>,
 }
 
 #[derive(serde::Deserialize, Clone, Default)]
@@ -489,6 +501,7 @@ pub struct Status {
 }
 
 /// Blocking: opens the login helper window (the credentials go straight from it to the daemon).
+#[cfg_attr(target_os = "android", allow(unreachable_code))]
 pub fn sign_in(svc: &str) -> Result<(), String> {
     let (url, token) = conn()?;
     #[cfg(target_os = "android")]

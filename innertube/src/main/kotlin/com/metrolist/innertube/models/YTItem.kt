@@ -12,7 +12,7 @@ sealed class YTItem {
 
 data class Artist(
     val name: String,
-    val id: String?,
+    val id: String? = null,
 )
 
 data class Album(
@@ -51,7 +51,7 @@ data class AlbumItem(
     val playlistId: String,
     override val id: String = browseId,
     override val title: String,
-    val artists: List<Artist>?,
+    val artists: List<Artist>? = null,
     val year: Int? = null,
     override val thumbnail: String,
     override val explicit: Boolean = false,
@@ -63,12 +63,12 @@ data class AlbumItem(
 data class PlaylistItem(
     override val id: String,
     override val title: String,
-    val author: Artist?,
-    val songCountText: String?,
-    override val thumbnail: String?,
-    val playEndpoint: WatchEndpoint?,
-    val shuffleEndpoint: WatchEndpoint?,
-    val radioEndpoint: WatchEndpoint?,
+    val author: Artist? = null,
+    val songCountText: String? = null,
+    override val thumbnail: String? = null,
+    val playEndpoint: WatchEndpoint? = null,
+    val shuffleEndpoint: WatchEndpoint? = null,
+    val radioEndpoint: WatchEndpoint? = null,
     val isEditable: Boolean = false,
     val isSavable: Boolean = true,
     val isPodcast: Boolean = false,
@@ -84,11 +84,11 @@ data class PlaylistItem(
 data class ArtistItem(
     override val id: String,
     override val title: String,
-    override val thumbnail: String?,
+    override val thumbnail: String? = null,
     val channelId: String? = null,
     val playEndpoint: WatchEndpoint? = null,
-    val shuffleEndpoint: WatchEndpoint?,
-    val radioEndpoint: WatchEndpoint?,
+    val shuffleEndpoint: WatchEndpoint? = null,
+    val radioEndpoint: WatchEndpoint? = null,
     val isProfile: Boolean = false,
 ) : YTItem() {
     override val explicit: Boolean
@@ -100,11 +100,11 @@ data class ArtistItem(
 data class PodcastItem(
     override val id: String,
     override val title: String,
-    val author: Artist?,
-    val episodeCountText: String?,
-    override val thumbnail: String?,
-    val playEndpoint: WatchEndpoint?,
-    val shuffleEndpoint: WatchEndpoint?,
+    val author: Artist? = null,
+    val episodeCountText: String? = null,
+    override val thumbnail: String? = null,
+    val playEndpoint: WatchEndpoint? = null,
+    val shuffleEndpoint: WatchEndpoint? = null,
     val libraryAddToken: String? = null,
     val libraryRemoveToken: String? = null,
     val channelId: String? = null,
@@ -131,7 +131,7 @@ data class PodcastItem(
 data class EpisodeItem(
     override val id: String,
     override val title: String,
-    val author: Artist?,
+    val author: Artist? = null,
     val podcast: Album? = null,
     val duration: Int? = null,
     val publishDateText: String? = null,

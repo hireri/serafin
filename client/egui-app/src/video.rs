@@ -9,7 +9,7 @@ use std::io::{BufRead, BufReader, Read};
 #[cfg(not(target_os = "android"))]
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{channel, sync_channel, Receiver, TryRecvError};
+use std::sync::mpsc::{sync_channel, Receiver, TryRecvError};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -256,7 +256,7 @@ fn spawn(id: &str, at: f32, height: u32) -> Result<Stream, String> {
         .spawn()
         .map_err(|e| format!("cannot start ffmpeg: {e}"))?;
     let (mut out, err) = (child.stdout.take().ok_or("no stdout")?, child.stderr.take().ok_or("no stderr")?);
-    let (info_tx, info_rx) = channel::<(f32, usize, usize)>();
+    let (info_tx, info_rx) = std::sync::mpsc::channel::<(f32, usize, usize)>();
     std::thread::spawn(move || {
         for line in BufReader::new(err).lines().map_while(Result::ok) {
             if line.contains("showinfo") && line.contains("pts_time:") {

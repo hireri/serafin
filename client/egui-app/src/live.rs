@@ -137,10 +137,7 @@ impl App {
                 icon(ui, icon!("linkbrk"), rect.min + vec2(0.27, 0.28) * side, side * 0.36, fg);
             }
         } else {
-            ui.painter().rect_filled(rect, rad(r), self.t.s3);
-            // Round slots are artists, square ones tracks.
-            let round = r * 2. >= side - 1.;
-            icon(ui, if round { "bytes://icons/art.svg" } else { "bytes://icons/song.svg" }, rect.center(), side * 0.45, self.t.tf);
+            return crate::gfx::paint_slot(ui, url, rect, rad(r), gray);
         }
         if let Some(u) = url {
             if gray { paint_cover_gray(ui, u, rect, rad(r), Color32::WHITE) } else { paint_cover(ui, u, rect, rad(r), Color32::WHITE) }
@@ -245,6 +242,11 @@ impl App {
     fn prefetch(&self, ctx: &egui::Context, it: &Item) {
         if let Some((kind, _)) = target(it) {
             self.data.detail(ctx, kind, &it.id);
+        } else if it.r#type == "song" && matches!(it.source.as_deref(), None | Some("yt" | "youtube")) {
+            let album = it.album_id.clone().or_else(|| self.data.song_info(ctx, &it.id).ready()?.album_id.clone());
+            if let Some(id) = album {
+                self.data.detail(ctx, "albums", &id);
+            }
         }
     }
 
@@ -763,7 +765,7 @@ impl App {
     /// Starts the home fetches; returns the account the greeting names.
     pub(crate) fn home_prep(&mut self, ui: &egui::Ui) -> Option<backend::User> {
         let d = self.data.clone();
-        d.status.ensure(ui.ctx(), || backend::get("/auth/status"));
+        d.status.ensure(ui.ctx(), backend::status);
         let pname = crate::profile::name();
         let ppic = crate::profile::picture_uri();
         let user = if !pname.is_empty() || ppic.is_some() {
@@ -861,8 +863,11 @@ impl App {
         let art = Rect::from_min_size(pos2(x, mid - pic / 2.), vec2(pic, pic));
         let p = ui.painter().clone();
         let own = self.page_theme(ui.ctx(), it.thumbnail.as_deref());
-        if let Some(tex) = it.thumbnail.as_deref().filter(|_| self.opts.tint).and_then(|u| self.g.card_backdrop(ui.ctx(), u, Some(!t.dark))) {
-            cover_glow(&p, tex, art, if t.dark { 0.9 } else { 0.6 });
+        if let Some(u) = it.thumbnail.as_deref().filter(|_| self.opts.tint) {
+            let k = crate::gfx::cover_shown(ui.ctx(), u, art.size());
+            if let Some(tex) = self.g.card_backdrop(ui.ctx(), u, Some(!t.dark)) {
+                cover_glow(&p, tex, art, k * if t.dark { 0.9 } else { 0.6 });
+            }
         }
         shadow(&p, art, 12., 12, 36, 77);
         self.thumb_l(ui, it.thumbnail.as_deref(), art, 12., false, list_badge(&it.id));
@@ -996,6 +1001,9 @@ impl App {
         };
         match state {
             Ok(p) => {
+                if let Some(u) = p.item.thumbnail.as_deref() {
+                    self.hand_over(ui.ctx(), u);
+                }
                 let h = self.detail_head(kind, id, &p);
                 let by = h.by.as_ref().map(|(a, b)| (a.as_str(), b.as_deref()));
                 let save = h.save.as_ref().map(|(k, i, s)| (*k, i.as_str(), *s));
@@ -1011,7 +1019,7 @@ impl App {
             Err(Some(e)) => self.note(ui, card, card.min.y + 40., &e),
             Err(None) => {
                 let it = self.peek.clone().filter(|i| i.id == id);
-                self.detail_skeleton(ui, card, kind, it.as_ref().map(|i| i.title.as_str()).unwrap_or(""), it.as_ref().and_then(|i| i.thumbnail.as_deref()).filter(|_| !(kind == "artists" && id.starts_with("UC"))), it.as_ref().and_then(|i| i.subtitle.as_deref()).unwrap_or(""));
+                self.detail_skeleton(ui, card, kind, it.as_ref().map(|i| i.title.as_str()).unwrap_or(""), self.peek_cover().as_deref(), it.as_ref().and_then(|i| i.subtitle.as_deref()).unwrap_or(""));
             }
         }
     }
@@ -1517,7 +1525,7 @@ impl App {
         if d.account_changed.swap(false, std::sync::atomic::Ordering::SeqCst) {
             self.sources.refetch();
         }
-        d.status.ensure(ui.ctx(), || backend::get("/auth/status"));
+        d.status.ensure(ui.ctx(), backend::status);
         let g = d.status.lock();
         let st = match &*g {
             State::Ready(s) => s.clone(),
@@ -1539,7 +1547,7 @@ impl App {
             let tw = row.width() - if import { 380. } else { 220. };
             trunc(&p, pos2(tx, cy - 9.), tw, label, font_w(14., Weight::Semi), t.tx);
             let line = match (who, &s.error) {
-                (Some(n), _) if s.logged_in => format!("Signed in as {n}"),
+                (Some(n), _) if s.logged_in => format!("Signed in as {n}{}", if s.premium == Some(false) { " · Free account" } else { "" }),
                 (_, Some(e)) => e.clone(),
                 _ => "Not signed in".into(),
             };
@@ -1787,16 +1795,11 @@ impl App {
         let Some(track) = self.song.clone() else {
             return self.note(ui, card, card.min.y + 40., "Pick a song");
         };
-        // Feed items rarely say which album they are on; look it up and, if there is one, show that album instead.
-        if track.source == "youtube" {
+        // Until its album has been looked up (see `song_to_album`).
+        if matches!(track.source.as_str(), "yt" | "youtube") && !track.id.is_empty() {
             let info = self.data.song_info(ui.ctx(), &track.id);
             let g = info.lock();
             match &*g {
-                State::Ready(t) if t.album_id.is_some() => {
-                    self.sel = Some(("albums", t.album_id.clone().unwrap_or_default()));
-                    self.song = None;
-                    return;
-                }
                 State::Ready(_) | State::Failed(_) => {}
                 _ => return self.detail_skeleton(ui, card, "albums", &track.title, track.thumbnail.as_deref(), &track.artists.join(", ")),
             }

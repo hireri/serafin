@@ -253,7 +253,7 @@ fn prefs_file() -> std::path::PathBuf {
     crate::backend::data_dir().join("prefs.json")
 }
 
-pub fn saved_prefs() -> Option<crate::app::Prefs> {
+pub(crate) fn saved_prefs() -> Option<crate::app::Prefs> {
     let path = prefs_file();
     let json = std::fs::read_to_string(&path).ok()?;
     serde_json::from_str(&json).map_err(|e| eprintln!("android: {}: {e}", path.display())).ok()

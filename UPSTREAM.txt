@@ -36,3 +36,6 @@ Known gaps
   - Spotify: sign-in uses the web-player sp_dc/TOTP route (BitChord's). Spotify's query hashes drift; the daemon reads fresh
     values from the live bundle for the token and profile, but SpotifySource's other hashes are hard-coded.
   - Credentials are stored in ~/.config/serafin/credentials.json (mode 0600).
+
+Local change to the models: nullable properties default to null. InnerTubeX >= 0.14.0 parses anonymous responses with its own Json (no explicitNulls = false),
+so keep the "= null" on anything ported from upstream.

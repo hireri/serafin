@@ -1,5 +1,6 @@
 package dev.metrolist.desktop
 
+import com.metrolist.innertubex.extraction.StreamResolveException
 import com.metrolist.music.lyrics.LyricsUtils
 import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
@@ -12,6 +13,7 @@ import io.ktor.server.cio.CIO
 import io.ktor.server.engine.embeddedServer
 import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.server.plugins.statuspages.StatusPages
+import io.ktor.server.request.path
 import io.ktor.server.request.receive
 import io.ktor.server.response.respond
 import io.ktor.server.response.respondBytesWriter
@@ -80,7 +82,14 @@ fun startDaemon(): Pair<Int, String> {
             exception<UnsupportedOperationException> { call, e -> call.respond(HttpStatusCode.NotImplemented, ErrorDto(e.message ?: "unsupported")) }
             // The jar was replaced under a running daemon (a rebuild or update), so classes not loaded yet are gone.
             exception<NoClassDefFoundError> { call, e -> e.printStackTrace(); call.respond(HttpStatusCode.BadGateway, ErrorDto("Serafin was updated while running. Restart it.")) }
-            exception<Throwable> { call, e -> e.printStackTrace(); call.respond(HttpStatusCode.BadGateway, ErrorDto(e.message ?: e::class.simpleName ?: "error")) }
+            // Gone for good, not a hiccup: the client matches this text, marks the song and skips it.
+            exception<StreamResolveException> { call, e ->
+                System.err.println("request failed: ${call.request.path()} (${e.reason})")
+                e.printStackTrace()
+                val message = if (e.reason == StreamResolveException.Reason.UNAVAILABLE) "This track isn't available on YouTube" else e.message
+                call.respond(HttpStatusCode.BadGateway, ErrorDto(message ?: "error"))
+            }
+            exception<Throwable> { call, e -> System.err.println("request failed: ${call.request.path()}"); e.printStackTrace(); call.respond(HttpStatusCode.BadGateway, ErrorDto(e.message ?: e::class.simpleName ?: "error")) }
         }
         install(TokenGuard(token))
 

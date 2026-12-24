@@ -81,7 +81,18 @@ pub fn sign_in() -> ! {
     }
 }
 
-/// For the daemon: reads the saved login from `SPOTIFY_LOGIN`, prints `{bearer, clientToken, expiresIn}`.
+/// Spotify reports the account type shortly after connecting; None if it has not within 3 s.
+pub async fn premium(session: &Session) -> Option<bool> {
+    for _ in 0..30 {
+        if let Some(kind) = session.get_user_attribute("type") {
+            return Some(kind == "premium");
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    None
+}
+
+/// For the daemon: reads the saved login from `SPOTIFY_LOGIN`, prints `{bearer, clientToken, expiresIn, premium}`.
 pub fn token() -> ! {
     let Some(login) = std::env::var("SPOTIFY_LOGIN").ok().and_then(|v| serde_json::from_str::<Login>(&v).ok()) else {
         std::process::exit(REJECTED);
@@ -94,6 +105,7 @@ pub fn token() -> ! {
             let client_token = session.spclient().client_token().await?;
             Ok::<_, librespot_core::Error>(serde_json::json!({
                 "bearer": token.access_token, "clientToken": client_token, "expiresIn": token.expires_in.as_secs(),
+                "premium": premium(&session).await,
             }))
         })
         .await

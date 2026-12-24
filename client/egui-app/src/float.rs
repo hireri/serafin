@@ -931,15 +931,16 @@ fn crate_view(app: &mut App, ui: &Ui, p: &Painter, d: Rect, hue: f32, live: bool
         let rise = tween(&ctx, ui.scope_id().with(("mini-sv-up", k)), hov as u8 as f32, 0.2, ease_out) * 12f32.min(top - d.min.y - 3.);
         let r = Rect::from_min_max(pos2(d.min.x + 9., top - rise), pos2(d.max.x - 9., top + 88. + 14.));
         shadow(p, r, 4., -3, 7, 120);
-        match t.thumbnail.as_deref().and_then(|u| cover_texture(&ctx, u, vec2(336., 336.))) {
-            Some(tex) => {
-                let sq = crop_uv(tex.size.x / tex.size.y, 1.);
-                let y0 = sq.min.y + sq.height() * 0.32;
-                let uv = Rect::from_min_max(pos2(sq.min.x, y0), pos2(sq.max.x, y0 + sq.height() * (r.height() / r.width())));
-                egui::Image::new(tex).fit_to_exact_size(r.size()).uv(uv).corner_radius(rad(4.)).paint_at(ui, r);
-            }
-            None => {
-                p.rect_filled(r, rad(4.), oklch(0.3, 0.05, hue));
+        let cover = t.thumbnail.as_deref().and_then(|u| crate::gfx::cover_layers(&ctx, u, vec2(336., 336.)).0);
+        if cover.as_ref().is_none_or(|(_, layers)| layers.iter().all(|l| l.1 < 1.)) {
+            p.rect_filled(r, rad(4.), oklch(0.3, 0.05, hue));
+        }
+        if let Some((aspect, layers)) = cover {
+            let sq = crop_uv(aspect, 1.);
+            let y0 = sq.min.y + sq.height() * 0.32;
+            let uv = Rect::from_min_max(pos2(sq.min.x, y0), pos2(sq.max.x, y0 + sq.height() * (r.height() / r.width())));
+            for l in crate::gfx::stack(layers) {
+                egui::Image::new(egui::load::SizedTexture::new(l.tex, r.size())).fit_to_exact_size(r.size()).uv(uv).corner_radius(rad(4.)).tint(Color32::WHITE.gamma_multiply(l.share(1.))).paint_at(ui, r);
             }
         }
         p.line_segment([r.left_top() + vec2(4., 0.5), r.right_top() + vec2(-4., 0.5)], Stroke::new(1., Color32::from_white_alpha(40)));

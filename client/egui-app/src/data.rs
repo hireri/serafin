@@ -435,13 +435,11 @@ struct Wanted {
 struct SpotifyMatcher {
     windows: Mutex<HashMap<String, Wanted>>,
     wake: Condvar,
-    /// Lookups finished since the titlebar island last collected them.
-    done: AtomicUsize,
 }
 
 impl SpotifyMatcher {
     fn start() -> Arc<Self> {
-        let this = Arc::new(Self { windows: Default::default(), wake: Condvar::new(), done: AtomicUsize::new(0) });
+        let this = Arc::new(Self { windows: Default::default(), wake: Condvar::new() });
         for _ in 0..2 {
             let this = this.clone();
             std::thread::spawn(move || this.work());
@@ -515,9 +513,6 @@ impl SpotifyMatcher {
                     }
                 }
             }
-            if !retry {
-                self.done.fetch_add(1, Ordering::Relaxed);
-            }
             ctx.request_repaint();
             if retry {
                 std::thread::sleep(Duration::from_secs(3));
@@ -551,11 +546,6 @@ impl SpotifyMatcher {
 
     fn clear(&self) {
         self.windows.lock().unwrap().clear();
-    }
-
-    /// Lookups still queued or running.
-    fn pending(&self) -> usize {
-        self.windows.lock().unwrap().values().map(|w| w.wanted.len() + w.active.len()).sum()
     }
 }
 
@@ -1431,16 +1421,6 @@ impl Data {
     /// Starts loading the play log behind History & stats, if it hasn't.
     pub fn ensure_history(&self, ctx: &Context) {
         self.history.ensure(ctx, || Ok(Log::load(backend::get("/history/plays")?)));
-    }
-
-    /// Spotify rows still being matched to YouTube Music, and how many finished since `import_collect`.
-    pub fn import_progress(&self) -> (usize, usize) {
-        (self.matcher.done.load(Ordering::Relaxed), self.matcher.pending())
-    }
-
-    /// Takes the finished-lookup count, starting the next run from zero.
-    pub fn import_collect(&self) -> usize {
-        self.matcher.done.swap(0, Ordering::Relaxed)
     }
 
     /// Page `page` of the results of one type (`kind`: song | video | album | artist | top) matching `q`.

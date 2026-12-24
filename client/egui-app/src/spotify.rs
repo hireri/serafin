@@ -10,6 +10,8 @@ use std::time::Duration;
 
 /// The setting: Spotify songs stream from Spotify (Premium) instead of playing their YouTube Music match.
 static DIRECT: AtomicBool = AtomicBool::new(false);
+/// False once the signed-in account is known to be a free one.
+static PREMIUM: AtomicBool = AtomicBool::new(true);
 /// The helper process (holding its stdin open keeps it alive), its port and its key.
 static HELPER: Mutex<Option<(Child, u16, String)>> = Mutex::new(None);
 /// Counts helpers started, so a new one is told the state the last one knew.
@@ -23,7 +25,15 @@ pub fn set_direct(on: bool) {
 }
 
 pub fn direct() -> bool {
-    DIRECT.load(Relaxed)
+    DIRECT.load(Relaxed) && premium()
+}
+
+pub fn set_premium(on: bool) {
+    PREMIUM.store(on, Relaxed);
+}
+
+pub fn premium() -> bool {
+    PREMIUM.load(Relaxed)
 }
 
 /// Port and key of the running helper, starting it if needed.

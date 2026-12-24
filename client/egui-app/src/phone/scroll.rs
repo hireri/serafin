@@ -284,15 +284,6 @@ pub fn block(ctx: &Context, r: Rect, modal: bool) {
     });
 }
 
-/// Drops non-modal scroll blocks registered this frame (used when Settings covers the dock/mini/top bar).
-pub fn clear_non_modal_blocks(ctx: &Context) {
-    ctx.data_mut(|d| {
-        let mut f: Frames = d.get_temp(key()).unwrap_or_default();
-        f.cur.blocks.retain(|(_, modal)| *modal);
-        d.insert_temp(key(), f);
-    });
-}
-
 /// True while an active touch pan has crossed touch slop and locked onto a scroll/drag axis.
 pub fn is_dragging(ctx: &Context) -> bool {
     let p = pan(ctx);
@@ -874,21 +865,6 @@ mod tests {
         assert_eq!(step(0.8, vec![Event::PointerMoved(pos2(103., 132.))]), (true, false));
         // Release after 0.8s still registers tap!
         assert_eq!(step(0.016, vec![button(pos2(103., 132.), false)]), (false, true));
-    }
-
-    #[test]
-    fn clear_non_modal_blocks_keeps_only_modal() {
-        let ctx = Context::default();
-        ctx.data_mut(|d| {
-            let mut f = Frames::default();
-            f.cur.blocks.push((Rect::from_min_size(pos2(0., 0.), vec2(100., 50.)), false));
-            f.cur.blocks.push((Rect::from_min_size(pos2(0., 100.), vec2(100., 50.)), true));
-            d.insert_temp(key(), f);
-        });
-        clear_non_modal_blocks(&ctx);
-        let blocks = ctx.data(|d| d.get_temp::<Frames>(key())).unwrap().cur.blocks;
-        assert_eq!(blocks.len(), 1);
-        assert!(blocks[0].1);
     }
 
     #[test]

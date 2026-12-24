@@ -13,6 +13,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -50,8 +51,8 @@ object SpotifyAuth {
     private val http = Http.client.newBuilder().connectTimeout(20, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS)
         .dropDeadConnections(Http.client.connectionPool).build()
 
-    class Tokens(val bearer: String, val clientToken: String?)
-    private class Token(val login: SpotifyLogin, val tokens: Tokens, val expiresAt: Long)
+    class Tokens(val bearer: String, val clientToken: String?, val premium: Boolean? = null)
+    private class Token(val login: SpotifyLogin, val tokens: Tokens, val expiresAt: Long, val mintedAt: Long = System.currentTimeMillis())
 
     @Volatile private var login: SpotifyLogin? = null
     @Volatile private var refused: SpotifyLogin? = null
@@ -59,6 +60,8 @@ object SpotifyAuth {
     private val lock = Mutex()
     private var mintFailedAt = 0L
     internal var retryAfterMs = 5_000L
+    /** A login check asks Spotify for the account type again once the token is this old. */
+    internal var recheckAfterMs = 10_000L
 
     // Spotifast's policy for Pathfinder: up to six requests at once with no spacing, and after a 429 nothing is sent
     // for Retry-After (1 s if absent, 30 s at most); older answers are shown meanwhile.
@@ -88,10 +91,10 @@ object SpotifyAuth {
     val signedIn: Boolean get() = login != null && refused !== login
 
     /** Null when signed out or the login was refused; throws when Spotify cannot be reached right now. */
-    suspend fun tokens(): Tokens? = lock.withLock {
+    suspend fun tokens(recheck: Boolean = false): Tokens? = lock.withLock {
         val current = login ?: return null
         if (refused === current) return null
-        cached?.takeIf { it.login === current && System.currentTimeMillis() < it.expiresAt - 60_000 }?.let { return it.tokens }
+        cached?.takeIf { it.login === current && System.currentTimeMillis() < it.expiresAt - 60_000 && !(recheck && System.currentTimeMillis() - it.mintedAt >= recheckAfterMs) }?.let { return it.tokens }
         // Offline: don't start the helper again for every request that arrives meanwhile.
         if (System.currentTimeMillis() - mintFailedAt < retryAfterMs) throw IOException(UNREACHABLE)
         val (code, out) = mint(current)
@@ -107,7 +110,7 @@ object SpotifyAuth {
             throw IOException(UNREACHABLE)
         }
         val body = json.parseToJsonElement(out).jsonObject
-        val tokens = Tokens(body.getValue("bearer").jsonPrimitive.content, body["clientToken"]?.jsonPrimitive?.contentOrNull)
+        val tokens = Tokens(body.getValue("bearer").jsonPrimitive.content, body["clientToken"]?.jsonPrimitive?.contentOrNull, body["premium"]?.jsonPrimitive?.booleanOrNull)
         cached = Token(current, tokens, System.currentTimeMillis() + (body["expiresIn"]?.jsonPrimitive?.longOrNull ?: 3600) * 1000)
         tokens
     }
@@ -293,12 +296,12 @@ object SpotifyAuth {
     suspend fun status(): ServiceStatus {
         if (login == null) return ServiceStatus(false)
         return try {
-            if (tokens() == null) return ServiceStatus(false, error = "Sign in to Spotify again")
+            val premium = (tokens(recheck = true) ?: return ServiceStatus(false, error = "Sign in to Spotify again")).premium
             val profile = query("profileAttributes", PROFILE_HASH, buildJsonObject {})["me"]?.jsonObject?.get("profile")?.jsonObject
             val name = profile?.get("name")?.jsonPrimitive?.contentOrNull ?: profile?.get("username")?.jsonPrimitive?.contentOrNull ?: "Spotify"
             val avatar = (profile?.get("avatar") as? JsonObject)?.get("sources")?.jsonArray
                 ?.maxByOrNull { it.jsonObject["width"]?.jsonPrimitive?.longOrNull ?: 0 }?.jsonObject?.get("url")?.jsonPrimitive?.contentOrNull
-            ServiceStatus(true, UserDto(name, null, avatar))
+            ServiceStatus(true, UserDto(name, null, avatar), premium = premium)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

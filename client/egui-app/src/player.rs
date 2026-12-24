@@ -294,6 +294,8 @@ pub struct Player {
     pub party_matching: Option<String>,
     resolve_matching: Option<(u64, std::sync::Arc<std::sync::atomic::AtomicBool>)>,
     fails: usize,
+    /// Songs YouTube said it cannot play, this session: greyed out and skipped like ones whose source is off.
+    dead: std::collections::HashSet<String>,
     /// Queue row being dragged by its handle (queue index).
     qdrag: Option<usize>,
     /// Bumped on every reorder so the rows' slide animations restart from their new places instead of replaying.
@@ -414,6 +416,8 @@ fn shuffle_in_place<T>(songs: &mut [T]) {
 }
 
 const NO_COPY: &str = "No other source has this song";
+/// The daemon's words for a video YouTube will not serve to anyone here (`Main.kt`); trying again cannot help.
+const UNAVAILABLE: &str = "This track isn't available on YouTube";
 
 /// Blocking: the stream for a song. A Spotify song has no YouTube id until the daemon matches it.
 /// `off` is set when the song's own source is turned off, holding its stand-in if one is already known.
@@ -503,7 +507,7 @@ fn own_copy(t: &Track) -> Option<audio::StreamInfo> {
 
 impl Player {
     pub fn new(engine: audio::Engine) -> Self {
-        Player { engine, touches: 0, quality: None, queue: vec![], cur: 0, hist: false, played: Default::default(), played_t: f64::NEG_INFINITY, #[cfg(feature = "testctl")] halted: false, tab_t: f64::NEG_INFINITY, cleared: None, playing: false, remote: None, mpos: (0., 0), sent: Default::default(), hold: None, mode_hold: None, pos: 0., loaded: false, scrub: false, seeks: 0, ends: 0, pending: None, req: 0, retried: false, error: None, shuffle: false, repeat: 0, endless: false, radio_off: false, no_dupes: false, skip_on_error: false, off: vec![], alts: Default::default(), alt_job: None, alt_wait: None, in_party: false, party_failed: None, party_matching: None, resolve_matching: None, fails: 0, qdrag: None, qgen: 0, starts: 0, qgrab: 26., qjump: None, qsettle: None, more: None, seeded: String::new(), radio_job: None, liked: false, like: None, like_event: None, scroll: 0., qscroll: 0., lyr_warm: 0, lyr_anim: LyrAnim::default(), card_scroll: 0., lyr: Lyr::Idle, lyr_alts: vec![], lyr_rx: None, lyr_touched: false, lyr_best: false, lyr_pick: Default::default(), romaji: false, lyr_size: 1., shown: (PlayerView::Art, f64::NEG_INFINITY), ahead: None, queued: None }
+        Player { engine, touches: 0, quality: None, queue: vec![], cur: 0, hist: false, played: Default::default(), played_t: f64::NEG_INFINITY, #[cfg(feature = "testctl")] halted: false, tab_t: f64::NEG_INFINITY, cleared: None, playing: false, remote: None, mpos: (0., 0), sent: Default::default(), hold: None, mode_hold: None, pos: 0., loaded: false, scrub: false, seeks: 0, ends: 0, pending: None, req: 0, retried: false, error: None, shuffle: false, repeat: 0, endless: false, radio_off: false, no_dupes: false, skip_on_error: false, off: vec![], alts: Default::default(), alt_job: None, alt_wait: None, in_party: false, party_failed: None, party_matching: None, resolve_matching: None, fails: 0, dead: Default::default(), qdrag: None, qgen: 0, starts: 0, qgrab: 26., qjump: None, qsettle: None, more: None, seeded: String::new(), radio_job: None, liked: false, like: None, like_event: None, scroll: 0., qscroll: 0., lyr_warm: 0, lyr_anim: LyrAnim::default(), card_scroll: 0., lyr: Lyr::Idle, lyr_alts: vec![], lyr_rx: None, lyr_touched: false, lyr_best: false, lyr_pick: Default::default(), romaji: false, lyr_size: 1., shown: (PlayerView::Art, f64::NEG_INFINITY), ahead: None, queued: None }
     }
 
     /// Drops every stored egui timestamp. A new window's `Context` restarts its clock near zero, so times taken from the
@@ -707,8 +711,11 @@ impl Player {
         self.queue.iter().skip(self.cur + 1).find(|s| self.off_of(s).is_none())
     }
 
-    /// Why `s` cannot play, if so: its source is off and no other source has it. Until that is known it counts as playable.
+    /// Why `s` cannot play, if so: YouTube refused it, or its source is off and no other source has it. Until that is known it counts as playable.
     pub fn off_of(&self, s: &Song) -> Option<&str> {
+        if self.dead.contains(&s.id) {
+            return Some(UNAVAILABLE);
+        }
         self.source_off(s).filter(|_| matches!(self.alts.get(&s.id), Some(None)))
     }
 
@@ -1060,6 +1067,10 @@ impl Player {
         self.starts += 1;
         self.retire(ctx, songs.get(start).map(|s| s.id.clone()));
         self.queue = songs;
+        // A song picked by hand is asked for again.
+        if let Some(s) = self.queue.get(start) {
+            self.dead.remove(&s.id);
+        }
         self.play_at(ctx, start, 0.);
         self.qjump = None;
     }
@@ -1154,6 +1165,7 @@ impl Player {
         self.retried = false;
         if let Some(id) = self.song().map(|s| s.id.clone()) {
             self.alts.remove(&id);
+            self.dead.remove(&id);
         }
         if self.song().is_some() {
             self.resolve(ctx, self.pos);
@@ -1183,6 +1195,9 @@ impl Player {
         }
         let Some(id) = want.filter(|_| self.queued.is_none()) else { return };
         let Some(res) = self.ahead.as_ref().filter(|(a, _)| *a == id).and_then(|(_, rx)| rx.try_recv().ok()) else { return };
+        if res.as_ref().is_err_and(|e| e == UNAVAILABLE) {
+            self.dead.insert(id.clone());
+        }
         if let Ok((vid, info)) = &res {
             self.engine.queue_next(info.clone());
             self.queued = Some(Queued { id: id.clone(), vid: vid.clone(), quality: (codec_name(&info.mime_type), info.bitrate.map_or(0, |b| b / 1000)), dur: info.duration_sec.unwrap_or(0) });
@@ -1674,9 +1689,16 @@ impl Player {
                         }
                     }
                     // Found out only now that nothing else has it: dim it and move on.
-                    Err(e) if e == NO_COPY => {
-                        if let Some(id) = self.song().map(|s| s.id.clone()) {
-                            self.alts.insert(id, None);
+                    Err(e) if e == NO_COPY || e == UNAVAILABLE => {
+                        let mut why = e.clone();
+                        if let Some(s) = self.song() {
+                            let id = s.id.clone();
+                            if e == UNAVAILABLE {
+                                why = format!("“{}” isn't available on YouTube", s.title);
+                                self.dead.insert(id);
+                            } else {
+                                self.alts.insert(id, None);
+                            }
                         }
                         if self.in_party {
                             self.playing = false;
@@ -1685,7 +1707,7 @@ impl Player {
                             let vid = self.song().map(|s| if !s.vid.is_empty() { s.vid.clone() } else { s.id.clone() }).unwrap_or_default();
                             self.party_failed = Some((vid, e));
                         } else {
-                            crate::toast::info(e);
+                            crate::toast::info(why);
                             self.auto_next(ctx);
                         }
                     }
@@ -2554,18 +2576,22 @@ impl App {
 
         // Backdrop: the blurred, dimmed cover lined up with the art view's square cover and reflected below it. Scrolls with the card.
         let bf = ph.map_or(1., |p| p.fade);
-        let layers = [old_blur.filter(|_| f < 1.).map(|o| (o, 1.)), cur_blur.map(|b| (b, f))];
+        let lit = st.shown.as_deref().map_or(1., |u| crate::gfx::cover_shown(&ctx, u, square.size()));
+        let plain = egui::TextureId::default();
+        let layers = crate::gfx::stack([(old_blur.filter(|_| f < 1.).unwrap_or(plain), 1.), (cur_blur.unwrap_or(plain), if cur_blur.is_some() { f * lit } else { 0. })]);
         // On glass it is a stain in the pane: thinner, but not where its ink is the opposite of what the page would call for.
         let veil = if !liquid_card { 1. } else if lt.dark == behind_dark { 0.55 } else { 0.85 };
         if liquid_card {
             crate::liquid::surface(&under, &lt, c, crate::glass::rounded((c.width(), c.height()), 20.), 20., crate::liquid::MaterialKind::Regular, 1., None, None);
             ctx.data_mut(|d| d.insert_temp(head_theme_id(), lt));
         }
-        for (tex, a) in layers.into_iter().flatten() {
-            egui::Image::new(sized(tex, 1.)).fit_to_exact_size(c.size()).uv(backdrop_uv(square, c)).corner_radius(rr).tint(Color32::WHITE.gamma_multiply(a * bf * veil)).paint_at(ui, c);
-        }
-        if cur_blur.is_none() {
-            ui.painter().rect_filled(c, rr, t.s1.gamma_multiply(bf * veil));
+        for l in &layers {
+            let a = bf * veil * l.share(bf * veil);
+            if l.tex == plain {
+                ui.painter().rect_filled(c, rr, t.s1.gamma_multiply(a));
+            } else {
+                egui::Image::new(sized(l.tex, 1.)).fit_to_exact_size(c.size()).uv(backdrop_uv(square, c)).corner_radius(rr).tint(Color32::WHITE.gamma_multiply(a)).paint_at(ui, c);
+            }
         }
         if liquid_card {
             under.rect_stroke(c, rr, egui::Stroke::new(1., Color32::WHITE.gamma_multiply(if lt.dark { 0.11 } else { 0.55 })), egui::StrokeKind::Inside);
@@ -2676,6 +2702,7 @@ impl App {
         ui.set_clip_rect(clip);
         if let Some(u) = self.pl.next_song().and_then(|s| s.thumbnail.as_deref()) {
             preload_cover(ui.ctx(), u, square.size());
+            let _ = self.g.card_backdrop(ui.ctx(), u, force);
         }
         // Dissolves the cover's lower half into the backdrop. It follows the cover (not the art-view square) and is gone
         // by mid-morph, so it never sits over the cover as it travels to the header.
@@ -2699,8 +2726,8 @@ impl App {
             let all = backdrop_uv(square, c);
             let v = |y: f32| lerp(all.min.y..=all.max.y, (y - c.min.y) / c.height());
             let uv = Rect::from_min_max(pos2(all.min.x, v(r.min.y)), pos2(all.max.x, v(r.max.y)));
-            for (tex, a) in layers.into_iter().flatten().filter(|_| r.is_positive()) {
-                ui.painter().add(crate::gfx::fading(tex, r, uv, Color32::WHITE.gamma_multiply(a * dis)));
+            for l in layers.into_iter().filter(|l| r.is_positive() && l.tex != plain) {
+                ui.painter().add(crate::gfx::faded(l.tex, r, uv, |m| Color32::WHITE.gamma_multiply(m * dis * l.share(m * dis))));
             }
         }
         if let (Some(p), false) = (ph, framed) {

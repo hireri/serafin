@@ -9,21 +9,21 @@ import kotlinx.serialization.Serializable
 @Serializable
 data class NextResponse(
     val contents: Contents,
-    val continuationContents: ContinuationContents?,
-    val currentVideoEndpoint: NavigationEndpoint?,
+    val continuationContents: ContinuationContents? = null,
+    val currentVideoEndpoint: NavigationEndpoint? = null,
 ) {
     @Serializable
     data class Contents(
-        val singleColumnMusicWatchNextResultsRenderer: SingleColumnMusicWatchNextResultsRenderer?,
-        val twoColumnWatchNextResults: YouTubeDataPage.Contents.TwoColumnWatchNextResults?,
+        val singleColumnMusicWatchNextResultsRenderer: SingleColumnMusicWatchNextResultsRenderer? = null,
+        val twoColumnWatchNextResults: YouTubeDataPage.Contents.TwoColumnWatchNextResults? = null,
     ) {
         @Serializable
         data class SingleColumnMusicWatchNextResultsRenderer(
-            val tabbedRenderer: TabbedRenderer?,
+            val tabbedRenderer: TabbedRenderer? = null,
         ) {
             @Serializable
             data class TabbedRenderer(
-                val watchNextTabbedResultsRenderer: WatchNextTabbedResultsRenderer?,
+                val watchNextTabbedResultsRenderer: WatchNextTabbedResultsRenderer? = null,
             ) {
                 @Serializable
                 data class WatchNextTabbedResultsRenderer(

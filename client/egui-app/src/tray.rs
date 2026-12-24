@@ -210,6 +210,7 @@ pub fn quit() {
 
 /// The logo's small cut cropped to the glyph at 16/24/32/48 px, as (size, RGBA); the tray host picks the closest.
 /// Monochrome: the logo's alpha filled white (dark panel) or black (light panel).
+#[cfg(not(target_os = "android"))]
 fn tray_icons(dark: bool) -> Vec<(u32, Vec<u8>)> {
     [&include_bytes!("../assets/logo/tray-16.png")[..], &include_bytes!("../assets/logo/tray-24.png")[..], &include_bytes!("../assets/logo/tray-32.png")[..], &include_bytes!("../assets/logo/tray-48.png")[..]]
         .map(|b| {

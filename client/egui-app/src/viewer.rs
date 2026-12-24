@@ -1,8 +1,6 @@
 //! Full-window view of a page's cover or artist picture: it grows out of the hero over a darkening scrim.
 //! Click or Esc sends it back; right-click offers to copy or save it.
 
-#[cfg(target_os = "android")]
-use crate::rfd;
 use crate::app::{App, Route};
 use crate::gfx::*;
 use crate::menu::{show_sized, Item};

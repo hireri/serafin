@@ -191,7 +191,6 @@ impl App {
         self.phone_player(ui, full);
 
         // What the desktop frame draws after the layout: sheets, popups, toasts.
-        self.island_tick(&ctx);
         let ck = self.phone.dock.collapse_k;
         let base_lift = if self.pl.song().is_some() { egui::lerp((94. + 64. - 16.)..=70., ck) } else { egui::lerp(70.0..=62., ck) };
         crate::toast::set_phone_lift(lift + (1. - e) * base_lift);

@@ -501,8 +501,9 @@ impl App {
             vignette(&p, full, room);
             let urls = [self.im.art.1.as_deref().filter(|_| fade < 1.).map(|u| (u, 1.)), self.im.art.0.as_deref().map(|u| (u, fade))];
             for (u, a) in urls.into_iter().flatten() {
-                if let Some(tex) = ambient_cover(&ctx, u) {
-                    glow(&p, tex, art, a * room * (1. - lv));
+                let k = crate::gfx::cover_shown(&ctx, u, art.size());
+                if let Some(tex) = ambient_cover(&ctx, u, art.size()) {
+                    glow(&p, tex, art, k * a * room * (1. - lv));
                 }
             }
             if let Some(tex) = live {

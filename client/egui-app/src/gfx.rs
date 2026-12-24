@@ -1,9 +1,7 @@
 //! Textures (placeholder art, header wash, blurred backdrop), icons, fonts and small paint helpers.
 
 use crate::theme::{from_linear, linear, mix, oklab, Theme};
-use std::collections::{HashMap, HashSet};
-use std::io::Read;
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::collections::HashMap;
 use eframe::egui::epaint::text::VariationCoords;
 use eframe::egui::{
     self, load::{SizedTexture, TexturePoll}, text::LayoutJob, Align2, Color32, ColorImage, Context, CornerRadius, FontData, FontFamily, FontId, Image, Painter,
@@ -48,7 +46,6 @@ const ICONS: &[(&str, &[u8])] = &[
     ("bytes://icons/alb.svg", include_bytes!("../assets/icons/alb.svg")),
     ("bytes://icons/aqh.svg", include_bytes!("../assets/icons/aqh.svg")),
     ("bytes://icons/aqs.svg", include_bytes!("../assets/icons/aqs.svg")),
-    ("bytes://icons/art.svg", include_bytes!("../assets/icons/art.svg")),
     ("bytes://icons/back.svg", include_bytes!("../assets/icons/back.svg")),
     ("bytes://icons/revert.svg", include_bytes!("../assets/icons/revert.svg")),
     ("bytes://icons/bell.svg", include_bytes!("../assets/icons/bell.svg")),
@@ -101,7 +98,11 @@ const ICONS: &[(&str, &[u8])] = &[
     ("bytes://icons/rw.svg", include_bytes!("../assets/icons/rw.svg")),
     ("bytes://icons/serafin.svg", include_bytes!("../assets/logo/serafin.svg")),
     ("bytes://icons/search.svg", include_bytes!("../assets/icons/search.svg")),
-    ("bytes://icons/sort.svg", include_bytes!("../assets/icons/sort.svg")),
+    ("bytes://icons/sorder.svg", include_bytes!("../assets/icons/sorder.svg")),
+    ("bytes://icons/stitle.svg", include_bytes!("../assets/icons/stitle.svg")),
+    ("bytes://icons/slength.svg", include_bytes!("../assets/icons/slength.svg")),
+    ("bytes://icons/aup.svg", include_bytes!("../assets/icons/aup.svg")),
+    ("bytes://icons/adown.svg", include_bytes!("../assets/icons/adown.svg")),
     ("bytes://icons/shuf.svg", include_bytes!("../assets/icons/shuf.svg")),
     ("bytes://icons/radio.svg", include_bytes!("../assets/icons/radio.svg")),
     ("bytes://icons/viz.svg", include_bytes!("../assets/icons/viz.svg")),
@@ -137,6 +138,7 @@ const ALLO_OPSZ: f32 = 9.;
 pub fn install(ctx: &Context) {
     ctx.add_plugin(BlurFeed);
     egui_extras::install_image_loaders(ctx);
+    crate::covers::install(ctx);
     for (uri, bytes) in ICONS {
         ctx.include_bytes(*uri, *bytes);
     }
@@ -929,6 +931,16 @@ fn evict_covers(m: &mut Covers, keep: usize, now: u64) -> (Vec<String>, Vec<Stri
     (untexture, forget)
 }
 
+/// The largest side of the cover heading a page.
+pub const PAGE_COVER: f32 = 264.;
+
+/// Which size of a picture to load for a slot `side` points across. A card's is the one its page will show, so opening it has
+/// nothing to swap; phones are too short of memory for that.
+fn copy_px(side: f32, ppp: f32) -> u32 {
+    let side = if side >= 100. && !cfg!(target_os = "android") { side.max(PAGE_COVER) } else { side };
+    ((side * ppp / 64.).ceil() * 64.).clamp(64., 800.) as u32
+}
+
 /// The cover at `url` for a `size` slot, `None` until one has loaded. The CDN bucket is roughly the pixels drawn, in 64px steps,
 /// and never below the largest bucket already loaded for this URL, so a resize keeps the sharp image up while a bigger one loads.
 pub fn cover_texture(ctx: &Context, url: &str, size: egui::Vec2) -> Option<SizedTexture> {
@@ -937,11 +949,11 @@ pub fn cover_texture(ctx: &Context, url: &str, size: egui::Vec2) -> Option<Sized
 
 /// [`cover_texture`] plus the uri that was loaded, so a variant of the same pixels can be derived from its cached bytes.
 fn cover_loaded(ctx: &Context, url: &str, size: egui::Vec2) -> Option<(SizedTexture, String)> {
-    let key = egui::Id::unique(("cover-px", url));
-    let shown = ctx.data(|d| d.get_temp::<u32>(key)).unwrap_or(0);
-    let want = ((size.x.max(size.y) * ctx.pixels_per_point() / 64.).ceil() * 64.).clamp(64., 800.) as u32;
-    let load = |px: u32| {
-        let uri = sized_url(url, px);
+    // Pages ask for the same picture with different size suffixes; whichever copy is loaded serves them all.
+    let key = shown_id(url);
+    let (shown, shown_uri) = ctx.data(|d| d.get_temp::<(u32, String)>(key)).unwrap_or_default();
+    let want = copy_px(size.x.max(size.y), ctx.pixels_per_point());
+    let load = |uri: String| {
         touch_cover(ctx, &uri);
         match Image::new(uri.clone()).texture_options(egui::TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..egui::TextureOptions::LINEAR }).load_for_size(ctx, size) {
             Ok(TexturePoll::Ready { texture }) => {
@@ -954,13 +966,67 @@ fn cover_loaded(ctx: &Context, url: &str, size: egui::Vec2) -> Option<(SizedText
     };
     // Mid-resize, each bucket crossed would refetch every cover on screen; the larger one loads once the size settles.
     let px = if shown > 0 && resizing(ctx) { shown } else { want.max(shown) };
-    if let Some(texture) = load(px) {
+    let uri = if px == shown { shown_uri.clone() } else { sized_url(url, px) };
+    if let Some(texture) = load(uri.clone()) {
         if px > shown {
-            ctx.data_mut(|d| d.insert_temp(key, px));
+            if let Some((old, _)) = (shown > 0).then(|| load(shown_uri)).flatten() {
+                let now = ctx.input(|i| i.time);
+                ctx.data_mut(|d| d.insert_temp(swap_id(url), (old, now)));
+            }
+            ctx.data_mut(|d| d.insert_temp(key, (px, uri)));
         }
         return Some(texture);
     }
-    (shown > 0).then(|| load(shown)).flatten()
+    (shown > 0 && px != shown).then(|| load(shown_uri)).flatten()
+}
+
+/// Where the copy a better one took over from is noted, with when.
+fn swap_id(url: &str) -> egui::Id {
+    egui::Id::unique(("cover-swap", picture(url)))
+}
+
+/// Which of the few [`blobs`] stands in for the cover at `url`.
+fn blob_variant(ctx: &Context, url: Option<&str>) -> u64 {
+    let Some(url) = url else { return 0 };
+    let id = egui::Id::unique(("blob-variant", picture(url)));
+    ctx.data(|d| d.get_temp(id)).unwrap_or(id.value() % 6)
+}
+
+/// The slot that showed `old` (or a stand-in for no picture at all) shows `url` from now on: a page's own cover after that of the
+/// card it was opened from. It goes on from what is there instead of starting over: `old` stays up until `url` has loaded, or
+/// the stand-in does, just as far along.
+pub fn continue_as(ctx: &Context, old: Option<&str>, url: &str) {
+    if old.is_some_and(|o| picture(o) == picture(url)) || ctx.data(|d| d.get_temp::<(u32, String)>(shown_id(url))).is_some() {
+        return;
+    }
+    let (now, pass) = (ctx.input(|i| i.time), ctx.cumulative_pass_nr());
+    let variant = blob_variant(ctx, old);
+    ctx.data_mut(|d| {
+        let state = match old {
+            Some(o) => d.get_temp::<(Arrival, egui::Vec2)>(arrival_id(o)),
+            // With nothing to wait for its stand-in was all the way up.
+            None => Some((Arrival::Missing(now - GRACE - STAND_IN, pass), egui::Vec2::ZERO)),
+        };
+        if let Some(state) = state {
+            d.insert_temp(arrival_id(url), state);
+        }
+        if let Some((_, uri)) = old.and_then(|o| d.get_temp::<(u32, String)>(shown_id(o))) {
+            // As the smallest copy there could be, so any of its own is better.
+            d.insert_temp(shown_id(url), (1u32, uri));
+        }
+        d.insert_temp(egui::Id::unique(("blob-variant", picture(url))), variant);
+    });
+}
+
+/// Where the largest copy loaded of the picture at `url` is noted, as (px, uri).
+fn shown_id(url: &str) -> egui::Id {
+    egui::Id::unique(("cover-px", picture(url)))
+}
+
+/// What identifies the picture at `url` whatever size it is asked for in: its address in one fixed size, so that another crop or
+/// shape of it is a different picture.
+fn picture(url: &str) -> String {
+    sized_url(url, 64)
 }
 
 /// True while the window size changed within the last 0.3 s; then a repaint is due once it has settled.
@@ -983,16 +1049,289 @@ fn resizing(ctx: &Context) -> bool {
 /// True once the cover at `url` has definitely failed to load (a 404, or bytes that are not an image). Only ask while it has not
 /// loaded: it requests the same size bucket `cover_texture` would, so asking about a loaded cover could fetch another size.
 pub fn cover_broken(ctx: &Context, url: &str, size: egui::Vec2) -> bool {
-    let want = ((size.x.max(size.y) * ctx.pixels_per_point() / 64.).ceil() * 64.).clamp(64., 800.) as u32;
+    let want = copy_px(size.x.max(size.y), ctx.pixels_per_point());
     Image::new(sized_url(url, want)).load_for_size(ctx, size).is_err()
 }
 
-/// Paints the cover at `url` centre-cropped to fill `rect` (never stretched). Nothing paints until a cover for it has loaded.
+/// Seconds a picture may take before its slot shows a stand-in. One that is on disk or in memory makes it well within this and
+/// is simply there; only one really being fetched gets the stand-in, and comes into focus out of it.
+const GRACE: f64 = 0.15;
+/// Seconds the stand-in takes to come up, and the picture to come into focus.
+const STAND_IN: f64 = 0.25;
+const REVEAL: f64 = 0.45;
+/// Seconds a better copy of a picture takes to replace the one on show.
+const SWAP: f64 = 0.25;
+
+/// Where a picture is between asked for and shown.
+#[derive(Clone, Copy, PartialEq)]
+enum Arrival {
+    /// Since when, and the pass it was last looked for in.
+    Missing(f64, u64),
+    /// When it came, and how far up its stand-in was.
+    Here(f64, f32),
+}
+
+fn arrival_id(url: &str) -> egui::Id {
+    egui::Id::unique(("arrival", picture(url)))
+}
+
+fn arrive(was: Option<Arrival>, loaded: bool, now: f64, pass: u64) -> Arrival {
+    // One not looked for lately (scrolled away, another page) starts over: nobody was watching it load.
+    let since = match was {
+        Some(Arrival::Missing(since, seen)) if seen + 2 >= pass => Some(since),
+        _ => None,
+    };
+    match (loaded, was, since) {
+        (true, Some(here @ Arrival::Here(..)), _) => here,
+        (true, _, Some(since)) if now - since > GRACE => Arrival::Here(now, ((now - since - GRACE) / STAND_IN).clamp(0., 1.) as f32),
+        (true, ..) => Arrival::Here(f64::NEG_INFINITY, 0.),
+        (false, _, since) => Arrival::Missing(since.unwrap_or(now), pass),
+    }
+}
+
+/// The cover at `url` once it can be shown, how far in it is and how far up its stand-in is, both 0..1. This is the only clock a
+/// picture has: whatever is drawn from it (its light, a backdrop) goes by it too. One nobody had to wait for is at once 1.
+fn progress(ctx: &Context, url: &str, size: egui::Vec2) -> (Option<(SizedTexture, String)>, f32, f32) {
+    let (id, now, pass) = (arrival_id(url), ctx.input(|i| i.time), ctx.cumulative_pass_nr());
+    let was = ctx.data(|d| d.get_temp::<(Arrival, egui::Vec2)>(id)).map(|s| s.0);
+    // One that will come into focus is not here until the blurred copy it does that out of is.
+    let ready = |c: &(SizedTexture, String)| reduced_motion() || !matches!(arrive(was, true, now, pass), Arrival::Here(at, _) if at == now) || soft_texture(ctx, &c.1).is_some();
+    let cover = cover_loaded(ctx, url, size).filter(ready);
+    let is = arrive(was, cover.is_some(), now, pass);
+    ctx.data_mut(|d| d.insert_temp(id, (is, size)));
+    let (k, up) = match is {
+        Arrival::Here(..) if reduced_motion() => (1., 0.),
+        Arrival::Here(at, up) => (((now - at) / REVEAL).clamp(0., 1.) as f32, up),
+        Arrival::Missing(since, _) => (0., ((now - since - GRACE) / STAND_IN) as f32),
+    };
+    if up < 0. {
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(-up as f64 * STAND_IN));
+    } else if (cover.is_some() && k < 1.) || (cover.is_none() && up < 1.) {
+        ctx.request_repaint();
+    }
+    (cover, k, if k >= 1. { 0. } else { up.clamp(0., 1.) })
+}
+
+/// How far in the cover at `url` is for a `size` slot, for what is drawn with it: the light it casts, a backdrop made from it.
+pub fn cover_shown(ctx: &Context, url: &str, size: egui::Vec2) -> f32 {
+    smooth(progress(ctx, url, size).1)
+}
+
+fn smooth(x: f32) -> f32 {
+    let x = x.clamp(0., 1.);
+    x * x * (3. - 2. * x)
+}
+
+/// [`cover_shown`] for colours taken from a cover that some slot on the page draws, as that slot last asked for it: whichever of
+/// them comes first in a frame moves the picture on, so they agree. 1 when no slot is waiting for it.
+pub fn cover_in(ctx: &Context, url: &str) -> f32 {
+    match ctx.data(|d| d.get_temp::<(Arrival, egui::Vec2)>(arrival_id(url))) {
+        Some((Arrival::Missing(_, seen), _)) if seen + 2 < ctx.cumulative_pass_nr() => 1.,
+        Some((_, size)) => cover_shown(ctx, url, size),
+        None => 1.,
+    }
+}
+
+/// One of several pictures dissolving into each other, each opaque.
+#[derive(Clone, Copy)]
+pub struct Layer {
+    pub tex: TextureId,
+    a: f32,
+    /// How much of it the ones above hide.
+    over: f32,
+}
+
+/// Bottom first, each picture with how far it has come in over the ones below. Drops the ones that can't be seen.
+pub fn stack(pictures: impl IntoIterator<Item = (TextureId, f32), IntoIter: DoubleEndedIterator>) -> Vec<Layer> {
+    let mut over = 0.;
+    let mut layers: Vec<_> = pictures.into_iter().rev().map(|(tex, a)| {
+        let l = Layer { tex, a, over };
+        over += a * (1. - over);
+        l
+    }).filter(|l| l.a > 0. && l.over < 1.).collect();
+    layers.reverse();
+    layers
+}
+
+/// The shapes painted this pass as part of a [`stack`], as (`Layer::a`, `Layer::over`), so a fade laid over them later can treat
+/// them as the one picture they make up.
+type Stacked = (u64, HashMap<(egui::LayerId, usize), (f32, f32)>);
+
+/// Paints `layers` over `rect` at `tint`, each with its part of the texture and its colour.
+fn paint_stack(ui: &Ui, rect: Rect, corners: CornerRadius, tint: Color32, layers: Vec<Layer>, look: impl Fn(TextureId) -> (Rect, Color32)) {
+    let (p, pass) = (ui.painter(), ui.ctx().cumulative_pass_nr());
+    for l in layers {
+        let (uv, ink) = look(l.tex);
+        let color = if ink == Color32::WHITE { tint } else { ink.gamma_multiply(tint.a() as f32 / 255.) }.gamma_multiply(l.share(tint.a() as f32 / 255.));
+        let shape = egui::epaint::RectShape::filled(rect, corners, color);
+        let at = p.add(if l.tex == TextureId::default() { shape } else { shape.with_texture(l.tex, uv) });
+        ui.ctx().data_mut(|d| {
+            let s = d.get_temp_mut_or_default::<Stacked>(egui::Id::NULL.with("stacked"));
+            if s.0 != pass {
+                *s = (pass, HashMap::new());
+            }
+            s.1.insert((ui.layer_id(), at.0), (l.a, l.over));
+        });
+    }
+}
+
+impl Layer {
+    /// What to multiply the alpha `m` the whole stack is drawn at by for this layer. Drawing every layer at `m` itself would cover
+    /// more than `m`, by an amount that jumps whenever a layer comes or goes; this way they cover `m` exactly.
+    pub fn share(self, m: f32) -> f32 {
+        self.a * (1. - self.over) / (1. - m * self.over)
+    }
+
+    /// The alpha a vertex of this layer should have once a fade leaves `by` of it, from the `alpha` it has now.
+    fn faded(self, alpha: f32, by: f32) -> f32 {
+        // How much of the whole stack is left here already, from `alpha = m * share(m)`.
+        let r = alpha / self.a;
+        let m = by * r / (1. - self.over + r * self.over);
+        m * self.share(m)
+    }
+}
+
+/// Sigma, in texels of a [`SOFT`]-texel copy, of the blur a cover comes into focus out of. Only one: each strength has another
+/// brightness at any one spot, so going through several makes the picture waver.
+const BLUR: f32 = 4.;
+const SOFT: u32 = 64;
+type Soft = HashMap<String, (Option<Option<egui::TextureHandle>>, u64)>;
+
+/// A blurred copy of the cover at `uri`, made off the UI thread from its downloaded file; `None` until ready, `Some(None)` if it
+/// can't be made.
+fn soft_texture(ctx: &Context, uri: &str) -> Option<Option<egui::TextureHandle>> {
+    // Kept per picture: a sharper size landing halfway through must not start the blur over.
+    let key = picture(uri);
+    let cache = egui::Id::NULL.with("soft-covers");
+    let now = ctx.cumulative_pass_nr();
+    let hit = ctx.data_mut(|d| d.get_temp_mut_or_default::<Soft>(cache).get_mut(&key).map(|e| {
+        e.1 = now;
+        e.0.clone()
+    }));
+    if let Some(t) = hit {
+        return t;
+    }
+    let Ok(egui::load::BytesPoll::Ready { bytes, .. }) = ctx.try_load_bytes(uri) else { return None };
+    ctx.data_mut(|d| {
+        let m = d.get_temp_mut_or_default::<Soft>(cache);
+        evict_lru(m, 64, now);
+        m.insert(key.clone(), (None, now));
+    });
+    let ctx = ctx.clone();
+    std::thread::spawn(move || {
+        let soft = image::load_from_memory(&bytes).ok().map(|img| {
+            let small = img.thumbnail(SOFT, SOFT).to_rgba8();
+            let size = [small.width() as usize, small.height() as usize];
+            ctx.load_texture("soft-cover", ColorImage::from_rgba_unmultiplied(size, image::imageops::blur(&small, BLUR).as_raw()), egui::TextureOptions::LINEAR)
+        });
+        ctx.data_mut(|d| d.get_temp_mut_or_default::<Soft>(cache).get_mut(&key).map(|e| e.0 = Some(soft)));
+        ctx.request_repaint();
+    });
+    None
+}
+
+/// What to draw, bottom first, for a cover `k` of the way into focus: its blurred copy, then itself over that.
+fn focusing(ctx: &Context, (sharp, uri): &(SizedTexture, String), k: f32) -> Vec<(TextureId, f32)> {
+    match if k < 1. { soft_texture(ctx, uri).flatten() } else { None } {
+        Some(soft) => vec![(soft.id(), smooth(k / 0.5)), (sharp.id, smooth((k - 0.3) / 0.7))],
+        None => vec![(sharp.id, smooth(k))],
+    }
+}
+
+/// A cover that may still be loading: its texture's aspect and the pictures to [`stack`] to show it, and how far up a stand-in
+/// should be beneath them (0 when it is not needed). For slots with a drawing of their own; [`paint_cover`] does the rest.
+pub fn cover_layers(ctx: &Context, url: &str, size: egui::Vec2) -> (Option<(f32, Vec<(TextureId, f32)>)>, f32) {
+    let (cover, k, stand_in) = progress(ctx, url, size);
+    let layers = cover.map(|c| {
+        let aspect = c.0.size.x / c.0.size.y;
+        let mut layers = focusing(ctx, &c, k);
+        // Another copy taking over from the one on show dissolves in over it.
+        if let Some((old, at)) = ctx.data(|d| d.get_temp::<(SizedTexture, f64)>(swap_id(url))).filter(|_| k >= 1. && !reduced_motion()) {
+            let k = ((ctx.input(|i| i.time) - at) / SWAP) as f32;
+            if k < 1. && (old.size.x / old.size.y / aspect - 1.).abs() < 0.02 {
+                layers = vec![(old.id, 1.), (c.0.id, smooth(k))];
+                ctx.request_repaint();
+            }
+        }
+        (aspect, layers)
+    });
+    (layers, stand_in)
+}
+
+/// [`cover_broken`] for a picture that may well be loaded, or not asked for yet.
+pub fn banner_broken(ctx: &Context, url: &str, size: egui::Vec2) -> bool {
+    matches!(ctx.data(|d| d.get_temp::<(Arrival, egui::Vec2)>(arrival_id(url))), Some((Arrival::Missing(..), _))) && cover_broken(ctx, url, size)
+}
+
+/// Paints the cover at `url` centre-cropped to fill `rect` (never stretched). Nothing paints until a cover for it has loaded;
+/// one that kept its slot waiting comes into focus.
 pub fn paint_cover(ui: &Ui, url: &str, rect: Rect, corners: CornerRadius, tint: Color32) {
-    let Some(texture) = cover_texture(ui.ctx(), url, rect.size()) else { return };
-    let uv = crop_uv(texture.size.x / texture.size.y, rect.width() / rect.height());
-    Image::new(texture).fit_to_exact_size(rect.size()).uv(uv).corner_radius(corners).tint(tint).paint_at(ui, rect);
-    glint(ui, rect, corners, tint);
+    let (Some((aspect, layers)), _) = cover_layers(ui.ctx(), url, rect.size()) else { return };
+    let uv = crop_uv(aspect, rect.width() / rect.height());
+    let seen = layers.iter().map(|l| l.1).fold(0., f32::max);
+    paint_stack(ui, rect, corners, tint, stack(layers), |_| (uv, Color32::WHITE));
+    glint(ui, rect, corners, tint.gamma_multiply(seen));
+}
+
+/// Stand-in pictures: a few soft light and dark blobs on [`stand_in_fill`], which read as a badly out-of-focus photo.
+pub fn blobs(ui: &Ui, variant: u64) -> egui::TextureHandle {
+    let (ctx, fill) = (ui.ctx(), stand_in_fill(ui));
+    let id = egui::Id::unique(("blobs", variant, fill));
+    if let Some(t) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
+        return t;
+    }
+    // Small on purpose: linear filtering does the blurring.
+    const N: usize = 24;
+    let mut seed = variant.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    let mut random = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % 1000) as f32 / 1000.
+    };
+    let spots: [[f32; 4]; 7] = std::array::from_fn(|i| [random(), random(), 0.16 + 0.22 * random(), if i % 2 == 0 { 0.5 } else { -0.6 }]);
+    let pixels = (0..N * N)
+        .map(|p| {
+            let (x, y) = ((p % N) as f32 / (N - 1) as f32, (p / N) as f32 / (N - 1) as f32);
+            let v: f32 = spots.iter().map(|&[sx, sy, r, w]| w * (-((x - sx).powi(2) + (y - sy).powi(2)) / (r * r)).exp()).sum();
+            fill.lerp_to_gamma(if v > 0. { Color32::WHITE } else { Color32::BLACK }, v.abs().min(0.6) * 0.45)
+        })
+        .collect();
+    let tex = ctx.load_texture(format!("blobs:{variant}"), egui::ColorImage::new([N, N], pixels), egui::TextureOptions::LINEAR);
+    ctx.data_mut(|d| d.insert_temp(id, tex.clone()));
+    tex
+}
+
+/// A slot for the cover at `url`, in greyscale when `gray`. Until it has one: a plain fill while the cover can be expected any
+/// moment, blobs once it is really being fetched, or at once if there is none to come.
+pub fn paint_slot(ui: &Ui, url: Option<&str>, rect: Rect, corners: CornerRadius, gray: bool) {
+    let ctx = ui.ctx();
+    let (cover, up) = match url {
+        Some(u) => match cover_layers(ctx, u, rect.size()) {
+            (None, _) if cover_broken(ctx, u, rect.size()) => (None, 1.),
+            c => c,
+        },
+        None => (None, 1.),
+    };
+    let (aspect, mut layers) = cover.unwrap_or((1., vec![]));
+    if let (true, Some(u), false) = (gray, url, layers.is_empty()) {
+        let (cover, k, _) = progress(ctx, u, rect.size());
+        layers = cover.map(|(color, uri)| (gray_texture(ctx, &uri).map_or(color.id, |h| h.id()), smooth(k))).into_iter().collect();
+    }
+    let (fill, blobs) = (TextureId::default(), blobs(ui, blob_variant(ctx, url)).id());
+    let uv = crop_uv(aspect, rect.width() / rect.height());
+    paint_stack(ui, rect, corners, Color32::WHITE, stack([(fill, 1.), (blobs, up)].into_iter().chain(layers)), |tex| {
+        if tex == fill {
+            (Rect::ZERO, stand_in_fill(ui))
+        } else {
+            (if tex == blobs { Rect::from_min_max(Pos2::ZERO, egui::pos2(1., 1.)) } else { uv }, Color32::WHITE)
+        }
+    });
+    glint(ui, rect, corners, Color32::WHITE);
+}
+
+pub fn stand_in_fill(ui: &Ui) -> Color32 {
+    Color32::from_gray(if ui.visuals().dark_mode { 52 } else { 205 })
 }
 
 /// Set around views whose covers go without the edge (the home page's quick tiles).
@@ -1171,6 +1510,8 @@ fn fade_alpha(p: egui::Pos2, area: Rect, depth: [f32; 4], strength: [f32; 4]) ->
 fn fade_shapes(ctx: &Context, layer: egui::LayerId, start: usize, wanted: impl Fn(&egui::epaint::ClippedShape) -> bool, lines: &[(usize, f32)], alpha: impl Fn(egui::Pos2) -> f32) {
     let opts = ctx.tessellation_options(|o| *o);
     let mut tess = egui::epaint::Tessellator::new(ctx.pixels_per_point(), opts, ctx.fonts(|f| f.font_image_size()), vec![]);
+    let (pass, stacked) = ctx.data(|d| d.get_temp::<Stacked>(egui::Id::NULL.with("stacked"))).unwrap_or_default();
+    let stacked = if pass == ctx.cumulative_pass_nr() { stacked } else { HashMap::new() };
     ctx.graphics_mut(|g| {
         let list = g.entry(layer);
         for i in start..list.next_idx().0 {
@@ -1182,7 +1523,8 @@ fn fade_shapes(ctx: &Context, layer: egui::LayerId, start: usize, wanted: impl F
                 let mut m = egui::Mesh { texture_id: c.shape.texture_id(), ..Default::default() };
                 tess.set_clip_rect(c.clip_rect);
                 tess.tessellate_shape(std::mem::replace(&mut c.shape, egui::Shape::Noop), &mut m);
-                mask(&mut m, lines, &alpha);
+                let part = stacked.get(&(layer, i)).map(|&(a, over)| Layer { tex: m.texture_id, a, over });
+                mask(&mut m, lines, part, &alpha);
                 c.shape = egui::Shape::mesh(m);
             });
         }
@@ -1191,7 +1533,8 @@ fn fade_shapes(ctx: &Context, layer: egui::LayerId, start: usize, wanted: impl F
 
 /// Alpha only changes at vertices, so a tall shape needs some wherever the gradient bends. Without them a row cut off by
 /// the list's edge stays visible there, ending in a hard line.
-fn mask(m: &mut egui::Mesh, lines: &[(usize, f32)], alpha: impl Fn(egui::Pos2) -> f32) {
+/// `part`: what the shape is of a [`stack`], if it is.
+fn mask(m: &mut egui::Mesh, lines: &[(usize, f32)], part: Option<Layer>, alpha: impl Fn(egui::Pos2) -> f32) {
     // Most shapes reach only a few of the lines, and cutting never moves these bounds.
     let b = m.calc_bounds();
     for &(axis, at) in lines {
@@ -1200,7 +1543,11 @@ fn mask(m: &mut egui::Mesh, lines: &[(usize, f32)], alpha: impl Fn(egui::Pos2) -
         }
     }
     for v in &mut m.vertices {
-        v.color = v.color.gamma_multiply(alpha(v.pos));
+        let (by, now) = (alpha(v.pos), v.color.a() as f32 / 255.);
+        v.color = v.color.gamma_multiply(match part {
+            Some(l) if now > 0. => l.faded(now, by) / now,
+            _ => by,
+        });
     }
 }
 
@@ -1275,8 +1622,8 @@ pub fn ambient_image(w: u32, h: u32, rgba: &[u8]) -> Option<ColorImage> {
     Some(ColorImage::from_rgba_premultiplied([tw, th], soft.as_raw()))
 }
 
-/// [`ambient_image`] of the cover at `url`, decoded once from the bytes a loaded cover already fetched; `None` until they are there.
-pub fn ambient_cover(ctx: &Context, url: &str) -> Option<TextureId> {
+/// [`ambient_image`] of the cover at `url`, decoded once from the bytes of the one loaded for a `size` slot; `None` until it is there.
+pub fn ambient_cover(ctx: &Context, url: &str, size: egui::Vec2) -> Option<TextureId> {
     let cache = egui::Id::NULL.with("ambient-covers");
     let now = ctx.cumulative_pass_nr();
     if let Some(t) = ctx.data_mut(|d| d.get_temp_mut_or_default::<HashMap<String, (egui::TextureHandle, u64)>>(cache).get_mut(url).map(|e| {
@@ -1285,7 +1632,7 @@ pub fn ambient_cover(ctx: &Context, url: &str) -> Option<TextureId> {
     })) {
         return Some(t);
     }
-    let (_, uri) = cover_loaded(ctx, url, egui::vec2(64., 64.))?;
+    let (_, uri) = cover_loaded(ctx, url, size)?;
     let Ok(egui::load::BytesPoll::Ready { bytes, .. }) = ctx.try_load_bytes(&uri) else { return None };
     let img = image::load_from_memory(&bytes).ok()?.to_rgba8();
     let tex = ctx.load_texture("ambient", ambient_image(img.width(), img.height(), img.as_raw())?, egui::TextureOptions::LINEAR);
@@ -1300,7 +1647,9 @@ pub fn ambient_cover(ctx: &Context, url: &str) -> Option<TextureId> {
 
 /// [`paint_cover`] in greyscale (the colour cover shows for the frame or two until the grey copy is decoded).
 pub fn paint_cover_gray(ui: &Ui, url: &str, rect: Rect, corners: CornerRadius, tint: Color32) {
-    let Some((color, uri)) = cover_loaded(ui.ctx(), url, rect.size()) else { return };
+    let (cover, k, _) = progress(ui.ctx(), url, rect.size());
+    let tint = tint.gamma_multiply(smooth(k));
+    let Some((color, uri)) = cover else { return };
     let uv = crop_uv(color.size.x / color.size.y, rect.width() / rect.height());
     let texture = gray_texture(ui.ctx(), &uri).map_or(color, |h| SizedTexture::from_handle(&h));
     Image::new(texture).fit_to_exact_size(rect.size()).uv(uv).corner_radius(corners).tint(tint).paint_at(ui, rect);
@@ -1330,8 +1679,15 @@ pub fn preload_cover(ctx: &Context, url: &str, size: egui::Vec2) {
     let _ = cover_texture(ctx, url, size);
 }
 
-/// Rewrites a YouTube `=wN-hN` size suffix so its longer side is `px`, keeping the aspect ratio (video thumbnails are 16:9); other URLs pass through.
+/// Rewrites a YouTube `=wN-hN` or `=sN` size suffix so its longer side is `px`, keeping the aspect ratio (video thumbnails are 16:9); other URLs pass through.
 pub fn sized_url(url: &str, px: u32) -> String {
+    // Google's other form, for square pictures: `=s576`, perhaps with more behind a dash.
+    if let Some((base, rest)) = url.rsplit_once("=s").filter(|_| url.contains("googleusercontent.com/") || url.contains("ggpht.com/")) {
+        let n = rest.bytes().take_while(u8::is_ascii_digit).count();
+        if n > 0 && (n == rest.len() || rest[n..].starts_with('-')) {
+            return format!("{base}=s{px}{}", &rest[n..]);
+        }
+    }
     let Some(at) = url.find("=w") else { return url.to_string() };
     let rest = &url[at + 2..];
     let w = rest.bytes().take_while(u8::is_ascii_digit).count();
@@ -1558,11 +1914,16 @@ pub fn cover_glow(painter: &Painter, tex: TextureId, art: Rect, alpha: f32) {
 
 /// `tex` over `rect`, `uv` of it, its opacity easing from `color` at the top to nothing at the foot.
 pub fn fading(tex: TextureId, rect: Rect, uv: Rect, color: Color32) -> egui::Mesh {
+    faded(tex, rect, uv, |m| color.gamma_multiply(m))
+}
+
+/// [`fading`], coloured by `ink` of how much of it is left, 1 at the top to 0.
+pub fn faded(tex: TextureId, rect: Rect, uv: Rect, ink: impl Fn(f32) -> Color32) -> egui::Mesh {
     const N: u32 = 16;
     let mut m = egui::Mesh::with_texture(tex);
     for i in 0..=N {
         let f = i as f32 / N as f32;
-        let color = color.gamma_multiply(1. - f * f * (3. - 2. * f));
+        let color = ink(1. - f * f * (3. - 2. * f));
         for x in [0., 1.] {
             m.vertices.push(egui::epaint::Vertex { pos: rect.lerp_inside(egui::vec2(x, f)), uv: uv.lerp_inside(egui::vec2(x, f)), color });
         }
@@ -1804,6 +2165,8 @@ struct Art {
     alt_px: std::sync::Arc<SampleGrid>,
     light: bool,
     tone: Option<(f32, f32)>,
+    /// The [`picture`] it was made from.
+    of: String,
     used: u64,
 }
 
@@ -1814,9 +2177,6 @@ struct Backdrop {
     light: bool,
     tone: Option<(f32, f32)>,
 }
-
-/// What a backdrop worker sends back; `None` when the cover could not be fetched.
-type Fetched = (String, Option<Backdrop>);
 
 const MAX_ARTS: usize = if cfg!(target_os = "android") { 12 } else { 24 };
 
@@ -1834,26 +2194,20 @@ const AMBIENT: usize = 48;
 
 pub struct Gfx {
     ambience: Option<Ambience>,
-    /// Cover URLs asked for (also the ones that failed, so they are not refetched) and the ones that arrived.
-    asked: HashSet<String>,
     arts: HashMap<String, Art>,
     /// Covers whose fetch failed, and when; they theme like a grey cover instead of leaving the last song's colours up, until retried.
     failed: HashMap<String, std::time::Instant>,
     tick: u64,
-    tx: Sender<Fetched>,
-    rx: Receiver<Fetched>,
 }
 
 impl Gfx {
     pub fn new() -> Self {
-        let (tx, rx) = channel();
-        Gfx { ambience: None, asked: HashSet::new(), arts: HashMap::new(), failed: HashMap::new(), tick: 0, tx, rx }
+        Gfx { ambience: None, arts: HashMap::new(), failed: HashMap::new(), tick: 0 }
     }
 
     #[cfg(target_os = "android")]
     pub fn trim(&mut self) {
         self.arts.clear();
-        self.asked.clear();
         self.failed.clear();
     }
 
@@ -1862,6 +2216,11 @@ impl Gfx {
             self.tick += 1;
             a.used = self.tick;
         }
+    }
+
+    /// The cover the page light is from now.
+    pub fn lit_by(&self) -> Option<String> {
+        self.ambience.as_ref().map(|a| a.of.0.clone())
     }
 
     /// A page's ambient light: the cover at `url` blurred past recognition, in its own colours or in shades of `tone`. Comes up out of
@@ -1918,49 +2277,47 @@ impl Gfx {
         Some(a.tex.id())
     }
 
-    /// Fetches the blurred backdrop and tone of the cover at `url` on a worker, once per URL.
+    /// Makes the blurred backdrop and tone of the cover at `url` as soon as any copy of it is loaded, once per URL.
     pub fn fetch(&mut self, ctx: &Context, url: &str) {
+        self.touch_art(url);
+        let shown = ctx.data(|d| d.get_temp::<(u32, String)>(shown_id(url))).map(|s| s.1);
+        // Made again if that was from a picture standing in for this one (see `continue_as`).
+        if self.arts.get(url).is_some_and(|a| shown.as_ref().is_none_or(|s| picture(s) == a.of)) {
+            return;
+        }
+        let small = sized_url(url, 128);
         // A failure (offline for a moment, a CDN hiccup) must not leave the player without its backdrop for the rest of the session.
-        if self.failed.get(url).is_some_and(|at| at.elapsed() > std::time::Duration::from_secs(30)) {
-            self.failed.remove(url);
-            self.asked.remove(url);
+        match self.failed.get(url) {
+            Some(at) if at.elapsed() < std::time::Duration::from_secs(30) => return,
+            Some(_) => {
+                self.failed.remove(url);
+                ctx.forget_image(&small);
+            }
+            None => {}
         }
-        if self.asked.insert(url.to_owned()) {
-            let (tx, u, ctx) = (self.tx.clone(), url.to_owned(), ctx.clone());
-            std::thread::spawn(move || {
-                // A transient network error must not leave this song unthemed for the whole session (`asked` never retries).
-                let r = (0..3).find_map(|i| {
-                    if i > 0 {
-                        std::thread::sleep(std::time::Duration::from_secs(2));
-                    }
-                    fetch_backdrop(&u)
-                });
-                let _ = tx.send((u, r));
-                ctx.request_repaint();
-            });
-        }
-        while let Ok((k, r)) = self.rx.try_recv() {
-            match r {
-                Some(b) => {
-                    if !self.arts.contains_key(&k) && self.arts.len() >= MAX_ARTS {
-                        if let Some(oldest) = self.arts.iter().min_by_key(|(_, a)| a.used).map(|(u, _)| u.clone()) {
-                            self.arts.remove(&oldest);
-                            self.asked.remove(&oldest);
-                        }
-                    }
-                    self.tick += 1;
-                    let used = self.tick;
-                    let card_px = std::sync::Arc::new(SampleGrid::from_image(&b.card));
-                    let alt_px = std::sync::Arc::new(SampleGrid::from_image(&b.alt));
-                    let load = |name, img| ctx.load_texture(name, img, TextureOptions { wrap_mode: egui::TextureWrapMode::MirroredRepeat, ..TextureOptions::LINEAR });
-                    self.arts.insert(k, Art { tex: load("backdrop", b.dim), card: load("backdrop-card", b.card), alt: load("backdrop-alt", b.alt), card_px, alt_px, light: b.light, tone: b.tone, used });
-                }
-                None => {
-                    self.failed.insert(k, std::time::Instant::now());
-                }
+        // Whichever copy of the cover is loaded serves, so its backdrop is there in the same frame it is. A small one is only
+        // fetched for a cover that is not on screen.
+        let uri = shown.unwrap_or(small);
+        let made = match ctx.try_load_bytes(&uri) {
+            Ok(egui::load::BytesPoll::Pending { .. }) => return,
+            Ok(egui::load::BytesPoll::Ready { bytes, .. }) => make_backdrop(&bytes),
+            Err(_) => None,
+        };
+        touch_cover(ctx, &uri);
+        let Some(b) = made else {
+            self.failed.insert(url.to_owned(), std::time::Instant::now());
+            return;
+        };
+        if self.arts.len() >= MAX_ARTS {
+            if let Some(oldest) = self.arts.iter().min_by_key(|(_, a)| a.used).map(|(u, _)| u.clone()) {
+                self.arts.remove(&oldest);
             }
         }
-        self.touch_art(url);
+        self.tick += 1;
+        let card_px = std::sync::Arc::new(SampleGrid::from_image(&b.card));
+        let alt_px = std::sync::Arc::new(SampleGrid::from_image(&b.alt));
+        let load = |name, img| ctx.load_texture(name, img, TextureOptions { wrap_mode: egui::TextureWrapMode::MirroredRepeat, ..TextureOptions::LINEAR });
+        self.arts.insert(url.to_owned(), Art { tex: load("backdrop", b.dim), card: load("backdrop-card", b.card), alt: load("backdrop-alt", b.alt), card_px, alt_px, light: b.light, tone: b.tone, of: picture(&uri), used: self.tick });
     }
 
     /// Blurred cover for the player backdrop; `None` until it has loaded.
@@ -2001,18 +2358,13 @@ impl Gfx {
     }
 }
 
-/// Blocking: the cover at `url`, centre-cropped square, with its vertical flip below it, blurred as one 96x192 backdrop, plus its tone.
+/// The cover in `bytes`, centre-cropped square, with its vertical flip below it, blurred as one 96x192 backdrop, plus its tone.
 /// Blurring across the seam hides the crease a mirrored wrap used to show.
-fn fetch_backdrop(url: &str) -> Option<Backdrop> {
-    let bytes = match url.strip_prefix("file://") {
-        Some(path) => std::fs::read(path).ok()?,
-        None => {
-            let mut b = vec![];
-            ureq::get(&sized_url(url, 128)).call().ok()?.into_reader().read_to_end(&mut b).ok()?;
-            b
-        }
-    };
-    let img = image::load_from_memory(&bytes).ok()?.to_rgba8();
+fn make_backdrop(bytes: &[u8]) -> Option<Backdrop> {
+    let img = image::load_from_memory(bytes).ok()?;
+    // Everything below is a blur or an average, so a small copy gives the same for much less work.
+    let k = 128. / img.width().min(img.height()).max(1) as f32;
+    let img = if k < 1. { img.thumbnail_exact((img.width() as f32 * k).ceil() as u32, (img.height() as f32 * k).ceil() as u32) } else { img }.to_rgba8();
     let side = img.width().min(img.height());
     let sq = image::imageops::crop_imm(&img, (img.width() - side) / 2, (img.height() - side) / 2, side, side).to_image();
     let tone = tone(sq.pixels().map(|p| [p[0], p[1], p[2]]));
@@ -2162,6 +2514,85 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn only_a_picture_someone_waited_for_is_revealed() {
+        let at_once = Arrival::Here(f64::NEG_INFINITY, 0.);
+        // Already loaded, or there within the grace: no stand-in, no transition.
+        assert!(arrive(None, true, 5., 1) == at_once);
+        let asked = arrive(None, false, 5., 1);
+        assert!(arrive(Some(asked), true, 5.1, 2) == at_once);
+        // Really fetched: comes in from when it arrived, and stays in.
+        let came = arrive(Some(arrive(Some(asked), false, 5.5, 2)), true, 6., 3);
+        assert!(came == Arrival::Here(6., 1.));
+        assert!(arrive(Some(came), true, 9., 9) == came);
+        // Loaded while it was off screen: nobody waited.
+        assert!(arrive(Some(asked), true, 60., 500) == at_once);
+    }
+
+    #[test]
+    fn a_crossfade_covers_exactly_its_mask() {
+        let covers = |ks: [f32; 4], m: f32| super::stack(ks.map(|k| (egui::TextureId::default(), k))).iter().fold(0., |c, l| c + m * l.share(m) * (1. - c));
+        for m in [0.1, 0.5, 0.9, 1.] {
+            // Whatever is part way in, and as the layers below one are dropped when it finishes.
+            for ks in [[1., 0., 0., 0.], [1., 0.4, 0., 0.], [1., 1., 0.3, 0.], [1., 1., 0.999, 0.], [1., 1., 1., 0.], [1., 1., 1., 1.]] {
+                assert!((covers(ks, m) - m).abs() < 1e-4, "{ks:?} at {m}: {}", covers(ks, m));
+            }
+        }
+    }
+
+    #[test]
+    fn a_page_cover_goes_on_from_the_card_it_was_opened_from() {
+        let (card, page, size) = ("https://x.test/card", "https://x.test/page", egui::Vec2::splat(64.));
+        let state = |ctx: &Context, url| ctx.data(|d| d.get_temp::<(Arrival, egui::Vec2)>(arrival_id(url))).map(|s| s.0);
+        // The card's cover was up: it stays, until any copy of the page's own.
+        let ctx = Context::default();
+        ctx.data_mut(|d| {
+            d.insert_temp(shown_id(card), (192u32, card.to_owned()));
+            d.insert_temp(arrival_id(card), (Arrival::Here(f64::NEG_INFINITY, 0.), size));
+        });
+        continue_as(&ctx, Some(card), page);
+        assert_eq!(ctx.data(|d| d.get_temp::<(u32, String)>(shown_id(page))), Some((1, card.to_owned())));
+        assert!(state(&ctx, page) == Some(Arrival::Here(f64::NEG_INFINITY, 0.)));
+        // It was still being waited for: the wait goes on, so the page's cover comes into focus however fast it loads.
+        let ctx = Context::default();
+        ctx.data_mut(|d| d.insert_temp(arrival_id(card), (Arrival::Missing(-1., 0), size)));
+        continue_as(&ctx, Some(card), page);
+        assert!(matches!(arrive(state(&ctx, page), true, 0.01, 1), Arrival::Here(at, up) if at == 0.01 && up == 1.));
+        assert_eq!(blob_variant(&ctx, Some(page)), blob_variant(&ctx, Some(card)));
+        // The card had none to show.
+        let ctx = Context::default();
+        continue_as(&ctx, None, page);
+        assert!(matches!(arrive(state(&ctx, page), true, 0.01, 1), Arrival::Here(_, up) if up == 1.));
+    }
+
+    #[test]
+    fn a_card_loads_the_copy_its_page_shows() {
+        for ppp in [1., 1.25, 2.] {
+            assert_eq!(super::copy_px(144., ppp), super::copy_px(super::PAGE_COVER, ppp));
+        }
+        assert_eq!(super::copy_px(42., 1.), 64);
+    }
+
+    #[test]
+    fn a_fade_over_a_stack_leaves_no_more_than_it_says() {
+        for ks in [[1., 0.4, 0., 0.], [1., 1., 0.3, 0.], [1., 1., 1., 0.6], [1., 1., 1., 0.999], [1., 1., 1., 1.]] {
+            // One fade after another, as on a carousel at the foot of a page.
+            for (first, second) in [(0.5, 1.), (0.2, 0.7), (0.9, 0.9)] {
+                let left = super::stack(ks.map(|k| (egui::TextureId::default(), k))).iter().fold(0., |c, l| c + l.faded(l.faded(l.a, first), second) * (1. - c));
+                assert!((left - first * second).abs() < 1e-3, "{ks:?} faded to {first} * {second}: {left}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_picture_is_the_same_in_every_size() {
+        assert_eq!(picture("https://lh3.googleusercontent.com/abc=w60-h60-l90-rj"), picture("https://lh3.googleusercontent.com/abc=w544-h544-l90-rj"));
+        assert_ne!(picture("https://lh3.googleusercontent.com/abc=w60-h60-l90-rj"), picture("https://lh3.googleusercontent.com/abc=w1440-h600-p-l90-rj"));
+        assert_eq!(picture("https://yt3.googleusercontent.com/abc=s576"), picture("https://yt3.googleusercontent.com/abc=s1200"));
+        assert_eq!(sized_url("https://yt3.ggpht.com/abc=s48-c-k", 128), "https://yt3.ggpht.com/abc=s128-c-k");
+        assert_eq!(picture("https://i.scdn.co/image/abc"), "https://i.scdn.co/image/abc");
+    }
 
     #[test]
     fn covers_follow_the_theme() {

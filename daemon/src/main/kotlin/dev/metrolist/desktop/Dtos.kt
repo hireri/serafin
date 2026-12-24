@@ -4,7 +4,7 @@ import kotlinx.serialization.Serializable
 
 @Serializable data class UserDto(val name: String, val subtitle: String? = null, val avatarUrl: String? = null)
 
-@Serializable data class ServiceStatus(val loggedIn: Boolean, val user: UserDto? = null, val error: String? = null)
+@Serializable data class ServiceStatus(val loggedIn: Boolean, val user: UserDto? = null, val error: String? = null, val premium: Boolean? = null)
 
 @Serializable data class AuthStatus(val youtube: ServiceStatus, val spotify: ServiceStatus)
 
@@ -30,6 +30,8 @@ data class TrackDto(
     val explicit: Boolean = false,
     val video: Boolean = false,
     val disc: Int? = null,
+    /** Spotify only: a YouTube Music match is already saved, so the client need not look one up. */
+    val matched: Boolean = false,
     val trackNo: Int? = null,
     /** Already favorited on the source itself (Jellyfin, Navidrome). */
     val liked: Boolean = false,

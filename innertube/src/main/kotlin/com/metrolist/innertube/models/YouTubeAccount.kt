@@ -9,13 +9,13 @@ import kotlinx.serialization.json.contentOrNull
 
 data class YouTubeAccount(
     val name: String,
-    val byline: String?,
-    val channelHandle: String?,
-    val thumbnailUrl: String?,
+    val byline: String? = null,
+    val channelHandle: String? = null,
+    val thumbnailUrl: String? = null,
     val isSelected: Boolean,
-    val signinUrl: String?,
-    val pageId: String?,
-    val dataSyncId: String?,
+    val signinUrl: String? = null,
+    val pageId: String? = null,
+    val dataSyncId: String? = null,
 )
 
 internal fun JsonElement.extractYouTubeAccounts(): List<YouTubeAccount> {

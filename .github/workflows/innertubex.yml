@@ -40,7 +40,7 @@ jobs:
           git switch -c "innertubex/$V"
           sed -i "s/^innertubex = \".*\"/innertubex = \"$V\"/" gradle/libs.versions.toml
           git commit -qam "build(deps): bump innertubex to $V"
-          git push -q origin HEAD
+          git push -qf origin HEAD  # -f: a run that pushed but could not open the PR leaves the branch behind
           gh pr create --base "${{ github.event.repository.default_branch }}" --head "innertubex/$V" --title "build(deps): bump innertubex to $V" \
             --body "New InnerTubeX release: https://github.com/MetrolistGroup/innertubex/releases/tag/$V. The check and canary workflows were dispatched on this branch; merge when both are green."
           gh workflow run check.yml --ref "innertubex/$V"

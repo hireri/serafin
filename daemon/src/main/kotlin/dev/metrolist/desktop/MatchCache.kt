@@ -17,7 +17,9 @@ internal data class CachedMatch(val track: TrackDto? = null, val at: Long = 0L)
 @Serializable
 private data class MatchCacheFile(val entries: Map<String, CachedMatch> = emptyMap())
 
-/** Persisted Spotify-id -> YouTube-match cache; misses are kept briefly so failures are not retried in a loop. */
+internal val spotifyMatches by lazy { MatchCache() }
+
+/** Persisted Spotify-id -> YouTube-match cache. Matches are kept; misses only briefly, so they are tried again later. */
 internal class MatchCache(private val file: File = File(DesktopPaths.dataDir, "spotify-matches.json")) {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val entries = ConcurrentHashMap<String, CachedMatch>()
@@ -35,8 +37,7 @@ internal class MatchCache(private val file: File = File(DesktopPaths.dataDir, "s
     /** Null means no usable entry; a hit with a null `track` is a cached no-match. */
     fun get(key: String): CachedMatch? {
         val hit = entries[key] ?: return null
-        val ttl = if (hit.track == null) MISS_TTL_MS else HIT_TTL_MS
-        if (System.currentTimeMillis() - hit.at > ttl) {
+        if (hit.track == null && System.currentTimeMillis() - hit.at > MISS_TTL_MS) {
             entries.remove(key, hit)
             return null
         }
@@ -71,7 +72,6 @@ internal class MatchCache(private val file: File = File(DesktopPaths.dataDir, "s
     }
 
     private companion object {
-        const val HIT_TTL_MS = 30L * 24 * 60 * 60 * 1000
         const val MISS_TTL_MS = 24L * 60 * 60 * 1000
         const val SAVE_DEBOUNCE_MS = 2_000L
     }

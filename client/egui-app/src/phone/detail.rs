@@ -318,17 +318,11 @@ impl App {
         };
         let mut artist_id = track.artist_id.clone();
         let mut loading = false;
-        // Feed items rarely say which album they are on; look it up and, if there is one, show that album instead.
+        // Until its album has been looked up (see `song_to_album`).
         if matches!(track.source.as_str(), "yt" | "youtube") && !track.id.is_empty() {
             let info = self.data.song_info(ui.ctx(), &track.id);
             let g = info.lock();
             match &*g {
-                State::Ready(t) if t.album_id.is_some() => {
-                    self.sel = Some(("albums", t.album_id.clone().unwrap_or_default()));
-                    self.song = None;
-                    ui.ctx().request_repaint();
-                    return;
-                }
                 State::Ready(t) => {
                     if artist_id.is_none() {
                         artist_id = t.artist_id.clone();
@@ -388,9 +382,10 @@ impl App {
         if picked.is_some_and(|(_, c)| c < 0.02) {
             return app;
         }
+        let shown = crate::gfx::cover_in(ctx, url);
         self.g.fetch(ctx, url);
         let tone = picked.or_else(|| self.g.tone(url).flatten());
-        let k = ctx.animate_bool_with_time(egui::Id::NULL.with(("page-tint", url)), tone.is_some(), if reduced_motion() { 0. } else { 0.3 });
+        let k = if picked.is_some() { 1. } else { shown };
         let Some((hue, chroma)) = tone else { return app };
         let mut t = Theme::tinted((hue, chroma), app.dark);
         t.s0 = if app.dark { oklch(0.2, (chroma * 0.4).min(0.045), hue) } else { oklch(0.93, (chroma * 0.3).min(0.03), hue) };

@@ -128,6 +128,9 @@ private fun String.ns(src: String) = if (src == "yt" || isEmpty()) this else "$s
 @JvmName("nsOrNull") private fun String?.ns(src: String) = this?.ns(src)
 
 fun ItemDto.ns(src: String) = copy(id = id.ns(src), artistId = artistId.ns(src), albumId = albumId.ns(src), source = src)
-fun TrackDto.ns(src: String) = copy(id = id.ns(src), artistId = artistId.ns(src), albumId = albumId.ns(src))
+fun TrackDto.ns(src: String) = copy(
+    id = id.ns(src), artistId = artistId.ns(src), albumId = albumId.ns(src),
+    matched = src == "spotify" && spotifyMatches.get("spotify:${id.removePrefix("spotify:")}")?.track != null,
+)
 fun SectionDto.ns(src: String) = copy(items = items.map { it.ns(src) }, source = src)
 fun PageDto.ns(src: String) = copy(item = item.ns(src), tracks = tracks.map { it.ns(src) }, sections = sections.map { it.ns(src) }, channelId = channelId?.ns(src))

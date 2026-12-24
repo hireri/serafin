@@ -648,6 +648,9 @@ impl App {
     }
 
     pub fn settings_page(&mut self, ui: &mut egui::Ui, card: Rect, top: f32) {
+        if std::mem::take(&mut self.recheck_login) {
+            self.data.status.refresh(ui.ctx(), crate::backend::status);
+        }
         let t = self.t;
         let side = ((card.width() - MAX_PAGE_W) / 2.).max(22.);
         let (x0, x1) = (card.min.x + side, card.max.x - side);
@@ -2197,10 +2200,11 @@ impl App {
                 crate::gfx::set_cover_limit(*v);
             }
         }
-        if let Some(cy) = self.row(ui, pg, "Clear covers from memory", "They load again when shown") {
+        if let Some(cy) = self.row(ui, pg, "Clear saved covers", "They download again when shown") {
             if danger_button(ui, &self.t, "image-clear", right, cy, "Clear") {
                 crate::gfx::clear_covers(ui.ctx());
-                crate::toast::info("Image cache cleared");
+                crate::covers::clear_disk();
+                crate::toast::info("Saved covers cleared");
             }
         }
     }
@@ -2368,7 +2372,7 @@ impl App {
             Some(Err(e)) => return self.info(ui, pg, &format!("Couldn't load sources: {e}")),
             Some(Ok(l)) => l,
         };
-        self.data.status.ensure(&ctx, || crate::backend::get("/auth/status"));
+        self.data.status.ensure(&ctx, crate::backend::status);
         let signed_in = match &*self.data.status.lock() {
             State::Ready(s) if s.youtube.logged_in => format!("Signed in as {}", s.youtube.user.as_ref().map_or("you", |u| u.name.as_str())),
             State::Ready(_) => "Not signed in".into(),
@@ -2474,13 +2478,14 @@ impl App {
             self.sources.patch(&ctx, &s.id, json!({ key: v }), retest, |s| if key == "name" { s.name = v.clone() });
         }
         if s.id == "spotify" {
+            let free = (!crate::spotify::premium()).then_some("Needs Spotify Premium");
             if let Some(cy) = self.row(ui, pg, "Spotify songs play from", "Spotify needs Premium") {
                 if self.revert(ui, pg, |o, d| o.spotify_direct = d.spotify_direct) {
                     crate::spotify::set_direct(self.opts.spotify_direct);
                     self.data.reset_content();
                     self.pl.restream(ui.ctx());
                 }
-                let cur = self.opts.spotify_direct as usize;
+                let cur = (self.opts.spotify_direct && crate::spotify::premium()) as usize;
                 let sel = segmented(ui, &self.t, "spsrc", right, cy, &["YouTube Music", "Spotify"], cur);
                 if sel != cur {
                     self.opts.spotify_direct = sel == 1;
@@ -2488,10 +2493,12 @@ impl App {
                     self.data.reset_content();
                     self.pl.restream(ui.ctx());
                 }
+                self.gate(ui, pg, cy, "spsrc", free);
             }
             if let Some(cy) = self.row(ui, pg, "Spotify Connect", "Control Serafin from Spotify apps. Titles of what plays are sent to Spotify") {
                 self.revert(ui, pg, |o, d| o.spotify_connect = d.spotify_connect);
                 toggle(ui, &self.t, "spconnect", right, cy, &mut self.opts.spotify_connect);
+                self.gate(ui, pg, cy, "spconnect", free);
             }
         }
         let src_off = (!s.enabled).then_some("Needs this source turned on");

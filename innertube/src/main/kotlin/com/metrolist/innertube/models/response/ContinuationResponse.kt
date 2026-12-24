@@ -5,16 +5,16 @@ package com.metrolist.innertube.models.response
  
  @Serializable
  data class ContinuationResponse(
-     val onResponseReceivedActions: List<ResponseAction>?,
+     val onResponseReceivedActions: List<ResponseAction>? = null,
  ) {
  
      @Serializable
      data class ResponseAction(
-         val appendContinuationItemsAction: ContinuationItems?,
+         val appendContinuationItemsAction: ContinuationItems? = null,
      )
  
      @Serializable
      data class ContinuationItems(
-         val continuationItems: List<MusicShelfRenderer.Content>?,
+         val continuationItems: List<MusicShelfRenderer.Content>? = null,
      )
  }
