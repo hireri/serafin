@@ -444,17 +444,65 @@ func TestRoomCreateRateLimitPerSource(t *testing.T) {
 	if !server.allowRoomCreate("5.6.7.8", now) || !server.allowRoomCreate("1.2.3.4", now.Add(RoomCreateWindow)) {
 		t.Fatal("rate limit leaked across sources or windows")
 	}
-	request := httptest.NewRequest(http.MethodGet, "/ws", nil)
-	request.RemoteAddr = "127.0.0.1:1234"
-	request.Header.Set("CF-Connecting-IP", "9.9.9.9")
-	if got := requestSource(request); got != "9.9.9.9" {
-		t.Fatalf("source = %q", got)
+}
+
+func TestRequestSourceTrustCFHeaders(t *testing.T) {
+	cases := []struct {
+		name       string
+		trustEnv   string
+		remoteAddr string
+		cfHeader   string
+		want       string
+	}{
+		{
+			name:       "ignores CF-Connecting-IP on loopback when unset",
+			trustEnv:   "",
+			remoteAddr: "127.0.0.1:1234",
+			cfHeader:   "9.9.9.9",
+			want:       "127.0.0.1",
+		},
+		{
+			name:       "ignores CF-Connecting-IP on private IP when not 1",
+			trustEnv:   "true",
+			remoteAddr: "10.0.0.5:1234",
+			cfHeader:   "9.9.9.9",
+			want:       "10.0.0.5",
+		},
+		{
+			name:       "honors CF-Connecting-IP on loopback when TRUST_CF_HEADERS=1",
+			trustEnv:   "1",
+			remoteAddr: "127.0.0.1:1234",
+			cfHeader:   "9.9.9.9",
+			want:       "9.9.9.9",
+		},
+		{
+			name:       "honors CF-Connecting-IP on private IP when TRUST_CF_HEADERS=1",
+			trustEnv:   "1",
+			remoteAddr: "10.0.0.5:1234",
+			cfHeader:   "9.9.9.9",
+			want:       "9.9.9.9",
+		},
+		{
+			name:       "ignores CF-Connecting-IP on public IP even when TRUST_CF_HEADERS=1",
+			trustEnv:   "1",
+			remoteAddr: "192.0.2.1:1234",
+			cfHeader:   "9.9.9.9",
+			want:       "192.0.2.1",
+		},
 	}
-	direct := httptest.NewRequest(http.MethodGet, "/ws", nil)
-	direct.RemoteAddr = "192.0.2.1:1234"
-	direct.Header.Set("CF-Connecting-IP", "9.9.9.9")
-	if got := requestSource(direct); got != "192.0.2.1" {
-		t.Fatalf("direct source = %q, want 192.0.2.1", got)
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("TRUST_CF_HEADERS", tc.trustEnv)
+			req := httptest.NewRequest(http.MethodGet, "/ws", nil)
+			req.RemoteAddr = tc.remoteAddr
+			if tc.cfHeader != "" {
+				req.Header.Set("CF-Connecting-IP", tc.cfHeader)
+			}
+			if got := requestSource(req); got != tc.want {
+				t.Fatalf("requestSource() = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 

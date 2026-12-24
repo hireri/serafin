@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -268,16 +269,20 @@ func (s *Server) releaseConnectionSlot() {
 }
 
 // requestSource identifies where a connection comes from. Production runs
-// behind Cloudflare Tunnel, which reports the real client in CF-Connecting-IP.
+// behind Cloudflare Tunnel, which reports the real client in CF-Connecting-IP;
+// trusting that header requires TRUST_CF_HEADERS=1 so non-Cloudflare reverse
+// proxies on loopback/private addresses cannot have rate-limits spoofed.
 func requestSource(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		host = r.RemoteAddr
 	}
-	if remoteIP := net.ParseIP(host); remoteIP != nil && (remoteIP.IsLoopback() || remoteIP.IsPrivate()) {
-		if cfIP := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); cfIP != "" {
-			if parsed := net.ParseIP(cfIP); parsed != nil {
-				return parsed.String()
+	if os.Getenv("TRUST_CF_HEADERS") == "1" {
+		if remoteIP := net.ParseIP(host); remoteIP != nil && (remoteIP.IsLoopback() || remoteIP.IsPrivate()) {
+			if cfIP := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); cfIP != "" {
+				if parsed := net.ParseIP(cfIP); parsed != nil {
+					return parsed.String()
+				}
 			}
 		}
 	}
