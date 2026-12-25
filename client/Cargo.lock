@@ -5708,6 +5708,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "serafin-engine"
+version = "0.0.0"
+dependencies = [
+ "base64 0.22.1",
+ "flate2",
+ "getrandom 0.3.4",
+ "md-5",
+ "regex",
+ "roxmltree 0.21.2",
+ "serafin-sources",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tungstenite 0.30.0",
+ "ureq 2.12.1",
+]
+
+[[package]]
 name = "serafin-login"
 version = "0.0.0"
 dependencies = [

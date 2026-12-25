@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["login", "potoken", "egui-app", "sources"]
+members = ["login", "potoken", "egui-app", "sources", "engine"]
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }

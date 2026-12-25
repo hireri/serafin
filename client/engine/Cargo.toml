@@ -1,0 +1,18 @@
+[package]
+name = "serafin-engine"
+version = "0.0.0"
+edition = "2021"
+
+[dependencies]
+serafin-sources = { path = "../sources" }
+serde.workspace = true
+serde_json.workspace = true
+ureq.workspace = true
+getrandom = "0.3"
+regex = "1"
+roxmltree = "0.21"
+md-5 = "0.10"
+sha2 = "0.10"
+base64 = "0.22"
+flate2 = "1"
+tungstenite = { version = "0.30", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }
