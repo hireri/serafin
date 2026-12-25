@@ -37,7 +37,7 @@ impl App {
         let mut sort_sheet = self.lib_menu;
         let area = super::home::dev_scroll(ScrollArea::vertical().id_salt("phone-library").auto_shrink(false).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden));
         let (area, pend) = super::scroll::pre(ui, "phone-library", area, false, false);
-        let po = area.show_viewport(&mut App::region(ui, rect), |ui, vp| {
+        let po = area.show_viewport(&mut super::layout::page_region(ui, rect), |ui, vp| {
             ui.spacing_mut().item_spacing = vec2(0., 0.);
             let w = rect.width();
             // Title with + and shuffle

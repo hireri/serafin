@@ -14,7 +14,7 @@ use eframe::egui::{self, lerp, pos2, vec2, Align2, Color32, CornerRadius, Rect, 
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-mod immersive;
+pub(crate) mod immersive;
 pub use immersive::Immersive;
 
 #[derive(Clone)]
@@ -2296,7 +2296,7 @@ fn disc_fill(light: f32) -> Color32 {
 
 /// The flying cover's (height, size and x) progress at open fraction `e`. Height lags; size matches it on the way up and holds
 /// until late on the way down. With lyrics or the queue open (`va`) both follow the card exactly.
-fn flight_curves(e: f32, leaving: bool, va: f32) -> (f32, f32) {
+pub(crate) fn flight_curves(e: f32, leaving: bool, va: f32) -> (f32, f32) {
     let rise = e * e;
     let grow = if leaving { 1. - (1. - e).powi(4) } else { rise };
     (lerp(rise..=e, va), lerp(grow..=e, va))
@@ -2396,6 +2396,9 @@ impl App {
         let (pt, pb) = ph.map_or((0., 0.), |p| (p.top, p.bottom));
         let rr = ph.map_or(rad(if liquid_card { 20. } else { 18. }), |p| p.radius);
         let side = if ph.is_some() { 30. } else { 18. };
+        // An upright tablet: cover and controls share one column in the middle.
+        let tablet = ph.is_some() && c.width() >= 600.;
+        let side = if tablet { ((c.width() - 640.) / 2.).max(56.) } else { side };
         let (x0, x1) = (c.min.x + side, c.max.x - side);
         let w = x1 - x0;
         // Content scrolls under the card's rounded corners, so the corners are masked afterwards with whatever lies behind the card.
@@ -2446,7 +2449,8 @@ impl App {
         let body_h = (c.height() - head - ctrl_h - 6.).clamp(s(240., 120.), 380.);
         // Framed covers need room for a margin on top (on desktop, the header buttons' row) and the title row below, so the art
         // view grows past the square.
-        let art_h = c.width() + if self.opts.cover_style == 1 { s(78., 42. + pt) } else { 0. };
+        // A tablet's card is shorter than it is wide: its art view is what the controls leave, so they stay on screen.
+        let art_h = if tablet { 0. } else { c.width() + if self.opts.cover_style == 1 { s(78., 42. + pt) } else { 0. } };
         let top_h = lerp(art_h..=head + body_h, va).max(c.height() - ctrl_h - 6. - if phone { 0. } else { cards_h });
         let max_sc = (top_h + ctrl_h + 6. + cards_h - c.height()).max(0.);
         let sc = self.pl.card_scroll.clamp(0., max_sc);
@@ -2515,7 +2519,7 @@ impl App {
         // Framed art floats clear of the card's edges and shrinks while paused: every video, and covers too with the
         // "Framed" setting, which alone parks a square one in an inset frame at the top.
         let inset = self.opts.cover_style == 1;
-        let framed = inset || wide.is_some();
+        let framed = inset || wide.is_some() || tablet;
         let scale = pause_scale(ui.ctx(), ui.scope_id().with("pl-shrink"), !self.pl.playing);
         // A video's thumbnail is wide: with videos on, the video itself plays in the floating rect (paced by the audio playhead).
         // Videos come from YouTube: with it off the daemon refuses them, so none are asked for.
@@ -2637,7 +2641,7 @@ impl App {
         let known = want.is_some().then(|| self.pl.song().and_then(|s| ctx.data(|d| d.get_temp::<f32>(vratio_id(&s.vid))))).flatten();
         let wide_a = wide.map(|a| frame.as_ref().map(|f| f.1).or(known).unwrap_or(a));
         // Desktop framed art starts below the header buttons: 10 margin + 32 button + 12.
-        let art_top = s(54., (x0 - c.min.x).max(12.));
+        let art_top = if tablet { 40. } else { s(54., (x0 - c.min.x).max(12.)) };
         let geom = ArtGeom { square, x0, x1, base: base + pt, top: art_top, body_bottom: art_bottom };
         let ArtRect { start, wa, fl } = art_rect(&ctx, id, &geom, wide_a, framed, scale);
         // A video keeps its shape in the compact header too.
@@ -2647,7 +2651,7 @@ impl App {
         let (cr, flight) = match ph.filter(|p| p.e < 0.999) {
             Some(p) => {
                 let dest = cr.translate(vec2(0., -p.shift));
-                let (rise, grow) = flight_curves(p.e, p.leaving, va);
+                let (rise, grow) = self.phone.anim.flight(p.e, p.leaving, va);
                 let (a, b) = (p.from, dest);
                 let center = pos2(lerp(a.center().x..=b.center().x, grow), lerp(a.center().y..=b.center().y, rise));
                 (Rect::from_center_size(center, vec2(lerp(a.width()..=b.width(), grow), lerp(a.height()..=b.height(), grow))), grow)
@@ -2660,7 +2664,7 @@ impl App {
             _ => cr,
         };
         let (r0, b0) = (lerp(rr.nw as f32..=12., fl), lerp(0.0..=12., fl));
-        let (top_r, bot_r) = (lerp(lerp(r0..=6., va)..=17., 1. - flight) as u8, lerp(lerp(b0..=6., va)..=17., 1. - flight) as u8);
+        let (top_r, bot_r) = (lerp(lerp(r0..=6., va)..=crate::phone::mini::ART_R, 1. - flight) as u8, lerp(lerp(b0..=6., va)..=crate::phone::mini::ART_R, 1. - flight) as u8);
         let shown = if ph.is_some() { 1. } else { lerp(1.0..=open, va) };
         let cr_corners = CornerRadius { nw: top_r, ne: top_r, sw: bot_r, se: bot_r };
         let tint = Color32::WHITE.gamma_multiply(shown);
@@ -3101,7 +3105,7 @@ impl App {
         let mut collapse = false;
         if phone {
             // Framed covers centre the handle in the gap below the status-bar gutter; full-bleed covers keep the fixed offset.
-            let y = lerp((base + pt + 16.)..=(base + pt + cr.min.y) * 0.5, fl);
+            let y = if tablet { base + pt + 16. } else { lerp((base + pt + 16.)..=(base + pt + cr.min.y) * 0.5, fl) };
             let at = pos2(c.center().x, y);
             p.rect_filled(Rect::from_center_size(at, vec2(38., 5.)), rad(2.5), it.tx.gamma_multiply(0.5));
             collapse = press(ui, "pl-collapse", Rect::from_center_size(at, vec2(96., 32.))).clicked();

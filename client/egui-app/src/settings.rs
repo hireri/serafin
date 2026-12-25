@@ -232,8 +232,7 @@ pub struct Opts {
     pub liquid_glass: bool,
     /// Phone: wrap skip, play/pause, and mode controls in circular liquid-glass buttons.
     pub player_glass_buttons: bool,
-    /// Expanded player on a phone or tablet: 0 auto (the fullscreen player in landscape and on tablets),
-    /// 1 the phone card, 2 always the fullscreen player.
+    /// 2: a sideways tablet opens the player docked ("Always dock"). Anything else: the touch player (1 was a layout since removed).
     pub phone_player_style: u8,
 }
 
@@ -462,7 +461,7 @@ impl Page {
 
 /// Rows that only mean something with a mouse, a keyboard or a window; the phone page leaves them out.
 const DESKTOP_ONLY: &[&str] = &[
-    "Interface scale", "Scroll speed", "Pulse the logo", "Logo", "Visualizer frame rate", "Fullscreen player", "Fullscreen inside the window", "Font",
+    "Interface scale", "Scroll speed", "Pulse the logo", "Logo", "Visualizer frame rate", "Fullscreen inside the window", "Font",
     "Window opacity", "Custom title bar", "Keep playing in the tray", "Start minimized", "Launch on login", "Output device", "Seek step", "Progressive seek", "Volume step",
 ];
 
@@ -1295,26 +1294,32 @@ impl App {
     fn appearance_player(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
         let right = pg.right();
         self.sec(ui, pg, "Player");
+        let no_dock = (!crate::phone::layout::tablet(crate::phone::layout::screen(ui.ctx()))).then_some("Needs a tablet-sized screen");
         if let Some(cy) = self.row(ui, pg, "Artwork", "Auto keeps videos wide. Framed floats covers clear of the edges, in the player and on pages. Cropped squares videos everywhere") {
             self.revert(ui, pg, |o, d| o.cover_style = d.cover_style);
             self.opts.cover_style = segmented(ui, &self.t, "cover-style", right, cy, &["Auto", "Framed", "Cropped"], (self.opts.cover_style as usize).min(2)) as u8;
             self.opts.apply_globals();
         }
-        if let Some(cy) = self.row(ui, pg, "Fullscreen player", "Opens from the player header, or with F") {
+        let (name, how) = if phone() { ("Docked player", "How the player looks on a tablet propped up to be watched") } else { ("Fullscreen player", "Opens from the player header, or with F") };
+        if let Some(cy) = self.row(ui, pg, name, how) {
             self.revert(ui, pg, |o, d| o.immersive_style = d.immersive_style);
             self.opts.immersive_style = segmented(ui, &self.t, "immersive-style", right, cy, &["Apple Music", "YouTube Music"], (self.opts.immersive_style as usize).min(1)) as u8;
+            if phone() {
+                self.gate(ui, pg, cy, "immersive-style", no_dock);
+            }
+        }
+        if phone() {
+            if let Some(cy) = self.row(ui, pg, "Always dock", "Sideways, the player opens docked. Otherwise the screen button in the player docks it") {
+                self.revert(ui, pg, |o, d| o.phone_player_style = d.phone_player_style);
+                let mut on = self.opts.phone_player_style == 2;
+                toggle(ui, &self.t, "always-dock", right, cy, &mut on);
+                self.opts.phone_player_style = if on { 2 } else { 0 };
+                self.gate(ui, pg, cy, "always-dock", no_dock);
+            }
         }
         if let Some(cy) = self.row(ui, pg, "Fullscreen inside the window", "Keep the window as it is instead of using system fullscreen") {
             self.revert(ui, pg, |o, d| o.immersive_window = d.immersive_window);
             toggle(ui, &self.t, "immersive-window", right, cy, &mut self.opts.immersive_window);
-        }
-        // Only a phone has the card this switches; the desktop's expanded player is the one above.
-        if crate::phone::is_phone() {
-            if let Some(cy) = self.row(ui, pg, "Wide player card", "The fullscreen player's layout inside the card, in landscape and on tablets") {
-                self.revert(ui, pg, |o, d| o.phone_player_style = d.phone_player_style);
-                let cur = (self.opts.phone_player_style == 1) as usize;
-                self.opts.phone_player_style = segmented(ui, &self.t, "phone-player-style", right, cy, &["Auto", "Card"], cur) as u8;
-            }
         }
         if let Some(cy) = self.row(ui, pg, "Sync player theme", "Light player in light mode, dark in dark mode, instead of following the cover") {
             self.revert(ui, pg, |o, d| o.sync_player_theme = d.sync_player_theme);

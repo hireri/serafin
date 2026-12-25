@@ -110,7 +110,9 @@ impl App {
 
     /// Whether the lyrics peek pill is applicable (synced lyrics available and not already in the lyrics view).
     fn lyrics_peek_applicable(&self) -> bool {
-        self.view != PlayerView::Lyrics && self.pl.lyrics_now().is_ok_and(|l| l.synced && !l.lines.is_empty())
+        // Sideways the lyrics open beside the cover, whatever the upright player's view is.
+        let open = if self.im.on { self.im.lyrics } else { self.view == PlayerView::Lyrics };
+        !open && self.pl.lyrics_now().is_ok_and(|l| l.synced && !l.lines.is_empty())
     }
 
     /// Whether the party pill is applicable (in a room, or the "Listen together" nudge hasn't been dismissed/exhausted).

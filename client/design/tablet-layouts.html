@@ -1,0 +1,260 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Tablet layouts</title>
+<style>
+body{margin:0;padding:24px;background:#2a2a2e;color:#eee;font:14px system-ui,sans-serif}
+h1{font-size:22px;margin:0 0 4px}h2{font-size:18px;margin:34px 0 12px}p{margin:0 0 12px;color:#bbb;max-width:900px;line-height:1.5}
+.sheet{display:flex;flex-wrap:wrap;gap:22px}
+figure{margin:0}figcaption{margin:8px 2px 0;color:#bbb;font-size:13px}
+.frame{overflow:hidden;border-radius:14px}
+.d{position:relative;background:#101012;overflow:hidden;transform-origin:0 0;user-select:none}
+.d *{position:absolute;box-sizing:border-box;margin:0;white-space:nowrap}
+.glass{background:#222226f2;border:1px solid #ffffff24}
+.a{background:linear-gradient(150deg,#1d1a3a,#4b3560 45%,#b06f9c 70%,#7ea6cf);border-radius:14px}
+.c{display:flex;align-items:center;justify-content:center;border-radius:50%}
+.on{background:#ffffff22}
+.ttl{font-weight:700}.sub{color:#fff9}
+.bar{height:6px;border-radius:3px;background:#ffffff38}.bar::after{content:"";display:block;width:32%;height:100%;border-radius:3px;background:#fff}
+.hit{cursor:pointer}
+.live .d{touch-action:none}
+.settle [data-k]{transition:all .38s cubic-bezier(.2,.9,.25,1)}
+.d .page{left:0;top:0;width:100%;height:100%;overflow-y:auto;scrollbar-width:none}
+.d .layer,.d .rails{left:0;top:0;width:0;height:0}
+</style>
+
+<h1>Tablet layouts</h1>
+<p>Rail on the left in landscape, dock at the bottom upright. The player has three stages: <b>mini → card → full</b>. Try it: click or drag the player; it follows your finger, so you can reverse mid-drag. Tapping wakes the player into the card; touching or scrolling anything else puts it away, and so do 5 idle seconds. The search circle opens a search page. Queue opens inside the card, lyrics go full.</p>
+<figure class="live" id="live"></figure>
+<h2>Landscape tablet</h2><div class="sheet" id="land"></div>
+<h2>Upright tablet</h2><div class="sheet" id="up"></div>
+<h2>Sideways phone</h2><p>Too short for a card, so the mini player opens straight to full.</p><div class="sheet" id="phone"></div>
+
+<script>
+const SIZE={land:[1280,800],up:[800,1280],phone:[915,411]};
+const ICONS={home:'⌂',lib:'▥',hist:'◷',search:'⌕',play:'▶',prev:'⏮\uFE0E',next:'⏭\uFE0E',lyr:'❝',que:'≡',shuf:'⤨',rep:'⟳',desk:'▭',full:'⤢'};
+const el=(x,y,w,h,cls='',html='',extra='')=>`<div class="${cls}" style="left:${x}px;top:${y}px;width:${w}px;height:${h}px;${extra}">${html}</div>`;
+const btn=(cx,cy,s,i,cls='',fs=s*.4)=>el(cx-s/2,cy-s/2,s,s,'c '+cls,ICONS[i],`font-size:${fs}px`);
+const text=(x,y,w,t,s,cls='ttl')=>el(x,y,w,s*1.4,cls,t,`font-size:${s}px;overflow:hidden;text-overflow:ellipsis`);
+
+function browse(dev,tall=0){
+  const [W,H]=SIZE[dev], rail=dev!=='up', left=rail?112:24;
+  let o=text(left,28,300,'Good night',30);
+  const cols=W>1000?6:W>850?5:4, cw=(W-left-24-(cols-1)*14)/cols;
+  ['Quick picks','Listen again','Made for you','New releases','Your mixes'].slice(0,tall?5:4).forEach((t,r)=>{
+    const y=96+r*(cw+84); if(!tall&&y>H-60) return;
+    o+=text(left,y,300,t,18);
+    for(let k=0;k<cols;k++){
+      o+=el(left+k*(cw+14),y+34,cw,cw,'','',`border-radius:12px;background:hsl(${(k*57+r*93)%360} 26% 33%)`);
+      o+=el(left+k*(cw+14),y+cw+44,cw*.7,10,'','','background:#38383d;border-radius:5px');
+    }
+  });
+  return o;
+}
+
+function nav(dev,at='home'){
+  const [W,H]=SIZE[dev];
+  const tabs=[['home','Home'],['lib','Library'],['hist','History']];
+  const item=(x,y,w,h,[i,l])=>el(x,y,w,h,i===at?'on hit':'hit',`<div style="left:0;width:100%;top:${h/2-22}px;text-align:center;font-size:24px">${ICONS[i]}</div><div style="left:0;width:100%;top:${h/2+8}px;text-align:center;font-size:10px">${l}</div>`,`border-radius:30px;color:${i===at?'#8fb2ff':'#eee'}`).replace('<div ',`<div data-nav="${i}" `);
+  const find=(x,y,sz)=>btn(x,y,sz,'search','glass hit'+(at==='search'?' on':''),28).replace('<div ','<div data-nav="search" ');
+  if(dev==='up'){
+    const x=(W-320)/2;
+    return el(x,H-80,248,62,'glass','','border-radius:31px')+tabs.map((t,n)=>item(x+4+n*80,H-76,80,54,t)).join('')+find(x+289,H-49,62);
+  }
+  const short=H<500, ih=short?58:66, rh=ih*3+12, top=(H-rh-(short?60:84))/2;
+  return el(19,top,72,rh,'glass','','border-radius:36px')+tabs.map((t,n)=>item(25,top+6+n*ih,60,ih,t)).join('')+find(55,top+rh+(short?36:48),short?52:72);
+}
+
+/* Search is a page like the others: its field sits at the top, beside the rail. */
+function searchPage(dev,kb){
+  const [W,H]=SIZE[dev], left=dev!=='up'?112:24, w=Math.min(640,W-left-24);
+  let o=el(left,22,w,52,'glass','','border-radius:26px')+text(left+22,37,30,ICONS.search,20,'sub')+text(left+58,38,w-80,kb?'yoake|':'Songs, albums, artists',16,kb?'ttl':'sub');
+  ['All','Songs','Albums','Artists','Playlists'].forEach((c,n)=>o+=el(left+n*96,90,86,34,n?'':'on',c,'border-radius:17px;text-align:center;line-height:34px;'+(n?'background:#232326':'')));
+  o+=text(left,144,300,kb?'Results':'Recent',18);
+  const cols=W>1000?2:1, cw=(W-left-24-(cols-1)*20)/cols;
+  for(let n=0;n<14;n++){
+    const x=left+(n%cols)*(cw+20), y=184+Math.floor(n/cols)*64;
+    o+=el(x,y,50,50,'a','','border-radius:8px')+text(x+64,y+6,cw-70,kb?'YOAKELAND '+(n+1):'Recent search '+(n+1),15)+text(x+64,y+28,cw-70,'DenkiQujira',12,'sub');
+  }
+  if(kb) o+=el(0,H-300,W,300,'','','background:#26262b')+['qwertyuiop','asdfghjkl','zxcvbnm'].map((r,j)=>[...r].map((c,i)=>el(W/2-r.length*46+i*92,H-276+j*66,82,56,'',c,'background:#3a3a40;border-radius:10px;text-align:center;line-height:56px;font-size:20px')).join('')).join('')+el(W/2-200,H-78,400,56,'','','background:#3a3a40;border-radius:10px');
+  return o;
+}
+
+/* The player: one set of parts, placed differently per stage, so the live version morphs between them. */
+function player(dev,stage,panel){
+  const [W,H]=SIZE[dev], up=dev==='up', short=H<500;
+  const mini=stage==='mini', card=stage==='card', full=stage==='full';
+  const mw=360, mx=up?(W-mw)/2:W-mw-19, my=H-(up?152:74);
+  let box,art,info,scrub,transport,side=[],close,pane='';
+  if(mini){
+    box=[mx,my,mw,56,28]; art=[mx+12,my+8,40,40,8];
+    info=[mx+64,my+9,mw-130,15]; transport=[mx+mw-36,my+28,0,34,16];
+    scrub=[mx+64,my+47,mw-130];
+  }else if(card){
+    const s=380, x=up?(W-s)/2:W-s-19, y=H-(up?94:18)-440;
+    box=[x,y,s,440,28]; art=[x+70,y+22,240,240,14];
+    info=[x+28,y+276,s-56,19]; scrub=[x+28,y+332,s-56]; transport=[x+s/2,y+374,80,56,22];
+    side=[['lyr',x+50,y+414],['que',x+s/2,y+414],['full',x+s-50,y+414]];
+    close=[x+s/2-20,y+8];
+    if(panel==='que'){
+      art=[x+22,y+26,56,56,10]; info=[x+92,y+34,s-120,17];
+      pane=['que',x+22,y+100,s-44,212,15]; scrub=[x+28,y+326,s-56];
+    }
+  }else{
+    box=[0,0,W,H,0]; close=[W/2-20,12];
+    if(up){
+      const s=panel?84:480, x=(W-480)/2;
+      art=panel?[x,44,84,84,10]:[x,120,480,480,18];
+      info=panel?[x+100,62,380,22]:[x,640,480,26];
+      scrub=[x,panel?H-330:724,480]; transport=[W/2,panel?H-250:820,140,80,32];
+      side=[['lyr',x+40,H-90],['shuf',W/2-60,H-90],['rep',W/2+60,H-90],['que',x+440,H-90]];
+      if(panel) pane=[panel,x,160,480,H-530,30];
+    }else{
+      const rail=short?70:96, avail=W-rail;
+      const s=short?(panel?130:330):(panel?400:420);
+      let x,y,w,ix,iy;
+      if(short&&!panel){x=76;y=40;w=380;ix=x+s+36;iy=110;art=[x,y,s,s,16];}
+      else{w=short?340:470;x=short?56:(panel?avail/4-w/2:avail/2-w/2);ix=x;const top=short?34:70;art=[x+(w-s)/2,top,s,s,16];iy=top+s+20;}
+      if(short&&!panel) w=W-rail-ix-20;
+      info=[ix,iy,w,short?19:24]; scrub=[ix,iy+(short?58:74),w]; transport=[ix+w/2,iy+(short?112:148),w*.26,short?56:72,short?24:30];
+      const items=['lyr','que','shuf','rep'].concat(short?[]:['desk']), sz=short?46:56, h=items.length*sz+12;
+      side=[['rail',W-rail/2-4-(sz+10)/2,(H-h)/2,sz+10,h]].concat(items.map((i,n)=>[i,W-rail/2-4,(H-h)/2+6+sz*(n+.5),sz]));
+      if(panel) pane=[panel,avail/2+20,short?30:80,avail/2-40,H-(short?50:120),short?22:34];
+    }
+  }
+  const k=(key,h,go)=>h.replace('<div ',`<div data-k="${key}" ${go?`data-go="${go}" `:''}`);
+  const [bx,by,bw,bh,br]=box;
+  let o=k('box',el(bx,by,bw,bh,full?'':'glass hit','',`border-radius:${br}px;${full?'background:#171719':''}`),'box');
+  o+=k('art',el(art[0],art[1],art[2],art[3],'a hit','',`border-radius:${art[4]}px`),'art');
+  o+=k('title',text(info[0],info[1],info[2],'YOAKELAND',info[3]),'box')+k('artist',text(info[0],info[1]+info[3]*1.4,info[2],'DenkiQujira',info[3]*.72,'sub'),'box');
+  o+=k('scrub',el(scrub[0],scrub[1],scrub[2],mini?3:6,'bar'),'box');
+  const [tx,ty,gap,ts,fs]=transport;
+  if(!mini) o+=k('prev',btn(tx-gap,ty,ts,'prev','hit',fs),'none')+k('next',btn(tx+gap,ty,ts,'next','hit',fs),'none');
+  o+=k('play',btn(tx,ty,mini?34:ts,'play','hit',mini?16:fs*1.15),'none');
+  for(const [i,cx,cy,a,b] of side){
+    if(i==='rail') o+=k('rail',el(cx,cy,a,b,'glass','',`border-radius:${a/2}px`),'none');
+    else o+=k(i==='lyr'||i==='que'?i+'-'+stage:i,btn(cx,cy,a||40,i,(panel===i?'on ':'')+'hit',20),i);
+  }
+  if(close) o+=k('close',el(close[0],close[1],40,5,'','','background:#fff7;border-radius:3px'),'box');
+  if(pane) o+=k('pane',el(pane[1],pane[2],pane[3],pane[4],'',list(pane[0],0,0,pane[3],pane[4],pane[5]),'overflow:hidden'),'none');
+  return o;
+}
+
+function list(kind,x,y,w,h,fs){
+  let o='';
+  if(kind==='lyr') ['夜明けの二丁目で','きみを待っていた','街灯が揺れて','まだ帰れない','星をかぞえてる'].forEach((l,n)=>{const ly=y+40+n*fs*2.2;if(ly<y+h)o+=text(x,ly,w,l,fs,n===1?'ttl':'sub')});
+  else for(let n=0;n*58<h-44;n++) o+=el(x,y+n*58,44,44,'a','','border-radius:8px')+text(x+58,y+n*58+4,w-66,'Up next '+(n+1),15)+text(x+58,y+n*58+25,w-66,'DenkiQujira',12,'sub');
+  return o;
+}
+
+/* Desk mode: the two existing fullscreen styles; which one is a setting. */
+function desk(yt){
+  let o=el(0,0,1280,800,'','',`background:${yt?'#0c0910':'linear-gradient(135deg,#241c38,#3a2740)'}`)+btn(60,52,44,'full','glass',18);
+  if(yt){
+    o+=el(60,110,720,540,'a','','border-radius:12px')+text(60,668,720,'YOAKELAND',28)+text(60,708,300,'DenkiQujira',18,'sub')+el(420,730,360,6,'bar')+btn(330,768,52,'play')+btn(270,768,48,'prev')+btn(390,768,48,'next');
+    o+=list('que',830,120,400,640,20);
+  }else{
+    o+=el(150,100,420,420,'a','','border-radius:18px')+text(150,545,420,'YOAKELAND',28)+text(150,585,420,'DenkiQujira',18,'sub')+el(150,640,420,6,'bar')+btn(360,710,72,'play','',34)+btn(260,710,60,'prev','',24)+btn(460,710,60,'next','',24);
+    o+=list('lyr',690,110,520,620,40);
+  }
+  return o;
+}
+
+function screen(dev,stage,panel){
+  if(stage==='apple'||stage==='youtube') return desk(stage==='youtube');
+  if(stage==='search') return searchPage(dev)+nav(dev,'search')+player(dev,'mini','');
+  // While typing the keyboard has the bottom of the screen, so the dock and player step aside.
+  if(stage==='typing') return searchPage(dev,1);
+  return (stage==='full'?'':browse(dev)+nav(dev))+player(dev,stage,panel);
+}
+function figure(dev,stage,panel,label,k){
+  const [W,H]=SIZE[dev];
+  return `<figure><div class="frame" style="width:${W*k}px;height:${H*k}px"><div class="d" style="width:${W}px;height:${H}px;transform:scale(${k})">${screen(dev,stage,panel)}</div></div><figcaption>${label}</figcaption></figure>`;
+}
+const fill=(id,dev,k,list)=>document.getElementById(id).innerHTML=list.map(([s,p,l])=>figure(dev,s,p,l,k)).join('');
+fill('land','land',.42,[['mini','','1. Browsing'],['card','','2. Card: browse beside it'],['card','que','2b. Card, queue'],['full','','3. Full'],['full','lyr','4. Full, lyrics'],['full','que','5. Full, queue'],['search','','Search'],['typing','','Search, typing'],['apple','','Desk mode, Apple Music style'],['youtube','','Desk mode, YouTube Music style']]);
+fill('up','up',.3,[['mini','','1. Browsing'],['card','','2. Card'],['card','que','2b. Card, queue'],['full','','3. Full'],['full','lyr','4. Full, lyrics'],['search','','Search'],['typing','','Search, typing']]);
+fill('phone','phone',.45,[['mini','','1. Browsing'],['full','','2. Full'],['full','lyr','3. Full, lyrics']]);
+
+/* Live prototype. A drag blends the two stages part by part, so it can be reversed at any point. */
+const live=document.getElementById('live');
+live.innerHTML=`<figure><div class="frame" style="width:1024px;height:640px"><div class="d" style="width:1280px;height:800px;transform:scale(.8)"><div class="page"></div><div class="rails"></div><div class="layer"></div></div></div><figcaption>Live: click or drag it</figcaption></figure>`;
+const d=live.querySelector('.d'), page=live.querySelector('.page'), layer=live.querySelector('.layer'), rails=live.querySelector('.rails');
+let at='home', idle;
+const rest=()=>{clearTimeout(idle);if(now.s==='card')idle=setTimeout(()=>show({s:'mini',p:''}),5000)};
+const away=()=>{if(now.s==='card')show({s:'mini',p:''})};
+let now={s:'mini',p:''}, drag=null, closeTap=false;
+const parts=st=>{const t=document.createElement('div');t.innerHTML=player('land',st.s,st.p);return new Map([...t.children].map(e=>[e.dataset.k,e]))};
+function blend(a,b,t){
+  const A=parts(a), B=parts(b);
+  for(const key of new Set([...A.keys(),...B.keys()])){
+    const x=A.get(key), y=B.get(key), from=x||y, to=y||x, src=t<.5?from:to;
+    let n=layer.querySelector(`[data-k="${key}"]`);
+    const still=/^(lyr|que)-/.test(key);
+    if(!n){n=src.cloneNode(false);layer.appendChild(n);if(still&&a===b)n.animate([{opacity:0},{opacity:1}],{duration:200,delay:180,fill:'backwards'})}
+    n.className=src.className; n.dataset.go=src.dataset.go||''; n.style.cssText=src.style.cssText;
+    if(n.innerHTML!==src.innerHTML) n.innerHTML=src.innerHTML;
+    for(const prop of ['left','top','width','height','borderRadius','fontSize']){
+      const u=parseFloat(from.style[prop]), v=parseFloat(to.style[prop]);
+      if(!isNaN(u)&&!isNaN(v)) n.style[prop]=u+(v-u)*t+'px';
+    }
+    let o=(x?1-t:0)+(y?t:0);
+    // Text does not travel across the cover: it fades out where it was and in where it lands.
+    if((key==='title'||key==='artist')&&a.s!==b.s){
+      for(const prop of ['left','top','width','height','fontSize']) n.style[prop]=src.style[prop];
+      o=Math.max(0,Math.abs(1-2*t)*2-1);
+    }
+    // A part only one stage has rides the card's edges and shows in its own half.
+    if(still&&a.s!==b.s) o=Math.max(0,x?1-4*t:4*t-3);
+    else if(!x||!y){
+      const own=(x?A:B).get('box').style, u=A.get('box').style, v=B.get('box').style;
+      const mix=p=>parseFloat(u[p])+(parseFloat(v[p])-parseFloat(u[p]))*t;
+      for(const [pos,size] of [['left','width'],['top','height']])
+        n.style[pos]=mix(pos)+(parseFloat(src.style[pos])-parseFloat(own[pos]))*mix(size)/parseFloat(own[size])+'px';
+      o=Math.max(0,x?1-2*t:2*t-1);
+    }
+    n.style.opacity=o; n.style.pointerEvents=o<.5?'none':'';
+    n.style.zIndex=key==='box'?0:key==='rail'?1:2;
+  }
+  [...layer.children].forEach(n=>{if(!A.has(n.dataset.k)&&!B.has(n.dataset.k))n.remove()});
+}
+function show(st){
+  d.classList.add('settle'); now=st; blend(st,st,0);
+  const top=page.scrollTop;
+  page.innerHTML=(at==='search'?searchPage('land'):browse('land',1))+el(0,900,10,200);
+  rails.innerHTML=nav('land',at);
+  page.scrollTop=top; rest();
+}
+const UP={mini:'card',card:'full',full:'full'}, DOWN={mini:'mini',card:'mini',full:'card'};
+page.addEventListener('wheel',away,{passive:true});
+d.addEventListener('pointerdown',e=>{
+  clearTimeout(idle);
+  const to=e.target.closest('[data-nav]')?.dataset.nav;
+  if(to){at=to;page.scrollTop=0;return show({s:'mini',p:''})}
+  if(!e.target.closest('.layer')) return away();
+  const go=e.target.closest('[data-go]')?.dataset.go;
+  if(!go) return;
+  closeTap=e.target.closest('[data-k]')?.dataset.k==='close'; e.preventDefault(); d.setPointerCapture(e.pointerId); drag={y:e.clientY,go,t:0,to:null,moved:false};
+});
+d.addEventListener('pointermove',e=>{
+  if(!drag) return;
+  const dy=e.clientY-drag.y;
+  if(!drag.moved&&Math.abs(dy)<6) return;
+  drag.moved=true; d.classList.remove('settle');
+  const s=(dy<0?UP:DOWN)[now.s];
+  drag.to={s,p:s===now.s?now.p:''}; drag.t=s===now.s?0:Math.min(1,Math.abs(dy)/280);
+  blend(now,drag.to,drag.t);
+});
+d.addEventListener('pointerup',()=>{
+  if(!drag) return rest();
+  const {go,moved,t,to}=drag; drag=null;
+  if(moved) return show(t>.3?to:now);
+  const {s,p}=now;
+  if(s==='mini'){ if(go!=='none') show({s:'card',p:''}) }
+  else if(go==='art'||go==='full') show({s:'full',p:s==='full'?p:''});
+  else if(go==='lyr') show({s:'full',p:s==='full'&&p==='lyr'?'':'lyr'});
+  else if(go==='que') show({s,p:p==='que'?'':'que'});
+  else if(go==='box'&&s==='full'&&closeTap) show({s:'card',p:''});
+});
+d.addEventListener('pointercancel',()=>{drag=null;show(now)});
+show(now);
+</script>

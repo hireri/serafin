@@ -103,6 +103,7 @@ uniform vec4 u_tint;
 uniform float u_tint_follow;
 uniform float u_refract_mul;
 uniform float u_shadow_mul;
+uniform float u_thick;
 uniform float u_pass;
 
 mediump float luma(mediump vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
@@ -224,29 +225,30 @@ void main() {
     float light_spill, inner_glow, inner_shadow, rim_base;
     float shadow_a, shadow_radius, shadow_y, shadow_tint;
     g_sideways = 0.0;
-    if (kind == 0) {
-        mat_refraction = 12.0;
-        mat_depth = 11.0;
-        mat_outer_refraction = 2.0;
-        mat_outer_depth = 3.5;
+    if (kind == 0 || kind == 4) {
+        // THICK is REGULAR at the other end of `u_thick`, so a surface can grow from one into the other.
+        mat_refraction = mix(12.0, 34.0, u_thick);
+        mat_depth = mix(11.0, 26.0, u_thick);
+        mat_outer_refraction = mix(2.0, 4.0, u_thick);
+        mat_outer_depth = mix(3.5, 5.0, u_thick);
         mat_pinch = 0.0;
         mat_pinch_width = 20.0;
         corner_disp = 0.0;
-        dispersion = 0.06;
-        blur0 = 2.4 * u_ppp * sqrt(presence);
-        face_lo = mix(0.62, 0.06, D);
-        face_hi = mix(1.0, 0.52, D);
-        saturation = 1.45;
+        dispersion = mix(0.06, 0.10, u_thick);
+        blur0 = mix(2.4 * u_ppp * sqrt(presence), 11.0 * u_ppp * sqrt(presence), u_thick);
+        face_lo = mix(mix(0.62, 0.06, D), mix(0.68, 0.09, D), u_thick);
+        face_hi = mix(mix(1.0, 0.52, D), mix(1.0, 0.44, D), u_thick);
+        saturation = mix(1.45, 1.6, u_thick);
         rim = 0.75 * mix(1.0, 0.72, D);
         rim_width = 0.8 * max(u_ppp, 1.0);
         dark_edge = 0.22;
-        light_spill = 0.18 * presence;
-        inner_glow = 0.16 * mix(1.0, 0.6, D);
+        light_spill = mix(0.18 * presence, 0.26 * presence, u_thick);
+        inner_glow = mix(0.16 * mix(1.0, 0.6, D), 0.10 * mix(1.0, 0.6, D), u_thick);
         inner_shadow = 0.05;
         rim_base = 0.34;
-        shadow_a = 0.16 * presence;
-        shadow_radius = 16.0 * u_ppp;
-        shadow_y = 6.0 * u_ppp;
+        shadow_a = mix(0.16 * presence, 0.26 * presence, u_thick);
+        shadow_radius = mix(16.0 * u_ppp, 34.0 * u_ppp, u_thick);
+        shadow_y = mix(6.0 * u_ppp, 14.0 * u_ppp, u_thick);
         shadow_tint = 0.35;
     } else if (kind == 1) {
         mat_refraction = 16.0 * (1.0 - 0.55 * veil);
@@ -320,30 +322,6 @@ void main() {
         shadow_a = 0.16 * presence;
         shadow_radius = 16.0 * u_ppp;
         shadow_y = 6.0 * u_ppp;
-        shadow_tint = 0.35;
-    } else if (kind == 4) {
-        mat_refraction = 34.0;
-        mat_depth = 26.0;
-        mat_outer_refraction = 4.0;
-        mat_outer_depth = 5.0;
-        mat_pinch = 0.0;
-        mat_pinch_width = 20.0;
-        corner_disp = 0.0;
-        dispersion = 0.10;
-        blur0 = 11.0 * u_ppp * sqrt(presence);
-        face_lo = mix(0.68, 0.09, D);
-        face_hi = mix(1.0, 0.44, D);
-        saturation = 1.6;
-        rim = 0.75 * mix(1.0, 0.72, D);
-        rim_width = 0.8 * max(u_ppp, 1.0);
-        dark_edge = 0.22;
-        light_spill = 0.26 * presence;
-        inner_glow = 0.10 * mix(1.0, 0.6, D);
-        inner_shadow = 0.05;
-        rim_base = 0.34;
-        shadow_a = 0.26 * presence;
-        shadow_radius = 34.0 * u_ppp;
-        shadow_y = 14.0 * u_ppp;
         shadow_tint = 0.35;
     } else {
         mat_refraction = 20.0;
@@ -586,11 +564,11 @@ void main() {
 "#;
 
 const UNIFORMS_FROST: [&str; 9] = ["u_px", "u_origin", "u_cpx", "u_tpx", "u_r", "u_a", "u_ppp", "u_tex", "u_pass"];
-const UNIFORMS_GLASS: [&str; 30] = [
+const UNIFORMS_GLASS: [&str; 31] = [
     "u_px", "u_origin", "u_pad", "u_cmin", "u_reg", "u_tpx", "u_a", "u_ppp", "u_kind", "u_light", "u_bend", "u_bright", "u_tex",
     "u_pow", "u_dark", "u_veil", "u_rad", "u_glow_pos", "u_glow", "u_glow_radius",
     "u_mask_center", "u_mask_half", "u_mask_rad", "u_mask_pow", "u_mask_feather",
-    "u_tint", "u_tint_follow", "u_refract_mul", "u_shadow_mul", "u_pass",
+    "u_tint", "u_tint_follow", "u_refract_mul", "u_shadow_mul", "u_pass", "u_thick",
 ];
 const UNIFORMS_MASK: [&str; 4] = ["u_px", "u_origin", "u_rad", "u_pow"];
 
@@ -655,6 +633,8 @@ pub fn rounded(size: (f32, f32), r: f32) -> ((f32, f32), f32) {
 pub struct Spec {
     /// 0 = `REGULAR`, 1 = `BLOB`, 2 = `BLOB_LABELS`, 3 = `CLEAR`, 4 = `THICK`, 5 = `LENS`.
     pub kind: u8,
+    /// How far `REGULAR` has turned into `THICK`, 0..1.
+    pub thick: f32,
     /// Corner radii in points and the exponent of the corner curve. `(0, 0)` lets the shader resolve a capsule.
     pub corner: ((f32, f32), f32),
     /// How formed the element is, 0..1. Scales the optics and fades the element in.
@@ -690,6 +670,7 @@ impl Spec {
     pub fn regular(presence: f32) -> Self {
         Spec {
             kind: 0,
+            thick: 0.,
             corner: ((0., 0.), 0.),
             presence,
             dark: 1.,
@@ -713,7 +694,7 @@ impl Spec {
         Spec { kind: 3, ..Spec::regular(presence) }
     }
     pub fn thick(presence: f32) -> Self {
-        Spec { kind: 4, ..Spec::regular(presence) }
+        Spec { kind: 4, thick: 1., ..Spec::regular(presence) }
     }
     pub fn lens(presence: f32) -> Self {
         Spec { kind: 5, ..Spec::regular(presence) }
@@ -1180,9 +1161,9 @@ fn emit(painter: &egui::Painter, rect: Rect, radius: f32, opacity: f32, spec: Op
     }
     // Glass draws its own shadow, so the quad expands past the element (tightened where shadow alpha < 0.015).
     let grow = match spec {
+        Some(s) if s.thick > 0. => 58.,
         Some(s) if s.kind == 0 || s.kind == 3 => 30.,
         Some(s) if s.kind == 1 => 22.,
-        Some(s) if s.kind == 4 => 58.,
         Some(s) if s.kind == 5 => 19.,
         _ => 0.,
     };
@@ -1422,6 +1403,7 @@ fn emit(painter: &egui::Painter, rect: Rect, radius: f32, opacity: f32, spec: Op
                 gl.uniform_1_f32(u[6].as_ref(), s.presence);
                 gl.uniform_1_f32(u[7].as_ref(), ppp);
                 gl.uniform_1_f32(u[8].as_ref(), s.kind as f32);
+                gl.uniform_1_f32(u[30].as_ref(), s.thick);
                 gl.uniform_2_f32(u[9].as_ref(), 0.0, 1.0);
                 // Negated for Y-up OpenGL so highlight tilt matches Y-down WGSL.
                 gl.uniform_1_f32(u[10].as_ref(), -s.bend);

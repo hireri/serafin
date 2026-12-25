@@ -83,12 +83,16 @@ impl App {
         let (area, pend) = super::scroll::pre(ui, ("phone-search", &q, ty), area, false, false);
         let mut src_sheet = self.phone.dock.src_menu;
         let page = rect;
-        let rect = super::layout::column(page, super::layout::WIDE);
-        let po = area.show(&mut App::region(ui, page), |ui| {
+        // Sideways the search field is at the top, beside the rail: the results line up under it in place of a title.
+        let rail = super::layout::rail(super::layout::screen(&ctx));
+        let rect = if rail { page.with_max_x(page.min.x + page.width().min(1000.)) } else { super::layout::column(page, super::layout::WIDE) };
+        let po = area.show(&mut super::layout::page_region(ui, page), |ui| {
             ui.spacing_mut().item_spacing = vec2(0., 0.);
             let w = rect.width();
-            let (_, h) = ui.allocate_space(vec2(w, TOP + 12.));
-            trunc(ui.painter(), pos2(rect.min.x + PAD, h.min.y + TOP / 2.), w - 2. * PAD, "Search", font_w(30., Weight::Bold), t.tx);
+            let (_, h) = ui.allocate_space(vec2(w, if rail { 72. } else { TOP + 12. }));
+            if !rail {
+                trunc(ui.painter(), pos2(rect.min.x + PAD, h.min.y + TOP / 2.), w - 2. * PAD, "Search", font_w(30., Weight::Bold), t.tx);
+            }
             // Nothing to filter before there are results.
             if !q.is_empty() && self.opts.search_chips {
                 let labels: Vec<&str> = TYPES.iter().map(|c| c.0).collect();
@@ -127,7 +131,7 @@ impl App {
             }
             ui.add_space(8.);
             if super::party_ui::is_code(&q) {
-                let (_, r) = ui.allocate_space(vec2(w, 66.));
+                let r = super::layout::strip(ui, rect, 66.);
                 self.phone_code_row(ui, r);
             }
             let note = |ui: &mut Ui, text: &str| {

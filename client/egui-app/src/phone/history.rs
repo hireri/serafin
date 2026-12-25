@@ -45,7 +45,7 @@ impl App {
         let (area, pend) = super::scroll::pre(ui, "phone-history", super::home::dev_scroll(ScrollArea::vertical().id_salt("phone-history").auto_shrink(false).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)), false, false);
         let page = rect;
         let rect = super::layout::column(page, super::layout::WIDE);
-        let po = area.show(&mut App::region(ui, page), |ui| {
+        let po = area.show(&mut super::layout::page_region(ui, page), |ui| {
             ui.spacing_mut().item_spacing = vec2(0., 0.);
             let w = rect.width();
             let (l, iw) = (rect.min.x + PAD, w - 2. * PAD);
@@ -80,16 +80,16 @@ impl App {
             let all_plays: usize = ids.iter().map(|s| s.1).sum();
             let chips: Vec<(Option<String>, String, usize)> =
                 std::iter::once((None, "All sources".to_string(), all_plays)).chain(ids.iter().map(|(id, n, _)| (Some(id.clone()), self.sources.name(id), *n))).collect();
-            let (_, sr) = ui.allocate_space(vec2(w, 52.));
+            let sr = super::layout::strip(ui, rect, 52.);
             let (fb, fs) = (font_w(14., Weight::Bold), font(12.));
             let ws: Vec<f32> = chips.iter().map(|(_, name, n)| (14. + 22. + 10. + text_w(ui.painter(), name, fb.clone()).max(text_w(ui.painter(), &plural(*n, "play"), fs.clone())) + 14.).max(132.)).collect();
             let off = super::home::hscroll(ui, ui.scope_id().with("hist-src"), sr, ws.iter().sum::<f32>() + 8. * ws.len() as f32 + PAD, false);
-            let sp = ui.painter().with_clip_rect(sr.expand2(vec2(0., 16.)).intersect(ui.clip_rect()));
+            let sp = ui.painter().with_clip_rect(super::layout::across(ui, sr).expand2(vec2(0., 16.)).intersect(ui.clip_rect()));
             let mut x = sr.min.x + PAD - off;
             for (i, ((id, name, n), cw)) in chips.iter().zip(&ws).enumerate() {
                 let b = Rect::from_min_size(pos2(x, sr.min.y), vec2(*cw, 52.));
                 x += cw + 8.;
-                if !b.intersects(sr) {
+                if !b.intersects(super::layout::across(ui, sr)) {
                     continue;
                 }
                 let on = selected == *id;
@@ -230,7 +230,7 @@ impl App {
                 p.text(pos2(src_r.max.x - 14., y), Align2::RIGHT_CENTER, format!("{:.0}%", 100. * *n as f32 / total), font(12.5), t.tm);
             }
             let peak = st.hours.iter().enumerate().max_by_key(|(i, n)| (**n, usize::MAX - i)).filter(|(_, n)| **n > 0).map(|(h, _)| h);
-            let size = clk_r.width() - 12.;
+            let size = (clk_r.width() - 12.).min(168.);
             clock(&p, &t, pos2(clk_r.center().x, clk_r.min.y + 14. + 20. + 12. + 72.), size, &st.hours);
             if let Some(h) = peak {
                 p.text(pos2(clk_r.center().x, clk_r.max.y - 24.), Align2::CENTER_CENTER, format!("busiest {} {}", if h % 12 == 0 { 12 } else { h % 12 }, if h < 12 { "am" } else { "pm" }), font(12.), t.tm);
@@ -247,14 +247,14 @@ impl App {
                 .collect();
             if !artists.is_empty() {
                 self.section_head(ui, rect, "Top artists", None, false);
-                let (_, row) = ui.allocate_space(vec2(w, 112. + 6. + 20. + 20.));
+                let row = super::layout::strip(ui, rect, 112. + 6. + 20. + 20.);
                 let total_w = artists.len() as f32 * 124. + 2. * PAD - 12.;
                 let off = super::home::hscroll(ui, ui.scope_id().with("hist-artists"), row, total_w, false);
-                let rp = ui.painter().with_clip_rect(row.intersect(ui.clip_rect()));
+                let rp = ui.painter().with_clip_rect(super::layout::across(ui, row).intersect(ui.clip_rect()));
                 for (n, (name, id, pic, plays)) in artists.iter().enumerate() {
                     let x = row.min.x + PAD + n as f32 * 124. - off;
                     let cell = Rect::from_min_size(pos2(x, row.min.y), vec2(112., row.height()));
-                    if !cell.intersects(row) {
+                    if !cell.intersects(super::layout::across(ui, row)) {
                         continue;
                     }
                     let hit = ui.interact(cell.intersect(row), ui.scope_id().with(("hist-artist", n)), Sense::click());
@@ -308,7 +308,7 @@ impl App {
             }
             if st.plays > shown_max {
                 ui.add_space(12.);
-                let (_, r) = ui.allocate_space(vec2(w, 44.));
+                let r = super::layout::strip(ui, rect, 44.);
                 let label = format!("Show more · {} left", st.plays - shown_max);
                 let b = Rect::from_center_size(r.center(), vec2(text_w(&p, &label, font_w(14., Weight::Semi)) + 40., 40.));
                 let (hit, gel) = liquid::plain_press_button(ui, &t, "hist-more", b, 20., t.s2, false);

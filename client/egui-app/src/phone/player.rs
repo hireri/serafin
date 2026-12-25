@@ -154,11 +154,16 @@ impl App {
             return;
         }
         // Landscape or a tablet: the fullscreen layout, inside the same swipable card.
-        let wide = wide_layout(self.opts.phone_player_style, full);
+        let wide = super::layout::rail(full);
         if wide != self.im.on {
             set_backdrop(&ctx, None);
             self.set_immersive(&ctx, wide);
+            self.im.desk = self.opts.phone_player_style == 2 && super::layout::tablet(full);
+            self.im.desk_to = self.im.desk;
         }
+        // A tablet set down to be watched keeps its screen on.
+        #[cfg(target_os = "android")]
+        crate::android::set_awake(wide && self.im.desk && self.pl.playing);
         if wide {
             self.wide_card(ui, full);
             return;
@@ -215,19 +220,6 @@ impl App {
     }
 }
 
-/// Whether the expanded player uses the wide layout: only with room for it (landscape, or a tablet's short side of at
-/// least 600 points) and unless the setting pins the plain card (`style` 1). `SERAFIN_PHONE_WIDE` forces it for the
-/// desktop dev phone, which has a phone-sized frame.
-fn wide_layout(style: u8, full: Rect) -> bool {
-    if style == 1 {
-        return false;
-    }
-    static DEV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *DEV.get_or_init(|| std::env::var_os("SERAFIN_PHONE_WIDE").is_some())
-        || full.width() > full.height()
-        || full.width().min(full.height()) >= 600.
-}
-
 impl App {
     /// The expanded player on a wide screen: the fullscreen layout laid out in the phone's card, so it still grows out
     /// of the mini pill, a pull closes it, a sideways swipe changes track and the card's edges round off as it opens.
@@ -238,9 +230,11 @@ impl App {
         let base = self.phone.anim.mini_rect(full);
         // The controls fade in over the last quarter, as on the card.
         let full_a = sm((e - 0.75) / 0.2);
-        // With a panel open the area under the media scrolls instead of closing the card or changing track.
+        // With a panel open it scrolls instead of closing the card or changing track: the right half in the hand (the top
+        // strip by the handle still pulls it down), under the media in Desk mode.
         let panels = self.im.lyrics || self.im.queue;
-        let skip = if panels { Rect::from_min_max(pos2(full.min.x, full.min.y + full.height() * 0.36), full.max) } else { Rect::NOTHING };
+        let at = if self.im.desk { vec2(0., full.height() * 0.36) } else { vec2(full.width() * 0.42, 80.) };
+        let skip = if panels { Rect::from_min_max(full.min + at, full.max) } else { Rect::NOTHING };
         let [seek, volume, _] = ctx.data(|d| d.get_temp::<[Rect; 3]>(bars_id())).unwrap_or([Rect::NOTHING; 3]);
         if let Some(dir) = player_drag(&ctx, &mut self.phone.anim, full, skip, &[seek, volume], e > 0.9, base.min.y - full.min.y) {
             if let Some(i) = self.pl.neighbour(dir) {
@@ -252,8 +246,12 @@ impl App {
         }
         // Modals over the wide card fall back to a flat surface; the card's own backdrop is the fullscreen one.
         ctx.data_mut(|d| d.insert_temp(room_id(), Rect::NOTHING));
+        // Laid out as on the full screen and carried by the card, so nothing reflows while it grows.
+        let slot = full.translate(vec2(0., rect.min.y - full.min.y));
+        let from = self.mini_thumb(&ctx, base);
+        self.im.card = Some(crate::player::immersive::WideCard { rect, screen: full, from, e, fade: sm((e - 0.1) / 0.5), leaving: self.phone.anim.leaving });
         let mut region = App::region(ui, rect);
-        self.immersive_at(&mut region, rect, full_a, rd);
+        self.immersive_at(&mut region, slot, full_a, rd);
     }
 }
 

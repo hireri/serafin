@@ -11,6 +11,12 @@ pub struct Immersive {
     pub depth: usize,
     pub(crate) lyrics: bool,
     pub(crate) queue: bool,
+    /// The phone only: the desktop's fullscreen styles (Desk mode) instead of the touch layout.
+    pub(crate) desk: bool,
+    /// What `desk` is about to be: the contents fade out, the layout changes unseen, and they fade back in.
+    pub(crate) desk_to: bool,
+    /// The phone's card around the wide player while it opens or closes.
+    pub(crate) card: Option<WideCard>,
     viz: bool,
     was_fullscreen: bool,
     /// Just opened: whatever changed while closed is shown as it is now, not animated into place.
@@ -29,7 +35,7 @@ pub struct Immersive {
 
 impl Default for Immersive {
     fn default() -> Self {
-        Immersive { on: false, depth: 0, lyrics: true, queue: true, viz: false, was_fullscreen: false, snap: false, art: Default::default(), list: Default::default(), anim: Default::default(), scroll: 0., queue_at: [0.; 4], wrap: 510. }
+        Immersive { on: false, depth: 0, lyrics: true, queue: true, desk: false, desk_to: false, card: None, viz: false, was_fullscreen: false, snap: false, art: Default::default(), list: Default::default(), anim: Default::default(), scroll: 0., queue_at: [0.; 4], wrap: 510. }
     }
 }
 
@@ -224,6 +230,60 @@ fn portrait(youtube: bool, lyrics: bool, queue: bool, wide: Option<f32>, bw: f32
     [mx, y, w, h, mx, w, end + 50., 32., 19., end + 118., end + 188., end + 250., q[0], q[1], q[2], q[3], mx, w]
 }
 
+/// The card the phone's wide player grows out of the mini pill in: its rect, the pill's cover, the progress, how far its
+/// backdrop has faded in and whether it is on its way out.
+#[derive(Clone, Copy)]
+pub(crate) struct WideCard {
+    pub rect: Rect,
+    pub screen: Rect,
+    pub from: Rect,
+    pub e: f32,
+    pub fade: f32,
+    pub leaving: bool,
+}
+
+/// The phone's wide player, in points: cover and controls in the middle, or on the left half with the lyrics or queue beside
+/// them. The rail of buttons has the right edge. `strip` is the party / lyrics strip under the transport.
+fn hand_layout(panel: bool, wide: Option<f32>, w: f32, h: f32, [top, bottom]: [f32; 2], strip: f32) -> [f32; N] {
+    let short = h < 600.;
+    let avail = w - rail_w(h);
+    let (ts, subs) = if short { (19., 13.) } else { (24., 15.) };
+    let (y0, y1) = (top + 16., h - bottom - 16.);
+    // Under the cover: title, scrubber, transport and the strip.
+    let below = 186. + strip;
+    let (side, x, y, lx, lw, cy) = if short && !panel {
+        let side = (y1 - y0).min(330.);
+        let lw = (avail - 56. - side - 56.).min(460.);
+        let x = 56. + ((avail - 56. - side - 40. - lw) / 2.).max(0.);
+        (side, x, y0 + (y1 - y0 - side) / 2., x + side + 40., lw, (y0 + y1) / 2. - 59. - strip / 2.)
+    } else {
+        let (lx, lw) = if panel && short {
+            (56., (avail / 2. - 56.).min(360.))
+        } else {
+            let col = if panel { avail / 2. } else { avail };
+            let lw = (col - 80.).min(500.);
+            ((col - lw) / 2., lw)
+        };
+        let side = (y1 - y0 - below).min(lw).clamp(60., 420.);
+        let y = y0 + ((y1 - y0 - side - below) / 2.).max(0.);
+        (side, lx + (lw - side) / 2., y, lx, lw, y + side + 40.)
+    };
+    let (mw, mh) = wide.map_or((side, side), |a| (side, side / a));
+    let px = if short { lx.max(56.) + (avail / 2. - 56.).min(360.) + 28. } else { avail / 2. + 20. };
+    let py = y0 + if short { 0. } else { 24. };
+    let pw = avail - px - if short { 0. } else { 20. };
+    [x, y + (side - mh) / 2., mw, mh, lx, lw, cy, ts, subs, cy + 52., cy + 118., 0., px, py, pw, y1 - py, lx, lw]
+}
+
+/// The width the phone's button rail keeps to itself at the right edge.
+pub(crate) fn rail_w(h: f32) -> f32 {
+    if h < 600. {
+        70.
+    } else {
+        96.
+    }
+}
+
 /// Where a visualizer style plays in the fullscreen player, and how strongly: behind the content, across the whole window.
 /// `k` is the entrance, which grows it into place.
 fn stage(style: u8, full: Rect, art: Rect, k: f32) -> (Rect, f32) {
@@ -375,18 +435,39 @@ impl App {
     fn immersive_inner(&mut self, ui: &mut egui::Ui, full: Rect, t: f32, url: Option<String>, round: f32) {
         let ctx = ui.ctx().clone();
         let th = self.t;
-        let youtube = self.opts.immersive_style == 1;
+        let swap = self.im.desk_to != self.im.desk;
+        let gone = tween(&ctx, egui::Id::unique("im-desk"), swap as u8 as f32, if swap { 0.14 } else { 0.26 }, ease_in_out);
+        if swap && gone >= 1. {
+            self.im.desk = self.im.desk_to;
+            (self.im.snap, self.im.list.followed, self.im.anim) = (true, None, Default::default());
+        }
+        // The contents' own opacity; the backdrop stays through the change.
+        let (open, seen) = (t, 1. - gone);
+        let t = t * seen;
+        // A phone or tablet in the hand gets the touch layout, laid out in points; Desk mode there is the desktop's own.
+        let hand = crate::phone::is_phone() && !self.im.desk;
+        let youtube = !hand && self.opts.immersive_style == 1;
         let mut ui = App::region(ui, full);
         let ui = &mut ui;
-        ui.set_opacity(t);
+        // The card's backdrop comes in well before its controls, and its cover never leaves.
+        let card = self.im.card;
+        let back = card.map_or(full, |c| c.rect);
+        ui.set_opacity(card.map_or(open, |c| c.fade));
         // Nothing underneath may be clicked through it.
         ui.interact(full, ui.scope_id().with("im-block"), Sense::click_and_drag());
         let p = ui.painter().clone();
-        let b = Board::new(full);
+        let b = if hand { Board { s: 1., w: full.width(), h: full.height(), origin: full.min } } else { Board::new(full) };
         let s = b.s;
-        let tall = b.h > b.w;
-        // In portrait Apple Music only one panel fits. Lyrics win, without touching the saved toggles.
-        let one_panel = tall && !youtube;
+        let tall = !hand && b.h > b.w;
+        // In portrait Apple Music only one panel fits, and so in the hand. Lyrics win, without touching the saved toggles.
+        let one_panel = hand || tall && !youtube;
+        let insets = if hand {
+            let m = crate::phone::layout::metrics(&ctx, full);
+            [m.top, m.bottom]
+        } else {
+            [0.; 2]
+        };
+        let strip = if hand { self.room_strip_h(&ctx) } else { 0. };
 
         // Backdrop: a new cover replaces the shown one only once its blur and size have loaded, so the media morphs to the
         // new cover's shape as the new cover crossfades in, never with the old one stretched into it.
@@ -426,7 +507,7 @@ impl App {
         let secs = if still { 0. } else { 0.45 };
         let lk = tween(&ctx, egui::Id::unique("im-lyr"), lyr as u8 as f32, secs, ease_out_soft);
         let qk = tween(&ctx, egui::Id::unique("im-que"), que as u8 as f32, secs, ease_out_soft);
-        let at = |l, q| layout(youtube, l, q, wide, b.w, b.h);
+        let at = |l, q| if hand { hand_layout(l || q, wide, b.w, b.h, insets, strip) } else { layout(youtube, l, q, wide, b.w, b.h) };
         // Every number eases on its own, so a cover turning into a video moves as smoothly as a panel opening.
         let target = at(lyr, que);
         let v: [f32; N] = std::array::from_fn(|i| tween(&ctx, egui::Id::unique(("im-v", i)), target[i], secs, ease_out_soft));
@@ -439,7 +520,7 @@ impl App {
         if que || self.im.queue_at[2] == 0. {
             self.im.queue_at = std::array::from_fn(|i| v[QUEUE + i]);
         }
-        if lyr {
+        if lyr && !hand {
             self.im.wrap = if tall { b.w - 120. } else { b.w - 930. };
         }
         // A panel is only visible once the rest has mostly moved out of its way, and gone before it moves back.
@@ -486,19 +567,23 @@ impl App {
         let milk_k = if self.opts.viz_style == crate::viz::MILKDROP { vk } else { 0. };
         let milk = milk_k > 0.;
         let layers = [old.filter(|_| fade < 1.).map(|o| (o, 1.)), cur.map(|c| (c, fade))];
-        p.rect_filled(full, rad(round), if youtube { Color32::from_rgb(12, 9, 16) } else { th.s1 });
+        // The two styles light the room differently: that eases across too.
+        let yk = tween(&ctx, egui::Id::unique("im-yt"), youtube as u8 as f32, if reduced_motion() { 0. } else { 0.4 }, ease_in_out);
+        p.rect_filled(back, rad(round), th.s1.lerp_to_gamma(Color32::from_rgb(12, 9, 16), yk));
         for (tex, a) in layers.into_iter().flatten() {
             // The texture comes dimmed to 150/255; ambient mode wants 55% of the undimmed cover.
-            let tint = if youtube { Color32::from_rgba_premultiplied((238. * a) as u8, (238. * a) as u8, (238. * a) as u8, (140. * a) as u8) } else { white(a) };
-            egui::Image::new(sized(tex, 1.)).fit_to_exact_size(full.size()).uv(backdrop_uv(fill_anchor(full), full)).corner_radius(rad(round)).tint(tint).paint_at(ui, full);
+            let tint = white(a).lerp_to_gamma(Color32::from_rgba_premultiplied((238. * a) as u8, (238. * a) as u8, (238. * a) as u8, (140. * a) as u8), yk);
+            egui::Image::new(sized(tex, 1.)).fit_to_exact_size(back.size()).uv(backdrop_uv(fill_anchor(full), back)).corner_radius(rad(round)).tint(tint).paint_at(ui, back);
+        }
+        if yk > 0. && milk_k < 1. {
+            vignette(&p, full, (1. - milk_k) * yk);
         }
         if youtube && milk_k < 1. {
             // Ambient mode follows a playing video live: the room takes its colours and its edges spill out of it as it plays.
             let lv = tween(&ctx, egui::Id::unique("im-live"), live_glow.is_some() as u8 as f32, if still { 0. } else { 0.8 }, ease_in_out);
             // The live copy goes with its video, so it only fades in; the cover's light fades back in under it when it stops.
             let live = live_glow;
-            let room = 1. - milk_k;
-            vignette(&p, full, room);
+            let room = (1. - milk_k) * seen;
             let urls = [self.im.art.1.as_deref().filter(|_| fade < 1.).map(|u| (u, 1.)), self.im.art.0.as_deref().map(|u| (u, fade))];
             for (u, a) in urls.into_iter().flatten() {
                 let k = crate::gfx::cover_shown(&ctx, u, art.size());
@@ -511,7 +596,7 @@ impl App {
             }
         }
         if milk {
-            crate::viz_pm::paint(ui, full, &crate::viz::pcm(&self.pl.engine), t * milk_k, 0.);
+            crate::viz_pm::paint(ui, full, &crate::viz::pcm(&self.pl.engine), open * milk_k, 0.);
             p.rect_filled(full, 0., Color32::from_black_alpha((90. * milk_k) as u8));
         }
         if milk {
@@ -520,10 +605,31 @@ impl App {
             let lv = crate::viz::levels(&ctx, &self.pl.engine);
             crate::viz::repaint(&ctx, &lv);
             let (area, a) = stage(self.opts.viz_style, full, art, vk);
-            crate::viz::draw(&p, self.opts.viz_style, area, &lv, white(a * vk));
+            crate::viz::draw(&p, self.opts.viz_style, area, &lv, white(a * vk * seen));
         }
 
-        shadow(&p, art, r, 12, 40, (110. * t) as u8);
+        // Opening from the mini pill the cover grows out of the pill's own, as on the upright card.
+        let mut r = r;
+        let art = match card.filter(|c| c.e < 0.999) {
+            Some(c) => {
+                let (rise, grow) = self.phone.anim.flight(c.e, c.leaving, 0.);
+                // `full` rides the card: the flight ends where the cover rests.
+                let dest = art.translate(vec2(0., c.screen.min.y - full.min.y));
+                r = lerp(crate::phone::mini::ART_R as f32..=r, grow);
+                Rect::from_center_size(
+                    pos2(lerp(c.from.center().x..=dest.center().x, grow), lerp(c.from.center().y..=dest.center().y, rise)),
+                    vec2(lerp(c.from.width()..=dest.width(), grow), lerp(c.from.height()..=dest.height(), grow)),
+                )
+            }
+            None => art,
+        };
+        ui.set_opacity(if card.is_some() { seen } else { t });
+        // In flight the cover is not cut off by the shrinking card.
+        let clip = ui.clip_rect();
+        if card.is_some_and(|c| c.e < 0.999) {
+            ui.set_clip_rect(ctx.content_rect());
+        }
+        shadow(&ui.painter().clone(), art, r, 12, 40, (110. * card.map_or(t, |c| c.fade)) as u8);
         if let Some(u) = self.im.art.1.as_deref().filter(|_| fade < 1. && self.im.art.0.is_some()) {
             paint_cover(ui, u, art, rad(r), Color32::WHITE);
         }
@@ -543,6 +649,9 @@ impl App {
             p.rect_filled(art, rad(r), Color32::from_black_alpha((90. * t) as u8));
             crate::page::spinner(&p, art.center(), 22. * s, ctx.input(|i| i.time) as f32, white(t));
         }
+        ui.set_clip_rect(clip);
+        ui.set_opacity(t);
+        let p = ui.painter().clone();
         let mut menu = None;
         let cover_hit = ui.interact(art, ui.scope_id().with("im-cover"), Sense::click());
         if let (true, Some(pos), Some(song)) = (cover_hit.secondary_clicked(), cover_hit.interact_pointer_pos(), self.pl.song()) {
@@ -569,6 +678,11 @@ impl App {
                         art.shrink2(vec2(36. * s, 0.))
                     };
                     (body, art, s)
+                } else if hand {
+                    // The target, not the animation, so lines do not reflow while the cover moves over.
+                    let q = at(true, false);
+                    let body = b.rect([q[QUEUE], q[QUEUE + 1], q[QUEUE + 2], q[QUEUE + 3]]);
+                    (body, body.expand2(vec2(GLOW_ROOM, 0.)), if b.h < 600. { 1. } else { 1.5 })
                 } else {
                     // The wrap width follows the target, not the animation, so lines do not reflow while panels move.
                     let body = b.rect(if tall { [60., 370., self.im.wrap, b.h - 685.] } else { [v[LEFT] + v[LEFT + 1] + 57., 90., self.im.wrap, 750.] });
@@ -668,7 +782,7 @@ impl App {
             crate::glass::new_layer(ui.ctx());
         }
         let modes = [(icon!("shuf"), pl.shuffle), (if pl.repeat == 2 { icon!("rep1") } else { icon!("rep") }, pl.repeat != 0)];
-        for (i, (ic, on)) in modes.into_iter().enumerate() {
+        for (i, (ic, on)) in modes.into_iter().enumerate().filter(|_| !hand) {
             let at = pos2(xs[i], row);
             if liquid {
                 let rect = Rect::from_center_size(at, vec2(44., 44.) * s);
@@ -719,12 +833,14 @@ impl App {
         } else {
             (x0, x1, at_y(v[VOL]))
         };
-        icon(ui, icon!("vlo"), pos2(a + 9. * s, vy), 20. * s, white(0.85));
-        icon(ui, icon!("vhi"), pos2(z - 9. * s, vy), 20. * s, white(0.85));
-        let vol_rect = Rect::from_min_max(pos2(a + 28. * s, vy - 2.5 * s), pos2(z - 28. * s, vy + 2.5 * s));
-        if let Some(v) = bar(ui, "im-vol", vol_rect, white(0.25), white(1.), self.volume, false, &[]) {
-            self.volume = v;
-            pl.engine.set_volume(v * fade_k);
+        let vol_rect = if hand { Rect::NOTHING } else { Rect::from_min_max(pos2(a + 28. * s, vy - 2.5 * s), pos2(z - 28. * s, vy + 2.5 * s)) };
+        if !hand {
+            icon(ui, icon!("vlo"), pos2(a + 9. * s, vy), 20. * s, white(0.85));
+            icon(ui, icon!("vhi"), pos2(z - 9. * s, vy), 20. * s, white(0.85));
+            if let Some(v) = bar(ui, "im-vol", vol_rect, white(0.25), white(1.), self.volume, false, &[]) {
+                self.volume = v;
+                pl.engine.set_volume(v * fade_k);
+            }
         }
         // The scrubber and volume rows, so the phone's card knows a press there is the slider's and not a swipe.
         ui.ctx().data_mut(|d| {
@@ -741,13 +857,15 @@ impl App {
         let by_alts = self.pl.has_alt_lyrics();
         let mut cycle = None;
         let q = self.pl.quality_label();
-        if q.is_some() || by.is_some() {
+        // In the hand it sits under the lyrics, the one place with room.
+        if (q.is_some() || by.is_some()) && (!hand || self.im.lyrics) {
             let ic = q.as_ref().map(|q| q.0);
             let label = [q.map(|q| q.1), by].into_iter().flatten().collect::<Vec<_>>().join(" · ");
             let f = font(12. * s);
             let pad = if ic.is_some() { 20. * s } else { 0. };
-            let x = full.center().x - (text_w(&p, &label, f.clone()) + pad) / 2.;
-            let y = full.max.y - 20. * s;
+            let mid = if hand { b.rect([v[QUEUE], 0., v[QUEUE + 2], 0.]).center().x } else { full.center().x };
+            let x = mid - (text_w(&p, &label, f.clone()) + pad) / 2.;
+            let y = full.max.y - 20. * s - if hand { insets[1] / 2. } else { 0. };
             if let Some(ic) = ic {
                 icon(ui, ic, pos2(x + 7. * s, y), 13. * s, white(0.65));
             }
@@ -774,6 +892,11 @@ impl App {
             self.im.list.followed = None;
         }
 
+        // The party / lyrics strip sits under the transport, drawn by the phone's own code.
+        if hand && strip > 0. {
+            self.room_strip(ui, Rect::from_min_size(pos2(x0, at_y(v[ROW]) + 40.), vec2(w, crate::phone::party_ui::ROOM_H)));
+        }
+
         // Top bar: leave, song/video, then the panel toggles.
         let top = full.min.y + 50. * s;
         let edge = 62. * s;
@@ -784,7 +907,23 @@ impl App {
         if liquid {
             crate::glass::new_layer(ui.ctx());
         }
-        let leave = disc(ui, &th, "im-leave", pos2(full.min.x + edge, top), icon!("shrink"), false, s).tip(&th, "Leave fullscreen (Esc)").clicked();
+        let leave;
+        if hand {
+            leave = self.hand_rail(ui, full, insets[0], videos && song_wide);
+        } else {
+        // Across a desk the top buttons fade away once nobody has touched the screen for a while.
+        if crate::phone::is_phone() {
+            let (id, now) = (ui.scope_id().with("im-idle"), ctx.input(|i| i.time));
+            let touched = ctx.input(|i| i.pointer.any_down());
+            let last = ctx.data(|d| d.get_temp::<f64>(id)).filter(|_| !touched && !snap).unwrap_or(now);
+            ctx.data_mut(|d| d.insert_temp(id, last));
+            let awake = now - last < 5.;
+            if awake {
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(5. - (now - last)));
+            }
+            ui.multiply_opacity(ctx.calm_bool(id.with("k"), awake, 0.4));
+        }
+        leave = disc(ui, &th, "im-leave", pos2(full.min.x + edge, top), icon!("shrink"), false, s).tip(&th, "Leave fullscreen (Esc)").clicked();
         if videos && song_wide {
             // A party pill leaves no room beside it on the narrow board: take a second line.
             let y = if tall && self.party.room.is_some() { top + 52. * s } else { top };
@@ -900,8 +1039,12 @@ impl App {
             self.party_button(&mut pu, anchor.x, anchor.y, true);
             self.party_btn = tf * self.party_btn;
         }
+        }
 
-        if leave {
+        if leave && crate::phone::is_phone() && !hand {
+            // Back to the touch player, not all the way out.
+            self.im.desk_to = false;
+        } else if leave {
             self.close_immersive(&ctx);
         }
         if open_title {
@@ -916,6 +1059,125 @@ impl App {
         }
         if let Some((btn, m)) = menu {
             self.toggle_menu(btn, m);
+        }
+    }
+
+    /// The phone's wide player: the card's grab handle on top, and everything that is not transport in a rail under the right thumb.
+    /// Returns whether leave was tapped.
+    fn hand_rail(&mut self, ui: &mut egui::Ui, full: Rect, top: f32, video: bool) -> bool {
+        let grab = pos2(full.center().x, full.min.y + top + 10.);
+        ui.painter().rect_filled(Rect::from_center_size(grab, vec2(40., 5.)), rad(2.5), white(0.4));
+        let leave = press(ui, "im-leave", Rect::from_center_size(grab, vec2(120., 28.))).clicked();
+        let (lyr, que) = (self.im.lyrics, self.im.queue && !self.im.lyrics);
+        let repeat = if self.pl.repeat == 2 { icon!("rep1") } else { icon!("rep") };
+        let mut items = vec![(0, icon!("lyr"), lyr), (1, icon!("que"), que), (2, icon!("shuf"), self.pl.shuffle), (3, repeat, self.pl.repeat != 0)];
+        if video {
+            items.push((4, icon!("vid"), self.video_on));
+        }
+        if self.opts.viz_style > 0 {
+            items.push((5, icon!("viz"), self.im.viz));
+        }
+        // Desk mode needs a screen big enough to watch from across a room.
+        if full.width().min(full.height()) >= 600. {
+            items.push((6, icon!("tv"), false));
+        }
+        let size: f32 = if full.height() < 600. { 46. } else { 56. };
+        let x = full.max.x - rail_w(full.height()) / 2. - 4.;
+        let pill = Rect::from_center_size(pos2(x, full.center().y), vec2(size + 10., items.len() as f32 * size + 12.));
+        let p = ui.painter().clone();
+        p.rect_filled(pill, rad(pill.width() / 2.), white(0.09));
+        p.rect_stroke(pill, rad(pill.width() / 2.), egui::Stroke::new(1., white(0.11)), egui::StrokeKind::Inside);
+        for (n, (key, ic, on)) in items.into_iter().enumerate() {
+            let at = pos2(x, pill.min.y + 6. + size * (n as f32 + 0.5));
+            if on {
+                p.circle_filled(at, size / 2. - 3., white(0.2));
+            }
+            if !glyph_button(ui, ("im-rail", key), at, size, ic, 22., white(if on { 1. } else { 0.8 })).clicked() {
+                continue;
+            }
+            match key {
+                0 => (self.im.lyrics, self.im.queue) = (!lyr, false),
+                1 => (self.im.lyrics, self.im.queue) = (false, !que),
+                2 => self.pl.toggle_shuffle(),
+                3 => self.pl.toggle_repeat(),
+                4 => self.video_on = !self.video_on,
+                5 => self.im.viz = !self.im.viz,
+                _ => self.im.desk_to = true,
+            }
+        }
+        leave
+    }
+
+    /// The contents of a tablet's card, around the cover the mini player draws: title, scrubber, transport, and either the
+    /// cover or the queue above them. `a` is their opacity.
+    pub(crate) fn phone_card(&mut self, ui: &mut egui::Ui, rect: Rect, a: f32) {
+        let ctx = ui.ctx().clone();
+        let app_theme = self.t;
+        self.t = self.theme_for(true);
+        let mut ui = App::region(ui, rect);
+        let ui = &mut ui;
+        ui.set_opacity(a);
+        let p = ui.painter().clone();
+        let q = crate::app::anim(&ctx, "card-queue", self.phone.anim.card_queue);
+        let at = |x: f32, y: f32| rect.min + vec2(x, y);
+        p.rect_filled(Rect::from_center_size(at(rect.width() / 2., 10.), vec2(40., 5.)), rad(2.5), white(0.4));
+
+        let (title, artist) = self.pl.song().map_or_else(Default::default, |s| (s.title.clone(), s.artist_line().to_string()));
+        let tx = at(lerp(28.0..=92., q), lerp(286.0..=42., q));
+        let tw = rect.max.x - 28. - tx.x;
+        trunc(&p, tx, tw, &title, font_w(lerp(19.0..=16., q), Weight::Bold), white(1.));
+        trunc(&p, tx + vec2(0., 23.), tw, &artist, font(13.), white(0.7));
+
+        let mut menu = None;
+        if q > 0.5 {
+            let area = Rect::from_min_max(at(20., 96.), at(rect.width() - 20., 312.));
+            // ponytail: follows the finger without a fling; the full screen's queue has one.
+            if ui.interact(area, ui.scope_id().with("card-q-drag"), Sense::drag()).dragged() {
+                let dy = crate::phone::scroll::dy(&ctx);
+                ctx.input_mut(|i| i.smooth_scroll_delta.y += dy);
+            }
+            let mut list = App::region(ui, area);
+            list.set_opacity(a * (2. * q - 1.));
+            menu = self.immersive_queue(&mut list, area, 0.9, true);
+        }
+
+        let dur = self.pl.dur();
+        let scrub = Rect::from_min_size(at(28., 334.), vec2(rect.width() - 56., 6.));
+        if let Some(f) = bar(ui, "card-scrub", scrub, white(0.25), white(1.), self.pl.frac(), true, &self.pl.engine.cached(dur)) {
+            self.pl.pos = f * dur;
+            self.pl.scrub = true;
+        } else if self.pl.scrub {
+            self.pl.scrub = false;
+            self.pl.seek(self.pl.pos);
+        }
+        let row = |x: f32, y: f32| at(rect.width() / 2. + x, y);
+        if glyph_button(ui, "card-prev", row(-84., 376.), 52., icon!("rw"), 26., white(1.)).clicked() {
+            self.pl.prev(&ctx);
+        }
+        if play_button(ui, "card-play", row(0., 376.), 56., 34., white(1.), self.pl.playing).clicked() {
+            self.pl.toggle(&ctx);
+        }
+        if glyph_button(ui, "card-next", row(84., 376.), 52., icon!("ff"), 26., white(1.)).clicked() {
+            self.pl.next(&ctx);
+        }
+        if glyph_button(ui, "card-lyr", row(-140., 416.), 40., icon!("lyr"), 20., white(0.85)).clicked() {
+            // Lyrics need the room: straight to the full screen with them.
+            (self.im.lyrics, self.im.queue, self.view) = (true, false, PlayerView::Lyrics);
+            self.phone.anim.open();
+        }
+        if self.phone.anim.card_queue {
+            p.circle_filled(row(0., 416.), 17., white(0.2));
+        }
+        if glyph_button(ui, "card-que", row(0., 416.), 40., icon!("que"), 20., white(0.85)).clicked() {
+            self.phone.anim.card_queue = !self.phone.anim.card_queue;
+        }
+        if glyph_button(ui, "card-full", row(140., 416.), 40., icon!("expand"), 20., white(0.85)).clicked() {
+            self.view = PlayerView::Art;
+            self.phone.anim.open();
+        }
+        self.t = app_theme;
+        if let Some(m) = menu {
+            self.toggle_menu(None, m);
         }
     }
 
@@ -1060,6 +1322,19 @@ mod tests {
             assert_eq!(v[MEDIA], bw - v[LEFT] - v[LEFT + 1]);
         }
         assert_eq!(layout(false, true, true, None, 1600., BOARD.y)[QUEUE], 1230.);
+    }
+
+    #[test]
+    fn the_hand_layout_fits_its_screen() {
+        for (w, h) in [(915., 411.), (1280., 800.), (800., 600.)] {
+            for (panel, strip) in [(false, 0.), (true, 0.), (false, 52.), (true, 52.)] {
+                let v = hand_layout(panel, None, w, h, [24., 24.], strip);
+                assert!(v[MEDIA] >= 0. && v[MEDIA] + v[MEDIA + 2] <= w - rail_w(h), "{w}x{h} {panel} cover");
+                assert!(v[ROW] + 28. + strip <= h, "{w}x{h} {panel} transport {}", v[ROW]);
+                assert!(!panel || v[LEFT] + v[LEFT + 1] <= v[QUEUE], "{w}x{h} overlap");
+                assert!(v[QUEUE] + v[QUEUE + 2] <= w - rail_w(h));
+            }
+        }
     }
 
     #[test]

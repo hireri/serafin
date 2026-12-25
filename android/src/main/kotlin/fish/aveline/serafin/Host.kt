@@ -420,6 +420,12 @@ class SerafinActivity : NativeActivity() {
 
     private var back: OnBackInvokedCallback? = null
 
+    /** Rust: keeps the screen on while a docked tablet plays. */
+    fun setAwake(on: Boolean) = runOnUiThread {
+        val keep = android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+        if (on) window.addFlags(keep) else window.clearFlags(keep)
+    }
+
     /**
      * Rust: whether BACK has something in the app to close. Registered only then, so that otherwise the system takes the gesture with its own
      * back-to-home preview. The gesture's progress is Android 14+; 13 only says it happened, and older versions send the key.

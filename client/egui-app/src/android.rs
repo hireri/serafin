@@ -337,6 +337,15 @@ pub fn set_back(on: bool) {
     }
 }
 
+static AWAKE_ON: AtomicUsize = AtomicUsize::new(0);
+
+/// Keeps the screen from timing out.
+pub fn set_awake(on: bool) {
+    if AWAKE_ON.swap(on as usize, Ordering::Relaxed) != on as usize {
+        call_activity("setAwake", "(Z)V", &[jni::objects::JValue::Bool(on as u8)]);
+    }
+}
+
 /// Kotlin's back callback. `phase`: 0 progressed, 1 cancelled, 2 invoked.
 #[no_mangle]
 pub extern "system" fn Java_fish_aveline_serafin_Playback_nativeBack(_env: jni::JNIEnv, _class: jni::objects::JClass, phase: jni::sys::jint, progress: jni::sys::jfloat) {

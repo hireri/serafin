@@ -134,12 +134,13 @@ impl App {
         let ws: Vec<f32> = labels.iter().map(|l| text_w(ui.painter(), l, font(14.)) + 36.).collect();
         let total = ws.iter().sum::<f32>() + 8. * labels.len().saturating_sub(1) as f32 + 2. * PAD;
         let off = hscroll(ui, ui.scope_id().with(("chips", key)), row, total, false);
-        let p = ui.painter().with_clip_rect(row.expand2(vec2(0., 16.)).intersect(ui.clip_rect()));
+        let bed = super::layout::across(ui, row);
+        let p = ui.painter().with_clip_rect(bed.expand2(vec2(0., 16.)).intersect(ui.clip_rect()));
         let (mut x, mut sel) = (row.min.x + PAD - off, current);
         for (i, l) in labels.iter().enumerate() {
             let b = Rect::from_min_size(pos2(x, y), vec2(ws[i], 38.));
             x += ws[i] + 8.;
-            if !b.intersects(row) {
+            if !b.intersects(bed) {
                 continue;
             }
             let on = i == current;
@@ -203,14 +204,14 @@ impl App {
         let ws: Vec<f32> = items.iter().map(|it| crate::live::art_size(it, CARD).x).collect();
         let total = ws.iter().sum::<f32>() + 12. * items.len().saturating_sub(1) as f32 + 2. * PAD;
         let off = hscroll(ui, ui.scope_id().with(("shelf", title)), row, total, false);
-        let p = ui.painter().with_clip_rect(row.intersect(ui.clip_rect()));
+        let p = ui.painter().with_clip_rect(super::layout::across(ui, row).intersect(ui.clip_rect()));
         let badge = crate::sources::mixed(items.iter().map(|i| i.src()));
         let mut x = row.min.x + PAD - off;
         for (n, it) in items.iter().enumerate() {
             let w = ws[n];
             let cell = Rect::from_min_size(pos2(x, row.min.y), vec2(w, row.height()));
             x += w + 12.;
-            if !cell.intersects(row) {
+            if !cell.intersects(super::layout::across(ui, row)) {
                 continue;
             }
             let r = ui.interact(cell.intersect(row), ui.scope_id().with(("card", title, n)), Sense::click());
@@ -375,8 +376,9 @@ impl App {
         let period = cols as f32 * (S + G);
         let off = hscroll(ui, ui.scope_id().with("mosaic"), row, period, true);
         let first = (off / (S + G)).floor() as i32;
-        let p = ui.painter().with_clip_rect(row.intersect(ui.clip_rect()));
-        let mut c = first;
+        let p = ui.painter().with_clip_rect(super::layout::across(ui, row).intersect(ui.clip_rect()));
+        // One more to the left: it shows under a rail.
+        let mut c = first - 1;
         loop {
             let x = row.min.x + PAD + c as f32 * (S + G) - off;
             if x > row.max.x {
@@ -562,10 +564,10 @@ impl App {
         let mosaic = rest.iter().skip(1).position(|s| s.items.iter().filter(|i| i.r#type != "song" && i.r#type != "artist" && !crate::live::is_wide_item(i)).count() >= 8).map(|i| i + 1);
         let jump = rest.iter().position(|s| s.items.iter().filter(|i| i.r#type == "song").count() >= 3 && kind.is_empty());
         let (area, pend) = super::scroll::pre(ui, ("phone-home", self.home_chip), dev_scroll(ScrollArea::vertical().id_salt(("phone-home", self.home_chip)).auto_shrink(false).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)), false, pr.grabbing);
-        let po = area.show(&mut App::region(ui, rect), |ui| {
+        let po = area.show(&mut super::layout::page_region(ui, rect), |ui| {
             ui.spacing_mut().item_spacing = vec2(0., 0.);
             let lit = lead.as_ref().and_then(|l| l.0.thumbnail.clone()).or_else(|| secs.unwrap_or_default().iter().flat_map(|s| &s.items).find_map(|i| i.thumbnail.clone()));
-            let sky = super::layout::screen(ui.ctx()).intersect(Rect::everything_right_of(rect.min.x)).intersect(Rect::everything_left_of(rect.max.x));
+            let sky = super::layout::screen(ui.ctx()).intersect(Rect::everything_right_of(super::layout::bleed(ui.ctx(), rect).min.x)).intersect(Rect::everything_left_of(rect.max.x));
             self.page_light(ui, None, sky, sky.min.y + ui.cursor().min.y - rect.min.y, lit.as_deref());
             let (from, y) = (mark(ui), ui.cursor().min.y);
             self.phone_home_head(ui, rect, user.as_ref());

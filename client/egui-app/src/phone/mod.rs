@@ -121,7 +121,7 @@ impl App {
             Some("glassbench") => return glasslab::bench(ui, &t, full),
             _ => {}
         }
-        // Dev: SERAFIN_PHONE_SEARCH=text opens search with that text, SERAFIN_PHONE_TAB=lib|hist picks the tab, SERAFIN_PHONE_OPEN=1 opens the player.
+        // Dev: SERAFIN_PHONE_SEARCH=text opens search with that text, SERAFIN_PHONE_TAB=lib|hist picks the tab, SERAFIN_PHONE_OPEN=1 opens the player, SERAFIN_PHONE_CARD=1|queue the tablet card.
         if !std::mem::replace(&mut self.phone.dock.dev, true) {
             if let Ok(q) = std::env::var("SERAFIN_PHONE_SEARCH") {
                 self.phone.dock.q = q;
@@ -132,6 +132,9 @@ impl App {
                 Ok("hist") => self.phone_tab(shell::Tab::History),
                 Ok("settings") => self.go(crate::app::Route::Settings),
                 _ => {}
+            }
+            if let Ok(v) = std::env::var("SERAFIN_PHONE_CARD") {
+                (self.phone.anim.c.x, self.phone.anim.c.to, self.phone.anim.card_queue) = (1., 1., v == "queue");
             }
             if std::env::var_os("SERAFIN_PHONE_OPEN").is_some() {
                 self.phone.anim.p.to = 1.;
@@ -160,13 +163,14 @@ impl App {
         }
         let ime = motion::tick(&ctx, egui::Id::NULL.with("ime"), raw_ime, motion::P);
         self.phone.anim.lift = lift;
+        let left = full.min.x + if layout::rail(full) { layout::RAIL_W } else { 0. };
         // One-time setup has the screen to itself, with Home getting ready behind it.
         if self.in_setup() {
             if self.setup.as_ref().is_some_and(|s| s.wants_home()) {
                 let was = scroll::set_inert(&ctx, true);
                 let mut under = ui.new_child(egui::UiBuilder::new().max_rect(full));
                 scroll::mute(&mut under);
-                self.phone_content(&mut under, Rect::from_min_max(pos2(full.min.x, full.min.y + m.top), full.max), None);
+                self.phone_content(&mut under, Rect::from_min_max(pos2(left, full.min.y + m.top), full.max), None);
                 scroll::set_inert(&ctx, was);
             }
             // Back closes a sheet, else turns a page back (`setup_phone`), else leaves the app.
@@ -186,7 +190,7 @@ impl App {
 
         // Page area: below the status bar, down to the screen's edge (pages leave room for the dock themselves).
         let top = full.min.y + m.top;
-        let page = Rect::from_min_max(pos2(full.min.x, top), full.max);
+        let page = Rect::from_min_max(pos2(left, top), full.max);
         self.phone_search_tick(&ctx);
         if self.ctx_menu.is_none() {
             ctx.data_mut(|d| d.remove::<crate::theme::Theme>(player::menu_theme_id()));
@@ -210,14 +214,16 @@ impl App {
         let (k, dk) = self.phone_dock(ui, full, lift - 170. * crate::onboarding::aside(&ctx), e, ime);
         self.phone.anim.dock_k = dk;
         // The mini player shares the dock's capture; where it covers the dock, the overlap takes its own.
-        self.phone_mini(ui, full, 0., shell::lift_for_ime(full, ime, lift) * k);
+        // Sideways the player steps aside with the rail while the keyboard is up.
+        let typing = layout::rail(full) && ime > 0.;
+        self.phone_mini(ui, full, typing as u8 as f32, shell::lift_for_ime(full, ime, lift) * k);
         crate::glass::new_layer(&ctx);
         self.phone_player(ui, full);
         self.setup_phone(ui, full, ime);
 
         // What the desktop frame draws after the layout: sheets, popups, toasts.
         let ck = self.phone.dock.collapse_k;
-        let base_lift = if self.pl.song().is_some() { egui::lerp((94. + 64. - 16.)..=70., ck) } else { egui::lerp(70.0..=62., ck) };
+        let base_lift = if self.pl.song().is_some() { egui::lerp((mini::BOTTOM + mini::H_MINI - 16.)..=70., ck) } else { egui::lerp(70.0..=62., ck) };
         crate::toast::set_phone_lift(lift + (1. - e) * base_lift);
         crate::toast::show(&ctx, &t, 0.);
         self.image_viewer(&ctx);
@@ -344,7 +350,8 @@ impl App {
             if swipe.is_none() && x == to {
                 d.slide = None;
             } else {
-                let w = page.width();
+                let full = layout::bleed(&ctx, page.with_min_y(layout::screen(&ctx).min.y));
+                let w = full.width();
                 let under_dx = nav::under_dx(x, w);
                 // The page being arrived at takes touches at once (`phone_draw` mutes the other); under a finger neither does.
                 let was = scroll::set_inert(&ctx, swipe.is_some());
@@ -353,7 +360,6 @@ impl App {
                     self.phone_draw(ui, page, under_dx, &below);
                 }
                 let under = morph::between(&ctx);
-                let full = page.with_min_y(layout::screen(&ctx).min.y);
                 ui.painter().rect_filled(full, 0., nav::shade(x));
                 let r = full.translate(vec2(x * w, 0.));
                 ui.painter().with_clip_rect(full).rect_filled(r, 0., self.t.s0);
@@ -392,7 +398,7 @@ impl App {
             self.phone_draw(ui, page, 0., &here);
             1. - crate::gfx::ease_out(((at - OUT) / IN).min(1.) as f32)
         };
-        let full = page.with_min_y(layout::screen(&ctx).min.y);
+        let full = layout::bleed(&ctx, page.with_min_y(layout::screen(&ctx).min.y));
         let same_bar = !has_detail_header(from == 3, loc.route(), loc.id().is_some()) && !has_detail_header(here.search(), here.route(), here.id().is_some());
         let veil = self.t.s0.gamma_multiply(hidden);
         if same_bar {
@@ -413,7 +419,7 @@ impl App {
 
     fn phone_draw_as(&mut self, ui: &mut egui::Ui, page: Rect, dx: f32, loc: &crate::app::Loc, key: usize, tab: shell::Tab) {
         let r = page.translate(vec2(dx, 0.));
-        let full = page.with_min_y(layout::screen(ui.ctx()).min.y);
+        let full = layout::bleed(ui.ctx(), page.with_min_y(layout::screen(ui.ctx()).min.y));
         let r_full = full.translate(vec2(dx, 0.));
         let mut c = ui.new_child(egui::UiBuilder::new().id_salt(("phone-page", key == 3, tab.index(), loc.salt())).max_rect(r_full));
         c.set_clip_rect(r_full.intersect(full));
@@ -437,7 +443,11 @@ impl App {
         use shell::Tab;
         if key == 3 {
             self.phone_search(ui, page);
-            return self.phone_page_top_bar(ui, page);
+            self.phone_page_top_bar(ui, page);
+            if layout::rail(layout::screen(ui.ctx())) {
+                self.phone_search_field(ui, page);
+            }
+            return;
         }
         if self.route == crate::app::Route::Settings {
             return self.phone_settings_page(ui, page);
@@ -459,11 +469,11 @@ impl App {
         let status_top = layout::screen(ui.ctx()).min.y;
         let bar = Rect::from_min_size(page.min, vec2(page.width(), shell::TOP_H));
         // Only the status bar's own text is protected: the page scrolls on under the floating picture.
-        let status = Rect::from_min_max(pos2(page.min.x, status_top), pos2(page.max.x, page.min.y));
+        let status = layout::bleed(ui.ctx(), Rect::from_min_max(pos2(page.min.x, status_top), pos2(page.max.x, page.min.y)));
         // At the top of Home there is only its light under the status bar.
         let k = if self.route == crate::app::Route::Home { (self.phone.home_off / 24.).clamp(0., 1.) } else { 1. };
         ui.painter().rect_filled(status, 0., self.t.s0.gamma_multiply(0.8 * k));
-        crate::gfx::fade_up(ui.painter(), Rect::from_min_size(status.left_bottom(), vec2(page.width(), 10.)), self.t.s0.gamma_multiply(0.8 * k));
+        crate::gfx::fade_up(ui.painter(), Rect::from_min_size(status.left_bottom(), vec2(status.width(), 10.)), self.t.s0.gamma_multiply(0.8 * k));
         if crate::glass::liquid_on() {
             crate::glass::new_layer(ui.ctx());
         }

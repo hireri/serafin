@@ -111,7 +111,8 @@ impl App {
     /// The settings route: root list and category push navigation, drawn inside the normal page layer.
     pub(crate) fn phone_settings_page(&mut self, ui: &mut Ui, page: Rect) {
         let ctx = ui.ctx().clone();
-        let full = page.with_min_y(screen(&ctx).min.y);
+        let full = super::layout::bleed(&ctx, page.with_min_y(screen(&ctx).min.y));
+        let inset = page.min.x - full.min.x;
         let mut st = ST.with(|s| std::mem::take(&mut *s.borrow_mut()));
         if !std::mem::replace(&mut st.dev, true) {
             if let Some(c) = std::env::var("SERAFIN_PHONE_SETTINGS").ok().filter(|c| !c.is_empty()) {
@@ -127,7 +128,7 @@ impl App {
         let mut close = false;
         let mut nav = std::mem::take(&mut st.nav);
         nav.show(ui, &t, Id::unique("phone-settings-nav"), full, swipe, |ui, c| {
-            let r = Rect::from_min_max(pos2(ui.max_rect().min.x, page.min.y), ui.max_rect().max);
+            let r = Rect::from_min_max(pos2(ui.max_rect().min.x + inset, page.min.y), ui.max_rect().max);
             match c {
                 None => close |= self.settings_screen(ui, r, None, &mut st),
                 Some(c) => pop |= self.settings_screen(ui, r, Some(*c), &mut St::default()),
@@ -166,7 +167,7 @@ impl App {
         let (area, pend) = scroll::pre(ui, id, area, false, false);
         let mut reset = false;
         let mut go = None;
-        let po = area.show(&mut App::region(ui, rect), |ui| {
+        let po = area.show(&mut super::layout::page_region(ui, rect), |ui| {
             ui.spacing_mut().item_spacing = vec2(0., 0.);
             let (_, virt) = ui.allocate_space(vec2(rect.width(), h));
             let mut y = virt.min.y + BAR_H;
@@ -227,24 +228,26 @@ impl App {
         let p = ((po.state.clamped_offset().y - 4.) / 40.).clamp(0., 1.);
         let bar = Rect::from_min_size(rect.min, vec2(rect.width(), BAR_H));
         let pt = ui.painter();
+        let bed = super::layout::bleed(&ctx, bar);
         if crate::glass::liquid_on() {
             if p > 0.01 {
-                let scrim = Rect::from_min_max(pos2(bar.min.x, full.min.y), pos2(bar.max.x, bar.max.y + 18.));
+                let scrim = Rect::from_min_max(pos2(bed.min.x, full.min.y), pos2(bar.max.x, bar.max.y + 18.));
                 crate::gfx::fade_up(pt, scrim, t.s0.gamma_multiply(0.90 * p));
             }
             crate::glass::new_layer(&ctx);
         } else {
-            pt.rect_filled(bar.with_min_y(full.min.y), 0., t.s0.gamma_multiply(p));
-            pt.hline(bar.x_range(), bar.max.y, egui::Stroke::new(1., t.s2.gamma_multiply(p)));
+            pt.rect_filled(bed.with_min_y(full.min.y), 0., t.s0.gamma_multiply(p));
+            pt.hline(bed.x_range(), bar.max.y, egui::Stroke::new(1., t.s2.gamma_multiply(p)));
         }
+        let (bx, tx) = super::layout::back_x(&ctx, bar.min.x, 42., 10.);
         if let Some(c) = cat {
             // About's own heading, the app's name, sits lower: it has to be gone first.
             let p = if c == Cat::About { ((po.state.clamped_offset().y - 210.) / 30.).clamp(0., 1.) } else { p };
-            pt.text(pos2(bar.min.x + 56., bar.center().y), Align2::LEFT_CENTER, c.title(), font_w(18., Weight::Bold), t.tx.gamma_multiply(p));
+            pt.text(pos2(tx, bar.center().y), Align2::LEFT_CENTER, c.title(), font_w(18., Weight::Bold), t.tx.gamma_multiply(p));
         } else {
-            pt.text(pos2(bar.min.x + 56., bar.center().y), Align2::LEFT_CENTER, "Settings", font_w(18., Weight::Bold), t.tx.gamma_multiply(p));
+            pt.text(pos2(tx, bar.center().y), Align2::LEFT_CENTER, "Settings", font_w(18., Weight::Bold), t.tx.gamma_multiply(p));
         }
-        let b = Rect::from_center_size(pos2(bar.min.x + 28., bar.center().y), vec2(42., 42.));
+        let b = Rect::from_center_size(pos2(bx, bar.center().y), vec2(42., 42.));
         let hit = liquid::icon_button(ui, &t, ("settings-back", cat), b, icon!("back"), 24., MaterialKind::Regular, None, t.tx);
         hit.clicked() || scroll::touch_hold_tap(ui, hit.rect).1
     }

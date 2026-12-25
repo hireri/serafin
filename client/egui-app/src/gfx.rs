@@ -273,6 +273,8 @@ pub fn tween(ctx: &Context, id: egui::Id, target: f32, secs: f32, ease: impl Fn(
     let (from, to, t0) = ctx.data(|d| d.get_temp::<(f32, f32, f64)>(id)).unwrap_or((target, target, f64::NEG_INFINITY));
     let k = |t0: f64| if secs <= 0. { 1. } else { ((now - t0) / secs as f64).clamp(0., 1.) as f32 };
     let (from, t0) = if to != target { (egui::lerp(from..=to, ease(k(t0))), now) } else { (from, t0) };
+    // A jump leaves nothing to resume once `secs` is back.
+    let from = if secs <= 0. { target } else { from };
     ctx.data_mut(|d| d.insert_temp(id, (from, target, t0)));
     if k(t0) < 1. {
         ctx.request_repaint();

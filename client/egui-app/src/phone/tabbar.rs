@@ -1,14 +1,14 @@
 //! Phone UI: the floating glass tab bar ported from rust-glass's `TabBar`. The selection is a thumb that swells under
 //! the finger, lifts into a clear blob while dragged, stretches with acceleration and snaps to the nearest tab.
-//! Geometry and motion follow rust-glass: pitch 77, pill 86x54, lifted blob 112x77, rubber band 10.
+//! Size and motion follow rust-glass: pitch 77, pill 86x54, lifted blob 112x77, rubber band 10.
 
 use super::liquid::{dt, rubber_band, spring, PillMotion, Tuning};
 use crate::gfx::{rad, Weight};
 use crate::theme::{mix as cmix, Theme};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, Id, Pos2, Rect, Sense, Ui};
 
-const PITCH: f32 = 100.;
-const PILL: egui::Vec2 = vec2(105., 56.);
+const PITCH: f32 = 77.;
+const PILL: egui::Vec2 = vec2(86., 54.);
 const PAD: f32 = 4.;
 const DRAG_SLOP: f32 = 8.0;
 
@@ -74,7 +74,7 @@ fn draw_tab_p(
     label_a: f32,
 ) {
     let size = vec2(icon_px * scale_h * k * icon_scale, icon_px * scale_h * k * icon_scale);
-    let iy = lerp(cy - 7.5 * scale_h * k, cy, icon_y_t);
+    let iy = lerp(cy - 6.5 * scale_h * k, cy, icon_y_t);
     if filled && outline_mix > 0.01 && tabs[i].2 != tabs[i].1 {
         let t = outline_mix.clamp(0.0, 1.0);
         if t < 0.99 {
@@ -87,10 +87,10 @@ fn draw_tab_p(
     }
     if label_a > 0.01 {
         painter.text(
-            pos2(x, cy + 14.5 * scale_h * k),
+            pos2(x, cy + 15. * scale_h * k),
             Align2::CENTER_CENTER,
             tabs[i].0,
-            crate::gfx::font_w(10.5 * scale_h * k, Weight::Semi),
+            crate::gfx::font_w(10. * scale_h * k, Weight::Semi),
             color.gamma_multiply(label_a),
         );
     }
@@ -101,10 +101,15 @@ pub(crate) static FORCE_HELD: std::sync::atomic::AtomicBool = std::sync::atomic:
 
 const GAP: f32 = 10.;
 
+/// rust-glass's width for a bar of `n` tabs.
+pub(crate) fn bar_width(n: usize) -> f32 {
+    PITCH * (n.max(1) - 1) as f32 + PILL.x + PAD * 2.
+}
+
 /// A tab bar of `n` tabs and the separate search circle beside it, centered together on `center`.
 /// Returns `(bar rect, search circle rect)`.
 pub(crate) fn layout(center: Pos2, n: usize) -> (Rect, Rect) {
-    let bar_w = PITCH * (n.max(1) - 1) as f32 + PILL.x + PAD * 2.;
+    let bar_w = bar_width(n);
     let h = PILL.y + PAD * 2.;
     let left = center.x - (bar_w + GAP + h) * 0.5;
     (
@@ -115,7 +120,8 @@ pub(crate) fn layout(center: Pos2, n: usize) -> (Rect, Rect) {
 
 /// Shows the tab bar inside `bar`, morphing continuously into a collapsed circle as `collapse` goes `0 → 1`.
 /// `expanded_w` is the bar's full uncollapsed width so tab slots stay anchored while morphing. `search_k` blends the
-/// active icon to its search-focused outline state. `tabs` is `(label, outline_icon, filled_icon)`.
+/// active icon to its search-focused outline state. `tabs` is `(label, outline_icon, filled_icon)`. A bar taller than it is
+/// wide stands upright: the tabs run down it, and the selection moves and stretches along it.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn show(
     ui: &mut Ui,
@@ -138,17 +144,24 @@ pub(crate) fn show(
     let collapse = collapse.clamp(0.0, 1.0);
     let search_k = search_k.clamp(0., 1.);
     let alpha = alpha.clamp(0., 1.);
-    let h = bar.height().max(1.0);
-    let scale_h = (h / 64.0).clamp(0.75, 1.0);
-    let expanded_w = expanded_w.max(bar.width()).max(h);
-    let slot_w = ((expanded_w - PAD * 2.0) / n as f32).max(1.0);
+    let upright = bar.height() > bar.width() * 1.5;
+    // Everything below is worked out along the bar (`along`) and across it, and turned only where it meets the screen.
+    let along = |p: Pos2| if upright { p.y } else { p.x };
+    let turn = |v: egui::Vec2| if upright { vec2(v.y, v.x) } else { v };
+    let len = turn(bar.size()).x;
+    let h = turn(bar.size()).y.max(1.0);
+    let scale_h = (h / 62.0).clamp(0.75, 1.0);
+    let expanded_w = expanded_w.max(len).max(h);
+    // The pill is wider than the distance between tabs, so neighbouring selections overlap a little.
+    let overlap = PILL.x - PITCH;
+    let pitch = ((expanded_w - PAD * 2.0 - overlap) / n as f32).max(1.0);
     let pill_h = (h - PAD * 2.0).max(8.0);
-    let pill_size = vec2((slot_w + 4.0).min(expanded_w - PAD * 2.0).max(pill_h), pill_h);
-    let blob_size = vec2(pill_size.x * 1.24, (h + 16.0 * scale_h).max(pill_size.y + 16.0));
-    let ox = bar.min.x;
+    let pill_size = vec2((pitch + overlap).min(expanded_w - PAD * 2.0).max(pill_h), pill_h);
+    let blob_size = vec2(pill_size.x + 112. - PILL.x, (h + 15.0 * scale_h).max(pill_size.y + 15.0));
+    let ox = along(bar.min);
     let center = bar.center();
-    let at = |i: usize| PAD + slot_w * (i as f32 + 0.5);
-    let nearest = |x: f32| (((x - PAD) / slot_w).floor().max(0.) as usize).min(n - 1);
+    let at = |i: usize| PAD + (pitch + overlap) * 0.5 + pitch * i as f32;
+    let nearest = |x: f32| (((x - at(0)) / pitch).round().max(0.) as usize).min(n - 1);
     let interactive = interactive && alpha > 0.5;
     let collapsed_mode = collapse > 0.5;
     let allow_drag = collapse <= 0.15;
@@ -188,9 +201,9 @@ pub(crate) fn show(
             if allow_drag {
                 if let Some(p) = pointer.filter(|_| held) {
                     if !grab.on {
-                        grab = Grab { off: 0., origin_x: p.x, on: true, dragging: false };
+                        grab = Grab { off: 0., origin_x: along(p), on: true, dragging: false };
                     }
-                    if !grab.dragging && (p.x - grab.origin_x).abs() > DRAG_SLOP {
+                    if !grab.dragging && (along(p) - grab.origin_x).abs() > DRAG_SLOP {
                         grab.dragging = true;
                         grab.off = if (grab.origin_x - ox - state.pos.value).abs() < pill_size.x * 0.5 {
                             grab.origin_x - ox - state.pos.value
@@ -199,7 +212,7 @@ pub(crate) fn show(
                         };
                     }
                     if grab.dragging {
-                        let x = p.x - ox - grab.off;
+                        let x = along(p) - ox - grab.off;
                         let (lo, hi) = (at(0), at(n - 1));
                         dragged = Some(x.clamp(lo, hi) + rubber_band(x - x.clamp(lo, hi), 10.));
                     }
@@ -213,14 +226,19 @@ pub(crate) fn show(
                 grab = Grab::default();
             }
             if r.drag_stopped() || r.clicked() {
-                let p = pointer.map_or(state.pos.value, |p| p.x - ox);
+                let p = pointer.map_or(state.pos.value, |p| along(p) - ox);
                 *selected = if was_dragging { nearest(state.pos.value) } else { nearest(p) };
             }
+            // The tab already on: back to its first page, or out of search.
+            if r.clicked() && *selected == before {
+                action = TabBarAction::Select(before);
+            }
             if r.has_focus() {
-                if ctx.input(|i| i.key_pressed(egui::Key::ArrowRight)) {
+                let (next, prev) = if upright { (egui::Key::ArrowDown, egui::Key::ArrowUp) } else { (egui::Key::ArrowRight, egui::Key::ArrowLeft) };
+                if ctx.input(|i| i.key_pressed(next)) {
                     *selected = (*selected + 1).min(n - 1);
                 }
-                if ctx.input(|i| i.key_pressed(egui::Key::ArrowLeft)) {
+                if ctx.input(|i| i.key_pressed(prev)) {
                     *selected = (*selected).saturating_sub(1);
                 }
             }
@@ -259,21 +277,25 @@ pub(crate) fn show(
     let body = Rect::from_center_size(center, bar.size() * vec2(sx, sy));
     let to_x = |local_x: f32| {
         let x0 = ox + local_x;
-        let x_swelled = center.x + (x0 - center.x) * sx;
-        lerp(x_swelled, body.center().x, collapse_geo)
+        let mid = along(center);
+        let x_swelled = mid + (x0 - mid) * if upright { sy } else { sx };
+        lerp(x_swelled, along(body.center()), collapse_geo)
     };
-    let pill_vis = (1.0 - collapse / 0.45).clamp(0.0, 1.0);
+    let place = |x: f32| if upright { pos2(body.center().x, x) } else { pos2(x, body.center().y) };
+    // Upright the bar stays whole while searching, so there its selection goes instead.
+    let pill_vis = (1.0 - collapse / 0.45).clamp(0.0, 1.0) * if upright { 1. - search_k } else { 1. };
     let label_a = (1.0 - collapse / 0.42).clamp(0.0, 1.0);
     let other_a = (1.0 - collapse / 0.38).clamp(0.0, 1.0);
     let center_y_t = smoothstep(0.0, 0.75, collapse);
-    let active_icon_px = lerp(23.0, 22.0, collapse);
+    let active_icon_px = lerp(28.0, 24.0, collapse);
     let outline_mix = ((search_k - 0.25) / 0.50).clamp(0.0, 1.0);
 
     let drop_w = lerp(pf.size.x, pill_h, collapse);
-    let drop_size = vec2(if pf.lift_mag > 0.01 { drop_w } else { drop_w.min((body.width() - PAD * 2.0).max(pill_h)) }, pf.size.y);
-    let drop = Rect::from_center_size(pos2(to_x(state.pos.value), body.center().y), drop_size);
+    let drop_size = vec2(if pf.lift_mag > 0.01 { drop_w } else { drop_w.min((turn(body.size()).x - PAD * 2.0).max(pill_h)) }, pf.size.y);
+    let drop = Rect::from_center_size(place(to_x(state.pos.value)), turn(drop_size));
     let drop_r = rad(drop_size.y.min(drop_size.x) * 0.5);
-    let drop_corner = crate::glass::stretched((pf.base.x, pf.base.y), (drop_size.x, drop_size.y), lerp(2.18, 2.3, pf.lift_mag));
+    let ((cx, cy), cp) = crate::glass::stretched((pf.base.x, pf.base.y), (drop_size.x, drop_size.y), lerp(2.18, 2.3, pf.lift_mag));
+    let drop_corner = (if upright { (cy, cx) } else { (cx, cy) }, cp);
     let material = pf.material * pill_vis;
     let glass_k = pf.glass_k * pill_vis;
     let bend = pf.bend;
@@ -341,12 +363,12 @@ pub(crate) fn show(
                 i,
                 false,
                 0.0,
-                to_x(at(i)),
-                body.center().y,
+                place(to_x(at(i))).x,
+                place(to_x(at(i))).y,
                 text_c.gamma_multiply(a),
                 1.0,
                 scale_h,
-                if active { active_icon_px } else { 23.0 },
+                if active { active_icon_px } else { 28.0 },
                 icon_scales[i],
                 if active { center_y_t } else { 0.0 },
                 label_a,
@@ -354,10 +376,8 @@ pub(crate) fn show(
         }
         crate::glass::mask_end(&p, body);
     } else if split {
-        for side in [
-            Rect::from_min_max(pos2(body.min.x, body.min.y), pos2(drop.min.x, body.max.y)),
-            Rect::from_min_max(pos2(drop.max.x, body.min.y), pos2(body.max.x, body.max.y)),
-        ] {
+        let sides = if upright { [body.with_max_y(drop.min.y), body.with_min_y(drop.max.y)] } else { [body.with_max_x(drop.min.x), body.with_min_x(drop.max.x)] };
+        for side in sides {
             let cl = side.intersect(clipping);
             if !cl.is_positive() {
                 continue;
@@ -375,12 +395,12 @@ pub(crate) fn show(
                     i,
                     false,
                     0.0,
-                    to_x(at(i)),
-                    body.center().y,
+                    place(to_x(at(i))).x,
+                    place(to_x(at(i))).y,
                     text_c.gamma_multiply(a),
                     1.0,
                     scale_h,
-                    if active { active_icon_px } else { 23.0 },
+                    if active { active_icon_px } else { 28.0 },
                     icon_scales[i],
                     if active { center_y_t } else { 0.0 },
                     label_a,
@@ -401,12 +421,12 @@ pub(crate) fn show(
                 i,
                 active,
                 if active { outline_mix } else { 0.0 },
-                to_x(at(i)),
-                body.center().y,
+                place(to_x(at(i))).x,
+                place(to_x(at(i))).y,
                 col,
                 1.0,
                 scale_h,
-                if active { active_icon_px } else { 23.0 },
+                if active { active_icon_px } else { 28.0 },
                 icon_scales[i],
                 if active { center_y_t } else { 0.0 },
                 label_a,
@@ -437,19 +457,19 @@ pub(crate) fn show(
                 continue;
             }
             let x = to_x(at(i));
-            if x + pill_size.x * 0.5 > drop.min.x && x - pill_size.x * 0.5 < drop.max.x {
+            if x + pill_size.x * 0.5 > along(drop.min) && x - pill_size.x * 0.5 < along(drop.max) {
                 draw_tab_p(
                     &sp,
                     tabs,
                     i,
                     true,
                     if active { outline_mix } else { 0.0 },
-                    x,
-                    body.center().y,
+                    place(x).x,
+                    place(x).y,
                     active_c.gamma_multiply(a),
                     k,
                     scale_h,
-                    if active { active_icon_px } else { 23.0 },
+                    if active { active_icon_px } else { 28.0 },
                     icon_scales[i],
                     if active { center_y_t } else { 0.0 },
                     label_a,

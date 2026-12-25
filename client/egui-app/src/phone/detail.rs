@@ -105,14 +105,15 @@ impl App {
     fn back_row(&mut self, ui: &mut Ui, rect: Rect, title: Option<&str>, more: Option<Target>) {
         let t = self.t;
         let (_, r) = ui.allocate_space(vec2(rect.width(), TOP));
-        let c = pos2(rect.min.x + 8. + 22., r.max.y - 26.);
+        let (bx, tx) = super::layout::back_x(ui.ctx(), rect.min.x, 44., 12.);
+        let c = pos2(bx, r.max.y - 26.);
         let hit = adaptive_icon_button(ui, &t, "detail-back", Rect::from_center_size(c, vec2(44., 44.)), icon!("back"), 24., MaterialKind::Regular, None, None);
         if let Some(title) = title {
             let right = 60.;
-            trunc(ui.painter(), pos2(c.x + 34., c.y), rect.max.x - right - c.x - 34., title, font_w(20., Weight::Bold), t.tx);
+            trunc(ui.painter(), pos2(tx, c.y), rect.max.x - right - tx, title, font_w(20., Weight::Bold), t.tx);
         }
         if let Some(target) = more {
-            let mc = pos2(rect.max.x - 8. - 22., r.max.y - 26.);
+            let mc = pos2(rect.max.x - PAD - 22., r.max.y - 26.);
             let mhit = adaptive_icon_button(ui, &t, "detail-more", Rect::from_center_size(mc, vec2(44., 44.)), icon!("more"), 24., MaterialKind::Regular, None, None);
             if mhit.clicked() {
                 self.ctx_menu = Some((pos2(mc.x, r.max.y), target));
@@ -168,8 +169,8 @@ impl App {
         let t = self.t;
         let status_top = super::layout::screen(ui.ctx()).min.y;
         let hdr = Rect::from_min_size(rect.min, vec2(rect.width(), BAR_H));
-        ui.painter().rect_filled(hdr.with_min_y(status_top), 0., t.s0);
-        let c = pos2(rect.min.x + 8. + 22., rect.min.y + BAR_H / 2.);
+        ui.painter().rect_filled(super::layout::bleed(ui.ctx(), hdr.with_min_y(status_top)), 0., t.s0);
+        let c = pos2(super::layout::back_x(ui.ctx(), rect.min.x, 44., 0.).0, rect.min.y + BAR_H / 2.);
         let hit = adaptive_icon_button(ui, &t, "detail-back", Rect::from_center_size(c, vec2(44., 44.)), icon!("back"), 24., MaterialKind::Regular, None, None);
         if hit.clicked() {
             self.back();
@@ -210,11 +211,12 @@ impl App {
         let status_top = super::layout::screen(ui.ctx()).min.y;
         let status_h = (rect.min.y - status_top).max(0.);
         let full = rect.with_min_y(status_top);
-        ui.painter().rect_filled(full, 0., self.t.s0);
+        let bed = super::layout::bleed(ui.ctx(), full);
+        ui.painter().rect_filled(bed, 0., self.t.s0);
         let failed = matches!(state, Err(Some(_)));
         // A tablet on its side: the header stays on the left while the songs scroll beside it.
-        let two = !failed && two_panes(full);
-        let (left, right) = if two { full.split_left_right_at_x(full.min.x + (full.width() * 0.42).min(520.)) } else { (full, full) };
+        let two = !failed && two_panes(bed);
+        let (left, right) = if two { full.split_left_right_at_x(bed.min.x + (bed.width() * 0.42).min(520.)) } else { (full, full) };
 
         let head = |s: &mut Self, ui: &mut Ui| match &loaded {
             Some((p, h, own)) => {
@@ -234,13 +236,13 @@ impl App {
             }
         };
         if two {
-            let mut pane = App::region(ui, left);
+            let mut pane = super::layout::page_region(ui, left);
             pane.spacing_mut().item_spacing = vec2(0., 0.);
             head(self, &mut pane);
         }
         let area = dev_scroll(ScrollArea::vertical().id_salt(("phone-detail", id)).auto_shrink(false).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden));
         let (area, pend) = super::scroll::pre(ui, ("phone-detail", id), area, false, false);
-        let po = area.show_viewport(&mut App::region(ui, right), |ui, vp| {
+        let po = area.show_viewport(&mut if two { App::region(ui, right) } else { super::layout::page_region(ui, right) }, |ui, vp| {
             ui.spacing_mut().item_spacing = vec2(0., 0.);
             if let Err(Some(e)) = &state {
                 ui.add_space(status_h + BAR_H);
@@ -305,7 +307,7 @@ impl App {
         let Some(track) = self.song.clone() else {
             let area = dev_scroll(ScrollArea::vertical().id_salt(("phone-detail", id)).auto_shrink(false).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden));
             let (area, pend) = super::scroll::pre(ui, ("phone-detail", id), area, false, false);
-            let po = area.show_viewport(&mut App::region(ui, rect), |ui, _| {
+            let po = area.show_viewport(&mut super::layout::page_region(ui, rect), |ui, _| {
                 ui.spacing_mut().item_spacing = vec2(0., 0.);
                 ui.add_space(BAR_H);
                 let (_, r) = ui.allocate_space(vec2(rect.width(), 80.));
@@ -342,8 +344,8 @@ impl App {
         let scroll_rect = rect.with_min_y(status_top);
         let (app_t, had_menu) = (self.t, self.ctx_menu.is_some());
         self.t = self.page_theme(ui.ctx(), track.thumbnail.as_deref());
-        ui.painter().rect_filled(scroll_rect, 0., self.t.s0);
-        let po = area.show_viewport(&mut App::region(ui, scroll_rect), |ui, vp| {
+        ui.painter().rect_filled(super::layout::bleed(ui.ctx(), scroll_rect), 0., self.t.s0);
+        let po = area.show_viewport(&mut super::layout::page_region(ui, scroll_rect), |ui, vp| {
             ui.spacing_mut().item_spacing = vec2(0., 0.);
             if loading {
                 self.detail_hero(ui, rect, status_h, false, false, &track.title, track.thumbnail.as_deref(), None, "", None, None, "", true);
@@ -428,7 +430,9 @@ impl App {
         let badge = if one.is_empty() { None } else { crate::live::list_badge(one) };
         let banner = banner.filter(|_| self.opts.artist_banner);
         // A square, or a video's own shape down to a point; never so tall that the songs start off screen.
-        let probe = vec2(rect.width(), rect.width());
+        // The picture runs on under the rail; the text stays beside it.
+        let bed = super::layout::bleed(ui.ctx(), rect);
+        let probe = vec2(bed.width(), bed.width());
         let wide = cover.filter(|_| badge.is_none()).and_then(|u| wide_aspect(ui.ctx(), u, probe)).filter(|a| *a > 1.3);
         // "Framed" artwork floats clear of the edges, as it does in the player.
         const TOP_GAP: f32 = 10.;
@@ -438,7 +442,7 @@ impl App {
             let w = (rect.width() * if a > 1. { 0.86 } else { 0.68 }).min(screen.height() * if pane { 0.44 } else { 0.38 } * a);
             vec2(w, w / a)
         };
-        let band_h = if framed { status_h + BAR_H + TOP_GAP + frame.y } else { (rect.width() / wide.unwrap_or(1.)).max(rect.width() * 0.72).min(screen.height() * if pane { 0.6 } else { 0.5 }) };
+        let band_h = if framed { status_h + BAR_H + TOP_GAP + frame.y } else { (bed.width() / wide.unwrap_or(1.)).max(bed.width() * 0.72).min(screen.height() * if pane { 0.6 } else { 0.5 }) };
         // Over a banner the artist's own picture stands beside the name; without one it is the header's picture.
         const FACE: f32 = 96.;
         // An artist still loading most likely has one.
@@ -457,14 +461,14 @@ impl App {
         let (_, full) = ui.allocate_space(vec2(rect.width(), total));
         ui.ctx().data_mut(|d| d.insert_temp(hero_id(), title_y + th - status_h));
         if !pane {
-            let r = Rect::from_min_size(pos2(full.min.x, full.min.y + band_h), vec2(rect.width(), screen.height()));
+            let r = Rect::from_min_size(pos2(bed.min.x, full.min.y + band_h), vec2(bed.width(), screen.height()));
             fade_up(ui.painter(), r, foot);
         }
         if full.max.y <= screen.min.y {
             return;
         }
 
-        let band = Rect::from_min_size(full.min, vec2(rect.width(), band_h));
+        let band = Rect::from_min_size(pos2(bed.min.x, full.min.y), vec2(bed.width(), band_h));
         // Where the page's own picture is: the whole band, or the round one on the banner.
         let (slot, slot_r) = if face.is_some() {
             (Rect::from_min_size(full.min + vec2(PAD, face_y), vec2(FACE, FACE)), FACE / 2.)
@@ -583,10 +587,11 @@ impl App {
         let bar_k = if bones { 0. } else { tween(ui.ctx(), ui.scope_id().with("phone-bar"), if off > hero_h - BAR_H { 1. } else { 0. }, dur, ease) };
         let bar_rect = Rect::from_min_size(rect.min, vec2(rect.width(), BAR_H));
         let bar_cy = rect.min.y + BAR_H / 2.;
+        let bed = super::layout::bleed(ui.ctx(), rect);
         let badge = if one.is_empty() { None } else { crate::live::list_badge(one) };
         let has_play = !bones && !playable.is_empty();
         let btn_s = if crate::glass::liquid_on() { 40. } else { 44. };
-        let btn_edge = if crate::glass::liquid_on() { 12. } else { 8. };
+        let btn_edge = PAD;
         let play_s = if crate::glass::liquid_on() { 40. } else { 32. };
         let btn_gap = if crate::glass::liquid_on() { 10. } else { 6. };
         // The top-right pill: this page's own tools, then its menu, in one capsule (glass when that is on, the same shape in a flat fill when not).
@@ -595,7 +600,7 @@ impl App {
         let right_base = if pill_n > 0 { btn_edge + pill_n as f32 * btn_s + btn_gap } else { PAD };
 
         if status_h > 0. && bar_k < 0.99 {
-            let scrim = Rect::from_min_max(pos2(rect.min.x, status_top), pos2(rect.max.x, rect.min.y + 12.));
+            let scrim = Rect::from_min_max(pos2(bed.min.x, status_top), pos2(rect.max.x, rect.min.y + 12.));
             fade_up(ui.painter(), scrim, t.s0.gamma_multiply(0.55 * (1. - bar_k)));
         }
 
@@ -607,19 +612,19 @@ impl App {
             let dy = -5. * (1. - bar_k);
             let mut title_ink = t.tx;
             if liquid {
-                let scrim = Rect::from_min_max(pos2(rect.min.x, status_top), pos2(rect.max.x, bar_rect.max.y + 18.));
+                let scrim = Rect::from_min_max(pos2(bed.min.x, status_top), pos2(rect.max.x, bar_rect.max.y + 18.));
                 fade_up(ui.painter(), scrim, t.s0.gamma_multiply(0.86 * bar_k));
             } else {
                 let [r, g, b, _] = t.s0.to_srgba_unmultiplied();
-                ui.painter().rect_filled(bar_rect.with_min_y(status_top), 0., egui::Color32::from_rgba_unmultiplied(r, g, b, (255. * bar_k).round() as u8));
-                ui.painter().hline(bar_rect.x_range(), bar_rect.max.y, egui::Stroke::new(1., t.edge().gamma_multiply(bar_k)));
+                ui.painter().rect_filled(bar_rect.with_min_x(bed.min.x).with_min_y(status_top), 0., egui::Color32::from_rgba_unmultiplied(r, g, b, (255. * bar_k).round() as u8));
+                ui.painter().hline(bed.x_range(), bar_rect.max.y, egui::Stroke::new(1., t.edge().gamma_multiply(bar_k)));
             }
 
             let mut bui = ui.new_child(egui::UiBuilder::new().id_salt("phone-bar-content").max_rect(bar_rect));
             bui.set_clip_rect(bar_rect.expand2(vec2(0., 8.)).intersect(ui.clip_rect()));
             bui.set_opacity(bar_k);
 
-            let pill_l = rect.min.x + btn_edge + btn_s + btn_gap;
+            let pill_l = super::layout::back_x(ui.ctx(), rect.min.x, btn_s, btn_gap).1;
             let right_pad = right_base + if has_play { play_s + btn_gap } else { 0. };
             let pill_r = (rect.max.x - right_pad).max(pill_l + 60.);
             let (mini_x, mini_sz) = if liquid {
@@ -681,7 +686,7 @@ impl App {
         }
 
         // Pinned Back and More buttons.
-        let back_c = pos2(rect.min.x + btn_edge + btn_s * 0.5, bar_cy);
+        let back_c = pos2(super::layout::back_x(ui.ctx(), rect.min.x, btn_s, 0.).0, bar_cy);
         let back_hit = adaptive_icon_button(ui, &t, "detail-back", Rect::from_center_size(back_c, vec2(btn_s, btn_s)), icon!("back"), 22., MaterialKind::Regular, None, None);
         if back_hit.clicked() {
             self.back();
@@ -951,7 +956,7 @@ impl App {
         let badge = crate::sources::mixed(items.iter().map(|i| i.src()));
         let area = dev_scroll(ScrollArea::vertical().id_salt(("phone-shelf", &title)).auto_shrink(false).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden));
         let (area, pend) = super::scroll::pre(ui, ("phone-shelf", &title), area, false, false);
-        let po = area.show_viewport(&mut App::region(ui, rect), |ui, vp| {
+        let po = area.show_viewport(&mut super::layout::page_region(ui, rect), |ui, vp| {
             ui.spacing_mut().item_spacing = vec2(0., 0.);
             self.back_row(ui, rect, Some(&title), None);
             ui.add_space(8.);

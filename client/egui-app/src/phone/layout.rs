@@ -28,6 +28,59 @@ pub fn column(r: Rect, max: f32) -> Rect {
     Rect::from_center_size(r.center(), vec2(r.width().min(max), r.height()))
 }
 
+/// Where a sideways-scrolling `row` shows: across the whole page, past the column it lines up with.
+pub fn across(ui: &Ui, row: Rect) -> Rect {
+    Rect::from_x_y_ranges(ui.clip_rect().x_range(), row.y_range())
+}
+
+/// The next `h` points down the page, as wide as and in line with `col`: what `allocate_space` gives starts at the page's
+/// edge, which on a tablet is not the column's.
+pub fn strip(ui: &mut Ui, col: Rect, h: f32) -> Rect {
+    let (_, r) = ui.allocate_space(vec2(col.width(), h));
+    Rect::from_min_size(pos2(col.min.x, r.min.y), r.size())
+}
+
+/// Held sideways (phone or tablet): the tabs stand in a rail on the left.
+pub fn rail(full: Rect) -> bool {
+    full.width() > full.height()
+}
+
+/// Big enough for the player to have a card between the pill and the full screen.
+pub fn tablet(full: Rect) -> bool {
+    full.width().min(full.height()) >= 600.
+}
+
+/// The width the rail takes from the pages.
+pub const RAIL_W: f32 = 103.;
+
+/// `r`, part of a page, with the ground under the rail added: pages paint and scroll on beneath the glass and only keep
+/// their text and buttons clear of it.
+pub fn bleed(ctx: &Context, r: Rect) -> Rect {
+    if rail(screen(ctx)) { r.with_min_x(r.min.x - RAIL_W) } else { r }
+}
+
+/// Where a page starting at `left` centres its back button of width `w`, and where the title beside it starts: with a rail
+/// the button heads the rail's column and the title keeps the page's own edge.
+pub fn back_x(ctx: &Context, left: f32, w: f32, gap: f32) -> (f32, f32) {
+    if rail(screen(ctx)) { (left - RAIL_W + super::shell::DOCK_SIDE + 36., left + PAD) } else { (left + PAD + w / 2., left + PAD + w + gap) }
+}
+
+/// [`App::region`](crate::app::App::region) for a page: laid out in `r`, clipped to [`bleed`].
+pub fn page_region(ui: &mut Ui, r: Rect) -> Ui {
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r));
+    child.set_clip_rect(bleed(ui.ctx(), r).intersect(ui.clip_rect()));
+    child
+}
+
+/// The strip the dock and mini player live in: a centred column, or the bottom-right corner beside a rail.
+pub fn dock_span(full: Rect) -> Rect {
+    if rail(full) {
+        Rect::from_min_max(pos2(full.max.x - 360. - 2. * super::shell::DOCK_SIDE, full.min.y), full.max)
+    } else {
+        column(full, super::shell::DOCK_MAX)
+    }
+}
+
 /// System-bar insets and size of the phone screen, in points.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Metrics {
