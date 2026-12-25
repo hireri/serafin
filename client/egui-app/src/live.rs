@@ -872,7 +872,7 @@ impl App {
         if let Some(u) = it.thumbnail.as_deref().filter(|_| self.opts.tint) {
             let k = crate::gfx::cover_shown(ui.ctx(), u, art.size());
             if let Some(tex) = self.g.card_backdrop(ui.ctx(), u, Some(!t.dark)) {
-                cover_glow(&p, tex, art, k * if t.dark { 0.9 } else { 0.6 });
+                cover_glow(&p, tex, art, k.min(self.g.art_in(ui.ctx(), u)) * if t.dark { 0.9 } else { 0.6 });
             }
         }
         shadow(&p, art, 12., 12, 36, 77);

@@ -13,6 +13,7 @@ mod eq;
 mod eq_panel;
 mod cache;
 mod covers;
+mod svg;
 mod connect;
 mod history;
 mod scrobble;

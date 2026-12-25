@@ -139,6 +139,7 @@ pub fn install(ctx: &Context) {
     ctx.add_plugin(BlurFeed);
     egui_extras::install_image_loaders(ctx);
     crate::covers::install(ctx);
+    crate::svg::install(ctx);
     for (uri, bytes) in ICONS {
         ctx.include_bytes(*uri, *bytes);
     }
@@ -2169,6 +2170,8 @@ struct Art {
     tone: Option<(f32, f32)>,
     /// The [`picture`] it was made from.
     of: String,
+    /// When it was made.
+    at: f64,
     used: u64,
 }
 
@@ -2176,6 +2179,8 @@ struct Backdrop {
     dim: ColorImage,
     card: ColorImage,
     alt: ColorImage,
+    card_px: SampleGrid,
+    alt_px: SampleGrid,
     light: bool,
     tone: Option<(f32, f32)>,
 }
@@ -2199,18 +2204,21 @@ pub struct Gfx {
     arts: HashMap<String, Art>,
     /// Covers whose fetch failed, and when; they theme like a grey cover instead of leaving the last song's colours up, until retried.
     failed: HashMap<String, std::time::Instant>,
+    /// Backdrops being made on a thread, by the cover's URL: the copy each is made from, and where it will arrive.
+    making: HashMap<String, (String, std::sync::mpsc::Receiver<Option<Backdrop>>)>,
     tick: u64,
 }
 
 impl Gfx {
     pub fn new() -> Self {
-        Gfx { ambience: None, arts: HashMap::new(), failed: HashMap::new(), tick: 0 }
+        Gfx { ambience: None, arts: HashMap::new(), failed: HashMap::new(), making: HashMap::new(), tick: 0 }
     }
 
     #[cfg(target_os = "android")]
     pub fn trim(&mut self) {
         self.arts.clear();
         self.failed.clear();
+        self.making.clear();
     }
 
     fn touch_art(&mut self, url: &str) {
@@ -2279,7 +2287,8 @@ impl Gfx {
         Some(a.tex.id())
     }
 
-    /// Makes the blurred backdrop and tone of the cover at `url` as soon as any copy of it is loaded, once per URL.
+    /// Makes the blurred backdrop and tone of the cover at `url` as soon as any copy of it is loaded, once per URL. Off the UI
+    /// thread, so they come a few frames after the cover (see [`art_in`](Self::art_in)).
     pub fn fetch(&mut self, ctx: &Context, url: &str) {
         self.touch_art(url);
         let shown = ctx.data(|d| d.get_temp::<(u32, String)>(shown_id(url))).map(|s| s.1);
@@ -2297,13 +2306,33 @@ impl Gfx {
             }
             None => {}
         }
-        // Whichever copy of the cover is loaded serves, so its backdrop is there in the same frame it is. A small one is only
-        // fetched for a cover that is not on screen.
-        let uri = shown.unwrap_or(small);
-        let made = match ctx.try_load_bytes(&uri) {
-            Ok(egui::load::BytesPoll::Pending { .. }) => return,
-            Ok(egui::load::BytesPoll::Ready { bytes, .. }) => make_backdrop(&bytes),
-            Err(_) => None,
+        use std::sync::mpsc::TryRecvError;
+        let (uri, made) = if let Some((uri, rx)) = self.making.get(url) {
+            let made = match rx.try_recv() {
+                Err(TryRecvError::Empty) => return,
+                got => got.ok().flatten(),
+            };
+            let uri = uri.clone();
+            self.making.remove(url);
+            (uri, made)
+        } else {
+            // Whichever copy of the cover is loaded serves. A small one is only fetched for a cover that is not on screen.
+            let uri = shown.unwrap_or(small);
+            match ctx.try_load_bytes(&uri) {
+                Ok(egui::load::BytesPoll::Pending { .. }) => return,
+                Ok(egui::load::BytesPoll::Ready { bytes, .. }) => {
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    let ctx = ctx.clone();
+                    // If there is no thread to be had `tx` is dropped, which counts as failed.
+                    let _ = std::thread::Builder::new().name("backdrop".into()).spawn(move || {
+                        let _ = tx.send(make_backdrop(&bytes));
+                        ctx.request_repaint();
+                    });
+                    self.making.insert(url.to_owned(), (uri, rx));
+                    return;
+                }
+                Err(_) => (uri, None),
+            }
         };
         touch_cover(ctx, &uri);
         let Some(b) = made else {
@@ -2316,10 +2345,20 @@ impl Gfx {
             }
         }
         self.tick += 1;
-        let card_px = std::sync::Arc::new(SampleGrid::from_image(&b.card));
-        let alt_px = std::sync::Arc::new(SampleGrid::from_image(&b.alt));
+        // One made over (from a better picture) takes the place of the last without coming in again.
+        let at = self.arts.get(url).map_or(ctx.input(|i| i.time), |a| a.at);
         let load = |name, img| ctx.load_texture(name, img, TextureOptions { wrap_mode: egui::TextureWrapMode::MirroredRepeat, ..TextureOptions::LINEAR });
-        self.arts.insert(url.to_owned(), Art { tex: load("backdrop", b.dim), card: load("backdrop-card", b.card), alt: load("backdrop-alt", b.alt), card_px, alt_px, light: b.light, tone: b.tone, of: picture(&uri), used: self.tick });
+        self.arts.insert(url.to_owned(), Art { tex: load("backdrop", b.dim), card: load("backdrop-card", b.card), alt: load("backdrop-alt", b.alt), card_px: b.card_px.into(), alt_px: b.alt_px.into(), light: b.light, tone: b.tone, of: picture(&uri), at, used: self.tick });
+    }
+
+    /// How far in what is drawn from the backdrop or tone at `url` is, 0..1: they arrive after the cover, and would pop.
+    pub fn art_in(&self, ctx: &Context, url: &str) -> f32 {
+        let Some(a) = self.arts.get(url) else { return 0. };
+        let k = if reduced_motion() { 1. } else { ((ctx.input(|i| i.time) - a.at) / 0.2).clamp(0., 1.) as f32 };
+        if k < 1. {
+            ctx.request_repaint();
+        }
+        smooth(k)
     }
 
     /// Blurred cover for the player backdrop; `None` until it has loaded.
@@ -2376,7 +2415,8 @@ fn make_backdrop(bytes: &[u8]) -> Option<Backdrop> {
     // 96px with a sigma of 4 keeps the cover's shapes readable; 48px at sigma 6 smeared it into grey clouds once scaled up 7x.
     let out = blur(&ColorImage::from_rgba_unmultiplied([side as usize, 2 * side as usize], &both), 96, 192, 4.);
     let light = is_light(&out);
-    Some(Backdrop { dim: map_pixels(&out, dim), card: map_pixels(&out, |p| card_pixel(p, light)), alt: map_pixels(&out, |p| card_pixel(p, !light)), light, tone })
+    let [card, alt] = [light, !light].map(|l| map_pixels(&out, |p| card_pixel(p, l)));
+    Some(Backdrop { dim: map_pixels(&out, dim), card_px: SampleGrid::from_image(&card), alt_px: SampleGrid::from_image(&alt), card, alt, light, tone })
 }
 
 fn map_pixels(img: &ColorImage, f: impl Fn([u8; 3]) -> [u8; 3]) -> ColorImage {

@@ -8,7 +8,6 @@ use crate::data::{Item, Section, State};
 use crate::gfx::*;
 use crate::live::source_mark_at;
 use crate::live::CHIPS;
-use crate::theme::Theme;
 use eframe::egui::{self, pos2, vec2, Align2, Color32, CornerRadius, Id, Rect, ScrollArea, Sense, Ui};
 
 /// Room the shell's top bar takes at the top of every page.
@@ -112,12 +111,9 @@ pub(crate) fn hscroll(ui: &Ui, id: Id, row: Rect, content_w: f32, wrap: bool) ->
     s.off
 }
 
-/// Cover with a placeholder under it; `r` as for `CornerRadius`.
-pub(crate) fn cover_at(ui: &Ui, t: &Theme, url: Option<&str>, rect: Rect, r: CornerRadius) {
-    ui.painter().rect_filled(rect, r, t.s3);
-    if let Some(u) = url {
-        paint_cover(ui, u, rect, r, Color32::WHITE);
-    }
+/// Cover, or the stand-in while it loads.
+pub(crate) fn cover_at(ui: &Ui, url: Option<&str>, rect: Rect, r: CornerRadius) {
+    paint_slot(ui, url, rect, r, false);
 }
 
 impl App {
@@ -220,7 +216,7 @@ impl App {
             let corners = rad(if it.r#type == "artist" { w / 2. } else { 14. });
             let away = self.card_lift(ui, &r, cell, it, art, corners, 0.04 * k, |_| {});
             super::morph::card(ui, title, &it.id, art, corners, || if !away {
-                cover_at(ui, &t, it.thumbnail.as_deref(), art, corners)
+                cover_at(ui, it.thumbnail.as_deref(), art, corners)
             });
             let ty = cell.min.y + CARD + 8. + 10.;
             title_trunc(ui, &p, pos2(cell.min.x, ty), w, &it.title, font_w(14., Weight::Semi), t.tx, (it.explicit && it.r#type == "song").then_some((14., t.tm)));
@@ -294,7 +290,7 @@ impl App {
             None => {
                 let art = Rect::from_min_size(pos2(body.min.x, cy - art_h / 2.), crate::live::art_size(it, art_h));
                 if !away {
-                    cover_at(ui, &t, it.thumbnail.as_deref(), art, rad(10.));
+                    cover_at(ui, it.thumbnail.as_deref(), art, rad(10.));
                 }
                 art_at = Some(art);
                 (art.max.x + 12., text_r - art.max.x - 12.)
@@ -368,7 +364,6 @@ impl App {
         }
         const S: f32 = 132.;
         const G: f32 = 8.;
-        let t = self.t;
         let n = items.len() & !1;
         let (_, row) = ui.allocate_space(vec2(rect.width(), 2. * S + G));
         let row = Rect::from_min_size(pos2(rect.min.x, row.min.y), row.size());
@@ -376,7 +371,6 @@ impl App {
         let period = cols as f32 * (S + G);
         let off = hscroll(ui, ui.scope_id().with("mosaic"), row, period, true);
         let first = (off / (S + G)).floor() as i32;
-        let p = ui.painter().with_clip_rect(super::layout::across(ui, row).intersect(ui.clip_rect()));
         // One more to the left: it shows under a rail.
         let mut c = first - 1;
         loop {
@@ -390,10 +384,7 @@ impl App {
                 let hit = ui.interact(cell.intersect(row), ui.scope_id().with(("mc", c, r)), Sense::click());
                 let (k, from, draw) = (held(ui, &hit), mark(ui), cell);
                 if !self.card_lift(ui, &hit, cell, it, draw, rad(14.), 0.04 * k, |_| {}) {
-                    p.rect_filled(draw, rad(14.), t.s2);
-                    if let Some(u) = &it.thumbnail {
-                        paint_cover(ui, u, draw, rad(14.), Color32::WHITE);
-                    }
+                    cover_at(ui, it.thumbnail.as_deref(), draw, rad(14.));
                 }
                 squish(ui, from, cell.center(), 1. - 0.04 * k);
                 crate::onboarding::settle(ui, from, cell);
@@ -451,7 +442,7 @@ impl App {
         super::morph::card(ui, "resume", &it.id, art, rad(16.), || match badge {
             _ if away => {}
             Some(_) => self.thumb_l(ui, it.thumbnail.as_deref(), art, 16., false, badge),
-            None => cover_at(ui, &t, it.thumbnail.as_deref(), art, rad(16.)),
+            None => cover_at(ui, it.thumbnail.as_deref(), art, rad(16.)),
         });
         let go = Rect::from_center_size(pos2(cell.max.x - 26., cell.center().y), vec2(52., 52.));
         let (x, w) = (art.max.x + 16., go.min.x - art.max.x - 32.);
@@ -502,7 +493,7 @@ impl App {
             super::morph::card(ui, "tiles", &it.id, art, corners, || match badge {
                 _ if away => {}
                 Some(_) => self.thumb_l(ui, it.thumbnail.as_deref(), art, 12., false, badge),
-                None => cover_at(ui, &t, it.thumbnail.as_deref(), art, left),
+                None => cover_at(ui, it.thumbnail.as_deref(), art, left),
             });
             if !away {
                 let g = wrapped(ui.painter(), &it.title, font_w(13., Weight::Semi), t.tx, tw, 2);

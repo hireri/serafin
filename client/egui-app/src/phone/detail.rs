@@ -387,7 +387,7 @@ impl App {
         let shown = crate::gfx::cover_in(ctx, url);
         self.g.fetch(ctx, url);
         let tone = picked.or_else(|| self.g.tone(url).flatten());
-        let k = if picked.is_some() { 1. } else { shown };
+        let k = if picked.is_some() { 1. } else { shown.min(self.g.art_in(ctx, url)) };
         let Some((hue, chroma)) = tone else { return app };
         let mut t = Theme::tinted((hue, chroma), app.dark);
         t.s0 = if app.dark { oklch(0.2, (chroma * 0.4).min(0.045), hue) } else { oklch(0.93, (chroma * 0.3).min(0.03), hue) };
@@ -865,7 +865,7 @@ impl App {
         let k = held(ui, &hit);
         let from = mark(ui);
         let art = Rect::from_min_size(pos2(rect.min.x + PAD, r.center().y - 24.), vec2(48., 48.));
-        super::home::cover_at(ui, &t, you.top.thumbnail.as_deref(), art, rad(10.));
+        super::home::cover_at(ui, you.top.thumbnail.as_deref(), art, rad(10.));
         let (x, right) = (art.max.x + 14., rect.max.x - PAD);
         icon(ui, icon!("fwd"), pos2(right - 9., r.center().y), 18., t.tm);
         let w = right - 30. - x;
@@ -888,7 +888,7 @@ impl App {
         let art = Rect::from_min_size(cell.min, vec2(112., 112.));
         let away = self.card_lift(ui, &hit, cell, it, art, rad(14.), 0.03 * k, |_| {});
         super::morph::card(ui, "latest", &it.id, art, rad(14.), || if !away {
-            super::home::cover_at(ui, &t, it.thumbnail.as_deref(), art, rad(14.))
+            super::home::cover_at(ui, it.thumbnail.as_deref(), art, rad(14.))
         });
         let (x, w) = (art.max.x + 16., cell.max.x - art.max.x - 16.);
         let g = wrapped(ui.painter(), &it.title, font_w(18., Weight::Bold), t.tx, w, 2);

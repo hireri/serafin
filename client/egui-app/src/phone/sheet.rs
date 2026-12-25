@@ -263,10 +263,9 @@ pub fn title(ui: &mut Ui, t: &Theme, text: &str) {
     ui.add_space(6.);
 }
 
-fn picture(ui: &Ui, t: &Theme, url: &str, r: Rect, round: bool) {
+fn picture(ui: &Ui, url: &str, r: Rect, round: bool) {
     let c = crate::gfx::rad(if round { r.width() / 2. } else { 8. });
-    ui.painter().rect_filled(r, c, t.s3);
-    crate::gfx::paint_cover(ui, url, r, c, Color32::WHITE);
+    crate::gfx::paint_slot(ui, Some(url), r, c, false);
 }
 
 /// What the sheet is about: picture, title and subtitle, with an optional separator below.
@@ -274,7 +273,7 @@ pub fn head(ui: &mut Ui, t: &Theme, title: &str, sub: &str, art: Option<&str>, r
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 60.), Sense::hover());
     let mut x = r.min.x + 4.;
     if let Some(u) = art {
-        picture(ui, t, u, Rect::from_min_size(pos2(x, r.center().y - 28.), vec2(56., 56.)), round);
+        picture(ui, u, Rect::from_min_size(pos2(x, r.center().y - 28.), vec2(56., 56.)), round);
         x += 70.;
     }
     let w = r.max.x - x - 4.;
@@ -346,7 +345,7 @@ pub fn row(ui: &mut Ui, t: &Theme, it: &Item, checked: bool) -> egui::Response {
     // Icons and pictures share one centred column, so every label starts on the same line.
     if it.icon.is_some() || it.art.is_some() {
         match (it.art, it.icon) {
-            (Some(u), _) => picture(ui, t, u, Rect::from_center_size(pos2(x + 18., body.center().y), vec2(36., 36.) * pe.scale), it.round),
+            (Some(u), _) => picture(ui, u, Rect::from_center_size(pos2(x + 18., body.center().y), vec2(36., 36.) * pe.scale), it.round),
             (None, Some(ic)) => icon_scaled(ui, ic, pos2(x + 18., body.center().y), 22., pe.scale, col),
             _ => {}
         }

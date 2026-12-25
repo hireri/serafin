@@ -130,21 +130,21 @@ pub fn take_own_again() -> bool {
     OWN_AGAIN.swap(false, Ordering::Relaxed)
 }
 
-/// The last picture of the user's own, kept while an account's is worn instead so it can be gone back to.
-static OWN: Mutex<Option<Option<Arc<[u8]>>>> = Mutex::new(None);
+/// The last picture of the user's own with its uri, kept while an account's is worn instead so it can be gone back to.
+static OWN: Mutex<Option<Option<(String, Arc<[u8]>)>>> = Mutex::new(None);
 
-fn own<R>(f: impl FnOnce(&mut Option<Arc<[u8]>>) -> R) -> R {
-    f(OWN.lock().unwrap().get_or_insert_with(|| std::fs::read(data_dir().join("profile-own.png")).ok().map(Into::into)))
+fn own<R>(f: impl FnOnce(&mut Option<(String, Arc<[u8]>)>) -> R) -> R {
+    f(OWN.lock().unwrap().get_or_insert_with(|| std::fs::read(data_dir().join("profile-own.png")).ok().map(|b| (avatar_uri(&b), b.into()))))
 }
 
 pub fn own_uri() -> Option<String> {
-    own(|o| o.as_deref().map(avatar_uri))
+    own(|o| o.as_ref().map(|p| p.0.clone()))
 }
 
 /// Makes the present picture the user's own one.
 pub fn keep_own() {
-    if let Some(png) = current(|c| c.1.as_ref().map(|p| p.1.clone())) {
-        let _ = save(&data_dir().join("profile-own.png"), &png);
+    if let Some(png) = current(|c| c.1.clone()) {
+        let _ = save(&data_dir().join("profile-own.png"), &png.1);
         own(|o| *o = Some(png));
     }
 }
@@ -152,7 +152,7 @@ pub fn keep_own() {
 /// Back to the user's own picture.
 pub fn wear_own() {
     WANTED.fetch_add(1, Ordering::Relaxed);
-    if let Some(Err(e)) = own(|o| o.clone()).map(|png| set_avatar_from_bytes(&png)) {
+    if let Some(Err(e)) = own(|o| o.clone()).map(|(_, png)| set_avatar_from_bytes(&png)) {
         crate::toast::error(e);
     }
 }
@@ -225,14 +225,6 @@ pub fn avatar_uri(png: &[u8]) -> String {
     format!("bytes://avatar/{hex}.png")
 }
 
-/// Hands `png` to egui's bytes loader so any avatar drawing call can show `uri`.
-pub fn register(ctx: &egui::Context, png: impl Into<egui::load::Bytes>) -> String {
-    let png = png.into();
-    let uri = avatar_uri(&png);
-    ctx.include_bytes(uri.clone(), png);
-    uri
-}
-
 /// Pictures other party members sent, by uri.
 static REMOTE: Mutex<Vec<(String, Arc<[u8]>)>> = Mutex::new(Vec::new());
 
@@ -250,11 +242,8 @@ pub fn remember(png: Vec<u8>) {
 
 /// Once per frame: egui forgets bytes along with an evicted cover, so put our own picture and the party's back (cheap when they are there).
 pub fn keep(ctx: &egui::Context) {
-    if let Some(png) = current(|c| c.1.as_ref().map(|p| p.1.clone())) {
-        register(ctx, png);
-    }
-    if let Some(png) = own(|o| o.clone()) {
-        register(ctx, png);
+    for (uri, png) in [current(|c| c.1.clone()), own(|o| o.clone())].into_iter().flatten() {
+        ctx.include_bytes(uri, png);
     }
     for (uri, png) in REMOTE.lock().unwrap().iter() {
         ctx.include_bytes(uri.clone(), png.clone());

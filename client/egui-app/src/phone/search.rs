@@ -243,7 +243,7 @@ impl App {
         let art = Rect::from_min_size(pos2(card.min.x + 12., card.center().y - 32.), crate::live::art_size(it, 64.));
         let corners = rad(if it.r#type == "artist" { 32. } else { 12. });
         if !self.card_lift(ui, &hit, card, it, art, corners, 0.02 * k, |_| {}) {
-            cover_at(ui, &t, it.thumbnail.as_deref(), art, corners);
+            cover_at(ui, it.thumbnail.as_deref(), art, corners);
         }
         let play = egui::Rect::from_center_size(pos2(card.max.x - 12. - 22., card.center().y), vec2(44., 44.));
         let x = art.max.x + 14.;
@@ -287,7 +287,7 @@ impl App {
             let art = Rect::from_min_size(cell.min, vec2(w, w));
             let corners = rad(if it.r#type == "artist" { w / 2. } else { 14. });
             if !self.card_lift(ui, &hit, cell, it, art, corners, 0.04 * k, |_| {}) {
-                cover_at(ui, &t, it.thumbnail.as_deref(), art, corners);
+                cover_at(ui, it.thumbnail.as_deref(), art, corners);
             }
             trunc(ui.painter(), pos2(cell.min.x, art.max.y + 18.), w, &it.title, font_w(14., Weight::Semi), t.tx);
             trunc(ui.painter(), pos2(cell.min.x, art.max.y + 38.), w, it.sub(), font(13.), t.tm);

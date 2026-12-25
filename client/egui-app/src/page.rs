@@ -632,7 +632,7 @@ impl App {
         if let Some(u) = cover_url.filter(|_| lit && self.opts.tint) {
             let k = crate::gfx::cover_shown(ui.ctx(), u, art.size());
             if let Some(tex) = self.g.card_backdrop(ui.ctx(), u, Some(!t.dark)) {
-                cover_glow(&p, tex, art, k * if t.dark { 0.9 } else { 0.6 });
+                cover_glow(&p, tex, art, k.min(self.g.art_in(ui.ctx(), u)) * if t.dark { 0.9 } else { 0.6 });
             }
         }
         // While the picture is enlarged it has left its slot; the viewer flies back to wherever the slot is now.
