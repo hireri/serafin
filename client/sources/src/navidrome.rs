@@ -147,7 +147,7 @@ impl Navidrome {
                 title: str_of(o, "name").unwrap_or_default(),
                 subtitle: num(o, "songCount").map(|n| format!("{n} songs")),
                 // Only the owner edits a playlist (an admin could too, but the server will say so).
-                editable: o["owner"].as_str().map_or(true, |w| w.eq_ignore_ascii_case(self.config.username.as_deref().unwrap_or_default())),
+                editable: o["owner"].as_str().is_none_or(|w| w.eq_ignore_ascii_case(self.config.username.as_deref().unwrap_or_default())),
                 ..base
             },
             ItemKind::Song | ItemKind::Video => {
@@ -209,13 +209,13 @@ impl Navidrome {
 }
 
 impl Source for Navidrome {
-    fn test(&self) -> Result<String> {
+    fn test(&self) -> Result<Account> {
         let r = self.call("ping", &[])?;
         let mut name = str_of(&r, "type").unwrap_or_else(|| "Subsonic".into());
         if let Some(first) = name.get_mut(0..1) {
             first.make_ascii_uppercase();
         }
-        Ok(str_of(&r, "serverVersion").map(|v| format!("{name} {v}")).unwrap_or(name))
+        Ok(Account::new(str_of(&r, "serverVersion").map(|v| format!("{name} {v}")).unwrap_or(name)))
     }
 
     fn search(&self, query: &str, kind: ItemKind, page: usize) -> Result<Vec<Item>> {
@@ -303,18 +303,8 @@ impl Source for Navidrome {
             .collect())
     }
 
-    fn library(&self, kind: ItemKind) -> Result<Vec<Item>> {
-        Ok(match kind {
-            ItemKind::Song => self.items(kind, &self.call("getStarred2", &[])?["starred2"]["song"]),
-            ItemKind::Album => self.albums("alphabeticalByName", 5000)?,
-            ItemKind::Artist => list(&self.call("getArtists", &[])?["artists"]["index"]).flat_map(|i| self.items(kind, &i["artist"])).collect(),
-            ItemKind::Playlist => {
-                let mut all = vec![starred_item()];
-                all.extend(self.items(kind, &self.call("getPlaylists", &[])?["playlists"]["playlist"]));
-                all
-            }
-            ItemKind::Video => vec![],
-        })
+    fn library(&self) -> Option<&dyn Library> {
+        Some(self)
     }
 
     fn favorites(&self) -> Option<&dyn Favorites> {
@@ -326,11 +316,30 @@ impl Source for Navidrome {
     fn radio(&self) -> Option<&dyn Radio> {
         Some(self)
     }
+    fn images(&self) -> Option<&dyn Images> {
+        Some(self)
+    }
     fn lyrics(&self) -> Option<&dyn Lyrics> {
         Some(self)
     }
     fn reporter(&self) -> Option<&dyn Reporter> {
         Some(self)
+    }
+}
+
+impl Library for Navidrome {
+    fn saved(&self, kind: ItemKind) -> Result<Vec<Item>> {
+        Ok(match kind {
+            ItemKind::Song => self.items(kind, &self.call("getStarred2", &[])?["starred2"]["song"]),
+            ItemKind::Album => self.albums("alphabeticalByName", 5000)?,
+            ItemKind::Artist => list(&self.call("getArtists", &[])?["artists"]["index"]).flat_map(|i| self.items(kind, &i["artist"])).collect(),
+            ItemKind::Playlist => {
+                let mut all = vec![starred_item()];
+                all.extend(self.items(kind, &self.call("getPlaylists", &[])?["playlists"]["playlist"]));
+                all
+            }
+            ItemKind::Video => vec![],
+        })
     }
 }
 
@@ -377,9 +386,14 @@ impl Playlists for Navidrome {
         }
         self.call_many("updatePlaylist", ("playlistId", id), "songIndexToRemove", &at).map(drop)
     }
+}
 
+impl Images for Navidrome {
     /// Navidrome's own API, not Subsonic's: log in for a token, then post the image as a form.
-    fn set_image(&self, id: &str, bytes: &[u8], mime: &str) -> Result<()> {
+    fn set_image(&self, kind: ItemKind, id: &str, bytes: &[u8], mime: &str) -> Result<()> {
+        if kind != ItemKind::Playlist {
+            return Err(Error::Unsupported);
+        }
         let refused = || Error::Server("Navidrome refused the login for the image upload".into());
         let login = serde_json::json!({ "username": self.config.username, "password": self.config.secret });
         let response = self.http.post(&format!("{}/auth/login", self.base)).set("Content-Type", "application/json").send_string(&login.to_string());
@@ -407,7 +421,7 @@ impl Playlists for Navidrome {
 }
 
 impl Radio for Navidrome {
-    fn radio(&self, _kind: ItemKind, id: &str) -> Result<Option<Vec<Track>>> {
+    fn seeded(&self, _kind: ItemKind, id: &str) -> Result<Option<Vec<Track>>> {
         // `getSimilarSongs` takes any id; starred is not a playlist on the server.
         if id == STARRED {
             return Ok(None);
@@ -423,7 +437,7 @@ impl Radio for Navidrome {
 }
 
 impl Lyrics for Navidrome {
-    fn lyrics(&self, id: &str) -> Option<String> {
+    fn lyrics(&self, id: &str, _cover: Option<&str>) -> Option<String> {
         let r = self.call("getLyricsBySongId", &[("id", id)]).ok()?;
         let s = &r["lyricsList"]["structuredLyrics"][0];
         let synced = s["synced"] == true;

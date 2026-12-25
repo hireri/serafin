@@ -189,14 +189,14 @@ fn playlists_liked_songs_and_home() {
         }
     });
     let spotify = open(&options);
-    let library = spotify.library(ItemKind::Playlist).unwrap();
+    let library = spotify.library().unwrap().saved(ItemKind::Playlist).unwrap();
     assert_eq!(ids(&library), ["liked", "p1"]);
     assert!(library[1].mine && !library[1].savable);
 
     let page = spotify.page(ItemKind::Playlist, "p1").unwrap();
     assert_eq!((page.item.author.as_deref(), page.item.author_avatar.as_deref()), (Some("Al"), Some("me")));
     assert_eq!(page.tracks.iter().map(|t| (t.id.as_str(), t.duration_sec)).collect::<Vec<_>>(), [("t1", Some(61))]);
-    let liked = spotify.library(ItemKind::Song).unwrap();
+    let liked = spotify.library().unwrap().saved(ItemKind::Song).unwrap();
     assert_eq!((liked[0].id.as_str(), liked[0].duration_sec), ("t2", Some(62)));
 
     // Two shelves fail; the others still show.
@@ -235,14 +235,18 @@ fn favorites_radio_and_lyrics() {
 
     let source: &dyn Source = &spotify;
     let radio = source.radio().unwrap();
-    assert_eq!(radio.radio(ItemKind::Song, "t1").unwrap().unwrap()[0].id, "t1");
-    assert!(radio.radio(ItemKind::Song, "none").unwrap().is_none());
-    assert!(radio.radio(ItemKind::Playlist, "p1").unwrap().is_none());
+    assert_eq!(radio.seeded(ItemKind::Song, "t1").unwrap().unwrap()[0].id, "t1");
+    assert!(radio.seeded(ItemKind::Song, "none").unwrap().is_none());
+    assert!(radio.seeded(ItemKind::Playlist, "p1").unwrap().is_none());
 
     spotify.search("x", ItemKind::Song, 0).unwrap();
-    assert_eq!(source.lyrics().unwrap().lyrics("t1").unwrap(), "[00:01.50]Hello\n[01:02.34]");
+    assert_eq!(source.lyrics().unwrap().lyrics("t1", None).unwrap(), "[00:01.50]Hello\n[01:02.34]");
     let path = seen.lock().unwrap().last().unwrap().path.clone();
     assert!(path.starts_with(&format!("/color-lyrics/v2/track/t1/image/spotify:image:{}?", "ab".repeat(20))), "{path}");
+    // A song from a restored queue has only its thumbnail to go on.
+    source.lyrics().unwrap().lyrics("t9", Some("https://i.scdn.co/image/cafe")).unwrap();
+    let path = seen.lock().unwrap().last().unwrap().path.clone();
+    assert!(path.starts_with("/color-lyrics/v2/track/t9/image/spotify:image:cafe?"), "{path}");
 }
 
 #[test]
@@ -267,7 +271,7 @@ fn only_a_refused_login_is_forgotten() {
     let spotify = make(&options);
     assert_eq!(spotify.test(), Err(Error::Unreachable));
     *answer.lock().unwrap() = Ok(tokens(false));
-    assert_eq!(spotify.test().unwrap(), "Signed in as Al");
+    assert_eq!(spotify.test().unwrap().detail, "Signed in as Al");
     spotify.test().unwrap();
     assert_eq!(runs.load(Ordering::SeqCst), 3); // cached
 
@@ -282,7 +286,7 @@ fn only_a_refused_login_is_forgotten() {
     assert_eq!(refused.test(), Err(Error::Auth));
     assert_eq!(refused.test(), Err(Error::Auth));
     assert_eq!(runs.load(Ordering::SeqCst), 6); // a refused login is not retried
-    assert!(refused.library(ItemKind::Song).unwrap().is_empty());
+    assert!(refused.library().is_none());
 
     let signed_out = Spotify::new(Config::default(), ureq::agent(), Box::new(|| panic!("nothing to mint")), options.clone());
     assert!(signed_out.home().unwrap().is_empty());
@@ -315,7 +319,7 @@ fn a_saved_page_is_shown_while_it_is_asked_again() {
     let (seen, mut options) = server(move |_| data(json!({"me": {"profile": {"name": v.load(Ordering::SeqCst).to_string()}}})));
     let dir = std::env::temp_dir().join(format!("serafin-spotify-{}", std::process::id()));
     options.snapshot_dir = Some(dir.clone());
-    assert_eq!(open(&options).test().unwrap(), "Signed in as 1");
+    assert_eq!(open(&options).test().unwrap().detail, "Signed in as 1");
     let account = std::fs::read_dir(&dir).unwrap().next().unwrap().unwrap().path();
     let file = std::fs::read_dir(account).unwrap().next().unwrap().unwrap().path();
     let old = SystemTime::now() - Duration::from_secs(3600);
@@ -323,14 +327,14 @@ fn a_saved_page_is_shown_while_it_is_asked_again() {
 
     version.store(2, Ordering::SeqCst);
     let restarted = open(&options);
-    assert_eq!(restarted.test().unwrap(), "Signed in as 1");
+    assert_eq!(restarted.test().unwrap().detail, "Signed in as 1");
     for _ in 0..100 {
-        if restarted.test().unwrap() == "Signed in as 2" {
+        if restarted.test().unwrap().detail == "Signed in as 2" {
             break;
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-    assert_eq!(restarted.test().unwrap(), "Signed in as 2");
+    assert_eq!(restarted.test().unwrap().detail, "Signed in as 2");
     assert_eq!(seen.lock().unwrap().len(), 2);
     std::fs::remove_dir_all(dir).unwrap();
 }

@@ -325,13 +325,17 @@ impl SoundCloud {
 }
 
 impl Source for SoundCloud {
-    fn test(&self) -> Result<String> {
+    fn is_catalog(&self) -> bool {
+        true
+    }
+
+    fn test(&self) -> Result<Account> {
         if self.token().is_some() {
             let me = self.get("/me")?;
-            Ok(format!("Signed in as {}", me["username"].as_str().unwrap_or("?")))
+            Ok(Account { avatar: str_of(&me, "avatar_url").map(|u| large(&u)), ..Account::new(format!("Signed in as {}", me["username"].as_str().unwrap_or("?"))) })
         } else {
             self.get_with("/search/tracks", &[("q", "a"), ("limit", "1")])?;
-            Ok("Not signed in (search and streaming only)".into())
+            Ok(Account::new("Not signed in (search and streaming only)"))
         }
     }
 
@@ -403,33 +407,8 @@ impl Source for SoundCloud {
         Ok(out)
     }
 
-    /// ponytail: first page only (limit 200); follow next_href if libraries get bigger.
-    fn library(&self, kind: ItemKind) -> Result<Vec<Item>> {
-        if self.token().is_none() {
-            return Ok(vec![]);
-        }
-        let me = self.me()?;
-        let page = |path: &str| Ok::<_, Error>(self.items(&self.get_with(&format!("/users/{me}/{path}"), &[("limit", "200")])?));
-        let liked_sets = |of: ItemKind| Ok::<_, Error>(page("playlist_likes")?.into_iter().filter(move |i| i.kind == of));
-        let mut all = match kind {
-            ItemKind::Song => page("track_likes")?,
-            ItemKind::Artist => page("followings")?,
-            ItemKind::Playlist => {
-                let mut all = vec![favorites_item()];
-                all.extend(page("playlists_without_albums")?.into_iter().map(|i| Item { mine: true, savable: false, ..i }));
-                all.extend(liked_sets(kind)?);
-                all
-            }
-            ItemKind::Album => {
-                let mut all = page("albums")?;
-                all.extend(liked_sets(kind)?);
-                all
-            }
-            ItemKind::Video => vec![],
-        };
-        let mut seen = HashSet::new();
-        all.retain(|i| seen.insert(i.id.clone()));
-        Ok(all)
+    fn library(&self) -> Option<&dyn Library> {
+        self.token().map(|_| self as &dyn Library)
     }
 
     fn favorites(&self) -> Option<&dyn Favorites> {
@@ -481,6 +460,34 @@ impl Source for SoundCloud {
     }
 }
 
+impl Library for SoundCloud {
+    /// ponytail: first page only (limit 200); follow next_href if libraries get bigger.
+    fn saved(&self, kind: ItemKind) -> Result<Vec<Item>> {
+        let me = self.me()?;
+        let page = |path: &str| Ok::<_, Error>(self.items(&self.get_with(&format!("/users/{me}/{path}"), &[("limit", "200")])?));
+        let liked_sets = |of: ItemKind| Ok::<_, Error>(page("playlist_likes")?.into_iter().filter(move |i| i.kind == of));
+        let mut all = match kind {
+            ItemKind::Song => page("track_likes")?,
+            ItemKind::Artist => page("followings")?,
+            ItemKind::Playlist => {
+                let mut all = vec![favorites_item()];
+                all.extend(page("playlists_without_albums")?.into_iter().map(|i| Item { mine: true, savable: false, ..i }));
+                all.extend(liked_sets(kind)?);
+                all
+            }
+            ItemKind::Album => {
+                let mut all = page("albums")?;
+                all.extend(liked_sets(kind)?);
+                all
+            }
+            ItemKind::Video => vec![],
+        };
+        let mut seen = HashSet::new();
+        all.retain(|i| seen.insert(i.id.clone()));
+        Ok(all)
+    }
+}
+
 impl Favorites for SoundCloud {
     fn set(&self, kind: ItemKind, id: &str, on: bool) -> Result<()> {
         let like = |track: &str| self.mutate(&format!("/users/{}/track_likes/{track}", self.me()?), on, "like");
@@ -501,7 +508,7 @@ impl Favorites for SoundCloud {
 
 impl Radio for SoundCloud {
     /// Songs and artists have stations; albums and playlists have none.
-    fn radio(&self, kind: ItemKind, id: &str) -> Result<Option<Vec<Track>>> {
+    fn seeded(&self, kind: ItemKind, id: &str) -> Result<Option<Vec<Track>>> {
         let station = |of: &str| Ok::<_, Error>(self.set(&format!("soundcloud:system-playlists:{of}-stations:{id}"))?.tracks);
         Ok(match kind {
             ItemKind::Song => Some(match station("track") {

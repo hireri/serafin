@@ -189,11 +189,11 @@ fn abilities_depend_on_token() {
     let (_, base) = server();
     let anon = open(&base, None);
     assert!(anon.favorites().is_none());
-    assert_eq!(anon.test().unwrap(), "Not signed in (search and streaming only)");
-    assert!(anon.library(ItemKind::Song).unwrap().is_empty());
+    assert_eq!(anon.test().unwrap().detail, "Not signed in (search and streaming only)");
+    assert!(anon.library().is_none());
     let auth = open(&base, Some("tok"));
     assert!(auth.favorites().is_some());
-    assert_eq!(auth.test().unwrap(), "Signed in as me");
+    assert_eq!(auth.test().unwrap().detail, "Signed in as me");
 }
 
 #[test]
@@ -201,11 +201,11 @@ fn radio_uses_the_station_and_falls_back_to_related() {
     let (state, base) = server();
     let s = open(&base, None);
     let radio = Source::radio(&s).unwrap();
-    assert_eq!(radio.radio(ItemKind::Song, "42").unwrap().unwrap()[0].title, "Song");
+    assert_eq!(radio.seeded(ItemKind::Song, "42").unwrap().unwrap()[0].title, "Song");
     assert!(!sent(&state, "/related"));
-    assert!(radio.radio(ItemKind::Album, "5").unwrap().is_none());
+    assert!(radio.seeded(ItemKind::Album, "5").unwrap().is_none());
     // The fake has no station for 43 and no related list either, so the error comes from the fallback.
-    assert!(radio.radio(ItemKind::Song, "43").is_err());
+    assert!(radio.seeded(ItemKind::Song, "43").is_err());
     assert!(sent(&state, "/api/tracks/43/related"));
 }
 
@@ -220,7 +220,7 @@ fn save_and_subscribe_handle_singles_favorites_system_playlists_and_sets() {
     assert!(sent(&state, "PUT /api/users/1/track_likes/50"));
     assert!(!sent(&state, "playlist_likes/50"));
 
-    assert!(!auth.library(ItemKind::Playlist).unwrap()[0].savable);
+    assert!(!auth.library().unwrap().saved(ItemKind::Playlist).unwrap()[0].savable);
     assert!(!auth.page(ItemKind::Playlist, "favorites").unwrap().item.savable);
     assert_eq!(favorites.set(ItemKind::Playlist, "favorites", true), Err(Error::Unsupported));
 

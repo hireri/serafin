@@ -228,9 +228,13 @@ impl Bandcamp {
 }
 
 impl Source for Bandcamp {
-    fn test(&self) -> Result<String> {
+    fn is_catalog(&self) -> bool {
+        true
+    }
+
+    fn test(&self) -> Result<Account> {
         self.search("a", ItemKind::Song, 0)?;
-        Ok("Public catalogue (search and streaming only)".into())
+        Ok(Account::new("Public catalogue (search and streaming only)"))
     }
 
     fn search(&self, query: &str, kind: ItemKind, page: usize) -> Result<Vec<Item>> {

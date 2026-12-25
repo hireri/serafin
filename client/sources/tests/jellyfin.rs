@@ -110,7 +110,9 @@ fn ids(v: &[&str]) -> Vec<String> {
 #[test]
 fn test_reports_version_and_errors() {
     let (state, config) = server();
-    assert_eq!(open(&config).test().unwrap(), "Jellyfin 10.9.11 as me");
+    assert_eq!(open(&config).test().unwrap().detail, "Jellyfin 10.9.11 as me");
+    assert!(open(&config).ping());
+    assert!(!open(&Config { url: Some("http://127.0.0.1:1".into()), ..config.clone() }).ping());
     state.lock().unwrap().password = "other".into();
     assert_eq!(open(&config).test(), Err(Error::Auth));
     assert_eq!(open(&Config { url: Some("http://127.0.0.1:1".into()), ..config.clone() }).test(), Err(Error::Unreachable));
@@ -141,7 +143,7 @@ fn search_and_stream() {
     assert!(s.url.ends_with("/Audio/s1/stream?static=true&api_key=tok1"));
     assert_eq!((s.mime.as_str(), s.duration_sec, s.bitrate, s.loudness_lufs), ("audio/flac", Some(215), Some(900_000), Some(-10.0)));
     assert!(s.headers.is_empty() && s.range_chunk.is_none());
-    assert_eq!(Source::lyrics(&jf).unwrap().lyrics("s1").unwrap(), "[01:01.50]la\nda");
+    assert_eq!(Source::lyrics(&jf).unwrap().lyrics("s1", None).unwrap(), "[01:01.50]la\nda");
 }
 
 #[test]
@@ -186,7 +188,7 @@ fn artist_page_and_discography() {
 fn favorites_playlist_random_and_tracks_by_ids() {
     let (state, config) = server();
     let jf = open(&config);
-    assert_eq!(jf.library(ItemKind::Playlist).unwrap()[0].id, "favorites");
+    assert_eq!(jf.library().unwrap().saved(ItemKind::Playlist).unwrap()[0].id, "favorites");
     assert_eq!(jf.page(ItemKind::Playlist, "favorites").unwrap().tracks[0].id, "s1");
     assert!(saw(&state, |r| r.contains("Filters=IsFavorite")));
     assert_eq!(Source::radio(&jf).unwrap().random().unwrap()[0].id, "s1");
@@ -202,7 +204,7 @@ fn favorites_playlist_random_and_tracks_by_ids() {
 fn saved_state_and_favoriting() {
     let (state, config) = server();
     let jf = open(&config);
-    assert!(!jf.library(ItemKind::Playlist).unwrap()[0].savable);
+    assert!(!jf.library().unwrap().saved(ItemKind::Playlist).unwrap()[0].savable);
     assert!(!jf.page(ItemKind::Playlist, "favorites").unwrap().item.savable);
     let album = jf.page(ItemKind::Album, "a1").unwrap().item;
     assert_eq!((album.savable, album.saved), (true, Some(false)));
@@ -251,7 +253,7 @@ fn playlist_writes_image_and_refusal() {
     lists.delete("p1").unwrap();
     assert!(saw(&state, |r| r.starts_with("DELETE /Items/p1 ")));
     for (bytes, encoded) in [(&[1u8, 2, 3][..], "AQID"), (&[1, 2][..], "AQI="), (&[255][..], "/w==")] {
-        lists.set_image("p1", bytes, "image/png").unwrap();
+        jf.images().unwrap().set_image(ItemKind::Playlist, "p1", bytes, "image/png").unwrap();
         assert!(saw(&state, |r| r.starts_with("POST /Items/p1/Images/Primary ") && r.ends_with(encoded)));
     }
     assert!(lists.delete("locked").unwrap_err().to_string().contains("isn't allowed"));

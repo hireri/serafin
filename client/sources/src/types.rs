@@ -18,7 +18,7 @@ impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Error::Unsupported => "Not supported by this source",
-            Error::Auth => "Wrong username or password",
+            Error::Auth => "Sign-in failed: check your login, or sign in again",
             Error::Unreachable => "Can't reach the server",
             Error::BadUrl => "Invalid server URL",
             Error::Server(m) => m,
@@ -27,6 +27,22 @@ impl std::fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
+
+/// What a successful [`crate::Source::test`] found.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Account {
+    /// Server version or who is signed in, to show the user.
+    pub detail: String,
+    pub avatar: Option<String>,
+    /// `None` where the service has no paid tier that matters.
+    pub premium: Option<bool>,
+}
+
+impl Account {
+    pub fn new(detail: impl Into<String>) -> Self {
+        Self { detail: detail.into(), ..Default::default() }
+    }
+}
 
 /// One configured account or server.
 #[derive(Clone, Default, Serialize, Deserialize)]

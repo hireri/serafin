@@ -14,8 +14,18 @@ mod types;
 pub use types::*;
 
 pub trait Source: Send + Sync {
-    /// Cheap connectivity and credentials check; `Ok` describes the server.
-    fn test(&self) -> Result<String>;
+    /// Connectivity and credentials check; may sign in again.
+    fn test(&self) -> Result<Account>;
+
+    /// Whether the server answers. Asked often, so it must not sign in or change anything.
+    fn ping(&self) -> bool {
+        self.test().is_ok()
+    }
+
+    /// A public catalogue to search, as opposed to the user's own collection on a server.
+    fn is_catalog(&self) -> bool {
+        false
+    }
 
     /// Page `page` (0 based) of results; empty when there is nothing further.
     fn search(&self, query: &str, kind: ItemKind, page: usize) -> Result<Vec<Item>>;
@@ -29,10 +39,10 @@ pub trait Source: Send + Sync {
         Ok(vec![])
     }
 
-    fn library(&self, _kind: ItemKind) -> Result<Vec<Item>> {
-        Ok(vec![])
+    /// `None` when there is nothing of the user's to list, such as a catalog they haven't signed in to.
+    fn library(&self) -> Option<&dyn Library> {
+        None
     }
-
     fn favorites(&self) -> Option<&dyn Favorites> {
         None
     }
@@ -46,6 +56,9 @@ pub trait Source: Send + Sync {
         None
     }
     fn reporter(&self) -> Option<&dyn Reporter> {
+        None
+    }
+    fn images(&self) -> Option<&dyn Images> {
         None
     }
 
@@ -76,6 +89,15 @@ pub trait Source: Send + Sync {
     }
 }
 
+pub trait Library {
+    fn saved(&self, kind: ItemKind) -> Result<Vec<Item>>;
+}
+
+pub trait Images {
+    /// `mime` is image/jpeg, image/png or image/webp. [`Error::Unsupported`] for a kind the service can't change.
+    fn set_image(&self, kind: ItemKind, id: &str, bytes: &[u8], mime: &str) -> Result<()>;
+}
+
 pub trait Favorites {
     /// Like a song, save an album, follow an artist. [`Error::Unsupported`] for a kind the service has no such thing for.
     fn set(&self, kind: ItemKind, id: &str, on: bool) -> Result<()>;
@@ -90,15 +112,11 @@ pub trait Playlists {
     fn add(&self, id: &str, tracks: &[String], top: bool) -> Result<()>;
     /// Removes every occurrence of the given songs.
     fn remove(&self, id: &str, tracks: &[String]) -> Result<()>;
-    /// `mime` is image/jpeg, image/png or image/webp.
-    fn set_image(&self, _id: &str, _bytes: &[u8], _mime: &str) -> Result<()> {
-        Err(Error::Unsupported)
-    }
 }
 
 pub trait Radio {
     /// The service's own radio for a seed; `None` when it has none for this one and the app should make one up.
-    fn radio(&self, kind: ItemKind, id: &str) -> Result<Option<Vec<Track>>>;
+    fn seeded(&self, kind: ItemKind, id: &str) -> Result<Option<Vec<Track>>>;
     /// Random songs from the whole collection (Endless filler, library shuffle); empty if the service can't.
     fn random(&self) -> Result<Vec<Track>> {
         Ok(vec![])
@@ -106,8 +124,9 @@ pub trait Radio {
 }
 
 pub trait Lyrics {
-    /// LRC text, timestamped when the service has synced lines.
-    fn lyrics(&self, id: &str) -> Option<String>;
+    /// LRC text, timestamped when the service has synced lines. `cover` is the song's thumbnail, which some services
+    /// need to find its lyrics.
+    fn lyrics(&self, id: &str, cover: Option<&str>) -> Option<String>;
 }
 
 pub trait Reporter {

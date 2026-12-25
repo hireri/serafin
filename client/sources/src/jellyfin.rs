@@ -112,6 +112,7 @@ impl Jellyfin {
         Ok(ids.iter().filter_map(|id| found.get(id).cloned()).collect())
     }
 
+    #[allow(clippy::result_large_err)] // ureq's own error, matched on right away
     fn send(&self, method: &str, path: &str, params: &[(&str, &str)], body: &Body, token: Option<&str>) -> std::result::Result<ureq::Response, ureq::Error> {
         let query: Vec<String> = params.iter().map(|(k, v)| format!("{k}={}", enc(v))).collect();
         let query = if query.is_empty() { String::new() } else { format!("?{}", query.join("&")) };
@@ -294,7 +295,11 @@ impl Jellyfin {
 }
 
 impl Source for Jellyfin {
-    fn test(&self) -> Result<String> {
+    fn ping(&self) -> bool {
+        self.send("GET", "/System/Info/Public", &[], &None, None).is_ok()
+    }
+
+    fn test(&self) -> Result<Account> {
         let info = match self.send("GET", "/System/Info/Public", &[], &None, None) {
             Ok(r) => parse(r)?,
             Err(ureq::Error::Status(..)) => Value::Null,
@@ -305,7 +310,7 @@ impl Source for Jellyfin {
             .ok_or_else(|| Error::Server("Not a Jellyfin server".into()))?;
         *self.session.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.session(None)?;
-        Ok(format!("Jellyfin {version} as {}", self.config.username.as_deref().unwrap_or_default()))
+        Ok(Account::new(format!("Jellyfin {version} as {}", self.config.username.as_deref().unwrap_or_default())))
     }
 
     fn search(&self, query: &str, kind: ItemKind, page: usize) -> Result<Vec<Item>> {
@@ -421,8 +426,33 @@ impl Source for Jellyfin {
         .collect())
     }
 
+    fn library(&self) -> Option<&dyn Library> {
+        Some(self)
+    }
+
+    fn favorites(&self) -> Option<&dyn Favorites> {
+        Some(self)
+    }
+    fn playlists(&self) -> Option<&dyn Playlists> {
+        Some(self)
+    }
+    fn radio(&self) -> Option<&dyn Radio> {
+        Some(self)
+    }
+    fn images(&self) -> Option<&dyn Images> {
+        Some(self)
+    }
+    fn lyrics(&self) -> Option<&dyn Lyrics> {
+        Some(self)
+    }
+    fn reporter(&self) -> Option<&dyn Reporter> {
+        Some(self)
+    }
+}
+
+impl Library for Jellyfin {
     // ponytail: fixed caps, no paging; libraries beyond the cap are truncated until the client pages
-    fn library(&self, kind: ItemKind) -> Result<Vec<Item>> {
+    fn saved(&self, kind: ItemKind) -> Result<Vec<Item>> {
         let sorted = |extra: &[(&str, &str)]| self.find(&[&[("SortBy", "SortName")], extra].concat());
         let l = match kind {
             ItemKind::Song => sorted(&[("IncludeItemTypes", "Audio"), ("Filters", "IsFavorite"), ("Limit", "1000")])?,
@@ -436,22 +466,6 @@ impl Source for Jellyfin {
             items.insert(0, favorites_item());
         }
         Ok(items)
-    }
-
-    fn favorites(&self) -> Option<&dyn Favorites> {
-        Some(self)
-    }
-    fn playlists(&self) -> Option<&dyn Playlists> {
-        Some(self)
-    }
-    fn radio(&self) -> Option<&dyn Radio> {
-        Some(self)
-    }
-    fn lyrics(&self) -> Option<&dyn Lyrics> {
-        Some(self)
-    }
-    fn reporter(&self) -> Option<&dyn Reporter> {
-        Some(self)
     }
 }
 
@@ -510,15 +524,17 @@ impl Playlists for Jellyfin {
         }
         self.call("DELETE", &path, &[("entryIds", &entries.join(","))], None).map(drop)
     }
+}
 
+impl Images for Jellyfin {
     /// Jellyfin wants the image base64-encoded.
-    fn set_image(&self, id: &str, bytes: &[u8], mime: &str) -> Result<()> {
+    fn set_image(&self, _kind: ItemKind, id: &str, bytes: &[u8], mime: &str) -> Result<()> {
         self.call("POST", &format!("/Items/{}/Images/Primary", enc(id)), &[], Some((mime, base64(bytes)))).map(drop)
     }
 }
 
 impl Radio for Jellyfin {
-    fn radio(&self, _kind: ItemKind, id: &str) -> Result<Option<Vec<Track>>> {
+    fn seeded(&self, _kind: ItemKind, id: &str) -> Result<Option<Vec<Track>>> {
         if id == FAVORITES {
             return Ok(None);
         }
@@ -532,7 +548,7 @@ impl Radio for Jellyfin {
 }
 
 impl Lyrics for Jellyfin {
-    fn lyrics(&self, id: &str) -> Option<String> {
+    fn lyrics(&self, id: &str, _cover: Option<&str>) -> Option<String> {
         let o = self.call("GET", &format!("/Audio/{}/Lyrics", enc(id)), &[], None).ok()?;
         let lines: Vec<String> = list(&o["Lyrics"])
             .map(|l| {

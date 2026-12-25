@@ -839,12 +839,16 @@ fn decode_contains(mut b: &[u8]) -> bool {
 }
 
 impl Source for Spotify {
-    fn test(&self) -> Result<String> {
-        self.inner.tokens(true)?;
+    fn is_catalog(&self) -> bool {
+        true
+    }
+
+    fn test(&self) -> Result<Account> {
+        let premium = self.inner.tokens(true)?.premium;
         let data = self.inner.query("profileAttributes", PROFILE_HASH, json!({}))?;
         let profile = &data["me"]["profile"];
         let name = string(&profile["name"]).or_else(|| string(&profile["username"])).unwrap_or_else(|| "Spotify".into());
-        Ok(format!("Signed in as {name}"))
+        Ok(Account { detail: format!("Signed in as {name}"), avatar: image(&profile["avatar"]["sources"]), premium })
     }
 
     fn search(&self, query: &str, kind: ItemKind, page: usize) -> Result<Vec<Item>> {
@@ -920,18 +924,8 @@ impl Source for Spotify {
         }
     }
 
-    fn library(&self, kind: ItemKind) -> Result<Vec<Item>> {
-        let inner = &self.inner;
-        if !inner.signed_in() {
-            return Ok(vec![]);
-        }
-        Ok(match kind {
-            ItemKind::Song => inner.tracks(LIKED_ID)?.into_iter().map(|t| inner.song(t)).collect(),
-            ItemKind::Playlist => inner.all_playlists()?,
-            ItemKind::Album => inner.saved("Albums")?.iter().filter_map(|r| inner.album(&r["data"])).collect(),
-            ItemKind::Artist => inner.saved("Artists")?.iter().filter_map(|r| inner.artist_item(&r["data"])).collect(),
-            ItemKind::Video => vec![],
-        })
+    fn library(&self) -> Option<&dyn Library> {
+        self.inner.signed_in().then_some(self as &dyn Library)
     }
 
     fn favorites(&self) -> Option<&dyn Favorites> {
@@ -942,6 +936,19 @@ impl Source for Spotify {
     }
     fn lyrics(&self) -> Option<&dyn Lyrics> {
         Some(self)
+    }
+}
+
+impl Library for Spotify {
+    fn saved(&self, kind: ItemKind) -> Result<Vec<Item>> {
+        let inner = &self.inner;
+        Ok(match kind {
+            ItemKind::Song => inner.tracks(LIKED_ID)?.into_iter().map(|t| inner.song(t)).collect(),
+            ItemKind::Playlist => inner.all_playlists()?,
+            ItemKind::Album => inner.saved("Albums")?.iter().filter_map(|r| inner.album(&r["data"])).collect(),
+            ItemKind::Artist => inner.saved("Artists")?.iter().filter_map(|r| inner.artist_item(&r["data"])).collect(),
+            ItemKind::Video => vec![],
+        })
     }
 }
 
@@ -961,7 +968,7 @@ impl Favorites for Spotify {
 
 impl Radio for Spotify {
     // An album gets its artist's radio, as in Spotify. Playlists give a station nothing here reads, so they are mixed.
-    fn radio(&self, kind: ItemKind, id: &str) -> Result<Option<Vec<Track>>> {
+    fn seeded(&self, kind: ItemKind, id: &str) -> Result<Option<Vec<Track>>> {
         let what = match kind {
             ItemKind::Song => "track",
             ItemKind::Album => "album",
@@ -982,13 +989,15 @@ impl Radio for Spotify {
 }
 
 impl Lyrics for Spotify {
-    /// Kept a day. The album cover must be named or Spotify answers 404, so only a song whose row has been read this run
-    /// (or from a snapshot) is found.
-    fn lyrics(&self, id: &str) -> Option<String> {
+    /// Kept a day. The album cover must be named or Spotify answers 404.
+    fn lyrics(&self, id: &str, cover: Option<&str>) -> Option<String> {
         if !self.inner.signed_in() {
             return None;
         }
-        let image = self.inner.covers.lock().unwrap().get(id).map(|c| format!("/image/spotify:image:{c}")).unwrap_or_default();
+        // A row read this run remembers its cover; a restored queue only has the thumbnail, whose last segment is the image id.
+        let known = self.inner.covers.lock().unwrap().get(id).cloned();
+        let cover = known.or_else(|| cover?.rsplit('/').next().filter(|c| !c.is_empty()).map(enc));
+        let image = cover.map(|c| format!("/image/spotify:image:{c}")).unwrap_or_default();
         let path = format!("/color-lyrics/v2/track/{}{image}?format=json&vocalRemoval=false&market=from_token", enc(id));
         let reply = self.inner.gated(format!("lyrics2 {id} {image}"), Duration::from_secs(24 * 3600), move |inner| {
             Ok(inner.optional(&path, "lyrics")?.map(|v| lrc(&v)).unwrap_or_default().into())

@@ -65,7 +65,7 @@ fn auth_and_errors() {
             ok(r#","type":"navidrome","serverVersion":"0.53.3""#)
         }
     });
-    assert_eq!(open(&config).test().unwrap(), "Navidrome 0.53.3");
+    assert_eq!(open(&config).test().unwrap().detail, "Navidrome 0.53.3");
     let request = seen.lock().unwrap()[0].clone();
     let param = |k: &str| request.split(['?', '&']).find_map(|p| p.strip_prefix(&format!("{k}="))).unwrap().to_string();
     let token: String = Md5::digest(format!("pw{}", param("s"))).iter().map(|b| format!("{b:02x}")).collect();
@@ -155,7 +155,7 @@ fn favorites_and_saved_state() {
     let album = nd.page(ItemKind::Album, "a1").unwrap().item;
     assert_eq!((album.savable, album.saved), (true, Some(true)));
     assert!(!nd.page(ItemKind::Artist, "r2").unwrap().subscribed);
-    assert!(!nd.library(ItemKind::Playlist).unwrap()[0].savable);
+    assert!(!nd.library().unwrap().saved(ItemKind::Playlist).unwrap()[0].savable);
     let favorites = nd.favorites().unwrap();
     assert_eq!(favorites.set(ItemKind::Playlist, "p1", true), Err(Error::Unsupported));
     favorites.set(ItemKind::Album, "a1", true).unwrap();
@@ -188,8 +188,9 @@ fn playlist_writes_and_image() {
     // Subsonic removes by position: song "a" sits at 0 and 2.
     lists.remove("p1", &ids(&["a"])).unwrap();
     assert_eq!(count(&seen, "songIndexToRemove=0&songIndexToRemove=2"), 1);
-    lists.set_image("p1", &[7; 40], "image/jpeg").unwrap();
+    nd.images().unwrap().set_image(ItemKind::Playlist, "p1", &[7; 40], "image/jpeg").unwrap();
     assert_eq!(count(&seen, "/api/playlist/p1/image"), 1);
+    assert_eq!(nd.images().unwrap().set_image(ItemKind::Album, "a1", &[7], "image/png"), Err(Error::Unsupported));
     assert_eq!(count(&seen, "x-nd-authorization: bearer jwt1"), 1);
 }
 
