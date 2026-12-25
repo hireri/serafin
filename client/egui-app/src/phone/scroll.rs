@@ -74,6 +74,8 @@ pub fn begin_frame(ctx: &Context) {
     f.prev = std::mem::take(&mut f.cur);
     let mut p: Pan = ctx.data(|d| d.get_temp(key().with("pan"))).unwrap_or_default();
     let (pressed, down, pos, origin, released, now) = ctx.input(|i| (i.pointer.any_pressed(), i.pointer.any_down(), i.pointer.latest_pos(), i.pointer.press_origin(), i.pointer.any_released(), i.time));
+    // A lift can arrive with `PointerGone` in the same frame, which clears `latest_pos`.
+    let pos = pos.or_else(|| ctx.input(|i| i.pointer.interact_pos()).filter(|_| released));
     if p.up || (!down && !released) || (pos.is_none() && !released) {
         p.origin = None;
     }
@@ -103,7 +105,8 @@ pub fn begin_frame(ctx: &Context) {
         }
     }
     if let (Some(o), Some(pos)) = (p.origin, pos) {
-        if down {
+        // The release frame counts too: a quick flick can move and lift within it, and would otherwise pass as a tap.
+        if down || released {
             let tot = pos - o;
             if p.axis == 0 {
                 let strip = f.prev.strips.iter().rev().find(|(_, r)| r.contains(o)).map(|s| s.0);
@@ -865,6 +868,63 @@ mod tests {
         assert_eq!(step(0.8, vec![Event::PointerMoved(pos2(103., 132.))]), (true, false));
         // Release after 0.8s still registers tap!
         assert_eq!(step(0.016, vec![button(pos2(103., 132.), false)]), (false, true));
+    }
+
+    #[test]
+    fn a_vertical_swipe_starting_on_a_control_leaves_it_alone() {
+        use eframe::egui::{self, Event, Modifiers, PointerButton};
+        let ctx = egui::Context::default();
+        let t = crate::theme::Theme::idle(true);
+        let seg = Rect::from_min_size(pos2(20., 200.), vec2(300., 48.));
+        let (mut sel, mut on, mut time) = (0usize, false, 0.);
+        let mut step = |events: Vec<Event>| {
+            time += 1. / 60.;
+            let input = egui::RawInput {
+                time: Some(time),
+                screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(400., 800.))),
+                events,
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| {
+                begin_frame(ui.ctx());
+                crate::liquid::segmented(ui, &t, "seg", seg, &["a", "b", "c"], &mut sel);
+                crate::liquid::switch(ui, &t, "sw", Rect::from_min_size(pos2(20., 300.), vec2(340., 48.)), 340., 324., &mut on);
+            })
+            .textures_delta
+            .clear();
+            (sel, on)
+        };
+        let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        step(vec![]);
+        for from in [pos2(270., 224.), pos2(310., 324.), pos2(100., 324.)] {
+            step(vec![Event::PointerMoved(from), button(from, true)]);
+            for i in 1..=6 {
+                step(vec![Event::PointerMoved(from - vec2(i as f32, i as f32 * 15.))]);
+            }
+            step(vec![button(from - vec2(6., 90.), false)]);
+            assert_eq!(step(vec![]), (0, false), "swipe from {from:?}");
+        }
+        // A thumb's arc: more sideways than not as it clears the slop, then plainly a scroll.
+        let from = pos2(295., 324.);
+        step(vec![Event::PointerMoved(from), button(from, true)]);
+        for d in [vec2(10., -9.), vec2(16., -30.), vec2(20., -70.)] {
+            step(vec![Event::PointerMoved(from + d)]);
+        }
+        step(vec![button(from + vec2(20., -70.), false)]);
+        assert_eq!(step(vec![]), (0, false), "diagonal swipe");
+        // A flick quick enough that its movement and lift land in one frame (with the `PointerGone` Android adds).
+        for from in [pos2(270., 224.), pos2(310., 324.), pos2(100., 324.)] {
+            step(vec![Event::PointerMoved(from), button(from, true)]);
+            let to = from - vec2(0., 30.);
+            step(vec![Event::PointerMoved(to), button(to, false), Event::PointerGone]);
+            assert_eq!(step(vec![]), (0, false), "flick from {from:?}");
+        }
+        // Taps still work.
+        for at in [pos2(270., 224.), pos2(310., 324.)] {
+            step(vec![Event::PointerMoved(at), button(at, true)]);
+            step(vec![button(at, false)]);
+        }
+        assert_eq!(step(vec![]), (2, true));
     }
 
     #[test]

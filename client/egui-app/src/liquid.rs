@@ -1204,7 +1204,9 @@ pub fn segmented(ui: &Ui, t: &Theme, id: impl Hash + Debug, rect: Rect, opts: &[
         pill.pos.set(cell(*sel).center().x - ox);
     }
     let (tht_held, tht_tap) = scroll::touch_hold_tap(ui, rect);
-    let held = r.dragged() || r.is_pointer_button_down_on() || tht_held;
+    // A vertical swipe is the page scrolling: egui still reports it as a drag of this control, so ignore it here.
+    let scrolled = scroll::inert(&ctx) || scroll::axis(&ctx) == Some(scroll::Axis::Vertical);
+    let held = !scrolled && (r.dragged() || r.is_pointer_button_down_on() || tht_held);
     let pointer = r.interact_pointer_pos().or_else(|| ctx.input(|i| i.pointer.latest_pos()));
 
     let mut grab: PillGrab = ctx.data(|m| m.get_temp(grab_id)).unwrap_or_default();
@@ -1236,7 +1238,7 @@ pub fn segmented(ui: &Ui, t: &Theme, id: impl Hash + Debug, rect: Rect, opts: &[
     }
     ctx.data_mut(|m| m.insert_temp(grab_id, grab));
 
-    if r.drag_stopped() || r.clicked() || tht_tap {
+    if !scrolled && (r.drag_stopped() || r.clicked() || tht_tap) {
         let px = pointer.map_or(pill.pos.value + ox, |p| p.x);
         *sel = if was_dragging { nearest(pill.pos.value) } else { nearest(px - ox) };
     }
