@@ -17,7 +17,7 @@ pub struct Navidrome {
     playback_report: OnceLock<bool>,
 }
 
-fn enc(s: &str) -> String {
+pub(crate) fn enc(s: &str) -> String {
     s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
 
@@ -26,20 +26,20 @@ fn hex(b: &[u8]) -> String {
 }
 
 /// Never keeps ureq's own message: it quotes the URL, token included.
-fn net(e: ureq::Error) -> Error {
+pub(crate) fn net(e: ureq::Error) -> Error {
     match e.kind() {
         ureq::ErrorKind::InvalidUrl | ureq::ErrorKind::UnknownScheme => Error::BadUrl,
         _ => Error::Unreachable,
     }
 }
 
-fn str_of(o: &Value, k: &str) -> Option<String> {
+pub(crate) fn str_of(o: &Value, k: &str) -> Option<String> {
     o[k].as_str().map(str::to_string)
 }
-fn num(o: &Value, k: &str) -> Option<u32> {
+pub(crate) fn num(o: &Value, k: &str) -> Option<u32> {
     o[k].as_u64().and_then(|n| n.try_into().ok())
 }
-fn list(o: &Value) -> impl Iterator<Item = &Value> {
+pub(crate) fn list(o: &Value) -> impl Iterator<Item = &Value> {
     o.as_array().into_iter().flatten()
 }
 
@@ -56,7 +56,7 @@ fn starred_item() -> Item {
     Item { kind: ItemKind::Playlist, id: STARRED.into(), title: "Starred songs".into(), ..Default::default() }
 }
 
-fn timestamp(ms: u64) -> String {
+pub(crate) fn timestamp(ms: u64) -> String {
     format!("{:02}:{:02}.{:02}", ms / 60_000, ms / 1000 % 60, ms / 10 % 100)
 }
 
