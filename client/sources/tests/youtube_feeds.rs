@@ -118,7 +118,7 @@ fn home_shelves_and_continuations() {
     assert_eq!(home.iter().map(|s| (s.title.as_str(), s.shelf.as_deref())).collect::<Vec<_>>(),
         [("Listen again", Some("continue")), ("Trending", Some("discover")), ("Trending", Some("discover")), ("Trending", Some("discover"))]);
     let got: Vec<_> = home[0].items.iter().map(|i| (i.id.as_str(), i.subtitle.as_deref(), i.savable)).collect();
-    assert_eq!(got, [("MPREb_1", Some("Band"), true), ("PL1", Some("Me"), false), ("UC1", None, false), ("MPSP1", Some("Podcast"), false)]);
+    assert_eq!(got, [("MPREb_1", Some("Band"), true), ("PL1", Some("Me"), true), ("UC1", None, false), ("MPSP1", Some("Podcast"), false)]);
     assert_eq!(home[1].items[0].id, "v1");
 }
 

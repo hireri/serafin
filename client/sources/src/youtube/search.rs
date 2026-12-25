@@ -5,6 +5,7 @@ use super::{parse, YouTube};
 use crate::*;
 use serde_json::{json, Value};
 use std::collections::HashSet;
+use std::time::Duration;
 
 const ROW: &str = "musicResponsiveListItemRenderer";
 const TOP_RESULT: &str = "Top result";
@@ -26,10 +27,19 @@ fn filter(kind: ItemKind) -> &'static str {
         ItemKind::Artist => "EgWKAQIgAWoKEAkQChAFEAMQBA%3D%3D",
         // Community playlists.
         ItemKind::Playlist => "EgeKAQQoAEABagoQAxAEEAoQCRAF",
+        ItemKind::Podcast => "EgWKAQJQAWoKEAkQChAFEAMQBA%3D%3D",
+        // The unfiltered search has no filter.
+        ItemKind::Top => "",
     }
 }
 
 pub(super) fn search(yt: &YouTube, query: &str, kind: ItemKind, page: usize) -> Result<Vec<Item>> {
+    if kind == ItemKind::Top {
+        if page > 0 {
+            return Ok(vec![]);
+        }
+        return Ok(yt.summary(query)?.into_iter().find(|s| s.title == TOP_RESULT).map(|s| s.items).unwrap_or_default());
+    }
     let key = |page: usize| format!("search/{kind:?}/{page}/{query}");
     let tokens = || yt.continuations.lock().unwrap_or_else(|e| e.into_inner());
     let body = if page == 0 {
@@ -69,7 +79,44 @@ pub(super) fn search(yt: &YouTube, query: &str, kind: ItemKind, page: usize) -> 
         }
         None => drop(tokens.remove(&key(page + 1))),
     }
+    let mut items = items;
+    if kind == ItemKind::Video && page == 0 {
+        // Plenty of songs exist only on youtube.com; failing to ask it is not the search's failure.
+        items.extend(web_videos(yt, query).unwrap_or_default());
+    }
     Ok(unique(items))
+}
+
+fn web_videos(yt: &YouTube, query: &str) -> Option<Vec<Item>> {
+    let client = json!({ "clientName": "WEB", "clientVersion": "2.20250101.00.00", "hl": "en", "gl": "US" });
+    // The "videos only" filter.
+    let body = json!({ "context": { "client": client }, "query": query, "params": "EgIQAQ%3D%3D" });
+    let reply = yt
+        .http
+        .post(&format!("{}/youtubei/v1/search?prettyPrint=false", yt.web()))
+        .timeout(Duration::from_secs(10))
+        .set("Content-Type", "application/json")
+        .send_string(&body.to_string())
+        .ok()?;
+    let reply: Value = serde_json::from_reader(reply.into_reader()).ok()?;
+    let sections = &reply["contents"]["twoColumnSearchResultsRenderer"]["primaryContents"]["sectionListRenderer"]["contents"];
+    let videos = parse::list(sections).flat_map(|s| parse::list(&s["itemSectionRenderer"]["contents"])).filter_map(|c| {
+        let v = &c["videoRenderer"];
+        let id = v["videoId"].as_str()?;
+        Some(Item {
+            kind: ItemKind::Song,
+            id: id.into(),
+            title: v["title"]["runs"][0]["text"].as_str()?.into(),
+            subtitle: v["ownerText"]["runs"][0]["text"].as_str().map(str::to_string),
+            thumbnail: Some(format!("https://i.ytimg.com/vi/{id}/mqdefault.jpg")),
+            // Live streams have no length; they are not songs.
+            duration_sec: Some(parse::duration(v["lengthText"]["simpleText"].as_str()?)?),
+            video: true,
+            source: Some(yt.config.id.clone()),
+            ..Default::default()
+        })
+    });
+    Some(videos.collect())
 }
 
 impl YouTube {
@@ -118,7 +165,8 @@ fn group(item: &Item) -> &'static str {
         ItemKind::Song | ItemKind::Video => "Videos",
         ItemKind::Album => "Albums",
         ItemKind::Artist => "Artists",
-        ItemKind::Playlist => "Playlists",
+        ItemKind::Playlist | ItemKind::Podcast => "Playlists",
+        ItemKind::Top => TOP_RESULT,
     }
 }
 
@@ -147,7 +195,14 @@ fn rows(v: &Value, source: &str) -> Vec<Item> {
         .into_iter()
         .filter_map(|r| {
             let subtitle = &r["flexColumns"][1]["musicResponsiveListItemFlexColumnRenderer"]["text"];
-            parse::item(r, source).map(|i| tidy(i, subtitle))
+            let item = parse::item(r, source)?;
+            if !parse::is_podcast(&r["navigationEndpoint"]) {
+                return Some(tidy(item, subtitle));
+            }
+            // "Podcast · host"; the row may or may not link the host, and may lead with the word itself.
+            let host = parse::runs(subtitle).filter_map(|r| r["text"].as_str()).map(str::trim).find(|t| !["", "•", "Podcast"].contains(t));
+            let subtitle = ["Podcast"].into_iter().chain(host).collect::<Vec<_>>().join(" · ");
+            Some(Item { subtitle: Some(subtitle), artist_id: None, ..item })
         })
         .collect()
 }
@@ -202,6 +257,7 @@ fn tidy(mut item: Item, subtitle: &Value) -> Item {
             item.id = item.id.strip_prefix("VL").map(str::to_string).unwrap_or(item.id);
             item.savable = true;
         }
+        ItemKind::Podcast | ItemKind::Top => {}
     }
     item
 }

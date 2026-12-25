@@ -80,7 +80,7 @@ impl std::fmt::Display for Id {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ItemKind {
     #[default]
@@ -89,6 +89,10 @@ pub enum ItemKind {
     Artist,
     Playlist,
     Video,
+    /// Searches only: found podcasts are playlists of their episodes.
+    Podcast,
+    /// Searches only: the best few results of any kind.
+    Top,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -108,6 +112,8 @@ pub struct Track {
     pub disc: Option<u32>,
     pub track_no: Option<u32>,
     pub liked: bool,
+    /// Its match on YouTube Music is already known, so the app needn't look it up.
+    pub matched: bool,
 }
 
 /// One card or row of any kind.
@@ -137,6 +143,9 @@ pub struct Item {
     /// Favorite state where the server reports it; `None` for catalog sources.
     pub saved: Option<bool>,
     pub source: Option<String>,
+    /// Library items of a source that is off or can't be reached are still listed, from the last time; `reason` says why.
+    pub unavailable: bool,
+    pub reason: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

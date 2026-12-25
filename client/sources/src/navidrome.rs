@@ -150,7 +150,7 @@ impl Navidrome {
                 editable: o["owner"].as_str().is_none_or(|w| w.eq_ignore_ascii_case(self.config.username.as_deref().unwrap_or_default())),
                 ..base
             },
-            ItemKind::Song | ItemKind::Video => {
+            _ => {
                 let artists = artists_of(o).join(", ");
                 Item {
                     title: str_of(o, "title").unwrap_or_default(),
@@ -231,7 +231,7 @@ impl Source for Navidrome {
             ItemKind::Song => "song",
             ItemKind::Album => "album",
             ItemKind::Artist => "artist",
-            ItemKind::Video => return Ok(vec![]),
+            _ => return Ok(vec![]),
         };
         let count = |k| if k == kind { "50" } else { "0" };
         let offset = (page * 50).to_string();
@@ -275,7 +275,7 @@ impl Source for Navidrome {
                 item.author_avatar = item.author.as_ref().map(|o| self.url("getAvatar", &[("username", o)]));
                 Ok(Page { item, description: str_of(p, "comment"), tracks: self.tracks(&p["entry"]), ..Default::default() })
             }
-            ItemKind::Song | ItemKind::Video => Err(Error::Unsupported),
+            _ => Err(Error::Unsupported),
         }
     }
 
@@ -338,7 +338,7 @@ impl Library for Navidrome {
                 all.extend(self.items(kind, &self.call("getPlaylists", &[])?["playlists"]["playlist"]));
                 all
             }
-            ItemKind::Video => vec![],
+            _ => vec![],
         })
     }
 }
@@ -349,7 +349,7 @@ impl Favorites for Navidrome {
             ItemKind::Song => "id",
             ItemKind::Album => "albumId",
             ItemKind::Artist => "artistId",
-            ItemKind::Playlist | ItemKind::Video => return Err(Error::Unsupported),
+            _ => return Err(Error::Unsupported),
         };
         self.call(if on { "star" } else { "unstar" }, &[(key, id)]).map(drop)
     }

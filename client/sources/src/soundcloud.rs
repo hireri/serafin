@@ -5,6 +5,7 @@ use crate::navidrome::{list, net, str_of};
 use crate::*;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
@@ -21,7 +22,7 @@ pub struct SoundCloud {
     pub web: String,
     /// The login helper. It sends likes and follows from a real browser session, because DataDome (SoundCloud's bot
     /// protection) answers plain HTTP clients with a captcha on every mutation.
-    pub helper: Option<String>,
+    pub helper: Option<PathBuf>,
     client_id: Mutex<Option<String>>,
     me: OnceLock<String>,
     /// One helper at a time: parallel ones each raise their own captcha and look like a bot.
@@ -103,11 +104,17 @@ impl SoundCloud {
             http,
             api: "https://api-v2.soundcloud.com".into(),
             web: "https://soundcloud.com".into(),
-            helper: std::env::var("SERAFIN_LOGIN_HELPER").ok().filter(|p| std::path::Path::new(p).is_file()),
+            helper: std::env::var_os("SERAFIN_LOGIN_HELPER").map(PathBuf::from).filter(|p| p.is_file()),
             client_id: Mutex::new(None),
             me: OnceLock::new(),
             like_lock: Mutex::new(()),
         }
+    }
+
+    /// Sends likes, follows and saves through this login helper.
+    pub fn with_browser(mut self, helper: PathBuf) -> Self {
+        self.helper = Some(helper);
+        self
     }
 
     fn token(&self) -> Option<&str> {
@@ -203,13 +210,9 @@ impl SoundCloud {
         let user = &e["user"];
         let base = Item { id: id_of(e)?, thumbnail: thumb(e), source: Some(self.config.id.clone()), ..Default::default() };
         Some(match e["kind"].as_str()? {
-            "track" => Item {
-                title: str_of(e, "title")?,
-                subtitle: str_of(user, "username"),
-                duration_sec: seconds(e),
-                artist_id: id_of(user),
-                ..base
-            },
+            "track" => {
+                Item { title: str_of(e, "title")?, subtitle: str_of(user, "username"), duration_sec: seconds(e), artist_id: id_of(user), ..base }
+            }
             "user" => Item { kind: ItemKind::Artist, title: str_of(e, "username")?, ..base },
             kind @ ("playlist" | "system-playlist") => Item {
                 kind: if e["is_album"] == true { ItemKind::Album } else { ItemKind::Playlist },
@@ -332,7 +335,10 @@ impl Source for SoundCloud {
     fn test(&self) -> Result<Account> {
         if self.token().is_some() {
             let me = self.get("/me")?;
-            Ok(Account { avatar: str_of(&me, "avatar_url").map(|u| large(&u)), ..Account::new(format!("Signed in as {}", me["username"].as_str().unwrap_or("?"))) })
+            Ok(Account {
+                avatar: str_of(&me, "avatar_url").map(|u| large(&u)),
+                ..Account::new(format!("Signed in as {}", me["username"].as_str().unwrap_or("?")))
+            })
         } else {
             self.get_with("/search/tracks", &[("q", "a"), ("limit", "1")])?;
             Ok(Account::new("Not signed in (search and streaming only)"))
@@ -345,7 +351,7 @@ impl Source for SoundCloud {
             ItemKind::Album => "/search/albums",
             ItemKind::Playlist => "/search/playlists_without_albums",
             ItemKind::Artist => "/search/users",
-            ItemKind::Video => return Ok(vec![]),
+            _ => return Ok(vec![]),
         };
         let r = self.get_with(path, &[("q", query), ("limit", "30"), ("offset", &(page * 30).to_string())])?;
         Ok(self.items(&r))
@@ -360,7 +366,7 @@ impl Source for SoundCloud {
             ItemKind::Playlist if id == FAVORITES => self.liked_songs(),
             ItemKind::Playlist => self.set(id),
             ItemKind::Artist => self.artist(id),
-            ItemKind::Song | ItemKind::Video => Err(Error::Unsupported),
+            _ => Err(Error::Unsupported),
         }
     }
 
@@ -383,11 +389,7 @@ impl Source for SoundCloud {
             bitrate: Some(kbps(&chosen["preset"]) * 1000).filter(|b| *b > 0),
             ..Default::default()
         };
-        Ok(if progressive.is_some() {
-            Playback::Http(stream)
-        } else {
-            Playback::Hls(HttpStream { mime: "audio/mp4".into(), ..stream })
-        })
+        Ok(if progressive.is_some() { Playback::Http(stream) } else { Playback::Hls(HttpStream { mime: "audio/mp4".into(), ..stream }) })
     }
 
     fn home(&self) -> Result<Vec<Section>> {
@@ -402,7 +404,9 @@ impl Source for SoundCloud {
         }
         // ponytail: api-v2 /charts answers {} without a browser session, so curated selections are the only anonymous home.
         if let Ok(r) = self.get_with("/mixed-selections", &[("limit", "10")]) {
-            out.extend(collection(&r).take(8).filter_map(|s| section(s["title"].as_str().unwrap_or("Selection"), "discover", self.items(&s["items"]))));
+            out.extend(
+                collection(&r).take(8).filter_map(|s| section(s["title"].as_str().unwrap_or("Selection"), "discover", self.items(&s["items"]))),
+            );
         }
         Ok(out)
     }
@@ -480,7 +484,7 @@ impl Library for SoundCloud {
                 all.extend(liked_sets(kind)?);
                 all
             }
-            ItemKind::Video => vec![],
+            _ => vec![],
         };
         let mut seen = HashSet::new();
         all.retain(|i| seen.insert(i.id.clone()));

@@ -858,7 +858,7 @@ impl Source for Spotify {
             ItemKind::Album => "albumsV2",
             ItemKind::Artist => "artists",
             ItemKind::Playlist => "playlists",
-            ItemKind::Video => return Ok(vec![]),
+            _ => return Ok(vec![]),
         };
         let data = inner.query(
             "searchDesktop",
@@ -883,7 +883,7 @@ impl Source for Spotify {
             ItemKind::Album => self.inner.album_page(id),
             ItemKind::Artist => self.inner.artist_page(id),
             ItemKind::Playlist => self.inner.playlist_page(id),
-            ItemKind::Song | ItemKind::Video => Err(Error::Unsupported),
+            _ => Err(Error::Unsupported),
         }
     }
 
@@ -947,7 +947,7 @@ impl Library for Spotify {
             ItemKind::Playlist => inner.all_playlists()?,
             ItemKind::Album => inner.saved("Albums")?.iter().filter_map(|r| inner.album(&r["data"])).collect(),
             ItemKind::Artist => inner.saved("Artists")?.iter().filter_map(|r| inner.artist_item(&r["data"])).collect(),
-            ItemKind::Video => vec![],
+            _ => vec![],
         })
     }
 }
@@ -958,7 +958,7 @@ impl Favorites for Spotify {
             ItemKind::Song => ("collection", "track"),
             ItemKind::Album => ("collection", "album"),
             ItemKind::Artist => ("artist", "artist"),
-            ItemKind::Playlist | ItemKind::Video => return Err(Error::Unsupported),
+            _ => return Err(Error::Unsupported),
         };
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
         let uri = format!("spotify:{what}:{id}");
@@ -973,7 +973,7 @@ impl Radio for Spotify {
             ItemKind::Song => "track",
             ItemKind::Album => "album",
             ItemKind::Artist => "artist",
-            ItemKind::Playlist | ItemKind::Video => return Ok(None),
+            _ => return Ok(None),
         };
         let path = format!("/inspiredby-mix/v2/seed_to_playlist/spotify:{what}:{}?response-format=json", enc(id));
         let station = self.inner.gated(format!("radio {what}:{id}"), Duration::from_secs(3600), move |inner| {

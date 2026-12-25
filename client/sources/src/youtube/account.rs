@@ -1,10 +1,10 @@
 //! What needs the sign-in: the account, its library and history, and the writes (likes and playlists).
 
-use super::{parse, YouTube};
+use super::{pages, parse, YouTube};
 use crate::*;
 use serde_json::{json, Value};
 use std::collections::HashSet;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Pages followed at most in one list, in case YouTube hands out tokens forever.
 const MAX_PAGES: usize = 200;
@@ -35,6 +35,60 @@ impl YouTube {
             .filter(|s| !s.items.is_empty())
             .collect())
     }
+}
+
+/// Enters a play into the account's history, as the web player does: ask for the song's tracking URL, then call it.
+pub(super) fn register_playback(yt: &YouTube, id: &str) -> Result<()> {
+    if !yt.signed_in() {
+        return Ok(());
+    }
+    let mut body = json!({ "videoId": id, "contentCheckOk": true, "racyCheckOk": true, "videoCheckOk": true });
+    // Without the player's signatureTimestamp the reply is UNPLAYABLE and carries no tracking URL.
+    let playback = json!({ "html5Preference": "HTML5_PREF_WANTS", "signatureTimestamp": signature_timestamp(yt) });
+    body["playbackContext"] = json!({ "contentPlaybackContext": playback });
+    let reply = yt.post("player", body, true)?;
+
+    let failed = || Error::Server("YouTube didn't take the play".into());
+    let url = reply["playbackTracking"]["videostatsPlaybackUrl"]["baseUrl"].as_str().ok_or_else(failed)?;
+    // The account's cookie goes with it, so only to YouTube.
+    let ours = ["https://s.youtube.com", "https://music.youtube.com", &yt.web()]
+        .iter()
+        .any(|host| url.strip_prefix(*host).and_then(|u| u.strip_prefix("/api/stats/playback")).is_some_and(|u| u.is_empty() || u.starts_with('?')));
+    if !ours {
+        return Err(failed());
+    }
+    let mut random = [0u8; 16];
+    getrandom::fill(&mut random).map_err(|_| failed())?;
+    let cpn: String = random.iter().map(|b| b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"[usize::from(b & 63)] as char).collect();
+    let request = ureq::AgentBuilder::new()
+        .redirects(0)
+        .build()
+        .get(url)
+        .timeout(Duration::from_secs(15))
+        .query("ver", "2")
+        .query("c", "WEB_REMIX")
+        .query("cpn", &cpn)
+        .set("User-Agent", super::USER_AGENT)
+        .set("Origin", super::ORIGIN)
+        .set("Referer", "https://music.youtube.com/");
+    sent(yt.signed(request).call()).map(drop)
+}
+
+/// The number in YouTube's current player script, kept for six hours.
+fn signature_timestamp(yt: &YouTube) -> Option<u32> {
+    let mut cached = yt.sts.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, sts)) = cached.filter(|(at, _)| at.elapsed() < Duration::from_secs(6 * 3600)) {
+        return Some(sts);
+    }
+    let get = |path: String| yt.http.get(&format!("{}{path}", yt.web())).timeout(Duration::from_secs(15)).call().ok()?.into_string().ok();
+    // `player\/1a2b3c4d`, escaped or not.
+    let api = get("/iframe_api".into())?;
+    let player = api.split("player").skip(1).find_map(|s| s.trim_start_matches('\\').strip_prefix('/')?.get(..8).filter(|id| id.bytes().all(|b| b.is_ascii_hexdigit())))?;
+    let script = get(format!("/s/player/{player}/player_ias.vflset/en_US/base.js"))?;
+    let digits = script.split_once("signatureTimestamp:")?.1;
+    let sts = digits[..digits.find(|c: char| !c.is_ascii_digit()).unwrap_or(digits.len())].parse().ok()?;
+    *cached = Some((Instant::now(), sts));
+    Some(sts)
 }
 
 fn signed(yt: &YouTube) -> Result<()> {
@@ -89,7 +143,7 @@ pub(super) fn saved(yt: &YouTube, kind: ItemKind) -> Result<Vec<Item>> {
         ItemKind::Album => "FEmusic_liked_albums",
         ItemKind::Artist => "FEmusic_library_corpus_artists",
         ItemKind::Playlist => "FEmusic_liked_playlists",
-        ItemKind::Video => return Err(Error::Unsupported),
+        _ => return Err(Error::Unsupported),
     };
     let mut out = vec![];
     walk(yt, browse_id, |list| {
@@ -104,9 +158,12 @@ pub(super) fn saved(yt: &YouTube, kind: ItemKind) -> Result<Vec<Item>> {
 }
 
 fn library_item(mut item: Item, entry: &Value) -> Item {
+    let subtitle = parse::find(entry, "subtitle")
+        .unwrap_or(&entry["musicResponsiveListItemRenderer"]["flexColumns"][1]["musicResponsiveListItemFlexColumnRenderer"]["text"]);
     match item.kind {
         ItemKind::Playlist => {
             item.id = bare(&item.id).to_string();
+            item.subtitle = pages::owner_name(subtitle);
             let icons = |renderer: &str, icon: &str| -> Vec<&str> {
                 parse::find_all(entry, renderer).iter().filter_map(|m| m[icon]["iconType"].as_str()).collect()
             };
@@ -114,9 +171,15 @@ fn library_item(mut item: Item, entry: &Value) -> Item {
             item.mine = item.editable;
             item.savable = !item.editable && icons("toggleMenuServiceItemRenderer", "defaultIcon").iter().any(|i| i.starts_with("LIBRARY_") || i.starts_with("BOOKMARK"));
         }
-        ItemKind::Album => item.savable = true,
+        ItemKind::Album => {
+            item.subtitle = pages::album_subtitle(subtitle);
+            item.savable = true;
+        }
         // Library artists link to `MPLA` + channel id: the library's view of them, not their page.
-        ItemKind::Artist => item.id = channel(&item.id).to_string(),
+        ItemKind::Artist => {
+            item.id = channel(&item.id).to_string();
+            item.subtitle = None;
+        }
         _ => {}
     }
     item
@@ -134,7 +197,15 @@ fn channel(id: &str) -> &str {
 /// A change to the account. YouTube can refuse one with HTTP 200, saying so in `status`.
 fn write(yt: &YouTube, endpoint: &str, body: Value) -> Result<Value> {
     signed(yt)?;
-    let reply = yt.post(endpoint, body, true)?;
+    // One write at a time, 200 ms apart, so a burst isn't taken for abuse.
+    let reply = {
+        let mut last = yt.last_write.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(t) = *last {
+            std::thread::sleep(Duration::from_millis(200).saturating_sub(t.elapsed()));
+        }
+        *last = Some(Instant::now());
+        yt.post(endpoint, body, true)?
+    };
     match reply["status"].as_str() {
         Some(s) if s != "STATUS_SUCCEEDED" => Err(Error::Server("YouTube Music refused the change".into())),
         _ => Ok(reply),
@@ -152,6 +223,7 @@ pub(super) fn set_favorite(yt: &YouTube, kind: ItemKind, id: &str, on: bool) -> 
         ItemKind::Song | ItemKind::Video => (like, json!({ "target": { "videoId": id } })),
         ItemKind::Playlist => (like, json!({ "target": { "playlistId": bare(id) } })),
         ItemKind::Album => (like, json!({ "target": { "playlistId": album_playlist(yt, id)? } })),
+        ItemKind::Podcast | ItemKind::Top => return Err(Error::Unsupported),
         ItemKind::Artist => {
             let endpoint = if on { "subscription/subscribe" } else { "subscription/unsubscribe" };
             // The web client's own params; YouTube ignores the subscription without them.

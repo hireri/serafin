@@ -5,11 +5,15 @@ use crate::*;
 use serde_json::{json, Value};
 use std::io::BufReader;
 use std::sync::Mutex;
+use std::time::Duration;
 
 /// Jellyfin has no favorites playlist; this virtual one lists the favorited songs. Real ids are 32 hex chars, so no clash.
 const FAVORITES: &str = "favorites";
 const TICKS_PER_SEC: u64 = 10_000_000;
 const MAX_IDS: usize = 500;
+const TIMEOUT: Duration = Duration::from_secs(30);
+/// For SyncPlay, whose threads must not linger on a silent server.
+const QUICK: Duration = Duration::from_secs(4);
 
 #[derive(Clone)]
 struct Session {
@@ -100,6 +104,28 @@ impl Jellyfin {
         Self { config, base, http, session: Mutex::new(None) }
     }
 
+    /// An authenticated request with a short timeout, for SyncPlay.
+    pub fn request(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value> {
+        self.call_within(QUICK, method, path, &[], body.and_then(json_body))
+    }
+
+    /// The access token, signing in if there is none or it is the `stale` one.
+    pub fn token(&self, stale: Option<&str>) -> Result<String> {
+        Ok(self.session_within(QUICK, stale)?.token)
+    }
+
+    pub fn base_url(&self) -> &str {
+        &self.base
+    }
+
+    pub fn device_id(&self) -> String {
+        format!("serafin-{}", self.config.id)
+    }
+
+    pub fn config_id(&self) -> &str {
+        &self.config.id
+    }
+
     /// Tracks for many ids at once, in the order asked; unknown ids are skipped.
     pub fn tracks_by_ids(&self, ids: &[String]) -> Result<Vec<Track>> {
         let ids = &ids[..ids.len().min(MAX_IDS)];
@@ -113,11 +139,11 @@ impl Jellyfin {
     }
 
     #[allow(clippy::result_large_err)] // ureq's own error, matched on right away
-    fn send(&self, method: &str, path: &str, params: &[(&str, &str)], body: &Body, token: Option<&str>) -> std::result::Result<ureq::Response, ureq::Error> {
+    fn send(&self, method: &str, path: &str, params: &[(&str, &str)], body: &Body, token: Option<&str>, timeout: Duration) -> std::result::Result<ureq::Response, ureq::Error> {
         let query: Vec<String> = params.iter().map(|(k, v)| format!("{k}={}", enc(v))).collect();
         let query = if query.is_empty() { String::new() } else { format!("?{}", query.join("&")) };
         let auth = format!("MediaBrowser Client=\"Serafin\", Device=\"Desktop\", DeviceId=\"serafin-{}\", Version=\"1\"", self.config.id);
-        let mut request = self.http.request(method, &format!("{}{path}{query}", self.base)).timeout(std::time::Duration::from_secs(30));
+        let mut request = self.http.request(method, &format!("{}{path}{query}", self.base)).timeout(timeout);
         request = match token {
             Some(t) => request.set("Authorization", &format!("{auth}, Token=\"{t}\"")).set("X-Emby-Token", t),
             None => request.set("Authorization", &auth),
@@ -132,6 +158,10 @@ impl Jellyfin {
     /// Signs in unless there is a session whose token isn't `stale`. The lock is held across the login, so concurrent
     /// callers share one.
     fn session(&self, stale: Option<&str>) -> Result<Session> {
+        self.session_within(TIMEOUT, stale)
+    }
+
+    fn session_within(&self, timeout: Duration, stale: Option<&str>) -> Result<Session> {
         let mut session = self.session.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(s) = session.as_ref().filter(|s| Some(s.token.as_str()) != stale) {
             return Ok(s.clone());
@@ -140,7 +170,7 @@ impl Jellyfin {
             "Username": self.config.username.as_deref().unwrap_or_default(),
             "Pw": self.config.secret.as_deref().unwrap_or_default(),
         }));
-        let o = match self.send("POST", "/Users/AuthenticateByName", &[], &login, None) {
+        let o = match self.send("POST", "/Users/AuthenticateByName", &[], &login, None, timeout) {
             Ok(r) => parse(r)?,
             Err(ureq::Error::Status(400 | 401, _)) => return Err(Error::Auth),
             Err(ureq::Error::Status(code, _)) => return Err(Error::Server(format!("Jellyfin login failed (HTTP {code})"))),
@@ -157,11 +187,15 @@ impl Jellyfin {
 
     /// Authenticated call; signs in again once on 401.
     fn call(&self, method: &str, path: &str, params: &[(&str, &str)], body: Body) -> Result<Value> {
-        let token = self.session(None)?.token;
-        let mut response = self.send(method, path, params, &body, Some(&token));
+        self.call_within(TIMEOUT, method, path, params, body)
+    }
+
+    fn call_within(&self, timeout: Duration, method: &str, path: &str, params: &[(&str, &str)], body: Body) -> Result<Value> {
+        let token = self.session_within(timeout, None)?.token;
+        let mut response = self.send(method, path, params, &body, Some(&token), timeout);
         if matches!(response, Err(ureq::Error::Status(401, _))) {
-            let token = self.session(Some(&token))?.token;
-            response = self.send(method, path, params, &body, Some(&token));
+            let token = self.session_within(timeout, Some(&token))?.token;
+            response = self.send(method, path, params, &body, Some(&token), timeout);
         }
         match response {
             Ok(r) => parse(r),
@@ -296,11 +330,11 @@ impl Jellyfin {
 
 impl Source for Jellyfin {
     fn ping(&self) -> bool {
-        self.send("GET", "/System/Info/Public", &[], &None, None).is_ok()
+        self.send("GET", "/System/Info/Public", &[], &None, None, TIMEOUT).is_ok()
     }
 
     fn test(&self) -> Result<Account> {
-        let info = match self.send("GET", "/System/Info/Public", &[], &None, None) {
+        let info = match self.send("GET", "/System/Info/Public", &[], &None, None, TIMEOUT) {
             Ok(r) => parse(r)?,
             Err(ureq::Error::Status(..)) => Value::Null,
             Err(e) => return Err(net(e)),
@@ -319,7 +353,7 @@ impl Source for Jellyfin {
             ItemKind::Album => "MusicAlbum",
             ItemKind::Playlist => "Playlist",
             ItemKind::Artist => "",
-            ItemKind::Video => return Ok(vec![]),
+            _ => return Ok(vec![]),
         };
         let start = (page * 30).to_string();
         let params = [("searchTerm", query), ("Limit", "30"), ("StartIndex", &start)];
@@ -365,7 +399,7 @@ impl Source for Jellyfin {
                     .collect();
                 Ok(Page { item, description: str_of(&a, "Overview"), sections, channel_id: Some(id.into()), subscribed: is_favorite(&a), ..Default::default() })
             }
-            ItemKind::Song | ItemKind::Video => Err(Error::Unsupported),
+            _ => Err(Error::Unsupported),
         }
     }
 
@@ -459,7 +493,7 @@ impl Library for Jellyfin {
             ItemKind::Album => sorted(&[("IncludeItemTypes", "MusicAlbum"), ("Limit", "500")])?,
             ItemKind::Artist => self.list("/Artists/AlbumArtists", &[("userId", &self.uid()?), ("SortBy", "SortName"), ("Limit", "500")])?,
             ItemKind::Playlist => sorted(&[("IncludeItemTypes", "Playlist"), ("Limit", "200"), ("Fields", "CanDelete")])?,
-            ItemKind::Video => return Ok(vec![]),
+            _ => return Ok(vec![]),
         };
         let mut items = self.items(&l);
         if kind == ItemKind::Playlist {
@@ -471,7 +505,7 @@ impl Library for Jellyfin {
 
 impl Favorites for Jellyfin {
     fn set(&self, kind: ItemKind, id: &str, on: bool) -> Result<()> {
-        if kind == ItemKind::Video || (kind == ItemKind::Playlist && id == FAVORITES) {
+        if matches!(kind, ItemKind::Video | ItemKind::Podcast | ItemKind::Top) || (kind == ItemKind::Playlist && id == FAVORITES) {
             return Err(Error::Unsupported);
         }
         let method = if on { "POST" } else { "DELETE" };

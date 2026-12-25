@@ -78,6 +78,11 @@ pub fn browse_kind(endpoint: &Value) -> Option<ItemKind> {
     }
 }
 
+/// A podcast show: it opens like a playlist of its episodes.
+pub fn is_podcast(endpoint: &Value) -> bool {
+    find(&endpoint["browseEndpoint"], "pageType").and_then(Value::as_str).is_some_and(|t| t.ends_with("_PODCAST_SHOW_DETAIL_PAGE"))
+}
+
 fn browse_id(run: &Value) -> Option<String> {
     run["navigationEndpoint"]["browseEndpoint"]["browseId"].as_str().map(str::to_string)
 }
@@ -134,7 +139,8 @@ pub fn video_id(renderer: &Value) -> Option<&str> {
     renderer["playlistItemData"]["videoId"]
         .as_str()
         .or_else(|| renderer["navigationEndpoint"]["watchEndpoint"]["videoId"].as_str())
-        .or_else(|| find(&renderer["overlay"], "watchEndpoint").and_then(|w| w["videoId"].as_str()))
+        // A podcast episode's card links to its page; only the play button names the video.
+        .or_else(|| ["overlay", "thumbnailOverlay"].iter().find_map(|o| find(&renderer[*o], "watchEndpoint")?["videoId"].as_str()))
         .or_else(|| column(renderer, 0)["runs"][0]["navigationEndpoint"]["watchEndpoint"]["videoId"].as_str())
 }
 
@@ -158,7 +164,7 @@ pub fn track(renderer: &Value, source: &str) -> Option<Track> {
         duration_sec: d.duration_sec,
         thumbnail: thumbnail(renderer).map(full_frame),
         explicit: explicit(renderer),
-        video: find(renderer, "musicVideoType").and_then(Value::as_str).is_some_and(|t| t != "MUSIC_VIDEO_TYPE_ATV"),
+        video: find(renderer, "musicVideoType").and_then(Value::as_str).is_some_and(|t| !["MUSIC_VIDEO_TYPE_ATV", "MUSIC_VIDEO_TYPE_PODCAST_EPISODE"].contains(&t)),
         source: source.into(),
         ..Default::default()
     })
@@ -231,4 +237,18 @@ pub fn full_frame(url: String) -> String {
         }
         None => url,
     }
+}
+
+/// The visitor data in `sw.js_data`: a `)]}'` line, then JSON.
+pub fn sw_visitor_data(body: &str) -> Option<String> {
+    let json: Value = serde_json::from_str(body.split_once('\n')?.1.trim_start()).ok()?;
+    json[0][2][0][0][13].as_str().map(str::to_string)
+}
+
+/// The visitor data written into a page's script.
+pub fn page_visitor_data(html: &str) -> Option<String> {
+    ["\"VISITOR_DATA\"", "\"visitorData\""].iter().find_map(|key| {
+        let rest = html.split_once(key)?.1.trim_start().strip_prefix(':')?.trim_start().strip_prefix('"')?;
+        Some(rest.split_once('"')?.0.to_string())
+    })
 }

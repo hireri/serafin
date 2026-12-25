@@ -15,8 +15,8 @@ use serde_json::{json, Map, Value};
 use sha1::{Digest, Sha1};
 use std::collections::HashMap;
 use std::io::BufReader;
-use std::sync::Mutex;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const ORIGIN: &str = "https://music.youtube.com";
 const CLIENT_VERSION: &str = "1.20260707.12.00";
@@ -70,12 +70,52 @@ pub struct YouTube {
     resolve: Resolve,
     /// Continuation tokens, so that page numbers can be turned back into them.
     pub(crate) continuations: Mutex<HashMap<String, String>>,
+    /// The visitor data fetched when none is saved.
+    visitor: OnceLock<Option<String>>,
+    /// The player's signatureTimestamp and when it was read.
+    pub(crate) sts: Mutex<Option<(Instant, u32)>>,
+    /// Channel id to avatar URL.
+    pub(crate) avatars: Mutex<HashMap<String, String>>,
+    /// When the last write started; held while one runs.
+    pub(crate) last_write: Mutex<Option<Instant>>,
 }
 
 impl YouTube {
     pub fn new(config: Config, http: ureq::Agent, resolve: Resolve, opts: Options) -> Self {
         let login = Login::parse(config.secret.as_deref());
-        Self { config, http, opts, login, resolve, continuations: Default::default() }
+        Self {
+            config,
+            http,
+            opts,
+            login,
+            resolve,
+            continuations: Default::default(),
+            visitor: Default::default(),
+            sts: Default::default(),
+            avatars: Default::default(),
+            last_write: Default::default(),
+        }
+    }
+
+    /// The saved visitor data, else a fresh one, asked for once. Only YouTube itself is asked.
+    fn visitor_data(&self) -> Option<&str> {
+        let fetch = || self.opts.api.starts_with(ORIGIN).then(|| self.fetch_visitor_data()).flatten();
+        self.login.visitor_data.as_deref().or_else(|| self.visitor.get_or_init(fetch).as_deref())
+    }
+
+    fn fetch_visitor_data(&self) -> Option<String> {
+        let get = |url: String| self.http.get(&url).timeout(Duration::from_secs(4)).set("User-Agent", USER_AGENT).call().ok()?.into_string().ok();
+        get(format!("{}/sw.js_data", self.web()))
+            .and_then(|s| parse::sw_visitor_data(&s))
+            .or_else(|| parse::page_visitor_data(&get(ORIGIN.into())?))
+            // It goes into a header, so anything else would break every request.
+            .filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_graphic()))
+    }
+
+    /// youtube.com's origin, beside YouTube Music's.
+    pub(crate) fn web(&self) -> String {
+        let api = self.opts.api.replace("//music.youtube.com", "//www.youtube.com");
+        api.strip_suffix("/youtubei/v1").map(str::to_string).unwrap_or(api)
     }
 
     pub fn signed_in(&self) -> bool {
@@ -87,8 +127,8 @@ impl YouTube {
     pub(crate) fn post(&self, endpoint: &str, body: Value, login: bool) -> Result<Value> {
         let login = login && self.signed_in();
         let mut client = json!({ "clientName": "WEB_REMIX", "clientVersion": CLIENT_VERSION, "gl": self.opts.country, "hl": self.opts.language });
-        if let Some(v) = &self.login.visitor_data {
-            client["visitorData"] = v.as_str().into();
+        if let Some(v) = self.visitor_data() {
+            client["visitorData"] = v.into();
         }
         let mut user = Map::new();
         if let Some(id) = self.login.data_sync_id.as_ref().filter(|_| login) {
@@ -119,15 +159,21 @@ impl YouTube {
             .set("Origin", ORIGIN)
             .set("X-Origin", ORIGIN)
             .set("Referer", "https://music.youtube.com/");
-        if let Some(v) = &self.login.visitor_data {
+        if let Some(v) = self.visitor_data() {
             request = request.set("X-Goog-Visitor-Id", v);
         }
-        if let (true, Some(cookie), Some(sapisid)) = (login, &self.login.cookie, &self.login.sapisid) {
-            let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
-            let hash: String = Sha1::digest(format!("{now} {sapisid} {ORIGIN}")).iter().map(|b| format!("{b:02x}")).collect();
-            request = request.set("Cookie", cookie).set("X-Goog-AuthUser", "0").set("Authorization", &format!("SAPISIDHASH {now}_{hash}"));
+        if login {
+            request = self.signed(request);
         }
         request
+    }
+
+    /// The account's headers, when there is one.
+    pub(crate) fn signed(&self, request: ureq::Request) -> ureq::Request {
+        let (Some(cookie), Some(sapisid)) = (&self.login.cookie, &self.login.sapisid) else { return request };
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+        let hash: String = Sha1::digest(format!("{now} {sapisid} {ORIGIN}")).iter().map(|b| format!("{b:02x}")).collect();
+        request.set("Cookie", cookie).set("X-Goog-AuthUser", "0").set("Authorization", &format!("SAPISIDHASH {now}_{hash}"))
     }
 
     pub(crate) fn browse(&self, browse_id: &str, params: Option<&str>) -> Result<Value> {
@@ -170,6 +216,9 @@ impl Source for YouTube {
     fn images(&self) -> Option<&dyn Images> {
         self.signed_in().then_some(self as &dyn Images)
     }
+    fn reporter(&self) -> Option<&dyn Reporter> {
+        self.signed_in().then_some(self as &dyn Reporter)
+    }
     fn radio(&self) -> Option<&dyn Radio> {
         Some(self)
     }
@@ -210,5 +259,13 @@ impl Images for YouTube {
 impl Radio for YouTube {
     fn seeded(&self, kind: ItemKind, id: &str) -> Result<Option<Vec<Track>>> {
         feeds::radio(self, kind, id)
+    }
+}
+impl Reporter for YouTube {
+    fn report(&self, id: &str, event: Play) -> Result<()> {
+        match event {
+            Play::Finish { .. } => account::register_playback(self, id),
+            _ => Ok(()),
+        }
     }
 }

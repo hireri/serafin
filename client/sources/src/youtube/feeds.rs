@@ -1,6 +1,6 @@
 //! Home, explore (new releases and charts) and radio.
 
-use super::{parse, YouTube};
+use super::{pages, parse, YouTube};
 use crate::*;
 use serde_json::{json, Value};
 
@@ -81,7 +81,7 @@ fn card(entry: &Value, source: &str) -> Option<Item> {
 
     // A podcast opens like a playlist of its episodes.
     let endpoint = &r["navigationEndpoint"]["browseEndpoint"];
-    if parse::find(endpoint, "pageType").and_then(Value::as_str).is_some_and(|t| t.ends_with("_PODCAST_SHOW_DETAIL_PAGE")) {
+    if parse::is_podcast(&r["navigationEndpoint"]) {
         return Some(Item {
             kind: ItemKind::Playlist,
             id: endpoint["browseId"].as_str()?.to_string(),
@@ -109,8 +109,13 @@ fn card(entry: &Value, source: &str) -> Option<Item> {
             }
         }
         ItemKind::Artist => item.subtitle = None,
-        ItemKind::Playlist => item.id = item.id.strip_prefix("VL").unwrap_or(&item.id).to_string(),
+        ItemKind::Playlist => {
+            item.id = item.id.strip_prefix("VL").unwrap_or(&item.id).to_string();
+            item.subtitle = pages::owner_name(&r["subtitle"]);
+            item.savable = true;
+        }
         ItemKind::Song | ItemKind::Video => item.thumbnail = item.thumbnail.map(parse::full_frame),
+        ItemKind::Podcast | ItemKind::Top => {}
     }
     Some(item)
 }
@@ -144,9 +149,33 @@ fn charts(yt: &YouTube) -> Result<Vec<Section>> {
     Ok(parse::find(&reply, "sectionListRenderer").map(|l| shelves(&l["contents"], &yt.config.id)).unwrap_or_default())
 }
 
+impl YouTube {
+    /// One song with its album, which feed items often lack.
+    pub fn song(&self, id: &str) -> Result<Track> {
+        let reply = self.post("music/get_queue", json!({ "videoIds": [id] }), true)?;
+        let song = parse::list(&reply["queueDatas"]).find_map(|q| queued(&q["content"], &self.config.id));
+        song.ok_or_else(|| Error::Server("YouTube Music didn't find the song".into()))
+    }
+
+    /// YouTube Music's own lyrics, as plain text: the watch page names the lyrics tab, which is a page of its own.
+    pub fn lyrics_for(&self, video_id: &str) -> Option<String> {
+        let watch = self.post("next", json!({ "videoId": video_id }), true).ok()?;
+        let tabs = &parse::find(&watch, "watchNextTabbedResultsRenderer")?["tabs"];
+        let endpoint = &tabs[1]["tabRenderer"]["endpoint"]["browseEndpoint"];
+        let mut body = json!({ "browseId": endpoint["browseId"].as_str()? });
+        if let Some(params) = endpoint["params"].as_str() {
+            body["params"] = params.into();
+        }
+        let page = self.post("browse", body, false).ok()?;
+        let text = parse::text(&parse::find(&page, "musicDescriptionShelfRenderer")?["description"]);
+        text
+    }
+}
+
 pub(super) fn radio(yt: &YouTube, kind: ItemKind, id: &str) -> Result<Option<Vec<Track>>> {
     let list = |playlist: &str| next(yt, json!({ "playlistId": format!("RDAMPL{playlist}"), "params": RADIO_PARAMS }));
     Ok(Some(match kind {
+        ItemKind::Podcast | ItemKind::Top => return Ok(None),
         ItemKind::Song | ItemKind::Video => {
             let mut tracks = next(yt, json!({ "videoId": id, "playlistId": format!("RDAMVM{id}") }))?;
             tracks.retain(|t| t.id != id);

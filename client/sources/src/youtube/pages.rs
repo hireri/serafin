@@ -17,7 +17,7 @@ pub(super) fn page(yt: &YouTube, kind: ItemKind, id: &str) -> Result<Page> {
         ItemKind::Artist => artist(yt, id),
         ItemKind::Playlist if id.starts_with("MPSP") => podcast(yt, id),
         ItemKind::Playlist => playlist(yt, id),
-        ItemKind::Song | ItemKind::Video => Err(Error::Unsupported),
+        _ => Err(Error::Unsupported),
     }
 }
 
@@ -195,6 +195,18 @@ fn section(yt: &YouTube, title: String, items: Vec<Item>) -> Section {
     Section { title, items, source: Some(yt.config.id.clone()), ..Default::default() }
 }
 
+/// A playlist's owner: the first linked artist, else the unlinked name it starts with.
+pub(super) fn owner_name(subtitle: &Value) -> Option<String> {
+    artists(subtitle).into_iter().next().map(|a| a.0).or_else(|| groups(subtitle).first()?.first().and_then(|r| unlinked(r)))
+}
+
+/// "Artist, Artist · year".
+pub(super) fn album_subtitle(subtitle: &Value) -> Option<String> {
+    let names: Vec<String> = artists(subtitle).into_iter().map(|a| a.0).collect();
+    let parts: Vec<String> = [Some(names.join(", ")).filter(|n| !n.is_empty()), year(subtitle)].into_iter().flatten().collect();
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
 /// A card or row on an artist or album page.
 fn card_item(yt: &YouTube, r: &Value) -> Option<Item> {
     let row = r["flexColumns"].is_array();
@@ -202,10 +214,9 @@ fn card_item(yt: &YouTube, r: &Value) -> Option<Item> {
     let subtitle = if row { column(r, 1) } else { &r["subtitle"] };
     let endpoint = &r["navigationEndpoint"];
     let browse_id = endpoint["browseEndpoint"]["browseId"].as_str();
-    let podcast = find(&endpoint["browseEndpoint"], "pageType").and_then(Value::as_str) == Some("MUSIC_PAGE_TYPE_PODCAST_SHOW_DETAIL_PAGE");
 
-    if let (true, Some(id)) = (podcast, browse_id) {
-        let author = artists(subtitle).into_iter().next().map(|a| a.0).or_else(|| groups(subtitle).first()?.first().and_then(|r| unlinked(r)));
+    if let (true, Some(id)) = (parse::is_podcast(endpoint), browse_id) {
+        let author = owner_name(subtitle);
         return Some(Item {
             kind: ItemKind::Playlist,
             id: id.into(),
@@ -220,18 +231,17 @@ fn card_item(yt: &YouTube, r: &Value) -> Option<Item> {
     let mut item = parse::item(r, &yt.config.id)?;
     match item.kind {
         ItemKind::Album => {
-            let names: Vec<String> = artists(subtitle).into_iter().map(|a| a.0).collect();
-            let parts = [Some(names.join(", ")).filter(|n| !n.is_empty()), year(subtitle)];
-            item.subtitle = Some(parts.into_iter().flatten().collect::<Vec<_>>().join(" · "));
+            item.subtitle = album_subtitle(subtitle);
             item.artist_id = None;
             item.explicit = false;
             item.savable = true;
         }
         ItemKind::Playlist => {
             item.id = item.id.strip_prefix("VL").unwrap_or(&item.id).to_string();
-            item.subtitle = artists(subtitle).into_iter().next().map(|a| a.0).or_else(|| groups(subtitle).first()?.first().and_then(|r| unlinked(r)));
+            item.subtitle = owner_name(subtitle);
             item.artist_id = None;
             item.explicit = false;
+            item.savable = true;
         }
         ItemKind::Artist => {
             item.subtitle = None;
@@ -239,6 +249,7 @@ fn card_item(yt: &YouTube, r: &Value) -> Option<Item> {
             item.explicit = false;
         }
         ItemKind::Song | ItemKind::Video => item.thumbnail = item.thumbnail.map(parse::full_frame),
+        ItemKind::Podcast | ItemKind::Top => {}
     }
     Some(item)
 }
@@ -255,20 +266,28 @@ fn size(url: &str) -> Option<(usize, usize, u32, u32)> {
 }
 
 /// The channel's square avatar, which the music page doesn't carry. Anonymous; `None` when it can't be had.
-// ponytail: asked on every artist page; cache by channel if that shows.
 fn avatar(yt: &YouTube, channel: &str) -> Option<String> {
-    let api = yt.opts.api.replace("//music.youtube.com", "//www.youtube.com");
+    let cache = || yt.avatars.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(url) = cache().get(channel) {
+        return Some(url.clone());
+    }
     let body = json!({ "context": { "client": { "clientName": "WEB", "clientVersion": "2.20250101.00.00" } }, "browseId": channel });
     let reply = yt
         .http
-        .post(&format!("{api}/browse?prettyPrint=false"))
+        .post(&format!("{}/youtubei/v1/browse?prettyPrint=false", yt.web()))
         .timeout(Duration::from_secs(5))
         .set("Content-Type", "application/json")
         .send_string(&body.to_string())
         .ok()?;
     let reply: Value = serde_json::from_reader(reply.into_reader()).ok()?;
     let url = list(&reply["metadata"]["channelMetadataRenderer"]["avatar"]["thumbnails"]).last()?["url"].as_str()?;
-    Some(format!("{}=w1200-h1200-l90-rj", url.split('=').next()?))
+    let url = format!("{}=w1200-h1200-l90-rj", url.split('=').next()?);
+    let mut cache = cache();
+    if cache.len() >= 500 {
+        cache.clear();
+    }
+    cache.insert(channel.into(), url.clone());
+    Some(url)
 }
 
 fn artist(yt: &YouTube, id: &str) -> Result<Page> {

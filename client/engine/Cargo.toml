@@ -16,3 +16,6 @@ sha2 = "0.10"
 base64 = "0.22"
 flate2 = "1"
 tungstenite = { version = "0.30", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }
+unicode-normalization = "0.1"
+iana-time-zone = "0.1"
+sys-locale = "0.3"

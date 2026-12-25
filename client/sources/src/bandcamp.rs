@@ -242,7 +242,7 @@ impl Source for Bandcamp {
             ItemKind::Song => "t",
             ItemKind::Album => "a",
             ItemKind::Artist => "b",
-            ItemKind::Playlist | ItemKind::Video => return Ok(vec![]),
+            _ => return Ok(vec![]),
         };
         if page > 0 {
             return Ok(vec![]);
@@ -256,7 +256,7 @@ impl Source for Bandcamp {
         match kind {
             ItemKind::Album => self.album(id),
             ItemKind::Artist => self.artist(id),
-            ItemKind::Song | ItemKind::Video | ItemKind::Playlist => Err(Error::Unsupported),
+            _ => Err(Error::Unsupported),
         }
     }
 

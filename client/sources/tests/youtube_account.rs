@@ -236,3 +236,57 @@ fn thumbnail_upload() {
     assert!(requests[1].headers.contains("authorization: sapisidhash "));
     assert_eq!(requests[2].json(), json!({"playlistId": "PL1", "actions": [{"action": "ACTION_SET_CUSTOM_THUMBNAIL", "addedCustomThumbnail": {"playlistScottyEncryptedBlobId": "blob"}}]}));
 }
+
+#[test]
+fn a_finished_play_enters_the_history() {
+    let (seen, yt) = server(|r| match r.target.split('?').next().unwrap() {
+        "/iframe_api" => json!(r"var s = 'https:\/\/www.youtube.com\/s\/player\/1a2b3c4d\/x';"),
+        "/s/player/1a2b3c4d/player_ias.vflset/en_US/base.js" => json!("a={signatureTimestamp:20100,b:1}"),
+        "/youtubei/v1/player" => json!({"playbackTracking": {"videostatsPlaybackUrl": {"baseUrl": format!("http://{}/api/stats/playback?ei=x", r.headers.lines().find_map(|l| l.strip_prefix("host:")).unwrap().trim())}}}),
+        _ => json!({}),
+    });
+    let reporter = yt.reporter().unwrap();
+    reporter.report("v1", Play::Stop { pos: 1.0 }).unwrap();
+    assert!(seen.lock().unwrap().is_empty());
+    reporter.report("v1", Play::Finish { at: 0 }).unwrap();
+    reporter.report("v1", Play::Finish { at: 0 }).unwrap();
+
+    let player = &bodies(&seen, "/player?")[0];
+    assert_eq!((&player["videoId"], &player["playbackContext"]["contentPlaybackContext"]["signatureTimestamp"]), (&json!("v1"), &json!(20100)));
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 6, "the signatureTimestamp is read once");
+    let hit = &seen[3];
+    assert!(hit.target.starts_with("/api/stats/playback?ei=x&ver=2&c=WEB_REMIX&cpn="), "{}", hit.target);
+    assert!(hit.headers.contains("cookie: sapisid=fake") && hit.headers.contains("authorization: sapisidhash"));
+
+    assert!(open("http://127.0.0.1:1".into(), None).reporter().is_none());
+}
+
+#[test]
+fn a_foreign_tracking_url_gets_nothing() {
+    let (seen, yt) = server(|r| match r.target.contains("/player?") {
+        true => json!({"playbackTracking": {"videostatsPlaybackUrl": {"baseUrl": "https://example.com/api/stats/playback"}}}),
+        false => json!(""),
+    });
+    assert!(yt.reporter().unwrap().report("v1", Play::Finish { at: 0 }).is_err());
+    assert_eq!(seen.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn writes_are_spaced_and_library_subtitles_are_tidy() {
+    let (seen, yt) = server(|r| match r.json()["browseId"].as_str() {
+        Some(_) => json!({"gridRenderer": {"items": [
+            {"musicTwoRowItemRenderer": {"title": {"runs": [{"text": "LP"}]}, "navigationEndpoint": link("MPREb_1", "MUSIC_PAGE_TYPE_ALBUM"),
+                "subtitle": {"runs": [{"text": "Album"}, {"text": " • "}, {"text": "Band", "navigationEndpoint": link("UC1", "MUSIC_PAGE_TYPE_ARTIST")}, {"text": " • "}, {"text": "2020"}]}}},
+        ]}}),
+        None => ok(),
+    });
+    let albums = yt.library().unwrap().saved(ItemKind::Album).unwrap();
+    assert_eq!(albums[0].subtitle.as_deref(), Some("Band · 2020"));
+    let start = std::time::Instant::now();
+    for _ in 0..3 {
+        yt.playlists().unwrap().rename("PL1", "x").unwrap();
+    }
+    assert!(start.elapsed() >= std::time::Duration::from_millis(400));
+    assert_eq!(seen.lock().unwrap().len(), 4);
+}

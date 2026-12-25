@@ -145,3 +145,59 @@ fn suggestions() {
     assert!(seen[0].0.starts_with("/music/get_search_suggestions?"));
     assert_eq!(seen[0].1["input"], "ba");
 }
+
+#[test]
+fn videos_add_youtube_coms_own() {
+    let video = |id: &str, length: Option<&str>| json!({"videoRenderer": {"videoId": id, "title": {"runs": [{"text": id}]},
+        "ownerText": {"runs": [{"text": "Channel"}]}, "lengthText": length.map(|l| json!({"simpleText": l}))}});
+    let (seen, yt) = open(move |body| match body["context"]["client"]["clientName"].as_str() {
+        Some("WEB") => json!({"contents": {"twoColumnSearchResultsRenderer": {"primaryContents": {"sectionListRenderer": {"contents": [
+            {"itemSectionRenderer": {"contents": [video("v1", Some("3:07")), video("web", Some("1:02:03")), video("live", None)]}}]}}}}}),
+        _ => results(json!([{"musicShelfRenderer": {"contents": [song("v1", vec![])]}}])),
+    });
+    let items = yt.search("q", ItemKind::Video, 0).unwrap();
+    assert_eq!(items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["v1", "web"]);
+    let web = &items[1];
+    assert_eq!((web.subtitle.as_deref(), web.duration_sec, web.video), (Some("Channel"), Some(3723), true));
+    assert!(seen.lock().unwrap()[1].0.starts_with("/youtubei/v1/search?"));
+
+    // Its failure is not the search's.
+    let (_, yt) = open(|body| match body["context"]["client"]["clientName"].as_str() {
+        Some("WEB") => json!("junk"),
+        _ => results(json!([{"musicShelfRenderer": {"contents": [song("v1", vec![])]}}])),
+    });
+    assert_eq!(yt.search("q", ItemKind::Video, 0).unwrap().len(), 1);
+}
+
+#[test]
+fn podcasts_and_top() {
+    let (_, yt) = open(|body| match body["params"].as_str() {
+        Some(_) => results(json!([{"musicShelfRenderer": {"contents": [
+            row("Show", vec![json!({"text": "Podcast"}), dot(), json!({"text": "Host"})], json!({"navigationEndpoint": page_type("MPSP1", "PODCAST_SHOW_DETAIL_PAGE")})),
+        ]}}])),
+        None => results(json!([{"musicCardShelfRenderer": {"title": {"runs": [{"text": "Band"}]}, "onTap": page_type("UC1", "ARTIST")}}])),
+    });
+    let shows = yt.search("q", ItemKind::Podcast, 0).unwrap();
+    assert_eq!((shows[0].kind, shows[0].subtitle.as_deref(), shows[0].savable), (ItemKind::Playlist, Some("Podcast · Host"), false));
+    assert_eq!(yt.search("q", ItemKind::Top, 0).unwrap()[0].id, "UC1");
+    assert!(yt.search("q", ItemKind::Top, 1).unwrap().is_empty());
+}
+
+#[test]
+fn one_song_and_its_lyrics() {
+    let (seen, yt) = open(|body| match (body["videoIds"][0].as_str(), body["videoId"].as_str(), body["browseId"].as_str()) {
+        (Some(id), ..) => json!({"queueDatas": [{"content": {"playlistPanelVideoRenderer": {
+            "videoId": id, "title": {"runs": [{"text": "Song"}]},
+            "longBylineText": {"runs": [linked("Band", "UC1", "ARTIST"), dot(), linked("LP", "MPREb_1", "ALBUM")]},
+            "lengthText": {"runs": [{"text": "3:07"}]},
+            "navigationEndpoint": {"watchEndpoint": {"videoId": id}},
+        }}}]}),
+        (_, Some(_), _) => json!({"contents": {"watchNextTabbedResultsRenderer": {"tabs": [{}, {"tabRenderer": {"endpoint": page_type("MPLYt_1", "TRACK_LYRICS")}}]}}}),
+        (.., Some("MPLYt_1")) => json!({"contents": {"sectionListRenderer": {"contents": [{"musicDescriptionShelfRenderer": {"description": {"runs": [{"text": "la\nla"}]}}}]}}}),
+        _ => json!({}),
+    });
+    let t = yt.song("v1").unwrap();
+    assert_eq!((t.id.as_str(), t.artists.join(""), t.album.as_deref(), t.album_id.as_deref(), t.duration_sec), ("v1", "Band".to_string(), Some("LP"), Some("MPREb_1"), Some(187)));
+    assert_eq!(yt.lyrics_for("v1").as_deref(), Some("la\nla"));
+    assert!(seen.lock().unwrap()[0].0.starts_with("/music/get_queue?"));
+}
