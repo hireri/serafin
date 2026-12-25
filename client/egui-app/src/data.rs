@@ -1315,7 +1315,7 @@ impl Data {
                     _ => return Err("Use a JPEG, PNG or WebP image".to_string()),
                 };
                 let bytes = std::fs::read(&path).map_err(|e| format!("couldn't read the file: {e}"))?;
-                backend::put_bytes(&format!("/music/image/{kind}/{}", backend::enc(&id)), mime, &bytes)
+                backend::set_image(kind, &id, mime, &bytes)
             })();
             match sent {
                 Ok(()) => {

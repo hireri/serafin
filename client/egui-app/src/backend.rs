@@ -1,8 +1,11 @@
-//! Daemon client: spawns the JVM daemon on first use and drives the local Metrolist/Serafin daemon HTTP API.
+//! The app's door to the engine, and to the Kotlin daemon behind it, which is only started once something needs it: a YouTube
+//! stream or video, or Japanese lyrics to romanize.
 
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use serafin_engine::{routes::Song, Engine, Java};
 
 static DAEMON: Mutex<Option<Child>> = Mutex::new(None);
 static CONN: OnceLock<Result<(String, String), String>> = OnceLock::new();
@@ -141,6 +144,34 @@ fn android_handshake() -> Result<(String, String), String> {
     Err("the daemon service did not start".into())
 }
 
+fn engine() -> &'static Arc<Engine> {
+    static ENGINE: OnceLock<Arc<Engine>> = OnceLock::new();
+    ENGINE.get_or_init(|| {
+        let java = Java {
+            call: Box::new(ask_daemon),
+            // On Android it is part of the app and always there.
+            running: Box::new(|| cfg!(target_os = "android") || CONN.get().is_some_and(Result::is_ok)),
+            has_browser: cfg!(target_os = "android"),
+        };
+        Engine::new(data_dir(), login_helper(), java)
+    })
+}
+
+fn ask_daemon(method: &str, path: &str, body: Option<&serde_json::Value>) -> Result<serde_json::Value, String> {
+    let (url, token) = conn()?;
+    let r = ureq::request(method, &format!("{url}{path}")).set("X-Metrolist-Token", token);
+    let r = match body {
+        Some(b) => r.set("Content-Type", "application/json").send_string(&b.to_string()),
+        None => r.call(),
+    };
+    match r {
+        Ok(r) if r.status() == 204 => Ok(serde_json::Value::Null),
+        Ok(r) => r.into_json().map_err(|e| e.to_string()),
+        Err(ureq::Error::Status(_, r)) => Err(r.into_json::<serde_json::Value>().ok().and_then(|v| v["error"].as_str().map(String::from)).unwrap_or_else(|| "request failed".into())),
+        Err(_) => Err("The playback helper stopped. Restart Serafin.".into()),
+    }
+}
+
 /// Blocking on first call: starts the daemon and reads its `{"port":..,"token":..}` handshake line.
 fn conn() -> Result<&'static (String, String), String> {
     CONN.get_or_init(|| {
@@ -170,21 +201,16 @@ pub fn stop() {
     }
 }
 
+fn song(id: &str, vid: &str, title: &str, artist: &str, duration: u32, album: &str, cover: &str) -> Song {
+    let [id, video, title, artist, album, cover] = [id, vid, title, artist, album, cover].map(String::from);
+    Song { id, video, title, artist, seconds: (duration > 0).then_some(duration), album, cover }
+}
+
 /// Blocking; call from a worker thread. `Ok(None)` means no provider has lyrics. `vid` is the YouTube match of another
 /// source's song (`id`), for YouTube's providers.
 pub fn lyrics(id: &str, vid: &str, title: &str, artist: &str, duration: u32, album: &str, cover: &str, romaji: bool) -> Result<Option<Lyrics>, String> {
-    let (url, token) = conn()?;
-    let r = ureq::get(&format!("{url}/lyrics")).set("X-Metrolist-Token", token)
-        .query("id", id).query("vid", vid).query("title", title).query("artist", artist).query("duration", &duration.to_string()).query("album", album).query("cover", cover).call();
-    match r {
-        Ok(r) => {
-            let v: serde_json::Value = r.into_json().map_err(|e| e.to_string())?;
-            let (provider, lrc) = (v["provider"].as_str().unwrap_or_default(), v["lrc"].as_str().unwrap_or_default());
-            Ok(Some(lyrics_from_lrc(provider, lrc, romaji)))
-        }
-        Err(ureq::Error::Status(404, _)) => Ok(None),
-        Err(e) => Err(e.to_string()),
-    }
+    let found = engine().best_lyrics(&song(id, vid, title, artist, duration, album, cover))?;
+    Ok(found.map(|(provider, lrc)| lyrics_from_lrc(&provider, &lrc, romaji)))
 }
 
 fn lyrics_cache() -> std::path::PathBuf {
@@ -211,15 +237,11 @@ pub fn lyrics_all(key: &str, id: &str, vid: &str, title: &str, artist: &str, dur
         emit(&p, &mut built);
         return Ok(());
     }
-    let (url, token) = conn()?;
-    let r = ureq::get(&format!("{url}/lyrics")).set("X-Metrolist-Token", token)
-        .query("all", "1").query("id", id).query("vid", vid).query("title", title).query("artist", artist).query("duration", &duration.to_string()).query("album", album).query("cover", cover)
-        .call().map_err(|e| e.to_string())?;
-    for line in BufReader::new(r.into_reader()).lines() {
-        let Ok(v) = line.map_err(|e| e.to_string()).and_then(|l| serde_json::from_str::<serde_json::Value>(&l).map_err(|e| e.to_string())) else { return if parts.is_empty() { Err("lyrics stream broke".into()) } else { Ok(()) } };
-        parts.push((v["i"].as_u64().unwrap_or(0) as usize, v["provider"].as_str().unwrap_or_default().into(), v["lrc"].as_str().unwrap_or_default().into()));
+    engine().lyrics(&song(id, vid, title, artist, duration, album, cover), |i, provider, lrc| {
+        parts.push((i, provider.into(), lrc));
         emit(&parts, &mut built);
-    }
+        true
+    })?;
     if !parts.is_empty() {
         let _ = std::fs::create_dir_all(lyrics_cache()).and_then(|_| std::fs::write(&path, serde_json::to_vec(&parts).unwrap_or_default()));
     }
@@ -388,13 +410,13 @@ pub fn enc(s: &str) -> String {
     s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
 
-/// Blocking GET of a daemon JSON endpoint; call from a worker thread.
+fn call<T: serde::de::DeserializeOwned>(method: &str, path: &str, body: &serde_json::Value) -> Result<T, String> {
+    serde_json::from_value(engine().call(method, path, body)?).map_err(|e| e.to_string())
+}
+
+/// Blocking, like all of these: call from a worker thread.
 pub fn get<T: serde::de::DeserializeOwned>(path: &str) -> Result<T, String> {
-    let (url, token) = conn()?;
-    match ureq::get(&format!("{url}{path}")).set("X-Metrolist-Token", token).call() {
-        Ok(r) => r.into_json().map_err(|e| e.to_string()),
-        Err(e) => Err(failure(e)),
-    }
+    call("GET", path, &serde_json::Value::Null)
 }
 
 /// URL of a song's video-only stream starting at `start_ms`, and the token its request must carry (for ffmpeg to fetch).
@@ -404,65 +426,33 @@ pub fn video_url(id: &str, start_ms: u64, max_height: u32) -> Result<(String, St
     Ok((format!("{url}/video/{}?startMs={start_ms}&maxHeight={max_height}", enc(id)), token.clone()))
 }
 
-/// Blocking POST with no body (the daemon answers 204); call from a worker thread.
 pub fn post(path: &str) -> Result<(), String> {
-    let (url, token) = conn()?;
-    ureq::post(&format!("{url}{path}")).set("X-Metrolist-Token", token).call().map(drop).map_err(failure)
+    engine().call("POST", path, &serde_json::Value::Null).map(drop)
 }
 
-/// Blocking POST of a JSON body; call from a worker thread.
 pub fn post_json<B: serde::Serialize, T: serde::de::DeserializeOwned>(path: &str, body: &B) -> Result<T, String> {
-    send_json("POST", path, body)
+    call("POST", path, &serde_json::to_value(body).map_err(|e| e.to_string())?)
 }
 
-/// Blocking DELETE with no body (the daemon answers 204); call from a worker thread.
 pub fn delete(path: &str) -> Result<(), String> {
-    let (url, token) = conn()?;
-    ureq::delete(&format!("{url}{path}")).set("X-Metrolist-Token", token).call().map(drop).map_err(failure)
+    engine().call("DELETE", path, &serde_json::Value::Null).map(drop)
 }
 
-/// Blocking DELETE answered with JSON; call from a worker thread.
 pub fn delete_json<T: serde::de::DeserializeOwned>(path: &str) -> Result<T, String> {
-    let (url, token) = conn()?;
-    match ureq::delete(&format!("{url}{path}")).set("X-Metrolist-Token", token).call() {
-        Ok(r) => r.into_json().map_err(|e| e.to_string()),
-        Err(e) => Err(failure(e)),
-    }
+    call("DELETE", path, &serde_json::Value::Null)
 }
 
-/// Blocking PUT of a JSON body; call from a worker thread.
 pub fn put_json<B: serde::Serialize, T: serde::de::DeserializeOwned>(path: &str, body: &B) -> Result<T, String> {
-    send_json("PUT", path, body)
+    call("PUT", path, &serde_json::to_value(body).map_err(|e| e.to_string())?)
 }
 
-fn send_json<B: serde::Serialize, T: serde::de::DeserializeOwned>(method: &str, path: &str, body: &B) -> Result<T, String> {
-    let (url, token) = conn()?;
-    let body = serde_json::to_string(body).map_err(|e| e.to_string())?;
-    match ureq::request(method, &format!("{url}{path}")).set("X-Metrolist-Token", token).set("Content-Type", "application/json").send_string(&body) {
-        Ok(r) => r.into_json().map_err(|e| e.to_string()),
-        Err(e) => Err(failure(e)),
-    }
-}
-
-/// Blocking JSON request whose answer is empty (the daemon answers 204); call from a worker thread.
+/// For the calls whose answer is empty.
 pub fn send_json_ok<B: serde::Serialize>(method: &str, path: &str, body: &B) -> Result<(), String> {
-    let (url, token) = conn()?;
-    let body = serde_json::to_string(body).map_err(|e| e.to_string())?;
-    ureq::request(method, &format!("{url}{path}")).set("X-Metrolist-Token", token).set("Content-Type", "application/json").send_string(&body).map(drop).map_err(failure)
+    engine().call(method, path, &serde_json::to_value(body).map_err(|e| e.to_string())?).map(drop)
 }
 
-/// Blocking PUT of raw bytes (an image) with its content type; the daemon answers 204.
-pub fn put_bytes(path: &str, mime: &str, bytes: &[u8]) -> Result<(), String> {
-    let (url, token) = conn()?;
-    ureq::put(&format!("{url}{path}")).set("X-Metrolist-Token", token).set("Content-Type", mime).send_bytes(bytes).map(drop).map_err(failure)
-}
-
-/// The daemon's `error` message for an HTTP failure, else the transport error.
-fn failure(e: ureq::Error) -> String {
-    match e {
-        ureq::Error::Status(_, r) => r.into_json::<serde_json::Value>().ok().and_then(|v| v["error"].as_str().map(String::from)).unwrap_or_else(|| "request failed".into()),
-        e => e.to_string(),
-    }
+pub fn set_image(kind: &str, id: &str, mime: &str, bytes: &[u8]) -> Result<(), String> {
+    engine().set_image(kind, id, mime, bytes)
 }
 
 /// `/auth/status`, noting whether Spotify may stream.
@@ -505,8 +495,8 @@ pub fn approve_page(ctx: &eframe::egui::Context, service: &str, page: &str) -> R
     #[cfg(target_os = "android")]
     {
         let _ = ctx;
-        let (url, token) = conn()?;
-        return crate::android::start_login(service, page, url, token);
+        let at = engine().address()?;
+        return crate::android::start_login(service, page, &at.url, &at.token);
     }
     #[cfg(not(target_os = "android"))]
     {
@@ -516,10 +506,10 @@ pub fn approve_page(ctx: &eframe::egui::Context, service: &str, page: &str) -> R
     }
 }
 
-/// Blocking: opens the login helper window (the credentials go straight from it to the daemon).
+/// Blocking: opens the login helper window (the credentials go straight from it to the engine).
 #[cfg_attr(target_os = "android", allow(unreachable_code))]
 pub fn sign_in(svc: &str) -> Result<(), String> {
-    let (url, token) = conn()?;
+    let serafin_engine::server::Address { url, token } = &engine().address()?;
     #[cfg(target_os = "android")]
     return match svc {
         "youtube" | "soundcloud" => crate::android::sign_in(svc, url, token),
@@ -618,11 +608,10 @@ pub fn forget_avatar(key: &str) {
 /// Blocking: drops the stored credentials and the webview profile.
 pub fn sign_out(svc: &str) -> Result<(), String> {
     forget_avatar(svc);
-    let (url, token) = conn()?;
     if svc == "spotify" {
         crate::spotify::stop();
     }
-    ureq::delete(&format!("{url}/auth/{svc}")).set("X-Metrolist-Token", token).call().map_err(|e| e.to_string())?;
+    delete(&format!("/auth/{svc}"))?;
     let _ = std::fs::remove_dir_all(data_dir().join("webview").join(svc));
     // Android keeps sign-ins in the app's shared WebView cookie jar instead of a profile folder.
     #[cfg(target_os = "android")]

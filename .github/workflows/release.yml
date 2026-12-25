@@ -38,7 +38,7 @@ jobs:
           LASTFM_SECRET: ${{ secrets.LASTFM_SECRET }}
         run: |
           mkdir -p daemon/src/main/resources
-          printf 'LASTFM_API_KEY=%s\nLASTFM_SECRET=%s\n' "$LASTFM_API_KEY" "$LASTFM_SECRET" > daemon/src/main/resources/lastfm.properties
+          printf 'LASTFM_API_KEY=%s\nLASTFM_SECRET=%s\n' "$LASTFM_API_KEY" "$LASTFM_SECRET" | tee daemon/src/main/resources/lastfm.properties >> "$GITHUB_ENV"
       - name: Daemon
         # The desktop build needs no Android plugin, but the root build script declares one (for :android), so this resolves
         # AGP from Google's repository too. A blip there failed a release once (#33) while the Windows job resolved it 80
@@ -168,7 +168,7 @@ jobs:
           LASTFM_SECRET: ${{ secrets.LASTFM_SECRET }}
         run: |
           mkdir -p daemon/src/main/resources
-          printf 'LASTFM_API_KEY=%s\nLASTFM_SECRET=%s\n' "$LASTFM_API_KEY" "$LASTFM_SECRET" > daemon/src/main/resources/lastfm.properties
+          printf 'LASTFM_API_KEY=%s\nLASTFM_SECRET=%s\n' "$LASTFM_API_KEY" "$LASTFM_SECRET" | tee daemon/src/main/resources/lastfm.properties >> "$GITHUB_ENV"
       - name: Signing key
         # Without the same key every time, a phone refuses to install an update over the last release.
         env:

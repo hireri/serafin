@@ -12,6 +12,7 @@ name = "serafin"
 path = "src/main.rs"
 
 [dependencies]
+serafin-engine = { path = "../engine" }
 # glow (OpenGL) instead of the default wgpu: far lower idle RAM/VRAM for a 2D UI; no accesskit (system_fonts stays for CJK fallback; Inter has no CJK glyphs).
 eframe = { version = "0.37", default-features = false, features = ["persistence", "glow", "default_fonts", "system_fonts", "clipboard", "links", "wayland", "x11", "android-native-activity"] }
 egui_extras = { version = "0.37", features = ["svg", "http", "image", "file"] }
