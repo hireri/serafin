@@ -1,0 +1,518 @@
+//! SoundCloud through the unofficial api-v2 the web player uses. `config.secret` is the optional `oauth_token` cookie
+//! value: without it search, streaming and public pages work; with it likes, library and feed too.
+
+use crate::navidrome::{list, net, str_of};
+use crate::*;
+use serde_json::Value;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
+
+/// The sidebar's "Liked songs", a virtual playlist.
+const FAVORITES: &str = "favorites";
+/// Prefix of the id of a track opened as a one-song album.
+const SINGLE: &str = "t-";
+const AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0";
+
+pub struct SoundCloud {
+    config: Config,
+    http: ureq::Agent,
+    pub api: String,
+    pub web: String,
+    /// The login helper. It sends likes and follows from a real browser session, because DataDome (SoundCloud's bot
+    /// protection) answers plain HTTP clients with a captcha on every mutation.
+    pub helper: Option<String>,
+    client_id: Mutex<Option<String>>,
+    me: OnceLock<String>,
+    /// One helper at a time: parallel ones each raise their own captcha and look like a bot.
+    like_lock: Mutex<()>,
+}
+
+fn bad(what: &str) -> Error {
+    Error::Server(what.into())
+}
+
+fn id_of(o: &Value) -> Option<String> {
+    match &o["id"] {
+        Value::Number(n) => Some(n.to_string()),
+        Value::String(s) => Some(s.clone()),
+        _ => str_of(o, "urn"),
+    }
+}
+
+fn seconds(o: &Value) -> Option<u32> {
+    o["duration"].as_u64().and_then(|ms| u32::try_from(ms / 1000).ok())
+}
+
+/// `aac_160k` -> 160.
+fn kbps(preset: &Value) -> u32 {
+    preset.as_str().and_then(|p| p.split('_').find_map(|w| w.strip_suffix('k')?.parse().ok())).unwrap_or(0)
+}
+
+fn large(url: &str) -> String {
+    url.replace("-large", "-t300x300")
+}
+
+fn thumb(e: &Value) -> Option<String> {
+    str_of(e, "artwork_url").or_else(|| str_of(&e["user"], "avatar_url")).or_else(|| str_of(e, "avatar_url")).map(|u| large(&u))
+}
+
+fn collection(v: &Value) -> impl Iterator<Item = &Value> {
+    list(&v["collection"])
+}
+
+fn track(i: Item) -> Option<Track> {
+    (i.kind == ItemKind::Song).then(|| Track {
+        id: i.id,
+        title: i.title,
+        artists: i.subtitle.into_iter().collect(),
+        duration_sec: i.duration_sec,
+        thumbnail: i.thumbnail,
+        source: i.source.unwrap_or_default(),
+        artist_id: i.artist_id,
+        ..Default::default()
+    })
+}
+
+fn favorites_item() -> Item {
+    Item { kind: ItemKind::Playlist, id: FAVORITES.into(), title: "Liked songs".into(), ..Default::default() }
+}
+
+fn year(p: &Page) -> u16 {
+    p.item.subtitle.as_deref().and_then(|s| s.rsplit(" · ").next()?.parse().ok()).unwrap_or(0)
+}
+
+/// The script bundles the web player's page loads.
+fn bundles(page: &str) -> impl DoubleEndedIterator<Item = &str> {
+    page.split(|c: char| c == '"' || c == '\'' || c.is_whitespace()).filter(|u| u.starts_with("http") && u.contains("/assets/") && u.ends_with(".js"))
+}
+
+/// `client_id:"..."` in a script.
+fn find_client_id(script: &str) -> Option<String> {
+    script.match_indices("client_id").find_map(|(at, key)| {
+        let v = script[at + key.len()..].trim_start().strip_prefix(':')?.trim_start().strip_prefix('"')?;
+        let (id, _) = v.split_once('"')?;
+        (id.len() >= 16 && id.bytes().all(|b| b.is_ascii_alphanumeric())).then(|| id.to_string())
+    })
+}
+
+impl SoundCloud {
+    pub fn new(config: Config, http: ureq::Agent) -> Self {
+        Self {
+            config,
+            http,
+            api: "https://api-v2.soundcloud.com".into(),
+            web: "https://soundcloud.com".into(),
+            helper: std::env::var("SERAFIN_LOGIN_HELPER").ok().filter(|p| std::path::Path::new(p).is_file()),
+            client_id: Mutex::new(None),
+            me: OnceLock::new(),
+            like_lock: Mutex::new(()),
+        }
+    }
+
+    fn token(&self) -> Option<&str> {
+        self.config.secret.as_deref().filter(|t| !t.trim().is_empty())
+    }
+
+    fn fetch_text(&self, url: &str) -> Result<String> {
+        match self.http.get(url).set("User-Agent", AGENT).timeout(Duration::from_secs(30)).call() {
+            Ok(r) => r.into_string().map_err(|_| Error::Unreachable),
+            Err(ureq::Error::Status(code, _)) => Err(Error::Server(format!("SoundCloud HTTP {code}"))),
+            Err(e) => Err(net(e)),
+        }
+    }
+
+    // ponytail: the fragile part. SoundCloud has no public API for new apps, so this scrapes the client_id out of the web
+    // player's script bundles. If it stops working, fix `bundles` or `find_client_id` and nothing else.
+    fn client_id(&self) -> Result<String> {
+        let mut slot = self.client_id.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(id) = &*slot {
+            return Ok(id.clone());
+        }
+        let page = self.fetch_text(&self.web)?;
+        let id = bundles(&page)
+            .rev()
+            .find_map(|b| self.fetch_text(b).map(|js| find_client_id(&js)).transpose())
+            .unwrap_or_else(|| Err(bad("Could not find a SoundCloud client id")))?;
+        *slot = Some(id.clone());
+        Ok(id)
+    }
+
+    /// Adds client_id and the token; on 401/403 re-discovers the client_id once and retries. `path` may be a full URL
+    /// from a reply, which must stay on the API so the token goes nowhere else.
+    fn call(&self, method: &str, path: &str, params: &[(&str, &str)]) -> Result<ureq::Response> {
+        let url = match path.strip_prefix('/') {
+            Some(_) => format!("{}{path}", self.api),
+            None if path.strip_prefix(&self.api).is_some_and(|rest| rest.starts_with('/')) => path.to_string(),
+            None => return Err(bad("SoundCloud sent an unexpected address")),
+        };
+        let once = |id: &str| {
+            let mut r = self.http.request(method, &url).set("User-Agent", AGENT).timeout(Duration::from_secs(30)).query("client_id", id);
+            for (k, v) in params {
+                r = r.query(k, v);
+            }
+            if let Some(t) = self.token() {
+                r = r.set("Authorization", &format!("OAuth {t}"));
+            }
+            match r.call() {
+                Ok(r) | Err(ureq::Error::Status(_, r)) => Ok(r),
+                Err(e) => Err(net(e)),
+            }
+        };
+        let id = self.client_id()?;
+        let r = once(&id)?;
+        if !matches!(r.status(), 401 | 403) {
+            return Ok(r);
+        }
+        {
+            let mut slot = self.client_id.lock().unwrap_or_else(|e| e.into_inner());
+            if slot.as_ref() == Some(&id) {
+                *slot = None;
+            }
+        }
+        once(&self.client_id()?)
+    }
+
+    fn get_with(&self, path: &str, params: &[(&str, &str)]) -> Result<Value> {
+        let r = self.call("GET", path, params)?;
+        match r.status() {
+            200..=299 => serde_json::from_reader(std::io::BufReader::new(r.into_reader())).map_err(|_| bad("SoundCloud sent an unexpected reply")),
+            401 if self.token().is_some() => Err(bad("SoundCloud rejected the token")),
+            code => Err(Error::Server(format!("SoundCloud HTTP {code}"))),
+        }
+    }
+
+    fn get(&self, path: &str) -> Result<Value> {
+        self.get_with(path, &[])
+    }
+
+    fn me(&self) -> Result<String> {
+        if self.token().is_none() {
+            return Err(Error::Unsupported);
+        }
+        if let Some(id) = self.me.get() {
+            return Ok(id.clone());
+        }
+        let id = id_of(&self.get("/me")?).ok_or_else(|| bad("SoundCloud returned no user"))?;
+        Ok(self.me.get_or_init(|| id).clone())
+    }
+
+    /// Maps a track, set or user, unwrapping the `{track|playlist: ...}` envelopes of feeds and likes.
+    fn item(&self, o: &Value) -> Option<Item> {
+        let e = [&o["track"], &o["playlist"]].into_iter().find(|v| v.is_object()).unwrap_or(o);
+        let user = &e["user"];
+        let base = Item { id: id_of(e)?, thumbnail: thumb(e), source: Some(self.config.id.clone()), ..Default::default() };
+        Some(match e["kind"].as_str()? {
+            "track" => Item {
+                title: str_of(e, "title")?,
+                subtitle: str_of(user, "username"),
+                duration_sec: seconds(e),
+                artist_id: id_of(user),
+                ..base
+            },
+            "user" => Item { kind: ItemKind::Artist, title: str_of(e, "username")?, ..base },
+            kind @ ("playlist" | "system-playlist") => Item {
+                kind: if e["is_album"] == true { ItemKind::Album } else { ItemKind::Playlist },
+                title: str_of(e, "title")?,
+                subtitle: str_of(user, "username"),
+                thumbnail: base.thumbnail.clone().or_else(|| list(&e["tracks"]).find_map(thumb)),
+                artist_id: id_of(user),
+                savable: self.token().is_some() && kind == "playlist",
+                ..base
+            },
+            _ => return None,
+        })
+    }
+
+    fn items(&self, v: &Value) -> Vec<Item> {
+        collection(v).filter_map(|o| self.item(o)).collect()
+    }
+
+    /// A set with its tracks; past the first few SoundCloud returns id-only stubs, filled in via /tracks?ids=.
+    fn set(&self, id: &str) -> Result<Page> {
+        let system = id.contains(':');
+        let p = self.get(&format!("/{}/{id}", if system { "system-playlists" } else { "playlists" }))?;
+        let stubs: Vec<String> = list(&p["tracks"]).filter(|t| !t["title"].is_string()).filter_map(id_of).collect();
+        let mut full = HashMap::new();
+        for ids in stubs.chunks(50) {
+            let reply = self.get_with("/tracks", &[("ids", &ids.join(","))])?;
+            full.extend(list(&reply).filter_map(|o| Some((id_of(o)?, o.clone()))));
+        }
+        let tracks = list(&p["tracks"]).filter_map(|t| self.item(id_of(t).and_then(|i| full.get(&i)).unwrap_or(t))).filter_map(track).collect();
+        let user = &p["user"];
+        let mut item = self.item(&p).ok_or_else(|| bad("SoundCloud returned no playlist"))?;
+        let owned = !system && self.token().is_some() && item.kind == ItemKind::Playlist && id_of(user) == Some(self.me()?);
+        item.author = str_of(user, "username");
+        item.author_avatar = str_of(user, "avatar_url").map(|u| large(&u));
+        item.mine = owned;
+        item.savable &= !system && !owned;
+        Ok(Page { item, description: str_of(&p, "description"), tracks, ..Default::default() })
+    }
+
+    /// A track released on its own, as a one-song album.
+    fn single(&self, o: &Value) -> Option<Page> {
+        let i = self.item(o)?;
+        let item = Item { kind: ItemKind::Album, id: format!("{SINGLE}{}", i.id), savable: self.token().is_some(), ..i.clone() };
+        Some(Page { item, tracks: track(i).into_iter().collect(), ..Default::default() })
+    }
+
+    /// ponytail: first 200 likes; follow next_href for more.
+    fn liked_songs(&self) -> Result<Page> {
+        let r = self.get_with(&format!("/users/{}/track_likes", self.me()?), &[("limit", "200")])?;
+        Ok(Page { item: favorites_item(), tracks: self.items(&r).into_iter().filter_map(track).collect(), ..Default::default() })
+    }
+
+    fn artist(&self, id: &str) -> Result<Page> {
+        let u = self.get(&format!("/users/{id}"))?;
+        let shelf = |path: &str, limit: &str| Ok::<_, Error>(self.items(&self.get_with(&format!("/users/{id}/{path}"), &[("limit", limit)])?));
+        let top = match shelf("toptracks", "10") {
+            Ok(t) if !t.is_empty() => t,
+            _ => shelf("tracks", "10")?,
+        };
+        let token = self.token().is_some();
+        let subscribed = token && self.call("GET", &format!("/me/followings/{id}"), &[]).is_ok_and(|r| (200..300).contains(&r.status()));
+        let sections = [("Top songs", top), ("Albums", shelf("albums", "20")?), ("Playlists", shelf("playlists_without_albums", "20")?)];
+        Ok(Page {
+            item: self.item(&u).ok_or_else(|| bad("SoundCloud returned no user"))?,
+            description: str_of(&u, "description"),
+            sections: sections
+                .into_iter()
+                .filter(|(_, items)| !items.is_empty())
+                .map(|(title, items)| Section { title: title.into(), items, ..Default::default() })
+                .collect(),
+            channel_id: token.then(|| id.to_string()),
+            subscribed,
+            ..Default::default()
+        })
+    }
+
+    /// Follows `next_href` so long catalogues are complete. ponytail: capped at 20 pages of 50.
+    fn pages(&self, path: &str) -> Result<Vec<Value>> {
+        let mut out = vec![];
+        let mut r = self.get_with(path, &[("limit", "50")])?;
+        for _ in 0..20 {
+            out.extend(collection(&r).cloned());
+            match str_of(&r, "next_href") {
+                Some(next) => r = self.get(&next)?,
+                None => break,
+            }
+        }
+        Ok(out)
+    }
+
+    fn mutate(&self, path: &str, on: bool, label: &str) -> Result<()> {
+        let method = if on { "PUT" } else { "DELETE" };
+        let failed = |why: String| Error::Server(format!("SoundCloud {label} failed{why}"));
+        let Some(helper) = &self.helper else {
+            let status = self.call(method, path, &[])?.status();
+            return if (200..300).contains(&status) { Ok(()) } else { Err(failed(format!(": HTTP {status}"))) };
+        };
+        let client_id = self.client_id()?;
+        let _one = self.like_lock.lock().unwrap_or_else(|e| e.into_inner());
+        // The helper's output can quote URLs, so it is not passed on.
+        let done = std::process::Command::new(helper)
+            .args(["soundcloud-req", method, path])
+            .env("SC_TOKEN", self.token().unwrap_or_default())
+            .env("SC_CLIENT_ID", client_id)
+            .output()
+            .map_err(|_| failed(": the login helper did not start".into()))?;
+        if done.status.success() {
+            Ok(())
+        } else {
+            Err(failed(String::new()))
+        }
+    }
+}
+
+impl Source for SoundCloud {
+    fn test(&self) -> Result<String> {
+        if self.token().is_some() {
+            let me = self.get("/me")?;
+            Ok(format!("Signed in as {}", me["username"].as_str().unwrap_or("?")))
+        } else {
+            self.get_with("/search/tracks", &[("q", "a"), ("limit", "1")])?;
+            Ok("Not signed in (search and streaming only)".into())
+        }
+    }
+
+    fn search(&self, query: &str, kind: ItemKind, page: usize) -> Result<Vec<Item>> {
+        let path = match kind {
+            ItemKind::Song => "/search/tracks",
+            ItemKind::Album => "/search/albums",
+            ItemKind::Playlist => "/search/playlists_without_albums",
+            ItemKind::Artist => "/search/users",
+            ItemKind::Video => return Ok(vec![]),
+        };
+        let r = self.get_with(path, &[("q", query), ("limit", "30"), ("offset", &(page * 30).to_string())])?;
+        Ok(self.items(&r))
+    }
+
+    fn page(&self, kind: ItemKind, id: &str) -> Result<Page> {
+        match kind {
+            ItemKind::Album => match id.strip_prefix(SINGLE) {
+                Some(t) => self.single(&self.get(&format!("/tracks/{t}"))?).ok_or_else(|| bad("SoundCloud returned no track")),
+                None => self.set(id),
+            },
+            ItemKind::Playlist if id == FAVORITES => self.liked_songs(),
+            ItemKind::Playlist => self.set(id),
+            ItemKind::Artist => self.artist(id),
+            ItemKind::Song | ItemKind::Video => Err(Error::Unsupported),
+        }
+    }
+
+    fn stream(&self, id: &str) -> Result<Playback> {
+        let t = self.get(&format!("/tracks/{id}"))?;
+        let of = |protocol: &'static str| list(&t["media"]["transcodings"]).filter(move |c| c["format"]["protocol"] == protocol);
+        let mime = |c: &Value| c["format"]["mime_type"].as_str().unwrap_or("audio/mpeg").to_string();
+        let progressive = of("progressive").next();
+        // Most tracks are HLS-only fMP4 AAC. Encrypted variants have other protocol names, so they never match.
+        let best = || of("hls").filter(|c| mime(c).starts_with("audio/mp4")).min_by_key(|c| std::cmp::Reverse(kbps(&c["preset"])));
+        let chosen = progressive.or_else(best).ok_or_else(|| bad("This track is not playable (DRM-protected or no supported format)"))?;
+        let resolve = str_of(chosen, "url").ok_or_else(|| bad("SoundCloud returned no media url"))?;
+        let media = self.get_with(&resolve, &[("track_authorization", t["track_authorization"].as_str().unwrap_or_default())])?;
+        let stream = HttpStream {
+            url: str_of(&media, "url").ok_or_else(|| bad("SoundCloud returned no media url"))?,
+            headers: vec![("User-Agent".into(), AGENT.into())],
+            mime: mime(chosen),
+            expires_in_secs: Some(1800),
+            duration_sec: seconds(&t),
+            bitrate: Some(kbps(&chosen["preset"]) * 1000).filter(|b| *b > 0),
+            ..Default::default()
+        };
+        Ok(if progressive.is_some() {
+            Playback::Http(stream)
+        } else {
+            Playback::Hls(HttpStream { mime: "audio/mp4".into(), ..stream })
+        })
+    }
+
+    fn home(&self) -> Result<Vec<Section>> {
+        let section = |title: &str, shelf: &str, items: Vec<Item>| {
+            (!items.is_empty()).then(|| Section { title: title.into(), items, shelf: Some(shelf.into()), source: Some(self.config.id.clone()) })
+        };
+        let shelf = |title, path: &str, limit| section(title, "recent", self.items(&self.get_with(path, &[("limit", limit)]).ok()?));
+        let mut out = vec![];
+        if self.token().is_some() {
+            out.extend(shelf("Your feed", "/stream", "30"));
+            out.extend(self.me().ok().and_then(|me| shelf("Your likes", &format!("/users/{me}/track_likes"), "20")));
+        }
+        // ponytail: api-v2 /charts answers {} without a browser session, so curated selections are the only anonymous home.
+        if let Ok(r) = self.get_with("/mixed-selections", &[("limit", "10")]) {
+            out.extend(collection(&r).take(8).filter_map(|s| section(s["title"].as_str().unwrap_or("Selection"), "discover", self.items(&s["items"]))));
+        }
+        Ok(out)
+    }
+
+    /// ponytail: first page only (limit 200); follow next_href if libraries get bigger.
+    fn library(&self, kind: ItemKind) -> Result<Vec<Item>> {
+        if self.token().is_none() {
+            return Ok(vec![]);
+        }
+        let me = self.me()?;
+        let page = |path: &str| Ok::<_, Error>(self.items(&self.get_with(&format!("/users/{me}/{path}"), &[("limit", "200")])?));
+        let liked_sets = |of: ItemKind| Ok::<_, Error>(page("playlist_likes")?.into_iter().filter(move |i| i.kind == of));
+        let mut all = match kind {
+            ItemKind::Song => page("track_likes")?,
+            ItemKind::Artist => page("followings")?,
+            ItemKind::Playlist => {
+                let mut all = vec![favorites_item()];
+                all.extend(page("playlists_without_albums")?.into_iter().map(|i| Item { mine: true, savable: false, ..i }));
+                all.extend(liked_sets(kind)?);
+                all
+            }
+            ItemKind::Album => {
+                let mut all = page("albums")?;
+                all.extend(liked_sets(kind)?);
+                all
+            }
+            ItemKind::Video => vec![],
+        };
+        let mut seen = HashSet::new();
+        all.retain(|i| seen.insert(i.id.clone()));
+        Ok(all)
+    }
+
+    fn favorites(&self) -> Option<&dyn Favorites> {
+        self.token().map(|_| self as &dyn Favorites)
+    }
+
+    fn radio(&self) -> Option<&dyn Radio> {
+        Some(self)
+    }
+
+    /// Every album, the artist's own playlists and every upload that is in neither (shown as one-track "singles"),
+    /// newest first.
+    fn discography(&self, artist: &str) -> Result<Vec<Page>> {
+        let name = str_of(&self.get(&format!("/users/{artist}"))?, "username");
+        let dated = |o: &Value| {
+            let year = str_of(o, "release_date").or_else(|| str_of(o, "created_at")).map(|d| d.chars().take(4).collect());
+            let parts: Vec<String> = name.clone().into_iter().chain(year).collect();
+            Some(parts.join(" · "))
+        };
+        let mut seen = HashSet::new();
+        let mut listed = self.pages(&format!("/users/{artist}/albums"))?;
+        listed.extend(self.pages(&format!("/users/{artist}/playlists_without_albums"))?);
+        listed.retain(|s| id_of(s).is_some_and(|id| seen.insert(id)));
+        let mut out: Vec<Page> = vec![];
+        // Four at a time, so a long discography doesn't flood the server.
+        for chunk in listed.chunks(4) {
+            std::thread::scope(|scope| {
+                let jobs: Vec<_> = chunk.iter().map(|s| scope.spawn(move || self.set(&id_of(s)?).ok())).collect();
+                for (job, s) in jobs.into_iter().zip(chunk) {
+                    if let Ok(Some(mut p)) = job.join() {
+                        p.item.subtitle = dated(s);
+                        out.push(p);
+                    }
+                }
+            });
+        }
+        out.retain(|p| p.item.kind == ItemKind::Album || p.tracks.iter().all(|t| t.artist_id.as_deref() == Some(artist)));
+        let in_sets: HashSet<String> = out.iter().flat_map(|p| p.tracks.iter().map(|t| t.id.clone())).collect();
+        for t in self.pages(&format!("/users/{artist}/tracks"))? {
+            if id_of(&t).is_some_and(|id| !in_sets.contains(&id)) {
+                if let Some(mut p) = self.single(&t) {
+                    p.item.subtitle = dated(&t);
+                    out.push(p);
+                }
+            }
+        }
+        out.sort_by_key(|p| std::cmp::Reverse(year(p)));
+        Ok(out)
+    }
+}
+
+impl Favorites for SoundCloud {
+    fn set(&self, kind: ItemKind, id: &str, on: bool) -> Result<()> {
+        let like = |track: &str| self.mutate(&format!("/users/{}/track_likes/{track}", self.me()?), on, "like");
+        match kind {
+            ItemKind::Song => like(id),
+            ItemKind::Artist => {
+                self.me()?;
+                self.mutate(&format!("/me/followings/{id}"), on, "follow")
+            }
+            ItemKind::Album if id.starts_with(SINGLE) => like(&id[SINGLE.len()..]),
+            ItemKind::Album | ItemKind::Playlist if id != FAVORITES && !id.contains(':') => {
+                self.mutate(&format!("/users/{}/playlist_likes/{id}", self.me()?), on, "save")
+            }
+            _ => Err(Error::Unsupported),
+        }
+    }
+}
+
+impl Radio for SoundCloud {
+    /// Songs and artists have stations; albums and playlists have none.
+    fn radio(&self, kind: ItemKind, id: &str) -> Result<Option<Vec<Track>>> {
+        let station = |of: &str| Ok::<_, Error>(self.set(&format!("soundcloud:system-playlists:{of}-stations:{id}"))?.tracks);
+        Ok(match kind {
+            ItemKind::Song => Some(match station("track") {
+                Ok(t) => t,
+                Err(_) => {
+                    let r = self.get_with(&format!("/tracks/{id}/related"), &[("limit", "30")])?;
+                    self.items(&r).into_iter().filter_map(track).collect()
+                }
+            }),
+            ItemKind::Artist => Some(station("artist")?),
+            _ => None,
+        })
+    }
+}

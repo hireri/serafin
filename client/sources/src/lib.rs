@@ -6,6 +6,7 @@
 
 pub mod bandcamp;
 pub mod navidrome;
+pub mod soundcloud;
 mod types;
 
 pub use types::*;

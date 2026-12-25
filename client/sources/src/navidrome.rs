@@ -26,20 +26,20 @@ fn hex(b: &[u8]) -> String {
 }
 
 /// Never keeps ureq's own message: it quotes the URL, token included.
-fn net(e: ureq::Error) -> Error {
+pub(crate) fn net(e: ureq::Error) -> Error {
     match e.kind() {
         ureq::ErrorKind::InvalidUrl | ureq::ErrorKind::UnknownScheme => Error::BadUrl,
         _ => Error::Unreachable,
     }
 }
 
-fn str_of(o: &Value, k: &str) -> Option<String> {
+pub(crate) fn str_of(o: &Value, k: &str) -> Option<String> {
     o[k].as_str().map(str::to_string)
 }
 fn num(o: &Value, k: &str) -> Option<u32> {
     o[k].as_u64().and_then(|n| n.try_into().ok())
 }
-fn list(o: &Value) -> impl Iterator<Item = &Value> {
+pub(crate) fn list(o: &Value) -> impl Iterator<Item = &Value> {
     o.as_array().into_iter().flatten()
 }
 
