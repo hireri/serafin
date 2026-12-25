@@ -5,6 +5,7 @@
 //! what it does can't drift apart. Sources speak their own raw ids; [`Id`] namespaces them outside.
 
 pub mod navidrome;
+pub mod spotify;
 mod types;
 
 pub use types::*;
