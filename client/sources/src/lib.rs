@@ -4,6 +4,7 @@
 //! An optional ability is a trait the source hands out (`playlists()`, `favorites()`, ...), so what a source claims and
 //! what it does can't drift apart. Sources speak their own raw ids; [`Id`] namespaces them outside.
 
+pub mod bandcamp;
 pub mod navidrome;
 mod types;
 
