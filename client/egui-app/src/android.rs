@@ -385,6 +385,7 @@ pub extern "system" fn Java_fish_aveline_serafin_Playback_nativeCommand(_env: jn
         3 => Cmd::Next,
         4 => Cmd::Prev,
         5 => Cmd::Seek(arg),
+        6 => Cmd::Noisy,
         _ => return,
     };
     CMDS.lock().unwrap().push(cmd);

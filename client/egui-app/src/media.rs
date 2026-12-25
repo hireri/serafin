@@ -32,6 +32,8 @@ pub enum Cmd {
     /// Raise (1) or lower (-1) the volume by the volume step setting.
     VolumeStep(i8),
     Like,
+    /// The output device went away (Android).
+    Noisy,
 }
 
 #[derive(Debug, Clone, PartialEq)]

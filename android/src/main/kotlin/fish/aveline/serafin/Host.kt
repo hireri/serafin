@@ -57,6 +57,7 @@ private const val PAUSE = 1
 private const val NEXT = 3
 private const val PREV = 4
 private const val SEEK = 5
+private const val NOISY = 6
 
 /** Launcher aliases in `AndroidManifest.xml`, in the same order as the icon choices in settings. */
 private val ICON_ALIASES = arrayOf("LauncherFlat", "LauncherMetal", "LauncherFuzzy")
@@ -823,6 +824,13 @@ object Playback {
         }
     }
 
+    /** The headphones or speaker went away. Android holds the reroute to the phone's speaker for a second so this lands first. */
+    @Synchronized fun becomingNoisy() {
+        resumeOnGain = false // a call ending afterwards must not resume on the speaker
+        nativeCommand(NOISY, 0f)
+        if (state != PlaybackState.STATE_PLAYING) dropFocus()
+    }
+
     private fun takeFocus() {
         resumeOnGain = false
         val svc = service
@@ -899,6 +907,13 @@ class DaemonService : Service() {
         }
     }
 
+    // On the service, not the activity: playback outlives the screen.
+    private val noisy = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) Playback.becomingNoisy()
+        }
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     /** Swiped from recents: stop playback and take the daemon down with the process, so the next launch is a cold start. */
@@ -927,11 +942,13 @@ class DaemonService : Service() {
                 override fun onSeekTo(pos: Long) = Playback.nativeCommand(SEEK, pos / 1000f)
             })
         }
+        registerReceiver(noisy, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
         Playback.attach(this)
     }
 
     override fun onDestroy() {
         setWakeLock(false)
+        unregisterReceiver(noisy)
         Playback.detach(this)
         session.release()
         super.onDestroy()

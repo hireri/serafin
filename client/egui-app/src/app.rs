@@ -1827,6 +1827,8 @@ impl App {
             match cmd {
                 Cmd::Play if !self.pl.playing => self.pl.toggle(ctx),
                 Cmd::Pause if self.pl.playing => self.pl.toggle(ctx),
+                // While mirroring, the sound is on the other device, which keeps playing.
+                Cmd::Noisy if self.pl.playing && self.pl.remote.is_none() => self.pl.toggle(ctx),
                 Cmd::Toggle => self.pl.toggle(ctx),
                 Cmd::Next => self.pl.next(ctx),
                 Cmd::Prev => self.pl.prev(ctx),
