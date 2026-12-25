@@ -475,6 +475,12 @@ class SerafinActivity : NativeActivity() {
     fun stopScan() = runOnUiThread { scanner.stop() }
     fun openAppSettings() = scanner.openSettings()
 
+    /** Rust: hands the downloaded update to the system's installer, which asks for whatever it needs. False when it can't be shown now. */
+    fun installUpdate(): Boolean = resumed && runCatching {
+        val uri = android.net.Uri.Builder().scheme("content").authority("$packageName.images").appendPath(ImageProvider.UPDATE).build()
+        startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, ImageProvider.APK).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK))
+    }.isSuccess
+
     fun closeLogin() = runOnUiThread { Login.current?.dismiss() }
 
     fun loginHost(): String = Login.host
@@ -643,21 +649,34 @@ class SerafinActivity : NativeActivity() {
     }.isSuccess
 }
 
-/** Serves cached clipboard images as read-only content URIs for ClipData.newUri. */
+/** Serves cached clipboard images as read-only content URIs for ClipData.newUri, and the downloaded update to the installer. */
 class ImageProvider : android.content.ContentProvider() {
+    companion object {
+        const val UPDATE = "Serafin.apk"
+        const val APK = "application/vnd.android.package-archive"
+    }
+
+    /** `update.rs` puts the update beside the app's other caches. */
+    private fun file(uri: android.net.Uri): File {
+        val name = uri.lastPathSegment?.takeIf { !it.contains('/') && !it.contains("..") } ?: throw java.io.FileNotFoundException()
+        val f = if (name == UPDATE) File(context!!.filesDir, "config/serafin/cache/update/$name") else File(File(context!!.cacheDir, "clip"), name)
+        return f.takeIf { it.isFile } ?: throw java.io.FileNotFoundException(name)
+    }
+
     override fun onCreate() = true
     override fun getType(uri: android.net.Uri): String = when (uri.lastPathSegment?.substringAfterLast('.', "")?.lowercase()) {
         "png" -> "image/png"
         "webp" -> "image/webp"
+        "apk" -> APK
         else -> "image/jpeg"
     }
-    override fun openFile(uri: android.net.Uri, mode: String): android.os.ParcelFileDescriptor {
-        val name = uri.lastPathSegment?.takeIf { !it.contains('/') && !it.contains("..") } ?: throw java.io.FileNotFoundException()
-        val f = File(File(context!!.cacheDir, "clip"), name)
-        if (!f.isFile) throw java.io.FileNotFoundException(name)
-        return android.os.ParcelFileDescriptor.open(f, android.os.ParcelFileDescriptor.MODE_READ_ONLY)
+    override fun openFile(uri: android.net.Uri, mode: String): android.os.ParcelFileDescriptor =
+        android.os.ParcelFileDescriptor.open(file(uri), android.os.ParcelFileDescriptor.MODE_READ_ONLY)
+    override fun query(uri: android.net.Uri, p: Array<out String>?, s: String?, a: Array<out String>?, o: String?): android.database.Cursor? {
+        val f = runCatching { file(uri) }.getOrNull() ?: return null
+        // Some makers' installers ask for these before they open the file.
+        return android.database.MatrixCursor(arrayOf(android.provider.OpenableColumns.DISPLAY_NAME, android.provider.OpenableColumns.SIZE)).apply { addRow(arrayOf<Any>(f.name, f.length())) }
     }
-    override fun query(uri: android.net.Uri, p: Array<out String>?, s: String?, a: Array<out String>?, o: String?) = null
     override fun insert(uri: android.net.Uri, v: android.content.ContentValues?) = null
     override fun delete(uri: android.net.Uri, s: String?, a: Array<out String>?) = 0
     override fun update(uri: android.net.Uri, v: android.content.ContentValues?, s: String?, a: Array<out String>?) = 0

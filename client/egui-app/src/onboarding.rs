@@ -891,7 +891,7 @@ impl App {
 
     /// The app's logo, `size` wide. A click swaps it for the next kind. It is drawn once at `made` and scaled from there, so
     /// that moving it does not draw it anew every frame.
-    fn setup_logo(&mut self, ui: &mut Ui, c: egui::Pos2, size: f32, made: f32, live: bool) {
+    pub(crate) fn setup_logo(&mut self, ui: &mut Ui, c: egui::Pos2, size: f32, made: f32, live: bool) {
         const POP: f64 = 0.28;
         let (t, ctx, now) = (self.t, ui.ctx().clone(), ui.input(|i| i.time));
         let id = Id::NULL.with("setup-logo");

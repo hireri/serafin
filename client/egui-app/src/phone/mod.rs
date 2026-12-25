@@ -5,6 +5,7 @@
 //! `SERAFIN_SHOT=/path/out.png` saves a screenshot after the first frames and exits (`SERAFIN_SHOT_FRAMES=n` to wait longer).
 //! `SERAFIN_PHONE_GALLERY=layout|motion|controls` shows a primitive gallery instead of the app.
 
+pub mod about;
 pub mod controls;
 pub mod detail;
 pub mod eq_ui;

@@ -2096,7 +2096,7 @@ impl eframe::App for App {
         crate::gfx::trim_covers(&ctx);
         crate::profile::keep(&ctx);
         crate::viz_pm::trim_idle(&ctx, 5.0);
-        if self.opts.auto_update && !cfg!(target_os = "android") {
+        if self.opts.auto_update && !setup {
             crate::update::check(&ctx, false);
         }
         #[cfg(feature = "testctl")]

@@ -523,6 +523,11 @@ pub fn open_app_settings() {
     call_activity("openAppSettings", "()V", &[]);
 }
 
+/// Opens the system's installer on the downloaded update; false when the app isn't on screen.
+pub fn install_update() -> bool {
+    with_activity(|env, act| env.call_method(act, "installUpdate", "()Z", &[])?.z()).unwrap_or(false)
+}
+
 pub fn close_login() {
     call_activity("closeLogin", "()V", &[]);
 }

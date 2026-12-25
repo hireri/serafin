@@ -3196,8 +3196,6 @@ impl App {
     #[allow(unused_variables)]
     fn about_updates(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
         let right = pg.right();
-        // Updates are Windows installers (and the Play-less APK is sideloaded), so there is nothing to offer on Android.
-        if !cfg!(target_os = "android") {
         self.sec(ui, pg, "Updates");
         let ctx = ui.ctx().clone();
         let state = crate::update::latest().lock();
@@ -3212,8 +3210,8 @@ impl App {
         drop(state);
         if let Some(cy) = self.row(ui, pg, "Check for updates", &desc) {
             match release.as_ref().filter(|r| crate::update::newer(&r.tag_name)) {
-                Some(r) => match r.setup().filter(|_| crate::update::installed()) {
-                    Some(_) if crate::update::installing() => {
+                Some(r) => match r.file() {
+                    Some(_) if crate::update::progress().is_some() => {
                         button(ui, &self.t, "update-install", right - 124., cy, "Updating…");
                     }
                     Some(a) => {
@@ -3233,19 +3231,24 @@ impl App {
                 crate::update::check(&ctx, true);
             }
         }
+        self.auto_update_row(ui, pg);
+        if let Some(r) = release.filter(|r| !r.notes().is_empty()) {
+            let title = format!("What's new in {}", r.tag_name);
+            if let Some((_, body)) = self.block(ui, pg, &title, "", 96.) {
+                let g = wrapped(ui.painter(), &r.notes(), font(12.), self.t.tm, body.width(), 6);
+                ui.painter().galley(body.min, g, self.t.tm);
+            }
+        }
+    }
+
+    fn auto_update_row(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
+        let right = pg.right();
         if let Some(cy) = self.row(ui, pg, "Check automatically", "Checks GitHub when Serafin starts") {
             self.revert(ui, pg, |o, d| o.auto_update = d.auto_update);
             toggle(ui, &self.t, "auto-update", right, cy, &mut self.opts.auto_update);
         }
-        if let Some(r) = release.filter(|r| !r.body.trim().is_empty()) {
-            let title = format!("What's new in {}", r.tag_name);
-            if let Some((_, body)) = self.block(ui, pg, &title, "", 96.) {
-                let g = wrapped(ui.painter(), r.body.trim(), font(12.), self.t.tm, body.width(), 6);
-                ui.painter().galley(body.min, g, self.t.tm);
-            }
-        }
-        }
     }
+
     #[allow(unused_variables)]
     fn about_legal(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
         let right = pg.right();
@@ -3279,6 +3282,30 @@ impl App {
     }
     #[allow(unused_variables)]
     fn about(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
+        if pg.narrow {
+            if pg.q.is_empty() {
+                pg.y = self.about_hero(ui, (pg.x0, pg.x1), pg.y);
+            }
+            // The page's own top does the checking; a search finds the way there.
+            self.sec(ui, pg, "Updates");
+            if !pg.q.is_empty() {
+                if let Some(cy) = self.row(ui, pg, "Check for updates", "") {
+                    if button(ui, &self.t, "update-page", pg.right(), cy, "Open") {
+                        crate::phone::settings::push(Cat::About);
+                    }
+                }
+            } else {
+                pg.head = None;
+            }
+            self.auto_update_row(ui, pg);
+            if pg.q.is_empty() {
+                self.close(ui, pg);
+                pg.y = self.about_links(ui, (pg.x0, pg.x1), pg.y);
+                return;
+            }
+            self.about_legal(ui, pg);
+            return self.about_reset(ui, pg);
+        }
         self.about_updates(ui, pg);
         self.about_legal(ui, pg);
         self.about_reset(ui, pg);

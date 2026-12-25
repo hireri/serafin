@@ -76,6 +76,37 @@ const MAIN: [(&str, &[(&str, &str, Cat)]); 3] = [
     ("General", &[(icon!("bell"), "Notifications", Cat::Notifications), (icon!("lock"), "Privacy & history", Cat::Privacy), (icon!("qmark"), "About & updates", Cat::About)]),
 ];
 
+/// Row `i` of `len` in a rounded `card`: icon, title, a quiet value and a chevron. True when tapped.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn nav_row(ui: &Ui, t: &crate::theme::Theme, card: Rect, i: usize, len: usize, ic: &'static str, title: &str, value: &str) -> bool {
+    let r = Rect::from_min_size(pos2(card.min.x, card.min.y + i as f32 * 60.), vec2(card.width(), 60.));
+    let hit = press(ui, ("settings-nav", i, title), r);
+    let k = held(ui, &hit);
+    let p = ui.painter();
+    if k > 0.001 {
+        p.rect_filled(r, row_rad(i, len, 20), t.tx.gamma_multiply(0.08 * k));
+    }
+    if i > 0 {
+        p.hline((r.min.x + 64.)..=r.max.x, r.min.y, egui::Stroke::new(1., t.s2));
+    }
+    let tile = Rect::from_center_size(pos2(r.min.x + 16. + 18., r.center().y), vec2(36., 36.));
+    p.rect_filled(tile, rad(11.), t.s3);
+    icon(ui, ic, tile.center(), 20., t.tx);
+    trunc(p, pos2(tile.max.x + 14., r.center().y), r.width() - 64. - 40. - 90., title, font_w(16., Weight::Medium), t.tx);
+    if !value.is_empty() {
+        p.text(pos2(r.max.x - 40., r.center().y), Align2::RIGHT_CENTER, value, font(15.), t.tm);
+    }
+    let c = pos2(r.max.x - 26., r.center().y);
+    let s = egui::Stroke::new(2., t.tf);
+    p.line_segment([c + vec2(-3., -6.), c + vec2(3., 0.)], s);
+    p.line_segment([c + vec2(3., 0.), c + vec2(-3., 6.)], s);
+    let tapped = hit.clicked() || scroll::touch_hold_tap(ui, hit.rect).1;
+    if tapped {
+        super::gesture::haptic(super::gesture::Haptic::Tick);
+    }
+    tapped
+}
+
 impl App {
     /// The settings route: root list and category push navigation, drawn inside the normal page layer.
     pub(crate) fn phone_settings_page(&mut self, ui: &mut Ui, page: Rect) {
@@ -140,8 +171,11 @@ impl App {
             let (_, virt) = ui.allocate_space(vec2(rect.width(), h));
             let mut y = virt.min.y + BAR_H;
             let title = cat.map_or("Settings", |c| c.title());
-            trunc(ui.painter(), pos2(x.0 + 4., y + 22.), x.1 - x.0, title, font_w(34., Weight::Bold), t.tx);
-            y += 56.;
+            // About opens on the logo and the app's name instead.
+            if cat != Some(Cat::About) {
+                trunc(ui.painter(), pos2(x.0 + 4., y + 22.), x.1 - x.0, title, font_w(34., Weight::Bold), t.tx);
+                y += 56.;
+            }
             if cat.is_none() {
                 y += self.search_field(ui, Rect::from_min_size(pos2(x.0, y), vec2(x.1 - x.0, 52.)), &mut st.q) + 4.;
             }
@@ -204,6 +238,8 @@ impl App {
             pt.hline(bar.x_range(), bar.max.y, egui::Stroke::new(1., t.s2.gamma_multiply(p)));
         }
         if let Some(c) = cat {
+            // About's own heading, the app's name, sits lower: it has to be gone first.
+            let p = if c == Cat::About { ((po.state.clamped_offset().y - 210.) / 30.).clamp(0., 1.) } else { p };
             pt.text(pos2(bar.min.x + 56., bar.center().y), Align2::LEFT_CENTER, c.title(), font_w(18., Weight::Bold), t.tx.gamma_multiply(p));
         } else {
             pt.text(pos2(bar.min.x + 56., bar.center().y), Align2::LEFT_CENTER, "Settings", font_w(18., Weight::Bold), t.tx.gamma_multiply(p));
@@ -219,34 +255,13 @@ impl App {
         let card = Rect::from_min_size(pos2(x.0, y), vec2(x.1 - x.0, rows.len() as f32 * 60.));
         ui.painter().rect_filled(card, rad(20.), t.s1);
         for (i, (ic, title, to)) in rows.iter().enumerate() {
-            let r = Rect::from_min_size(pos2(x.0, y + i as f32 * 60.), vec2(card.width(), 60.));
-            let hit = press(ui, ("settings-nav", i, *title), r);
-            let k = held(ui, &hit);
-            let p = ui.painter();
-            if k > 0.001 {
-                p.rect_filled(r, row_rad(i, rows.len(), 20), t.tx.gamma_multiply(0.08 * k));
-            }
-            if i > 0 {
-                p.hline((r.min.x + 64.)..=r.max.x, r.min.y, egui::Stroke::new(1., t.s2));
-            }
-            let tile = Rect::from_center_size(pos2(r.min.x + 16. + 18., r.center().y), vec2(36., 36.));
-            p.rect_filled(tile, rad(11.), t.s3);
-            icon(ui, ic, tile.center(), 20., t.tx);
             let value = match to {
                 Cat::Appearance => ["System", "Light", "Dark"][(self.opts.mode as usize).min(2)],
                 Cat::Privacy if self.private.is_some() => "Private",
+                Cat::About if crate::update::available() => "Update",
                 _ => "",
             };
-            trunc(ui.painter(), pos2(tile.max.x + 14., r.center().y), r.width() - 64. - 40. - 90., title, font_w(16., Weight::Medium), t.tx);
-            if !value.is_empty() {
-                ui.painter().text(pos2(r.max.x - 40., r.center().y), Align2::RIGHT_CENTER, value, font(15.), t.tm);
-            }
-            let c = pos2(r.max.x - 26., r.center().y);
-            let s = egui::Stroke::new(2., t.tf);
-            ui.painter().line_segment([c + vec2(-3., -6.), c + vec2(3., 0.)], s);
-            ui.painter().line_segment([c + vec2(3., 0.), c + vec2(-3., 6.)], s);
-            if hit.clicked() || scroll::touch_hold_tap(ui, hit.rect).1 {
-                super::gesture::haptic(super::gesture::Haptic::Tick);
+            if nav_row(ui, &t, card, i, rows.len(), ic, title, value) {
                 *go = Some(*to);
             }
         }
