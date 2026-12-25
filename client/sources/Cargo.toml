@@ -5,8 +5,10 @@ edition = "2021"
 
 [dependencies]
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["preserve_order"] }
 ureq.workspace = true
 # Subsonic's token auth is MD5(password + salt).
 md-5 = "0.10"
+# SAPISIDHASH, YouTube's signed-in request header.
+sha1 = "0.10"
 getrandom = "0.3"

@@ -9,6 +9,7 @@ pub mod jellyfin;
 pub mod navidrome;
 pub mod soundcloud;
 pub mod spotify;
+pub mod youtube;
 mod types;
 
 pub use types::*;

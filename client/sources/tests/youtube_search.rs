@@ -1,0 +1,147 @@
+use serafin_sources::{youtube::*, *};
+use serde_json::{json, Value};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
+use std::sync::{Arc, Mutex};
+
+/// Request path and body.
+type Seen = Arc<Mutex<Vec<(String, Value)>>>;
+
+/// A one-thread HTTP server that records each request and answers with `reply(body)`.
+fn open(reply: impl Fn(&Value) -> Value + Send + 'static) -> (Seen, YouTube) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let api = format!("http://{}", listener.local_addr().unwrap());
+    let seen: Seen = Default::default();
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream);
+            let mut first = String::new();
+            reader.read_line(&mut first).unwrap();
+            let target = first.split(' ').nth(1).unwrap_or_default().to_string();
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap() <= 2 {
+                    break;
+                }
+                if let Some(n) = line.to_lowercase().strip_prefix("content-length:") {
+                    length = n.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            let body: Value = serde_json::from_slice(&body).unwrap();
+            let out = reply(&body).to_string();
+            log.lock().unwrap().push((target, body));
+            let _ = write!(reader.get_mut(), "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{out}", out.len());
+        }
+    });
+    let config = Config { id: "yt".into(), ..Default::default() };
+    let yt = YouTube::new(config, ureq::agent(), Box::new(|_| Err(Error::Unsupported)), Options { api, ..Default::default() });
+    (seen, yt)
+}
+
+fn page_type(id: &str, page: &str) -> Value {
+    json!({"browseEndpoint": {"browseId": id,
+        "browseEndpointContextSupportedConfigs": {"browseEndpointContextMusicConfig": {"pageType": format!("MUSIC_PAGE_TYPE_{page}")}}}})
+}
+
+fn linked(text: &str, id: &str, page: &str) -> Value {
+    json!({"text": text, "navigationEndpoint": page_type(id, page)})
+}
+
+fn dot() -> Value {
+    json!({"text": " • "})
+}
+
+fn row(title: &str, subtitle: Vec<Value>, extra: Value) -> Value {
+    let column = |runs: Value| json!({"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": runs}}});
+    let mut r = extra;
+    r["flexColumns"] = json!([column(json!([{"text": title}])), column(json!(subtitle))]);
+    json!({"musicResponsiveListItemRenderer": r})
+}
+
+fn song(id: &str, subtitle: Vec<Value>) -> Value {
+    row(id, subtitle, json!({"playlistItemData": {"videoId": id}}))
+}
+
+fn results(sections: Value) -> Value {
+    json!({"contents": {"tabbedSearchResultsRenderer": {"tabs": [{"tabRenderer": {"content": {"sectionListRenderer": {"contents": sections}}}}]}}})
+}
+
+#[test]
+fn filtered_pages() {
+    let (seen, yt) = open(|body| match body["continuation"].as_str() {
+        None => results(json!([{"musicShelfRenderer": {
+            "contents": [song("v1", vec![linked("Band", "UC1", "ARTIST"), dot(), json!({"text": "3:07"})]), song("v1", vec![])],
+            "continuations": [{"nextContinuationData": {"continuation": "next"}}],
+        }}])),
+        Some(_) => json!({"continuationContents": {"musicShelfContinuation": {"contents": [song("v2", vec![])]}}}),
+    });
+    let ids = |page| yt.search("q", ItemKind::Song, page).unwrap().into_iter().map(|i| i.id).collect::<Vec<_>>();
+    assert!(ids(1).is_empty(), "no token before the first page");
+    assert_eq!(ids(0), ["v1"]);
+    assert_eq!(ids(1), ["v2"]);
+    assert!(ids(2).is_empty());
+
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    assert!(seen[0].0.starts_with("/search?"));
+    assert_eq!((&seen[0].1["query"], &seen[0].1["params"]), (&json!("q"), &json!("EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D")));
+    assert_eq!(seen[1].1["continuation"], "next");
+}
+
+#[test]
+fn albums_and_playlists() {
+    let (_, yt) = open(|_| {
+        results(json!([{"musicShelfRenderer": {"contents": [
+            row("LP", vec![json!({"text": "Album"}), dot(), linked("Band", "UC1", "ARTIST"), dot(), json!({"text": "2024"})],
+                json!({"navigationEndpoint": page_type("MPREb_1", "ALBUM")})),
+            row("Mix", vec![json!({"text": "Someone"}), dot(), json!({"text": "50 songs"})],
+                json!({"navigationEndpoint": page_type("VLPL1", "PLAYLIST")})),
+        ]}}]))
+    });
+    let items = yt.search("q", ItemKind::Album, 0).unwrap();
+    let (album, list) = (&items[0], &items[1]);
+    assert_eq!((album.id.as_str(), album.subtitle.as_deref(), album.savable), ("MPREb_1", Some("Band · 2024"), true));
+    assert_eq!((list.id.as_str(), list.subtitle.as_deref()), ("PL1", Some("Someone")));
+}
+
+#[test]
+fn summary_sections() {
+    let (_, yt) = open(|_| {
+        results(json!([
+            {"itemSectionRenderer": {"contents": [row("LP", vec![], json!({"navigationEndpoint": page_type("MPREb_1", "ALBUM")}))]}},
+            {"musicCardShelfRenderer": {
+                "title": {"runs": [{"text": "Band"}]},
+                "subtitle": {"runs": [{"text": "Artist"}]},
+                "onTap": page_type("UC1", "ARTIST"),
+                "thumbnail": {"thumbnails": [{"url": "face", "width": 60}]},
+                "contents": [song("v1", vec![])],
+            }},
+            {"musicShelfRenderer": {"title": {"runs": [{"text": "Songs"}]}, "contents": [song("v2", vec![])]}},
+        ]))
+    });
+    let summary = yt.summary("band").unwrap();
+    assert_eq!(summary.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), ["Top result", "Songs", "Albums"]);
+    let top = &summary[0].items;
+    assert_eq!((top[0].kind, top[0].id.as_str(), top[0].thumbnail.as_deref()), (ItemKind::Artist, "UC1", Some("face")));
+    assert_eq!((top[1].id.as_str(), top[1].subtitle.as_deref(), top[1].artist_id.as_deref()), ("v1", Some("Band"), Some("UC1")));
+}
+
+#[test]
+fn suggestions() {
+    let (seen, yt) = open(|_| {
+        json!({"contents": [
+            {"searchSuggestionsSectionRenderer": {"contents": [{"searchSuggestionRenderer": {"suggestion": {"runs": [{"text": "ba"}, {"text": "nd"}]}}}]}},
+            {"searchSuggestionsSectionRenderer": {"contents": [song("v1", vec![])]}},
+        ]})
+    });
+    let s = yt.suggestions("ba").unwrap();
+    assert_eq!(s.queries, ["band"]);
+    assert_eq!(s.items[0].id, "v1");
+    let seen = seen.lock().unwrap();
+    assert!(seen[0].0.starts_with("/music/get_search_suggestions?"));
+    assert_eq!(seen[0].1["input"], "ba");
+}
