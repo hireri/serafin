@@ -8,6 +8,7 @@ pub mod bandcamp;
 pub mod jellyfin;
 pub mod navidrome;
 pub mod soundcloud;
+pub mod spotify;
 mod types;
 
 pub use types::*;
