@@ -47,6 +47,7 @@ mod room_engine;
 mod party_bubbles;
 mod party_net;
 mod profile;
+mod radio_cover;
 mod phone;
 mod player;
 mod settings;

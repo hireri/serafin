@@ -45,6 +45,7 @@ pub enum Item<'a> {
     /// Strip of side-by-side actions: (id, icon, short label).
     Quick(Vec<(usize, &'static str, &'static str)>),
     /// A row with subtext, led by the picture at the URL, or the icon without one: (id, label, subtext, icon, picture).
+    /// An empty URL is a picture still being looked up.
     Rich(usize, &'a str, String, &'static str, Option<String>),
     /// A row of round choices without labels: (id, picture, icon shown without one, tooltip, destructive).
     Strip(Vec<(usize, Option<String>, &'static str, String, bool)>),
@@ -224,8 +225,7 @@ pub fn show_sized(ctx: &Context, t: &Theme, id: &'static str, open: &mut bool, a
                             Some(u) => {
                                 let a = Rect::from_center_size(c, vec2(32., 32.));
                                 let corner = rad(if *id == ARTIST { 16. } else { 6. });
-                                p.rect_filled(a, corner, row_hot);
-                                paint_cover(ui, u, a, corner, egui::Color32::WHITE);
+                                paint_slot(ui, Some(u.as_str()).filter(|u| !u.is_empty()), a, corner, false);
                             }
                             None => icon(ui, ic, c, 16., t.tm),
                         }
@@ -307,6 +307,8 @@ const RADIO: usize = 17;
 const DOWNLOAD: usize = 18;
 const COPY: usize = 19;
 const NEWPL: usize = 20;
+const RADIO_SAVE: usize = 21;
+const RADIO_REFRESH: usize = 22;
 const PICK_BASE: usize = 100;
 const VIZ_BASE: usize = 1000;
 const SORT_BASE: usize = 1100;
@@ -495,13 +497,23 @@ impl App {
         }
     }
 
-    /// "Go to artist" with the artist's picture, once their page has loaded.
+    /// "Go to artist" with the artist's picture.
     fn artist_item(&self, ctx: &Context, id: Option<&str>, name: String) -> Option<Item<'static>> {
         let id = id?;
         let art = match &*self.data.detail(ctx, "artists", id).lock() {
             State::Ready(d) => d.item.thumbnail.clone(),
-            _ => None,
+            State::Failed(_) => None,
+            _ => Some(String::new()),
         };
+        // The picture goes on from the blobs shown while its address was looked up.
+        let waited = Id::unique(("artist-wait", id));
+        match art.as_deref() {
+            Some("") => {
+                ctx.data_mut(|d| d.insert_temp(waited, true));
+            }
+            Some(url) if ctx.data_mut(|d| d.remove_temp::<bool>(waited)).is_some() => continue_as(ctx, None, url),
+            _ => {}
+        }
         Some(Item::Rich(ARTIST, "Go to artist", name, icon!("martist"), art))
     }
 
@@ -513,7 +525,7 @@ impl App {
         let mut songs: Option<Vec<Track>> = None;
         let mut saved = None;
         // Any source with a radio can stand in for one without.
-        let radio = (!self.sources.with_cap("radio").is_empty()).then_some(Item::Action(RADIO, "Start radio", Some(icon!("radio"))));
+        let radio = (!self.sources.with_cap("radio").is_empty()).then_some(Item::Action(RADIO, "Go to radio", Some(icon!("radio"))));
         match target {
             Target::VizStyle => {
                 let n = if crate::viz_pm::available() { crate::viz::STYLES.len() } else { crate::viz::STYLES.len() - 1 };
@@ -571,7 +583,11 @@ impl App {
                     Some(_) => {}
                     None => items.push(Item::Heading("Loading songs…")),
                 }
-                if matches!(it.r#type.as_str(), "album" | "artist" | "playlist") {
+                if data::is_radio(&it.id) {
+                    let can = songs.as_ref().is_some_and(|v| self.radio_target(v).is_some());
+                    items.push(if can { Item::Action(RADIO_SAVE, "Save playlist", Some(icon!("msave"))) } else { Item::Heading("Sign in to a service to save") });
+                    items.push(Item::Action(RADIO_REFRESH, "Refresh", Some(icon!("refresh"))));
+                } else if matches!(it.r#type.as_str(), "album" | "artist" | "playlist") {
                     items.extend(radio);
                 }
                 items.extend([Item::Divider, Item::Action(OPEN, match it.r#type.as_str() { "artist" => "Go to artist", "album" => "Go to album", _ => "Open playlist" }, Some(icon!("mopen")))]);
@@ -645,7 +661,7 @@ impl App {
             Target::Queue(i) => self.pl.track_at(*i).map(|t| t.source),
             Target::Tracks(..) | Target::VizStyle | Target::Sort(_) => None,
         };
-        if !matches!(target, Target::VizStyle | Target::Sort(_)) && linkable(link_src.as_deref()) {
+        if !matches!(target, Target::VizStyle | Target::Sort(_)) && linkable(link_src.as_deref()) && !matches!(target, Target::Item(i) if data::is_radio(&i.id)) {
             items.extend([Item::Divider, Item::Action(LINK, "Copy link", Some(icon!("mlink")))]);
         }
         let mut sep = true;
@@ -690,7 +706,7 @@ impl App {
             }
             Target::Track(tr) | Target::PlTrack(tr, _) => match pick {
                 ADD => self.pl_pick = Some((at, vec![tr])),
-                RADIO => self.pl.song_radio(ctx, &tr),
+                RADIO => self.song_radio(ctx, &tr),
                 DOWNLOAD => toggle_download(tr),
                 PLAY => self.pl.play_tracks(ctx, std::slice::from_ref(&tr), 0, false),
                 NEXT | QUEUE => {
@@ -716,7 +732,9 @@ impl App {
             Target::Item(it) => {
                 let v = songs.unwrap_or_default();
                 match pick {
-                    RADIO => self.pl.item_radio(ctx, &it.r#type, &it.id, it.source.as_deref().unwrap_or("yt")),
+                    RADIO => self.item_radio(ctx, &it),
+                    RADIO_SAVE => self.save_radio(ctx, &it.id),
+                    RADIO_REFRESH => self.data.refresh_radio(ctx, &it.id),
                     DOWNLOAD => crate::downloads::toggle_all(&v),
                     PLAY | SHUFFLE => {
                         self.touch_lib(&it.id);
@@ -772,7 +790,7 @@ impl App {
                 match pick {
                     ADD => self.pl_pick = Some((at, vec![tr])),
                     PLAY => self.pl.play_index(ctx, i),
-                    RADIO => self.pl.song_radio(ctx, &tr),
+                    RADIO => self.song_radio(ctx, &tr),
                     NEXT => self.pl.move_next(i),
                     REMOVE => {
                         self.pl.remove_at(i);

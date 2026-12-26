@@ -246,8 +246,11 @@ fn album_playlist(yt: &YouTube, id: &str) -> Result<String> {
         .ok_or_else(|| Error::Server("YouTube Music didn't say how to save this album".into()))
 }
 
-pub(super) fn create_playlist(yt: &YouTube, title: &str, tracks: &[String]) -> Result<String> {
+pub(super) fn create_playlist(yt: &YouTube, title: &str, description: &str, tracks: &[String]) -> Result<String> {
     let mut body = json!({ "title": title, "privacyStatus": "PRIVATE" });
+    if !description.is_empty() {
+        body["description"] = description.into();
+    }
     let tracks = unique(tracks);
     if !tracks.is_empty() {
         body["videoIds"] = tracks.into();

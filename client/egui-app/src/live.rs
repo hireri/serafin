@@ -110,31 +110,31 @@ impl App {
     /// [`thumb_g`](Self::thumb_g); `badge` marks a playlist with a cover of its own (see [`list_badge`]): a gradient with that icon.
     pub fn thumb_l(&self, ui: &egui::Ui, url: Option<&str>, rect: Rect, r: f32, gray: bool, badge: Option<&'static str>) {
         let side = rect.width().min(rect.height());
+        // A radio's cover has a plainer drawing for list rows.
+        let small = url.filter(|u| side <= 64. && u.starts_with("file://")).and_then(crate::radio_cover::small_of);
+        let url = small.as_deref().or(url);
         if let Some(cover) = badge {
             let (from, to, at) = self.theme_anim;
             let k = ((ui.ctx().input(|i| i.time) - at) / 0.5).clamp(0., 1.) as f32;
-            let img = |uri| Image::new(uri).fit_to_exact_size(rect.size()).corner_radius(rad(r));
-            // Fades from the colours it left to the ones it is going to, in step with the rest of the theme blend.
-            if k < 1. && from.ax != to.ax {
-                img(list_cover(ui.ctx(), &from, 0, cover)).paint_at(ui, rect);
-                img(list_cover(ui.ctx(), &to, 1, cover)).tint(Color32::WHITE.gamma_multiply(k * k * (3. - 2. * k))).paint_at(ui, rect);
-            } else {
-                img(list_cover(ui.ctx(), &to, 1, cover)).paint_at(ui, rect);
-            }
+            // Blends from the colours it left to the ones it is going to, in step with the rest of the theme blend.
+            crate::gfx::paint_list_cover(ui, &from, &to, k * k * (3. - 2. * k), cover, rect, rad(r));
             crate::gfx::glint(ui, rect, rad(r), Color32::WHITE);
             let fg = self.t.on_ax;
             let s = side / 256.;
+            // One rendering for every size: the cover grows and shrinks on its way in and out of its page.
+            let base = 200. / ui.ctx().pixels_per_point();
+            let icon = |uri, at, size: f32| icon_scaled(ui, uri, at, base, size / base, fg);
             if cover == LIKED_COVER {
-                icon(ui, icon!("starf"), rect.center(), side * 0.5, fg);
+                icon(icon!("starf"), rect.center(), side * 0.5);
             } else if side >= 96. {
                 // The title only where it can be read; small slots keep just the broken link.
                 let o = rect.min;
-                icon(ui, icon!("linkbrk"), o + vec2(45., 58.) * s, 50. * s, fg);
+                icon(icon!("linkbrk"), o + vec2(45., 58.) * s, 50. * s);
                 for (y, line) in [(39., "Offline"), (77., "Music")] {
                     ui.painter().text(o + vec2(80., y) * s, Align2::LEFT_CENTER, line, font_w(34. * s, Weight::Bold), fg);
                 }
             } else {
-                icon(ui, icon!("linkbrk"), rect.min + vec2(0.27, 0.28) * side, side * 0.36, fg);
+                icon(icon!("linkbrk"), rect.min + vec2(0.27, 0.28) * side, side * 0.36);
             }
         } else {
             return crate::gfx::paint_slot(ui, url, rect, rad(r), gray);
@@ -148,6 +148,10 @@ impl App {
     pub fn avatar(&self, ui: &egui::Ui, url: Option<&str>, c: egui::Pos2, r: f32, name: Option<&str>) {
         let p = ui.painter();
         p.circle_filled(c, r, self.t.axc);
+        // Serafin itself, as the author of its radios.
+        if url == Some(icon!("serafin")) {
+            return icon(ui, icon!("serafin"), c, r * 1.5, self.t.ax);
+        }
         p.text(c, Align2::CENTER_CENTER, name.and_then(|n| n.chars().next()).unwrap_or('?').to_uppercase().to_string(), font_w(r * 0.75, Weight::Semi), self.t.tx);
         if let Some(u) = url {
             paint_cover(ui, u, Rect::from_center_size(c, vec2(r * 2., r * 2.)), rad(r), Color32::WHITE);

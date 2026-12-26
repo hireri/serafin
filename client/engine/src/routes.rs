@@ -185,8 +185,9 @@ impl Engine {
                 let source = body["source"].as_str().unwrap_or_default();
                 let live = self.registry.get(source)?;
                 let tracks = self.on_source(&live, &body["trackIds"])?;
-                let (id, _) = create(writable(&live)?, title(body)?, &tracks)?;
-                Ok(json!({ "id": ns::id(id, source) }))
+                let description = body["description"].as_str().unwrap_or_default();
+                let (id, added) = create(writable(&live)?, title(body)?, description, &tracks)?;
+                Ok(json!({ "id": ns::id(id, source), "added": added }))
             }
             ("PUT", ["music", "playlist", id]) => {
                 let (live, id) = self.registry.of(id)?;
@@ -271,7 +272,7 @@ impl Engine {
                 let mut ids: Vec<String> = read(&body["videoIds"])?;
                 let mut seen = std::collections::HashSet::new();
                 ids.retain(|id| seen.insert(id.clone()));
-                let (id, added) = create(writable(&live)?, title(body)?, &ids)?;
+                let (id, added) = create(writable(&live)?, title(body)?, "", &ids)?;
                 Ok(json!({ "id": id, "added": added, "total": ids.len() }))
             }
             ("GET", ["youtube", "explore"]) => {
@@ -579,12 +580,12 @@ fn title(body: &Value) -> Result<&str> {
 
 /// The new playlist's id and how many songs it got. One song the service refuses fails the whole request, so then they are
 /// added one by one, leaving that one out.
-fn create(on: &dyn Playlists, title: &str, songs: &[String]) -> Result<(String, usize)> {
-    match on.create(title, songs) {
+fn create(on: &dyn Playlists, title: &str, description: &str, songs: &[String]) -> Result<(String, usize)> {
+    match on.create(title, description, songs) {
         Ok(id) => Ok((id, songs.len())),
         Err(e) if songs.is_empty() => Err(say(e)),
         Err(_) => {
-            let id = on.create(title, &[]).map_err(say)?;
+            let id = on.create(title, description, &[]).map_err(say)?;
             let added = songs.iter().filter(|s| on.add(&id, std::slice::from_ref(*s), false).is_ok()).count();
             Ok((id, added))
         }
@@ -610,7 +611,7 @@ mod tests {
     struct Picky(Mutex<Vec<String>>);
 
     impl Playlists for Picky {
-        fn create(&self, _: &str, songs: &[String]) -> serafin_sources::Result<String> {
+        fn create(&self, _: &str, _: &str, songs: &[String]) -> serafin_sources::Result<String> {
             self.add("new", songs, false).map(|_| "new".into())
         }
         fn add(&self, _: &str, songs: &[String], _: bool) -> serafin_sources::Result<()> {
@@ -634,7 +635,7 @@ mod tests {
     #[test]
     fn a_dead_song_does_not_lose_the_playlist() {
         let p = Picky(Mutex::default());
-        assert_eq!(create(&p, "Mix", &["a".into(), "dead".into(), "b".into()]), Ok(("new".into(), 2)));
+        assert_eq!(create(&p, "Mix", "", &["a".into(), "dead".into(), "b".into()]), Ok(("new".into(), 2)));
         assert_eq!(*p.0.held(), ["a", "b"]);
     }
 }

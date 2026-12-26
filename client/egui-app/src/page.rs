@@ -138,6 +138,38 @@ pub fn spinner(p: &Painter, center: egui::Pos2, r: f32, time: f32, col: Color32)
     p.circle_filled(center, r * 0.2, col.gamma_multiply(0.8 + 0.2 * (time * 4.5).sin()));
 }
 
+/// Where a busy icon is in its turn, 0..1, `dt` seconds on: it goes round while `busy`, then finishes the turn it is in.
+fn turned(at: f32, busy: bool, dt: f32) -> f32 {
+    if !busy && at == 0. {
+        return 0.;
+    }
+    let next = at + dt / 0.9;
+    match (next < 1., busy) {
+        (true, _) => next,
+        (false, true) => next.fract(),
+        (false, false) => 0.,
+    }
+}
+
+/// An icon that turns while `busy` (dimmed instead with reduced motion). `key` tells one page's from another's; `base` and
+/// `scale` as in `icon_scaled`.
+pub(crate) fn turning_icon(ui: &egui::Ui, key: &str, uri: &'static str, center: egui::Pos2, base: f32, scale: f32, color: Color32, busy: bool) {
+    let load = egui::Vec2::splat(base);
+    let Ok(egui::load::TexturePoll::Ready { texture }) = egui::Image::new(uri).fit_to_exact_size(load).load_for_size(ui.ctx(), load) else { return };
+    let id = egui::Id::unique(("turn", key));
+    let still = crate::gfx::reduced_motion();
+    let was: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(0.);
+    let at = if still { 0. } else { turned(was, busy, ui.input(|i| i.stable_dt).min(0.05)) };
+    ui.data_mut(|d| d.insert_temp(id, at));
+    if at != 0. || (busy && !still) {
+        ui.ctx().request_repaint();
+    }
+    let mut mesh = egui::Mesh::with_texture(texture.id);
+    mesh.add_rect_with_uv(Rect::from_center_size(center, load * scale), Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)), color.gamma_multiply(if busy && still { 0.4 } else { 1. }));
+    mesh.rotate(egui::emath::Rot2::from_angle(at * std::f32::consts::TAU), center);
+    ui.painter().add(mesh);
+}
+
 /// Indices into `tracks` of the rows to show: those matching every word of `query` (in the title, artists or album),
 /// ordered by `sort` = (column: 1 title, 2 artist, 3 album, 4 time; ascending), case-insensitively; blanks first when ascending.
 pub(crate) fn view(tracks: &[Track], query: &str, sort: Option<(usize, bool)>) -> Vec<usize> {
@@ -203,10 +235,11 @@ impl App {
         (self.page_top_inset() + 32. + side, side, None)
     }
 
-    /// The cover of the card the open page came from.
+    /// The cover of the card the open page came from, or a radio's first one.
     pub(crate) fn peek_cover(&self) -> Option<String> {
         let (kind, id) = self.sel.as_ref()?;
-        self.peek.as_ref().filter(|i| i.id == *id && !(*kind == "artists" && id.starts_with("UC"))).and_then(|i| i.thumbnail.clone())
+        let card = self.peek.as_ref().filter(|i| i.id == *id && !(*kind == "artists" && id.starts_with("UC"))).and_then(|i| i.thumbnail.clone());
+        card.or_else(|| self.data.radio_cover(id))
     }
 
     /// The open page's cover is the one at `url` from here on. It carries on from the one its slot had: an earlier one of the
@@ -217,20 +250,35 @@ impl App {
             let had = of.map(|s| s.1).or_else(|| self.peek_cover());
             let bare = self.loading.as_ref().is_some_and(|l| l.0 == self.sel && l.1 + 1 >= ctx.cumulative_pass_nr());
             if had.is_some() || bare {
-                crate::gfx::continue_as(ctx, had.as_deref(), url);
+                crate::gfx::continue_as(ctx, had.as_deref().filter(|h| !h.is_empty()), url);
             }
         }
         self.shown_cover = Some((self.sel.clone(), url.to_owned()));
+    }
+
+    /// A radio's cover comes while its page is open, so every change of it is handed over, from the loading slot too (noted
+    /// as an empty address).
+    pub(crate) fn radio_hand_over(&mut self, ctx: &egui::Context, url: Option<&str>) {
+        match url {
+            Some(u) => self.hand_over(ctx, u),
+            None => self.shown_cover = Some((self.sel.clone(), String::new())),
+        }
     }
 
     /// The app's theme with the accent taken from the open page's cover.
     fn page_accent(&mut self, ctx: &egui::Context) -> crate::theme::Theme {
         let url = match &self.sel {
             Some(("song", _)) => self.song.as_ref().and_then(|s| s.thumbnail.clone()),
-            Some((kind, id)) => match self.data.detail(ctx, kind, id).ready() {
-                Some(d) => d.item.thumbnail.clone().inspect(|u| self.hand_over(ctx, u)),
-                None => self.peek_cover(),
-            },
+            Some((kind, id)) => {
+                let (ready, radio) = (self.data.detail(ctx, kind, id).ready(), crate::data::is_radio(id));
+                let url = ready.as_ref().map_or_else(|| self.peek_cover(), |d| d.item.thumbnail.clone());
+                if radio {
+                    self.radio_hand_over(ctx, url.as_deref());
+                } else if let Some(u) = url.as_deref().filter(|_| ready.is_some()) {
+                    self.hand_over(ctx, u);
+                }
+                url
+            }
             None => None,
         };
         let p = self.page_theme(ctx, url.as_deref());
@@ -533,7 +581,7 @@ impl App {
                     m.add_rect_with_uv(r.with_max_y(y), uv.with_max_y(v), ink(1.));
                     egui::Shape::from(m)
                 };
-                // The page's own colour until it is clear the picture has to be fetched: it hides where the light starts.
+                // The page's own colour underneath hides where the light starts.
                 let page = egui::TextureId::default();
                 let blobs = crate::gfx::blobs(&wui, 0).id();
                 let (aspect, layers) = cover.unwrap_or((1., vec![]));
@@ -706,8 +754,18 @@ impl App {
         }
         let is = |k: &[&str]| page_item.as_ref().is_some_and(|i| k.contains(&i.r#type.as_str()));
         let mut acts: Vec<(&str, &'static str, &str, bool)> = vec![("shuffle", icon!("shuf"), "Shuffle", false)];
-        if is(&["album", "artist", "playlist"]) && !self.sources.with_cap("radio").is_empty() {
-            acts.push(("radio", icon!("radio"), "Start radio", false));
+        // A radio page's own buttons, once it has songs.
+        let radio = page_item.as_ref().map(|i| i.id.as_str()).filter(|id| crate::data::is_radio(id));
+        let target = radio.and_then(|_| self.radio_target(tracks));
+        let save_tip = target.as_ref().map_or_else(|| "Sign in to a service that can keep playlists".into(), |s| format!("Save to {}", self.sources.name(s)));
+        let refreshing = radio.is_some_and(|id| self.data.refreshing_radio(id));
+        let saving = radio.is_some_and(|id| self.data.saving_radio(id));
+        if radio.is_some() && !tracks.is_empty() {
+            acts.push(("keep", icon!("msave"), &save_tip, false));
+            acts.push(("refresh", icon!("refresh"), if refreshing { "Refreshing…" } else { "Refresh" }, false));
+        }
+        if radio.is_none() && is(&["album", "artist", "playlist"]) && !self.sources.with_cap("radio").is_empty() {
+            acts.push(("radio", icon!("radio"), "Go to radio", false));
         }
         if self.route == Route::Artist {
             acts.push(("disco", icon!("alb"), "Discography", false));
@@ -736,7 +794,16 @@ impl App {
             if x + B + more_w > right + 8. {
                 break;
             }
-            let hit = icon_button(ui, &t, ("page", key), pos2(x + B / 2., ay + PLAY_H / 2.), B, ic, 19., if on { t.ax } else { t.tm });
+            let c = pos2(x + B / 2., ay + PLAY_H / 2.);
+            let ink = if on { t.ax } else if key == "keep" && target.is_none() { t.tf } else { t.tm };
+            // These two draw their own picture, for while they are busy.
+            let own = key == "refresh" || (key == "keep" && saving);
+            let hit = icon_button(ui, &t, ("page", key), c, B, ic, 19., if own { Color32::TRANSPARENT } else { ink });
+            match key {
+                "refresh" => turning_icon(ui, radio.unwrap_or(""), ic, c, 19., 1., ink, refreshing),
+                "keep" if saving => spinner(ui.painter(), c, 9., ui.input(|i| i.time) as f32, ink),
+                _ => {}
+            }
             crate::tip::tip(&hit, &t, tip, false);
             x += B + 2.;
             if !hit.clicked() {
@@ -749,8 +816,17 @@ impl App {
                 }
                 ("radio", _) => {
                     if let Some(it) = page_item {
-                        self.touch_page();
-                        self.pl.item_radio(ui.ctx(), &it.r#type, &it.id, it.source.as_deref().unwrap_or("yt"));
+                        self.item_radio(ui.ctx(), it);
+                    }
+                }
+                ("keep", _) if !saving => {
+                    if let Some(id) = radio {
+                        self.save_radio(ui.ctx(), id);
+                    }
+                }
+                ("refresh", _) => {
+                    if let Some(id) = radio {
+                        self.data.refresh_radio(ui.ctx(), id);
                     }
                 }
                 ("disco", _) => {
@@ -1610,6 +1686,15 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_busy_icon_finishes_its_turn() {
+        assert_eq!(turned(0., false, 0.1), 0.);
+        assert!(turned(0., true, 0.1) > 0.);
+        assert!(turned(0.5, false, 0.1) > 0.5);
+        assert!(turned(0.95, true, 0.09) < 0.2);
+        assert_eq!(turned(0.95, false, 0.09), 0.);
+    }
 
     #[test]
     fn view_searches_and_sorts() {

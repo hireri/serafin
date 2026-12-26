@@ -9,7 +9,7 @@ use crate::tip::Tip;
 use crate::audio;
 use crate::gfx::*;
 use crate::library::{LibItem, LibSort, LibView};
-use crate::data::{Data, Item, State, Track};
+use crate::data::{Data, Item, RadioSeed, State, Track};
 use std::sync::Arc;
 use crate::media::{Cmd, Media};
 use crate::player::Player;
@@ -186,7 +186,6 @@ pub struct App {
     /// Settings > Output device dropdown.
     pub out_menu: bool,
     pub lib_filter: usize,
-    pub lib_current: usize,
     pub lib_search: String,
     pub focus_lib_search: bool,
     pub lib_items: Vec<LibItem>,
@@ -361,11 +360,13 @@ pub(crate) struct Prefs {
     queue_pos: f32,
     /// Lyrics provider chosen per song (`data::song_key`).
     lyr_pick: std::collections::HashMap<String, String>,
+    /// The current cover's tone, so the next start opens in its colours instead of changing to them.
+    tone: Option<(f32, f32)>,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { onboarded: true, lib_open: true, player_open: true, lib_w: LIB_OPEN, player_w: PLAYER_W, lib_sort: LibSort::Recents, lib_view: LibView::List, view: PlayerView::Art, volume: if cfg!(target_os = "android") { 1.0 } else { 0.7 }, opts: Opts::default(), recents: Vec::new(), pin_flipped: Vec::new(), lib_played: Vec::new(), shuffle: false, repeat: 0, guest: String::new(), me: Default::default(), party: None, queue: Vec::new(), queue_cur: 0, played: Vec::new(), queue_pos: 0., lyr_pick: Default::default() }
+        Prefs { onboarded: true, lib_open: true, player_open: true, lib_w: LIB_OPEN, player_w: PLAYER_W, lib_sort: LibSort::Recents, lib_view: LibView::List, view: PlayerView::Art, volume: if cfg!(target_os = "android") { 1.0 } else { 0.7 }, opts: Opts::default(), recents: Vec::new(), pin_flipped: Vec::new(), lib_played: Vec::new(), shuffle: false, repeat: 0, guest: String::new(), me: Default::default(), party: None, queue: Vec::new(), queue_cur: 0, played: Vec::new(), queue_pos: 0., lyr_pick: Default::default(), tone: None }
     }
 }
 
@@ -481,12 +482,11 @@ impl App {
         crate::data::HIDE_EXPLICIT.store(prefs.opts.hide_explicit, std::sync::atomic::Ordering::Relaxed);
         crate::data::HIDE_VIDEO.store(prefs.opts.hide_video, std::sync::atomic::Ordering::Relaxed);
         let t = Theme::idle(true);
-        visuals(&cc.egui_ctx, &t);
         let saved = prefs.party.clone();
         let mut app = App {
             t,
             theme_anim: (t, t, 0.),
-            art_tone: None,
+            art_tone: pl.song().and(prefs.tone).map(Some),
             custom: (prefs.opts.colours == Colours::Custom).then(crate::theme::load_custom).flatten(),
             custom_seen: crate::theme::mtime(),
             g: Gfx::new(),
@@ -511,7 +511,6 @@ impl App {
             sleep_menu: false,
             out_menu: false,
             lib_filter: 0,
-            lib_current: usize::MAX,
             lib_search: String::new(),
             focus_lib_search: false,
             lib_items: Vec::new(),
@@ -596,6 +595,10 @@ impl App {
             phone: Default::default(),
             filled_song: String::new(),
         };
+        // Opens in its colours, or everything would be drawn in the default ones first and change.
+        app.t = app.wanted_theme(&cc.egui_ctx);
+        app.theme_anim = (app.t, app.t, 0.);
+        visuals(&cc.egui_ctx, &app.t);
         if let Some(saved) = saved {
             app.party_rejoin(&cc.egui_ctx, saved);
         }
@@ -1475,6 +1478,50 @@ impl App {
         self.open(Route::Artist, Some(("artists", id.to_string())));
     }
 
+    /// Opens `seed`'s radio as a playlist page; nothing starts playing.
+    fn start_radio(&mut self, ctx: &Context, seed: RadioSeed) {
+        let title = format!("{} Radio", seed.title);
+        let id = self.data.start_radio(ctx, seed);
+        self.peek = Some(crate::data::Item { r#type: "playlist".into(), id: id.clone(), title, author: Some("Serafin".into()), author_avatar: Some(icon!("serafin").into()), ..Default::default() });
+        self.open(Route::Album, Some(("playlists", id)));
+    }
+
+    pub fn song_radio(&mut self, ctx: &Context, t: &Track) {
+        let id = crate::data::seed_id(&t.source, &t.id, &t.id);
+        self.start_radio(ctx, RadioSeed { kind: "song", id, title: t.title.clone(), artist: t.artists.join(", "), thumbnail: t.thumbnail.clone(), track: Some(t.clone()) });
+    }
+
+    /// The radio of an album, artist or playlist.
+    pub fn item_radio(&mut self, ctx: &Context, it: &crate::data::Item) {
+        let (kind, pages) = match it.r#type.as_str() { "album" => ("album", "albums"), "artist" => ("artist", "artists"), _ => ("playlist", "playlists") };
+        let loaded = self.data.detail(ctx, pages, &it.id).ready();
+        let title = Some(&it.title).filter(|t| !t.is_empty()).or(loaded.as_ref().map(|d| &d.item.title)).cloned().unwrap_or_default();
+        let thumbnail = it.thumbnail.clone().or_else(|| loaded.as_ref().and_then(|d| d.item.thumbnail.clone()));
+        self.start_radio(ctx, RadioSeed { kind, id: it.id.clone(), title, artist: String::new(), thumbnail, track: None });
+    }
+
+    /// Where a radio holding `tracks` would be saved.
+    pub fn radio_target(&self, tracks: &[Track]) -> Option<String> {
+        crate::data::radio_target(tracks, &self.sources.with_cap("playlist_write"), |s| tracks.iter().any(|t| !self.sources.plan(s, std::slice::from_ref(t)).is_empty()))
+    }
+
+    /// Saves the radio page `id` as a real playlist.
+    pub fn save_radio(&mut self, ctx: &Context, id: &str) {
+        let Some(page) = self.data.detail(ctx, "playlists", id).ready() else { return };
+        let Some(source) = self.radio_target(&page.tracks) else { return };
+        let (plan, name, image) = (self.sources.plan(&source, &page.tracks), self.sources.name(&source), self.sources.can(&source, "image"));
+        self.data.save_radio(ctx, id, source, name, plan, image);
+    }
+
+    /// Once a radio is saved, its page (also where it sits in the history) becomes the new playlist's.
+    fn follow_saved_radio(&mut self) {
+        let Some((old, new)) = self.data.saved_radio.lock().unwrap().take() else { return };
+        let history = self.back.iter_mut().chain(&mut self.fwd).map(|l| &mut l.sel);
+        for sel in history.chain([&mut self.sel]).flatten().filter(|s| s.1 == old) {
+            sel.1 = new.clone();
+        }
+    }
+
     pub fn open_album(&mut self, id: &str) {
         self.open(Route::Album, Some(("albums", id.to_string())));
     }
@@ -1722,6 +1769,7 @@ impl App {
         self.pl.liked = self.pl.like_track().is_some_and(|t| self.data.is_liked(&t));
         self.fill_current_song(ctx);
         self.resolve_play(ctx);
+        self.follow_saved_radio();
         self.headless = true;
         self.sync_media(ctx);
         self.headless = false;
@@ -1876,6 +1924,15 @@ impl App {
         })
     }
 
+    fn wanted_theme(&self, ctx: &Context) -> Theme {
+        let dark = match self.opts.mode {
+            1 => false,
+            2 => true,
+            _ => ctx.system_theme() != Some(egui::Theme::Light),
+        };
+        self.setup.as_ref().and_then(|s| s.theme(dark)).unwrap_or_else(|| self.theme_for(dark))
+    }
+
     /// Fetches the current and next covers (backdrop + tone) and lyrics ahead of use, and eases the theme toward the current cover's tone.
     pub(crate) fn follow_track(&mut self, ctx: &Context) {
         self.pl.poll_lyrics(ctx);
@@ -1902,12 +1959,7 @@ impl App {
             }
             ctx.request_repaint_after(std::time::Duration::from_millis(400));
         }
-        let dark = match self.opts.mode {
-            1 => false,
-            2 => true,
-            _ => ctx.system_theme() != Some(egui::Theme::Light),
-        };
-        let want = self.setup.as_ref().and_then(|s| s.theme(dark)).unwrap_or_else(|| self.theme_for(dark));
+        let want = self.wanted_theme(ctx);
         let now = ctx.input(|i| i.time);
         if want != self.theme_anim.1 {
             // Light/dark flips are instant; everything else eases from what is on screen.
@@ -2043,7 +2095,7 @@ impl App {
     pub(crate) fn prefs(&self) -> Prefs {
         let (queue, queue_cur) = if self.opts.restore_queue { self.pl.snapshot() } else { Default::default() };
         let played = if self.opts.restore_queue { self.pl.played_tracks() } else { Vec::new() };
-        Prefs { onboarded: !self.in_setup(), lib_open: self.lib_open || self.narrow.auto[0], player_open: self.player_open || self.narrow.auto[1], lib_w: self.lib_pref, player_w: self.player_pref, lib_sort: self.lib_sort, lib_view: self.lib_view, view: self.view, volume: self.devs.saved_volume.unwrap_or(self.volume), opts: self.opts.clone(), recents: self.recents.clone(), pin_flipped: self.pin_flipped.clone(), lib_played: self.lib_played.clone(), shuffle: self.opts.remember_modes && self.pl.shuffle, repeat: if self.opts.remember_modes { self.pl.repeat } else { 0 }, guest: self.guest.clone(), me: self.me.clone(), party: self.party.saved(), queue, queue_cur, played, queue_pos: self.pl.pos, lyr_pick: self.pl.lyr_pick.clone() }
+        Prefs { onboarded: !self.in_setup(), lib_open: self.lib_open || self.narrow.auto[0], player_open: self.player_open || self.narrow.auto[1], lib_w: self.lib_pref, player_w: self.player_pref, lib_sort: self.lib_sort, lib_view: self.lib_view, view: self.view, volume: self.devs.saved_volume.unwrap_or(self.volume), opts: self.opts.clone(), recents: self.recents.clone(), pin_flipped: self.pin_flipped.clone(), lib_played: self.lib_played.clone(), shuffle: self.opts.remember_modes && self.pl.shuffle, repeat: if self.opts.remember_modes { self.pl.repeat } else { 0 }, guest: self.guest.clone(), me: self.me.clone(), party: self.party.saved(), queue, queue_cur, played, queue_pos: self.pl.pos, lyr_pick: self.pl.lyr_pick.clone(), tone: self.art_tone.flatten() }
     }
 }
 

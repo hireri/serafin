@@ -265,7 +265,8 @@ pub fn title(ui: &mut Ui, t: &Theme, text: &str) {
 
 fn picture(ui: &Ui, url: &str, r: Rect, round: bool) {
     let c = crate::gfx::rad(if round { r.width() / 2. } else { 8. });
-    crate::gfx::paint_slot(ui, Some(url), r, c, false);
+    // Empty while the address is still being looked up.
+    crate::gfx::paint_slot(ui, Some(url).filter(|u| !u.is_empty()), r, c, false);
 }
 
 /// What the sheet is about: picture, title and subtitle, with an optional separator below.

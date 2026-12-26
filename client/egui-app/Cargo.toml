@@ -17,6 +17,8 @@ serafin-engine = { path = "../engine" }
 eframe = { version = "0.37", default-features = false, features = ["persistence", "glow", "default_fonts", "system_fonts", "clipboard", "links", "wayland", "x11", "android-native-activity"] }
 egui_extras = { version = "0.37", features = ["svg", "http", "image", "file"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+# Renders radio covers; egui_extras builds it without raster images, which the templates need.
+resvg = { version = "0.45", default-features = false, features = ["raster-images"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 serde_json.workspace = true
 ureq.workspace = true

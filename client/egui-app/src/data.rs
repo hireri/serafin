@@ -37,6 +37,11 @@ impl<T: Send + Sync + 'static> Remote<T> {
 
     /// Starts `load` the first time it is called (and again after `reset`, or `RETRY_SECS` after it failed).
     pub fn ensure(&self, ctx: &Context, load: impl FnOnce() -> Result<T, String> + Send + 'static) {
+        self.ensure_then(ctx, load, |_| {})
+    }
+
+    /// [`ensure`](Self::ensure), then `then` on the same thread once a loaded value is on show, with its [`generation`](Self::generation).
+    fn ensure_then(&self, ctx: &Context, load: impl FnOnce() -> Result<T, String> + Send + 'static, then: impl FnOnce(u64) + Send + 'static) {
         let mut s = self.lock();
         match *s {
             State::Idle => *s = State::Loading,
@@ -49,7 +54,9 @@ impl<T: Send + Sync + 'static> Remote<T> {
         std::thread::spawn(move || {
             let r = load();
             let mut g = slot.lock().unwrap();
+            let mut shown = false;
             if gens.load(Ordering::SeqCst) == gen {
+                shown = r.is_ok();
                 failed.store(if r.is_err() { now_secs() } else { 0 }, Ordering::Relaxed);
                 if r.is_err() {
                     ctx.request_repaint_after(Duration::from_secs(RETRY_SECS));
@@ -58,7 +65,39 @@ impl<T: Send + Sync + 'static> Remote<T> {
             }
             drop(g);
             ctx.request_repaint();
+            if shown {
+                then(gen);
+            }
         });
+    }
+
+    /// Changes whenever the value is replaced, reloaded or reset.
+    pub fn generation(&self) -> u64 {
+        self.1.load(Ordering::SeqCst)
+    }
+
+    /// Changes the loaded value if it is still that of `generation`; `None` from `f` leaves it.
+    fn patch(&self, generation: u64, f: impl FnOnce(&T) -> Option<T>) {
+        let mut g = self.lock();
+        if let State::Ready(v) = &*g {
+            if self.generation() == generation {
+                if let Some(v) = f(v) {
+                    *g = State::Ready(Arc::new(v));
+                }
+            }
+        }
+    }
+
+    /// [`replace`](Self::replace) with a value made from the one on show, under one lock. Returns the new generation.
+    fn swap(&self, f: impl FnOnce(Option<&T>) -> T) -> u64 {
+        let mut g = self.lock();
+        let v = f(match &*g {
+            State::Ready(v) => Some(v),
+            _ => None,
+        });
+        self.3.store(false, Ordering::Relaxed);
+        *g = State::Ready(Arc::new(v));
+        self.1.fetch_add(1, Ordering::SeqCst) + 1
     }
 
     /// The loaded value, cloned out so the caller can draw without holding the lock (other code may need it meanwhile).
@@ -570,6 +609,204 @@ pub struct Detail {
     pub monthly_listeners: Option<String>,
 }
 
+/// A radio is shown as a playlist page under an id no service has.
+pub fn is_radio(id: &str) -> bool {
+    id.starts_with("radio:")
+}
+
+/// What a radio page was started from.
+#[derive(Clone)]
+pub struct RadioSeed {
+    /// song | album | artist | playlist
+    pub kind: &'static str,
+    pub id: String,
+    pub title: String,
+    pub artist: String,
+    pub thumbnail: Option<String>,
+    /// Song radios only: the song itself, listed first.
+    pub track: Option<Track>,
+}
+
+/// The daemon's radio route. A Spotify song is asked for by its own id, not its YouTube match's.
+pub(crate) fn radio_path(kind: &str, id: &str, title: &str, artist: &str) -> String {
+    format!("/music/radio/{}?kind={kind}&title={}&artist={}", backend::enc(id), backend::enc(title), backend::enc(artist))
+}
+
+pub(crate) fn seed_id(source: &str, id: &str, vid: &str) -> String {
+    match source {
+        "spotify" if !id.is_empty() && !id.starts_with("spotify:") => format!("spotify:{id}"),
+        "spotify" => id.to_string(),
+        _ => vid.to_string(),
+    }
+}
+
+/// A refreshed radio: songs of `new` and then `more` that weren't in `old`, topped up to 25 with the rest of `new`.
+fn freshen(old: &[Track], new: Vec<Track>, more: Vec<Vec<Track>>) -> Vec<Track> {
+    let mut seen: HashSet<String> = old.iter().map(|t| t.id.clone()).collect();
+    let (known, mut out): (Vec<Track>, Vec<Track>) = new.into_iter().partition(|t| !seen.insert(t.id.clone()));
+    let mut more: Vec<_> = more.into_iter().map(|v| v.into_iter()).collect();
+    loop {
+        let row: Vec<Track> = more.iter_mut().filter_map(|v| v.next()).collect();
+        if row.is_empty() {
+            break;
+        }
+        out.extend(row.into_iter().filter(|t| seen.insert(t.id.clone())));
+    }
+    out.truncate(49);
+    let room = 25usize.saturating_sub(out.len());
+    out.extend(known.into_iter().take(room));
+    out
+}
+
+/// Blocking: the radios of three random songs of `old`.
+fn nearby(old: &[Track]) -> Vec<Vec<Track>> {
+    let mut picks: Vec<&Track> = old.iter().collect();
+    for i in 0..picks.len().min(3) {
+        let j = i + getrandom::u64().unwrap_or(0) as usize % (picks.len() - i);
+        picks.swap(i, j);
+    }
+    std::thread::scope(|s| {
+        let hs: Vec<_> = picks.iter().take(3).map(|t| s.spawn(|| backend::get(&radio_path("song", &seed_id(&t.source, &t.id, &t.id), &t.title, &t.artists.join(", "))))).collect();
+        hs.into_iter().filter_map(|h| h.join().ok()?.ok()).collect()
+    })
+}
+
+/// Blocking: a fresh radio for `seed` as the page `page`, still without a cover. `old` is the list it replaces, if any.
+fn load_radio(seed: Option<RadioSeed>, page: &str, old: &[Track]) -> Result<Detail, String> {
+    let seed = seed.ok_or("This radio is gone. Start it again.")?;
+    let title = if seed.kind == "song" { seed.title.as_str() } else { "" };
+    let mut tracks: Vec<Track> = backend::get(&radio_path(seed.kind, &seed.id, title, &seed.artist))?;
+    // Services answer the same song with nearly the same list every time.
+    if tracks.iter().filter(|t| old.iter().any(|o| o.id == t.id)).count() * 2 > tracks.len() {
+        tracks = freshen(old, tracks, nearby(old));
+    }
+    if let Some(first) = seed.track.as_ref().filter(|_| !tracks.is_empty()) {
+        let key = song_key(first);
+        tracks.retain(|t| t.id != first.id && song_key(t) != key);
+        tracks.insert(0, first.clone());
+    }
+    tracks.retain(|t| !hidden(t.explicit, t.video));
+    if tracks.is_empty() {
+        return Err("No radio for this".into());
+    }
+    let item = Item { r#type: "playlist".into(), id: page.into(), title: format!("{} Radio", seed.title), author: Some("Serafin".into()), author_avatar: Some(icon!("serafin").into()), ..Default::default() };
+    Ok(Detail { item, tracks, ..Default::default() })
+}
+
+/// Blocking: draws and stores a cover from the first three different pictures, the seed's ahead of the songs'. With no songs yet it
+/// is the first cover: the seed's picture in front of sleeves that are still loading.
+fn radio_cover_url(seed: Option<&str>, tracks: &[Track], page: &str) -> Option<String> {
+    let mut urls: Vec<String> = vec![];
+    for u in seed.into_iter().chain(tracks.iter().filter_map(|t| t.thumbnail.as_deref())) {
+        let u = crate::gfx::sized_url(u, 544);
+        if !urls.contains(&u) {
+            urls.push(u);
+        }
+        if urls.len() == 3 {
+            break;
+        }
+    }
+    let covers: Vec<Vec<u8>> = std::thread::scope(|s| {
+        let hs: Vec<_> = urls.iter().map(|u| s.spawn(move || match u.strip_prefix("file://") {
+            Some(p) => std::fs::read(p).ok(),
+            None => crate::covers::fetch(u).ok(),
+        })).collect();
+        hs.into_iter().filter_map(|h| h.join().ok().flatten()).collect()
+    });
+    if tracks.is_empty() && covers.is_empty() {
+        return None;
+    }
+    crate::radio_cover::draw(&covers, page, tracks.is_empty()).and_then(|art| crate::radio_cover::store(&art)).ok()
+}
+
+fn with_cover(d: &Detail, url: String) -> Detail {
+    Detail { item: Item { thumbnail: Some(url), ..d.item.clone() }, ..d.clone() }
+}
+
+/// What radio pages' covers are up to, shared with the threads that draw them.
+#[derive(Default)]
+struct RadioCovers {
+    /// First covers by page id: on show until the whole one is drawn.
+    first: Mutex<HashMap<String, String>>,
+    /// Pages whose whole cover is being drawn, with the token of the newest drawing.
+    drawing: Mutex<HashMap<String, u64>>,
+}
+
+impl RadioCovers {
+    fn first(&self, id: &str) -> Option<String> {
+        self.first.lock().unwrap().get(id).cloned()
+    }
+
+    /// Blocking: draws the whole cover for the list of `generation` on `page` and swaps it in, unless another list has come since.
+    fn finish(&self, ctx: &Context, page: &Remote<Detail>, generation: u64, token: u64, id: &str, seed: Option<&str>) {
+        // The first cover may have come while the songs were on their way to the page.
+        if let Some(u) = self.first(id) {
+            page.patch(generation, |d| d.item.thumbnail.is_none().then(|| with_cover(d, u)));
+            ctx.request_repaint();
+        }
+        if let Some(d) = page.ready() {
+            let drawn = radio_cover_url(seed, &d.tracks, id);
+            page.patch(generation, |d| drawn.or_else(|| seed.filter(|_| d.item.thumbnail.is_none()).map(Into::into)).map(|u| with_cover(d, u)));
+        }
+        let mut drawing = self.drawing.lock().unwrap();
+        if drawing.get(id) == Some(&token) {
+            drawing.remove(id);
+        }
+        ctx.request_repaint();
+    }
+}
+
+fn drawing_token() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Where a radio saves to: the source most of its songs come from if it is in `writable` and `takes` them, else the first there that does.
+pub fn radio_target(tracks: &[Track], writable: &[String], takes: impl Fn(&str) -> bool) -> Option<String> {
+    fn yt(s: &str) -> &str {
+        if s == "youtube" { "yt" } else { s }
+    }
+    let mut count: HashMap<&str, usize> = HashMap::new();
+    tracks.iter().for_each(|t| *count.entry(yt(&t.source)).or_default() += 1);
+    let most = count.into_iter().max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(a.0))).map(|c| c.0);
+    writable.iter().find(|w| Some(yt(w)) == most && takes(w)).or_else(|| writable.iter().find(|w| takes(w))).cloned()
+}
+
+/// A playlist whose service would not take its radio cover shows the one kept here.
+fn keep_cover(i: &mut Item) {
+    if i.r#type == "playlist" {
+        if let Some(u) = crate::radio_cover::kept(&i.id) {
+            i.thumbnail = Some(u);
+        }
+    }
+}
+
+/// Blocking: the songs `plan` puts on a playlist, those of other providers by their YouTube Music match, and what to say about
+/// the ones that don't go.
+fn converted(plan: Plan) -> (Vec<Track>, String) {
+    if !plan.convert.is_empty() {
+        crate::toast::info(format!("Matching {} songs on YouTube Music…", plan.convert.len()));
+    }
+    let mut tracks = plan.direct;
+    let mut missing = 0;
+    for t in &plan.convert {
+        match backend::get::<Match>(&match_path(t)) {
+            Ok(Match { track: Some(m), .. }) => tracks.push(m),
+            _ => missing += 1,
+        }
+    }
+    let mut seen = HashSet::new();
+    tracks.retain(|t| seen.insert(t.id.clone()));
+    let mut note = String::new();
+    if missing > 0 {
+        note += &format!(" · {missing} not found on YouTube Music");
+    }
+    if plan.refused > 0 {
+        note += &format!(" · {} can't go on a playlist here", plan.refused);
+    }
+    (tracks, note)
+}
+
 fn fetch_library() -> Result<Vec<(usize, Item)>, String> {
     let parts: Vec<Result<Vec<Item>, String>> = std::thread::scope(|s| {
         let hs = ["playlists", "albums", "artists"].map(|kind| s.spawn(move || backend::get(&format!("/mix/library/{kind}"))));
@@ -577,7 +814,10 @@ fn fetch_library() -> Result<Vec<(usize, Item)>, String> {
     });
     let mut all = vec![];
     for (n, items) in (1..).zip(parts) {
-        all.extend(items?.into_iter().map(|i| (n, i)));
+        all.extend(items?.into_iter().map(|mut i| {
+            keep_cover(&mut i);
+            (n, i)
+        }));
     }
     Ok(all)
 }
@@ -646,6 +886,7 @@ impl Detail {
     fn clean(mut self) -> Self {
         self.tracks.retain(|t| !hidden(t.explicit, t.video));
         clean_sections(&mut self.sections);
+        keep_cover(&mut self.item);
         self
     }
 
@@ -1046,6 +1287,15 @@ pub struct Data {
     liked_ids: Mutex<(std::sync::Weak<Detail>, HashSet<String>)>,
     /// Set while a sign-in/out is in flight (the login window blocks), with the last error.
     pub busy: Arc<Mutex<(Option<&'static str>, Option<String>)>>,
+    /// What each radio page of this run was started from, by page id.
+    radios: Mutex<HashMap<String, RadioSeed>>,
+    /// Radio pages with a refresh in flight.
+    refreshing_radios: Mutex<HashSet<String>>,
+    radio_covers: Arc<RadioCovers>,
+    /// The radio page being saved.
+    saving_radio: Mutex<Option<String>>,
+    /// A radio that was just saved: its page id and the new playlist's, for the app to move over to.
+    pub saved_radio: Mutex<Option<(String, String)>>,
 }
 
 pub fn now_secs() -> u64 {
@@ -1077,6 +1327,11 @@ impl Data {
             source_likes: Remote::new(),
             liked_ids: Default::default(),
             busy: Default::default(),
+            radios: Default::default(),
+            refreshing_radios: Default::default(),
+            radio_covers: Default::default(),
+            saving_radio: Default::default(),
+            saved_radio: Default::default(),
         }
     }
 
@@ -1095,11 +1350,170 @@ impl Data {
                 let tracks: Vec<Track> = backend::get(&path)?;
                 Ok(Detail { item, tracks, ..Default::default() })
             }));
+        } else if is_radio(id) {
+            // Never cached on disk or refreshed by itself: the list must not change behind the user's back.
+            // ponytail: an evicted page (48 others since) loads a new list; pin radios in the cache if that is noticed.
+            if matches!(*r.lock(), State::Idle | State::Failed(_)) {
+                let (seed, id) = (self.radios.lock().unwrap().get(id).cloned(), id.to_string());
+                let picture = seed.as_ref().and_then(|s| s.thumbnail.clone());
+                let (covers, token, page, repaint) = (self.radio_covers.clone(), drawing_token(), r.clone(), ctx.clone());
+                let (before, at) = (covers.clone(), id.clone());
+                let load = move || {
+                    let mut d = load_radio(seed, &at, &[])?;
+                    d.item.thumbnail = before.first(&at);
+                    before.drawing.lock().unwrap().insert(at, token);
+                    Ok(d)
+                };
+                r.ensure_then(ctx, load, move |generation| covers.finish(&repaint, &page, generation, token, &id, picture.as_deref()));
+            }
         } else {
             let path = format!("/music/{}/{id}", kind.trim_end_matches('s'));
             r.ensure_cached(ctx, &key, saved(key.clone(), move || backend::get::<Detail>(&path).map(Detail::clean)));
         }
         r
+    }
+
+    /// Starts loading a new radio for `seed`, dropping an earlier one of the same thing; returns its page id (kind `playlists`).
+    pub fn start_radio(&self, ctx: &Context, seed: RadioSeed) -> String {
+        let page = format!("radio:{}:{}", seed.kind, seed.id);
+        let picture = seed.thumbnail.clone();
+        self.radios.lock().unwrap().insert(page.clone(), seed);
+        self.radio_covers.first.lock().unwrap().remove(&page);
+        self.details.lock().unwrap().remove(&format!("playlists/{page}"));
+        let shown = self.detail(ctx, "playlists", &page);
+        if let Some(picture) = picture {
+            let (covers, ctx, id) = (self.radio_covers.clone(), ctx.clone(), page.clone());
+            std::thread::spawn(move || {
+                if let Some(url) = radio_cover_url(Some(&picture), &[], &id) {
+                    covers.first.lock().unwrap().insert(id, url.clone());
+                    shown.patch(shown.generation(), |d| d.item.thumbnail.is_none().then(|| with_cover(d, url)));
+                    ctx.request_repaint();
+                }
+            });
+        }
+        page
+    }
+
+    /// The first cover of a radio page, for before its songs are in.
+    pub fn radio_cover(&self, id: &str) -> Option<String> {
+        self.radio_covers.first(id)
+    }
+
+    pub fn refreshing_radio(&self, id: &str) -> bool {
+        self.refreshing_radios.lock().unwrap().contains(id)
+    }
+
+    pub fn saving_radio(&self, id: &str) -> bool {
+        self.saving_radio.lock().unwrap().as_deref() == Some(id)
+    }
+
+    /// Loads the radio again and swaps the page in place; the old list stays meanwhile.
+    pub fn refresh_radio(self: &Arc<Self>, ctx: &Context, id: &str) {
+        let page = self.details.lock().unwrap().get(&format!("playlists/{id}")).cloned();
+        let Some((page, old)) = page.and_then(|p| p.ready().map(|d| (p, d))) else { return };
+        if !self.refreshing_radios.lock().unwrap().insert(id.to_string()) {
+            return;
+        }
+        let seed = self.radios.lock().unwrap().get(id).cloned();
+        let (me, ctx, id) = (self.clone(), ctx.clone(), id.to_string());
+        std::thread::spawn(move || {
+            let picture = seed.as_ref().and_then(|s| s.thumbnail.clone());
+            let loaded = load_radio(seed, &id, &old.tracks).map(|mut d| {
+                let token = drawing_token();
+                me.radio_covers.drawing.lock().unwrap().insert(id.clone(), token);
+                // The new songs go up at once under the cover on show.
+                let generation = page.swap(|shown| {
+                    d.item.thumbnail = shown.and_then(|s| s.item.thumbnail.clone()).or_else(|| me.radio_cover(&id));
+                    d
+                });
+                (generation, token)
+            });
+            me.refreshing_radios.lock().unwrap().remove(&id);
+            ctx.request_repaint();
+            match loaded {
+                Ok((generation, token)) => me.radio_covers.finish(&ctx, &page, generation, token, &id, picture.as_deref()),
+                Err(e) => crate::toast::error(format!("Couldn't refresh the radio: {e}")),
+            }
+        });
+    }
+
+    /// Saves the radio page `id` as a playlist on `source` (called `service`); `image` when that takes a cover.
+    pub fn save_radio(self: &Arc<Self>, ctx: &Context, id: &str, source: String, service: String, plan: Plan, image: bool) {
+        let remote = self.details.lock().unwrap().get(&format!("playlists/{id}")).cloned();
+        let Some((remote, page)) = remote.and_then(|r| r.ready().map(|d| (r, d))) else { return };
+        let generation = remote.generation();
+        {
+            let mut saving = self.saving_radio.lock().unwrap();
+            if saving.is_some() {
+                return crate::toast::info("A radio is already being saved");
+            }
+            *saving = Some(id.to_string());
+        }
+        let seed = self.radios.lock().unwrap().get(id).map_or_else(|| page.item.title.clone(), |s| s.title.clone());
+        let (me, ctx, id) = (self.clone(), ctx.clone(), id.to_string());
+        std::thread::spawn(move || {
+            let (tracks, note) = converted(plan);
+            let title = page.item.title.clone();
+            let description = format!("Radio from {seed}, made with Serafin");
+            let body = serde_json::json!({ "source": source, "title": title, "description": description, "trackIds": tracks.iter().map(|t| t.id.clone()).collect::<Vec<_>>() });
+            #[derive(Deserialize)]
+            struct Created {
+                id: String,
+                added: usize,
+            }
+            let made = if tracks.is_empty() { Err(format!("no song can go on a playlist there{note}")) } else { backend::post_json::<_, Created>("/music/playlist", &body) };
+            let (new, note) = match made {
+                Ok(r) if r.added < tracks.len() => (r.id, format!("{note} · {} not accepted", tracks.len() - r.added)),
+                Ok(r) => (r.id, note),
+                Err(e) => {
+                    crate::toast::error(format!("Couldn't save the radio: {e}"));
+                    *me.saving_radio.lock().unwrap() = None;
+                    return ctx.request_repaint();
+                }
+            };
+            // The whole cover may still be on its way.
+            let until = Instant::now() + Duration::from_secs(10);
+            while me.radio_covers.drawing.lock().unwrap().contains_key(&id) && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            // A list refreshed meanwhile has another cover than the songs saved.
+            let latest = remote.ready().filter(|_| remote.generation() == generation).unwrap_or_else(|| page.clone());
+            let cover = latest.item.thumbnail.clone();
+            let cover = match cover.as_deref().and_then(|u| Some((u, u.strip_prefix("file://")?))) {
+                Some((url, path)) => {
+                    let sent = image && std::fs::read(path).map_err(|e| e.to_string()).and_then(|b| backend::set_image("playlist", &new, "image/jpeg", &b)).is_ok();
+                    if sent { Some(url.to_string()) } else { crate::radio_cover::keep(url, &new).ok().or_else(|| cover.clone()) }
+                }
+                None => cover,
+            };
+            let spotify = source == "spotify";
+            let item = Item { r#type: "playlist".into(), id: new.clone(), title: title.clone(), source: Some(source), thumbnail: cover.clone(), editable: !spotify, mine: spotify, ..Default::default() };
+            let key = format!("playlists/{new}");
+            let ready = me.details.lock().unwrap().get_or_insert_with(key.clone(), || Arc::new(Remote::new()));
+            ready.replace(Arc::new(Detail { item: item.clone(), description: Some(description), tracks, ..Default::default() }));
+            me.set_saved(1, item.clone(), true);
+            *me.saved_radio.lock().unwrap() = Some((id, new.clone()));
+            crate::toast::info(format!("Saved “{title}” to {service}{note}"));
+            *me.saving_radio.lock().unwrap() = None;
+            ctx.request_repaint();
+            me.refresh_library();
+            // Services can lag behind what they were just told.
+            if me.library_item(&new).is_none() {
+                me.set_saved(1, item, true);
+            }
+            let real = saved(key, move || {
+                let mut d = backend::get::<Detail>(&format!("/music/playlist/{new}")).map(Detail::clean)?;
+                if d.tracks.is_empty() {
+                    return Err("not there yet".into());
+                }
+                d.item.thumbnail = d.item.thumbnail.or(cover);
+                Ok(d)
+            });
+            if let Ok(d) = real() {
+                ready.replace(Arc::new(d));
+            }
+            ctx.request_repaint();
+        });
     }
 
     /// Queues the visible Spotify rows (± padding, filtered in page.rs) of the page `kind/id` for matching.
@@ -1197,27 +1611,8 @@ impl Data {
     /// Songs from other providers are first matched on YouTube Music, in the background; one toast says how it went.
     pub fn put_songs(self: &Arc<Self>, ctx: &Context, source: &str, existing: Option<&str>, title: String, plan: Plan) {
         let (me, ctx, source, existing) = (self.clone(), ctx.clone(), source.to_string(), existing.map(String::from));
-        if !plan.convert.is_empty() {
-            crate::toast::info(format!("Matching {} songs on YouTube Music…", plan.convert.len()));
-        }
         std::thread::spawn(move || {
-            let mut tracks = plan.direct;
-            let mut missing = 0;
-            for t in &plan.convert {
-                match backend::get::<Match>(&match_path(t)) {
-                    Ok(Match { track: Some(m), .. }) => tracks.push(m),
-                    _ => missing += 1,
-                }
-            }
-            let mut seen = HashSet::new();
-            tracks.retain(|t| seen.insert(t.id.clone()));
-            let mut note = String::new();
-            if missing > 0 {
-                note += &format!(" · {missing} not found on YouTube Music");
-            }
-            if plan.refused > 0 {
-                note += &format!(" · {} can't go on a playlist here", plan.refused);
-            }
+            let (tracks, note) = converted(plan);
             if tracks.is_empty() && existing.is_some() {
                 crate::toast::error(format!("Nothing was added{note}"));
                 return ctx.request_repaint();
@@ -1320,6 +1715,9 @@ impl Data {
             match sent {
                 Ok(()) => {
                     crate::toast::info("Image updated");
+                    if kind == "playlist" {
+                        crate::radio_cover::forget(&id);
+                    }
                     me.refresh_detail(kind, &id);
                     me.refresh_library();
                     me.home.reset();
@@ -1340,6 +1738,7 @@ impl Data {
             match backend::delete(&path) {
                 Ok(()) => {
                     crate::toast::info("Playlist deleted");
+                    crate::radio_cover::forget(&item.id);
                     let key = format!("playlists/{}", item.id);
                     let _ = std::fs::remove_file(page_path(&pages_dir(), &key));
                     me.details.lock().unwrap().remove(&key);
@@ -1456,7 +1855,8 @@ impl Data {
         self.suggests.lock().unwrap().clear();
         self.song_infos.lock().unwrap().clear();
         self.discos.lock().unwrap().clear();
-        self.details.lock().unwrap().clear();
+        // A radio dropped here would come back as a different list.
+        self.details.lock().unwrap().retain(|k, _| k.starts_with("playlists/radio:"));
     }
 
     /// Drops what was fetched under the old content filters so it is fetched again (Spotify imports keep their match progress).
@@ -1919,6 +2319,27 @@ mod log_tests {
         assert_eq!((st.plays, st.songs, st.artists), (5, 3, 2));
         assert_eq!((st.top_songs[0].1, st.top_artists[0].2), (3, 4));
         assert_eq!(plain("スープを盗む（うた：琴葉茜）"), "スープを盗む うた 琴葉茜");
+    }
+}
+
+#[cfg(test)]
+mod radio_tests {
+    use super::*;
+
+    #[test]
+    fn saves_to_the_majority_source_else_the_first_that_takes_the_songs() {
+        let tracks: Vec<Track> = ["spotify", "spotify", "youtube"].map(|s| Track { source: s.into(), ..Default::default() }).into();
+        let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(radio_target(&tracks, &ids(&["yt", "spotify"]), |_| true).as_deref(), Some("spotify"));
+        assert_eq!(radio_target(&tracks, &ids(&["jf", "yt"]), |s| s == "yt").as_deref(), Some("yt"));
+        assert_eq!(radio_target(&tracks, &ids(&["jf"]), |_| false), None);
+    }
+
+    #[test]
+    fn a_refreshed_radio_leads_with_songs_not_seen_before() {
+        let list = |ids: &[&str]| ids.iter().map(|i| Track { id: i.to_string(), ..Default::default() }).collect::<Vec<_>>();
+        let got = freshen(&list(&["a", "b"]), list(&["a", "b", "c"]), vec![list(&["d", "a", "e"]), list(&["d", "f"])]);
+        assert_eq!(got.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["c", "d", "f", "e", "a", "b"]);
     }
 }
 

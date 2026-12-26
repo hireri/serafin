@@ -238,7 +238,7 @@ fn playlist_writes_image_and_refusal() {
     let (state, config) = server();
     let jf = open(&config);
     let lists = jf.playlists().unwrap();
-    assert_eq!(lists.create("Mix", &ids(&["s1", "s2"])).unwrap(), "p9");
+    assert_eq!(lists.create("Mix", "", &ids(&["s1", "s2"])).unwrap(), "p9");
     assert!(saw(&state, |r| r.starts_with("POST /Playlists ") && r.contains(r#""Name":"Mix""#) && r.contains(r#""s2""#) && r.contains(r#""UserId":"u1""#)));
     lists.rename("p1", "New").unwrap();
     assert!(saw(&state, |r| r.starts_with("POST /Playlists/p1 ") && r.contains(r#""Name":"New""#)));

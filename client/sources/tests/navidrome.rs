@@ -181,7 +181,7 @@ fn playlist_writes_and_image() {
     let nd = open(&config);
     let lists = nd.playlists().unwrap();
     let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-    assert_eq!(lists.create("My mix", &ids(&["a", "b"])).unwrap(), "p7");
+    assert_eq!(lists.create("My mix", "", &ids(&["a", "b"])).unwrap(), "p7");
     assert_eq!(count(&seen, "name=My%20mix&songId=a&songId=b"), 1);
     lists.add("p1", &ids(&["x"]), true).unwrap();
     assert_eq!(count(&seen, "playlistId=p1&songId=x&songId=a&songId=b&songId=a&songId=c"), 1);

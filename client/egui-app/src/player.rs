@@ -6,7 +6,7 @@ use crate::tip::Tip;
 use crate::app::{App, PlayerView};
 use crate::audio;
 use crate::backend::{self, Lyrics};
-use crate::data::Track;
+use crate::data::{radio_path, seed_id, Track};
 use crate::gfx::*;
 use crate::menu::{Item, Target};
 use crate::theme::{mix, oklch, Theme};
@@ -188,29 +188,6 @@ impl Song {
     }
 }
 
-/// A "Start radio" lookup in flight.
-struct RadioJob {
-    /// `Player::starts` when asked: a queue started since then wins.
-    starts: u32,
-    source: String,
-    /// A song's radio goes after the playing seed; any other replaces the queue.
-    song: bool,
-    rx: Receiver<Result<Vec<Track>, String>>,
-}
-
-/// The daemon's radio route. A Spotify song is asked for by its own id, not its YouTube match's.
-fn radio_path(kind: &str, id: &str, title: &str, artist: &str) -> String {
-    format!("/music/radio/{}?kind={kind}&title={}&artist={}", backend::enc(id), backend::enc(title), backend::enc(artist))
-}
-
-fn seed_id(source: &str, id: &str, vid: &str) -> String {
-    match source {
-        "spotify" if !id.is_empty() && !id.starts_with("spotify:") => format!("spotify:{id}"),
-        "spotify" => id.to_string(),
-        _ => vid.to_string(),
-    }
-}
-
 enum Lyr {
     Idle,
     Loading,
@@ -311,7 +288,6 @@ pub struct Player {
     /// Radio lookup in flight for a seed song, and the last seed asked about (so an empty or failed one is not retried in a loop).
     more: Option<Receiver<Result<Vec<Track>, String>>>,
     seeded: String,
-    radio_job: Option<RadioJob>,
     /// The current song's like as the star shows it; `App` refreshes it from the loaded likes every frame.
     pub liked: bool,
     /// Like request in flight: the value it asked for, and the daemon's answer.
@@ -507,7 +483,7 @@ fn own_copy(t: &Track) -> Option<audio::StreamInfo> {
 
 impl Player {
     pub fn new(engine: audio::Engine) -> Self {
-        Player { engine, touches: 0, quality: None, queue: vec![], cur: 0, hist: false, played: Default::default(), played_t: f64::NEG_INFINITY, #[cfg(feature = "testctl")] halted: false, tab_t: f64::NEG_INFINITY, cleared: None, playing: false, remote: None, mpos: (0., 0), sent: Default::default(), hold: None, mode_hold: None, pos: 0., loaded: false, scrub: false, seeks: 0, ends: 0, pending: None, req: 0, retried: false, error: None, shuffle: false, repeat: 0, endless: false, radio_off: false, no_dupes: false, skip_on_error: false, off: vec![], alts: Default::default(), alt_job: None, alt_wait: None, in_party: false, party_failed: None, party_matching: None, resolve_matching: None, fails: 0, dead: Default::default(), qdrag: None, qgen: 0, starts: 0, qgrab: 26., qjump: None, qsettle: None, more: None, seeded: String::new(), radio_job: None, liked: false, like: None, like_event: None, scroll: 0., qscroll: 0., lyr_warm: 0, lyr_anim: LyrAnim::default(), card_scroll: 0., lyr: Lyr::Idle, lyr_alts: vec![], lyr_rx: None, lyr_touched: false, lyr_best: false, lyr_pick: Default::default(), romaji: false, lyr_size: 1., shown: (PlayerView::Art, f64::NEG_INFINITY), ahead: None, queued: None }
+        Player { engine, touches: 0, quality: None, queue: vec![], cur: 0, hist: false, played: Default::default(), played_t: f64::NEG_INFINITY, #[cfg(feature = "testctl")] halted: false, tab_t: f64::NEG_INFINITY, cleared: None, playing: false, remote: None, mpos: (0., 0), sent: Default::default(), hold: None, mode_hold: None, pos: 0., loaded: false, scrub: false, seeks: 0, ends: 0, pending: None, req: 0, retried: false, error: None, shuffle: false, repeat: 0, endless: false, radio_off: false, no_dupes: false, skip_on_error: false, off: vec![], alts: Default::default(), alt_job: None, alt_wait: None, in_party: false, party_failed: None, party_matching: None, resolve_matching: None, fails: 0, dead: Default::default(), qdrag: None, qgen: 0, starts: 0, qgrab: 26., qjump: None, qsettle: None, more: None, seeded: String::new(), liked: false, like: None, like_event: None, scroll: 0., qscroll: 0., lyr_warm: 0, lyr_anim: LyrAnim::default(), card_scroll: 0., lyr: Lyr::Idle, lyr_alts: vec![], lyr_rx: None, lyr_touched: false, lyr_best: false, lyr_pick: Default::default(), romaji: false, lyr_size: 1., shown: (PlayerView::Art, f64::NEG_INFINITY), ahead: None, queued: None }
     }
 
     /// Drops every stored egui timestamp. A new window's `Context` restarts its clock near zero, so times taken from the
@@ -1460,70 +1436,6 @@ impl Player {
         }
     }
 
-    /// Plays `t` (or leaves it playing) and replaces what is up next with its radio.
-    pub fn song_radio(&mut self, ctx: &egui::Context, t: &Track) {
-        if !self.is_current(t) {
-            self.play_tracks(ctx, std::slice::from_ref(t), 0, false);
-            // A song that can't be played has said why; there is nothing to follow.
-            if !self.is_current(t) {
-                return;
-            }
-        }
-        let s = song_of(t);
-        let path = radio_path("song", &seed_id(&s.source, &s.id, &s.vid), &s.title, &s.artist);
-        self.ask_radio(ctx, path, s.source, true);
-    }
-
-    /// Replaces the queue with the radio of an album, artist or playlist once it arrives.
-    pub fn item_radio(&mut self, ctx: &egui::Context, kind: &str, id: &str, source: &str) {
-        self.ask_radio(ctx, radio_path(kind, id, "", ""), source.to_string(), false);
-    }
-
-    fn ask_radio(&mut self, ctx: &egui::Context, path: String, source: String, song: bool) {
-        // Endless must not answer for the lone seed while the radio is on its way.
-        self.more = None;
-        self.seeded.clear();
-        let (tx, rx) = channel();
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
-            let _ = tx.send(backend::get(&path));
-            ctx.request_repaint();
-        });
-        self.radio_job = Some(RadioJob { starts: self.starts, source, song, rx });
-        crate::toast::info("Starting radio…");
-    }
-
-    fn poll_radio(&mut self, ctx: &egui::Context) {
-        let Some(job) = &self.radio_job else { return };
-        let got = match job.rx.try_recv() {
-            Err(TryRecvError::Empty) => return,
-            got => got,
-        };
-        let Some(job) = self.radio_job.take() else { return };
-        if job.starts != self.starts {
-            return;
-        }
-        match got {
-            Ok(Ok(tracks)) if !tracks.is_empty() => {
-                let plain = |s: &str| if s == "youtube" { "yt".to_string() } else { s.to_string() };
-                if tracks.iter().all(|t| plain(&t.source) != plain(&job.source)) {
-                    let youtube = tracks.iter().all(|t| plain(&t.source) == "yt");
-                    crate::toast::info(if youtube { "Radio from YouTube Music" } else { "Radio from another source" });
-                }
-                if job.song {
-                    let new: Vec<Track> = tracks.into_iter().filter(|t| !self.is_current(t)).collect();
-                    // Also stops a library shuffle still adding songs.
-                    self.clear_upcoming();
-                    self.set_upcoming(&new);
-                } else {
-                    self.play_tracks(ctx, &tracks, 0, false);
-                }
-            }
-            Ok(Err(e)) => crate::toast::error(format!("Can't start radio: {e}")),
-            _ => crate::toast::info("No radio for this"),
-        }
-    }
-
     /// Endless mode: once the last song is the one playing, asks the daemon for its radio and appends what is new.
     fn extend_queue(&mut self, ctx: &egui::Context) {
         if let Some(rx) = &self.more {
@@ -1543,7 +1455,7 @@ impl Player {
         if !near_end {
             self.seeded.clear();
         }
-        let wanted = near_end && self.endless && !self.radio_off && self.repeat == 0 && self.radio_job.is_none();
+        let wanted = near_end && self.endless && !self.radio_off && self.repeat == 0;
         let Some((seed, title, artist)) = self.queue.last().map(|s| (seed_id(&s.source, &s.id, &s.vid), s.title.clone(), s.artist.clone())).filter(|(id, ..)| !id.is_empty() && wanted) else { return };
         if self.seeded == seed {
             return;
@@ -1733,7 +1645,6 @@ impl Player {
                 self.fails = 0;
             }
         }
-        self.poll_radio(ctx);
         self.extend_queue(ctx);
         self.match_off(ctx);
         self.party_matching = if self.in_party {
