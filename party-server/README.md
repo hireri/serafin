@@ -80,7 +80,7 @@ they reconnect within the 15-minute grace period.
 ## History sync relay
 
 - `GET /relay?room=<64 lowercase hex>` (WebSocket) forwards each binary message verbatim to the other connections in the same room (max 8 per room, 16 MiB per message). Nothing is stored or logged; blobs are end-to-end encrypted by the clients.
-- `GET /pair` serves a static page for QR pairing (`/pair#<64 hex>`). The fragment never reaches the server.
+- `GET /pair` and `GET /join` serve static pages for QR pairing (`/pair#<64 hex>`) and party invites (`/join#<invite>`). The fragment never reaches the server. They open Serafin, or offer the latest release where it is not installed.
 
 ## Project Structure
 

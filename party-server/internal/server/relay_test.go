@@ -58,3 +58,16 @@ func TestJoinPageIsNotCached(t *testing.T) {
 		t.Fatalf("join page: %d %v", rec.Code, rec.Header())
 	}
 }
+
+func TestLinkPagesLeadToTheReleaseWithoutTheApp(t *testing.T) {
+	for kind, page := range map[string]string{"pair": pairHTML, "join": joinHTML} {
+		for _, want := range []string{"https://github.com/hireri/serafin/releases/latest", "S.browser_fallback_url=", "/" + kind + "?get#", "serafin://" + kind + "/"} {
+			if !strings.Contains(page, want) {
+				t.Errorf("%s page lacks %q", kind, want)
+			}
+		}
+		if strings.Contains(page, "{{") {
+			t.Errorf("%s page has a word left to fill in", kind)
+		}
+	}
+}
