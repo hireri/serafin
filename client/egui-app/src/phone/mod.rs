@@ -100,6 +100,22 @@ pub struct State {
     peek: bool,
 }
 
+/// `r` filled but for a circle inside it.
+fn around_circle(r: Rect, c: egui::Pos2, radius: f32, color: egui::Color32) -> egui::Mesh {
+    const N: u32 = 48;
+    let mut m = egui::Mesh::default();
+    for i in 0..N {
+        let d = egui::Vec2::angled(i as f32 / N as f32 * std::f32::consts::TAU);
+        m.colored_vertex(c + d * radius, color);
+        // A far point pulled back onto `r`: its edges and corners.
+        m.colored_vertex((c + d * 1e4).clamp(r.min, r.max), color);
+        let (a, b) = (2 * i, 2 * ((i + 1) % N));
+        m.add_triangle(a, a + 1, b + 1);
+        m.add_triangle(a, b + 1, b);
+    }
+    m
+}
+
 fn has_detail_header(searching: bool, route: crate::app::Route, has_sel: bool) -> bool {
     !searching && matches!(route, crate::app::Route::Album | crate::app::Route::Artist) && has_sel
 }
@@ -402,10 +418,12 @@ impl App {
         let same_bar = !has_detail_header(from == 3, loc.route(), loc.id().is_some()) && !has_detail_header(here.search(), here.route(), here.id().is_some());
         let veil = self.t.s0.gamma_multiply(hidden);
         if same_bar {
-            // All but the corner with the profile picture, which both pages share.
+            // All but the profile picture, which both pages share. Cut round, so what is behind its corner fades with the rest.
             let x = page.max.x - 60.;
             ui.painter().rect_filled(full.with_max_x(x), 0., veil);
             ui.painter().rect_filled(Rect::from_min_max(pos2(x, page.min.y + shell::TOP_H), full.max), 0., veil);
+            let corner = Rect::from_min_max(pos2(x, full.min.y), pos2(full.max.x, page.min.y + shell::TOP_H));
+            ui.painter().add(around_circle(corner, pos2(page.max.x - 34., page.min.y + shell::TOP_H / 2.), 22., veil));
         } else {
             ui.painter().rect_filled(full, 0., veil);
         }

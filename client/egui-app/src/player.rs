@@ -319,7 +319,7 @@ pub struct Player {
     /// A like change for `App` to mirror into the cached Liked songs page (applied the frame it happens).
     pub like_event: Option<(Track, bool)>,
     pub(crate) scroll: f32,
-    qscroll: f32,
+    pub(crate) qscroll: f32,
     /// How many lyric lines have had their glyphs rasterised ahead of the lyrics view.
     lyr_warm: usize,
     lyr_anim: LyrAnim,
@@ -3179,13 +3179,11 @@ impl App {
         // Identity row; in the art view it sits on the cover's lower edge. Title and artist are links.
         let cy = lerp(art_bottom - 27.0..=ident_top + thumb / 2., va);
         let tx = lerp(x0..=small.max.x + 10., va);
-        // The compact header has no room for the visualizer button, except to leave the visualizer.
-        let viz_btn = phone && self.opts.viz_style > 0 && (va < 0.5 || view == PlayerView::Viz);
         // A phone reads its song name from arm's length: bigger than the desktop card's, with the discs beside it shrunk to suit.
         let (title_f, artist_f) = if phone { (font_w(18., Weight::Bold), font(14.)) } else { (font_w(15., Weight::Bold), font(13.)) };
         // Line anchors around `cy` (the marquee's is the line's centre), a touch further apart for the phone's larger type.
         let (title_dy, artist_dy) = if phone { (-10., 11.) } else { (-9., 10.) };
-        let text_w = x1 - if phone { if viz_btn { 118. } else { 80. } } else { 72. } - tx;
+        let text_w = x1 - if phone { 80. } else { 72. } - tx;
         let explicit = pl.song().is_some_and(|s| s.explicit).then_some((16., it.tm));
         let (mut title_r, mut artist_r) = (Rect::NOTHING, Rect::NOTHING);
         if !flying {
@@ -3247,54 +3245,15 @@ impl App {
             pl.set_like(ui.ctx());
         }
         if phone && !empty {
-            let (more_at, fav_at, viz_at) = (pos2(x1 - 15., cy), pos2(x1 - 53., cy), pos2(x1 - 91., cy));
-            let viz_on = view == PlayerView::Viz;
-            if crate::glass::liquid_on() {
-                // Round liquid-glass buttons beside the title: menu, like, visualizer.
-                let alpha = ui.opacity();
-                let active_tint = glass_active_tint(&lt);
-                if glass_circle_button(ui, &lt, "pl-more", more_at, 32., icon!("more"), 18., it.tx, None, alpha, true).clicked() {
-                    if let Some(tr) = pl.song().map(Song::track) {
-                        pending_menu = Some((more_at, Target::Track(tr)));
-                        menu_btn = Some(Rect::from_center_size(more_at, vec2(34., 34.)));
-                    }
+            let (more_at, fav_at) = (pos2(x1 - 15., cy), pos2(x1 - 53., cy));
+            if glyph_button(ui, "pl-more", more_at, 40., icon!("more"), 18., it.tx).clicked() {
+                if let Some(tr) = pl.song().map(Song::track) {
+                    pending_menu = Some((more_at, Target::Track(tr)));
+                    menu_btn = Some(Rect::from_center_size(more_at, vec2(34., 34.)));
                 }
-                if glass_circle_button(ui, &lt, "fav", fav_at, 32., if pl.liked { icon!("starf") } else { icon!("star") }, 18., it.tx, pl.liked.then_some(active_tint), alpha, true).clicked() {
-                    pl.set_like(ui.ctx());
-                }
-                if viz_btn
-                    && glass_circle_button(ui, &lt, "viz", viz_at, 32., icon!("viz"), 18., it.tx, viz_on.then_some(active_tint), alpha, true).clicked()
-                {
-                    self.view = if viz_on { PlayerView::Art } else { PlayerView::Viz };
-                    pl.scroll = 0.;
-                    pl.qscroll = 0.;
-                }
-            } else {
-                // Round buttons beside the title: menu, like, visualizer. The disc is a plain wash of the ink, a good deal stronger
-                // when the button is on, so "liked" and "visualizer on" read at a glance on any cover.
-                let disc = |at: egui::Pos2, on: bool| p.circle_filled(at, 15., it.tx.gamma_multiply(if on { 0.34 } else { 0.12 }));
-                disc(more_at, false);
-                disc(fav_at, pl.liked);
-                if viz_btn {
-                    disc(viz_at, viz_on);
-                }
-                let disc_glyph_col = it.tx;
-                if glyph_button(ui, "pl-more", more_at, 40., icon!("more"), 18., disc_glyph_col).clicked() {
-                    if let Some(tr) = pl.song().map(Song::track) {
-                        pending_menu = Some((more_at, Target::Track(tr)));
-                        menu_btn = Some(Rect::from_center_size(more_at, vec2(34., 34.)));
-                    }
-                }
-                if glyph_button(ui, "fav", fav_at, 40., if pl.liked { icon!("starf") } else { icon!("star") }, 18., disc_glyph_col).clicked() {
-                    pl.set_like(ui.ctx());
-                }
-                if viz_btn
-                    && glyph_button(ui, "viz", viz_at, 40., icon!("viz"), 18., disc_glyph_col).clicked()
-                {
-                    self.view = if viz_on { PlayerView::Art } else { PlayerView::Viz };
-                    pl.scroll = 0.;
-                    pl.qscroll = 0.;
-                }
+            }
+            if glyph_button(ui, "fav", fav_at, 40., if pl.liked { icon!("starf") } else { icon!("star") }, 18., if pl.liked { it.ax } else { it.tx }).clicked() {
+                pl.set_like(ui.ctx());
             }
         }
         let more = Rect::from_center_size(pos2(x1 - 16., cy), vec2(32., 32.));

@@ -51,7 +51,7 @@ fn sm(x: f32) -> f32 {
     x * x * (3. - 2. * x)
 }
 
-/// A track's ⋯ from the player carries the player-only rows (Listen together, Sleep timer).
+/// A track's ⋯ from the player carries the player-only rows (Listen together, Sleep timer, Visualizer).
 pub(crate) fn from_player_id() -> Id {
     Id::NULL.with("pl-sheet-player")
 }
@@ -391,6 +391,10 @@ pub(crate) fn track_sheet(app: &mut App, ctx: &Context, target: &Target, items: 
             Item::Action(EXTRA + 1, "Sleep timer", Some(icon!("moon"))),
             Item::Action(EXTRA + 2, "Equalizer", Some(icon!("eq"))),
         ]);
+        if app.opts.viz_style > 0 {
+            let label = if app.view == PlayerView::Viz { "Hide visualizer" } else { "Show visualizer" };
+            items.push(Item::Action(EXTRA + 3, label, Some(icon!("viz"))));
+        }
     }
     let mut open = true;
     let picked = menu_sheet(app, ctx, &mut open, &head, &items);
@@ -410,6 +414,11 @@ pub(crate) fn track_sheet(app: &mut App, ctx: &Context, target: &Target, items: 
         }
         Some(x) if x == EXTRA + 2 => {
             super::eq_ui::open(ctx);
+            None
+        }
+        Some(x) if x == EXTRA + 3 => {
+            app.view = if app.view == PlayerView::Viz { PlayerView::Art } else { PlayerView::Viz };
+            (app.pl.scroll, app.pl.qscroll) = (0., 0.);
             None
         }
         p => p,
