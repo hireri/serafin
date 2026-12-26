@@ -205,9 +205,10 @@ fn add_to_top_and_remove() {
     p.remove("PL1", &["zzz".into()]).unwrap();
     let edits: Vec<_> = bodies(&seen, "edit_playlist").into_iter().map(|b| b["actions"].clone()).collect();
     let moved = |e: &str| json!({"action": "ACTION_MOVE_VIDEO_BEFORE", "setVideoId": e, "movedSetVideoIdSuccessor": "A"});
+    let added = |v: &str| json!({"action": "ACTION_ADD_VIDEO", "addedVideoId": v, "dedupeOption": "DEDUPE_OPTION_SKIP"});
     let removed = |e: &str, v: &str| json!({"action": "ACTION_REMOVE_VIDEO", "setVideoId": e, "removedVideoId": v});
     assert_eq!(edits, [
-        json!([{"action": "ACTION_ADD_VIDEO", "addedVideoId": "b"}, {"action": "ACTION_ADD_VIDEO", "addedVideoId": "c"}]),
+        json!([added("b"), added("c")]),
         json!([moved("B"), moved("C")]),
         json!([removed("B", "b"), removed("C", "c")]),
     ]);

@@ -279,7 +279,8 @@ impl Daemon {
         let auth = if p.username.is_empty() && p.password.is_empty() {
             String::new()
         } else {
-            format!("{}:{}@", crate::backend::enc(&p.username), crate::backend::enc(&p.password))
+            // Not percent-encoded: ureq sends these exactly as written.
+            format!("{}:{}@", p.username, p.password)
         };
         Some(format!("{scheme}://{auth}{}", p.url))
     }
@@ -3792,7 +3793,7 @@ mod proxy_tests {
     fn audio_leaves_through_the_daemons_proxy() {
         assert_eq!(daemon(false, "HTTP", "", "").proxy_url(), None);
         assert_eq!(daemon(true, "HTTP", "", "").proxy_url().as_deref(), Some("http://proxy.example:1080"));
-        assert_eq!(daemon(true, "SOCKS", "us@er", "p:ss").proxy_url().as_deref(), Some("socks5://us%40er:p%3Ass@proxy.example:1080"));
+        assert_eq!(daemon(true, "SOCKS", "us@er", "p:ss").proxy_url().as_deref(), Some("socks5://us@er:p:ss@proxy.example:1080"));
     }
 }
 

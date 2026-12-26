@@ -301,7 +301,8 @@ pub(super) fn add_to_playlist(yt: &YouTube, id: &str, tracks: &[String], top: bo
     if tracks.is_empty() {
         return Ok(());
     }
-    edit(yt, id, tracks.iter().map(|t| json!({ "action": "ACTION_ADD_VIDEO", "addedVideoId": t })).collect())?;
+    // Without SKIP, one song already on the playlist has YouTube refuse the whole batch.
+    edit(yt, id, tracks.iter().map(|t| json!({ "action": "ACTION_ADD_VIDEO", "addedVideoId": t, "dedupeOption": "DEDUPE_OPTION_SKIP" })).collect())?;
     if !top {
         return Ok(());
     }

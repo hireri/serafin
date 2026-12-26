@@ -138,11 +138,11 @@ fun startDaemon(): Pair<Int, String> {
             post("/listenbrainz/scrobble") { call.respond(ListenBrainz.scrobble(call.receive())) }
 
             get("/auth/status") { call.respond(status()) }
+            // The engine has already saved the sign-in; writing the file here too could undo a change it makes meanwhile.
             post("/auth/youtube") {
                 val c = call.receive<YouTubeCreds>()
-                creds.update { it.copy(youtube = c) }
                 YouTubeAuth.apply(c)
-                call.respond(status().youtube)
+                call.respond(YouTubeAuth.status(c))
             }
             post("/auth/spotify") {
                 val c = call.receive<SpotifyCreds>()
@@ -153,7 +153,7 @@ fun startDaemon(): Pair<Int, String> {
                 Sources.patch("spotify", SourceReq(enabled = true))
                 call.respond(SpotifyAuth.status())
             }
-            delete("/auth/youtube") { creds.update { it.copy(youtube = null) }; YouTubeAuth.apply(null); call.respond(ServiceStatus(false)) }
+            delete("/auth/youtube") { YouTubeAuth.apply(null); call.respond(ServiceStatus(false)) }
             delete("/auth/spotify") { creds.update { it.copy(spotify = null) }; SpotifyAuth.set(null); call.respond(ServiceStatus(false)) }
 
             get("/youtube/search") { call.respond(Services.search(call.q("q") ?: "")) }

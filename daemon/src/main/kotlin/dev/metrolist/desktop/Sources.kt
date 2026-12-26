@@ -39,6 +39,8 @@ object Sources {
     fun get(id: String): MusicSource {
         if (id == "yt") return YouTubeSource
         val cfg = configs().firstOrNull { it.id == id } ?: throw NoSuchElementException("no source $id")
+        // The app saves sign-ins without going through patch(), so a client built for another account must not be kept.
+        if (live[id]?.config?.let { it.url != cfg.url || it.username != cfg.username || it.secret != cfg.secret } == true) drop(id)
         return live.getOrPut(id) { factories.getValue(cfg.type)(cfg) }
     }
 
