@@ -13,6 +13,7 @@ pub mod namespace;
 pub mod playlog;
 pub mod radio;
 pub mod registry;
+pub mod resolver;
 pub mod routes;
 pub mod scrobble;
 pub mod server;
