@@ -73,7 +73,7 @@ impl Engine {
                 Ok(settings::get(&self.store.prefs()))
             }
 
-            ("GET", ["lastfm"]) => self.lastfm(),
+            ("GET", ["lastfm"]) => self.lastfm.get(),
             ("PUT", ["lastfm", "key"]) => self.lastfm.set_key(body),
             ("PUT", ["lastfm"]) => self.lastfm.update(body),
             ("POST", ["lastfm", "auth", "start"]) => self.lastfm.start(),
@@ -228,9 +228,9 @@ impl Engine {
                 let (live, id) = self.registry.of(id)?;
                 out(self.page(live.source.page(kind_of(kind)?, &id).map_err(say)?, &live.id))
             }
-            ("POST", ["music", "like", id]) => self.favorite(ItemKind::Song, id, on, path),
-            ("POST", ["music", "subscribe", id]) => self.favorite(ItemKind::Artist, id, on, path),
-            ("POST", ["music", "save", kind, id]) => self.favorite(kind_of(kind)?, id, on, path),
+            ("POST", ["music", "like", id]) => self.favorite(ItemKind::Song, id, on),
+            ("POST", ["music", "subscribe", id]) => self.favorite(ItemKind::Artist, id, on),
+            ("POST", ["music", "save", kind, id]) => self.favorite(kind_of(kind)?, id, on),
             ("POST", ["music", "played", id]) => {
                 let (live, id) = self.registry.of(id)?;
                 let pos = q("pos").parse().unwrap_or(0.);
@@ -354,22 +354,10 @@ impl Engine {
             .collect()
     }
 
-    fn favorite(&self, kind: ItemKind, id: &str, on: bool, path: &str) -> Result<Value> {
+    fn favorite(&self, kind: ItemKind, id: &str, on: bool) -> Result<Value> {
         let (live, raw) = self.registry.of(id)?;
-        if self.java.has_browser && live.id.starts_with("soundcloud") {
-            return (self.java.call)("POST", &format!("{path}?on={on}"), None);
-        }
         live.source.favorites().ok_or_else(unsupported)?.set(kind, &raw, on).map_err(say)?;
         NONE
-    }
-
-    /// The profile picture can only be read in a browser, which on Android the daemon has.
-    fn lastfm(&self) -> Result<Value> {
-        let v = self.lastfm.get()?;
-        if self.java.has_browser && v["loggedIn"] == true && v["avatarUrl"].is_null() {
-            self.java.tell("GET", "/lastfm", None);
-        }
-        Ok(v)
     }
 
     fn stream(self: &Arc<Self>, live: &Live, id: &str) -> Result<Value> {

@@ -423,6 +423,48 @@ fn call_host(name: &str, sig: &str, args: &[jni::objects::JValue]) {
     }
 }
 
+/// Calls a `SerafinApp` method that takes strings, then longs, and returns a string; blocks for as long as it does.
+fn host_string(name: &str, strings: &[&str], longs: &[u64]) -> Option<String> {
+    use jni::objects::{JObject, JString, JValue};
+    let sig = format!("({}{})Ljava/lang/String;", "Ljava/lang/String;".repeat(strings.len()), "J".repeat(longs.len()));
+    with_host(|env, host| {
+        let strings = strings.iter().map(|s| env.new_string(s)).collect::<jni::errors::Result<Vec<_>>>()?;
+        let args: Vec<JValue> = strings.iter().map(|s| JValue::Object(s)).chain(longs.iter().map(|l| JValue::Long(*l as i64))).collect();
+        let out: JObject = env.call_method(host, name, &sig, &args)?.l()?;
+        if out.is_null() {
+            return Ok(None);
+        }
+        Ok(Some(env.get_string(&JString::from(out))?.into()))
+    })
+    .unwrap_or_else(|e| {
+        eprintln!("android: {name} failed: {e}");
+        None
+    })
+}
+
+const NO_ANSWER: &str = "The playback helper stopped. Restart Serafin.";
+
+/// The daemon's calls, which on Android are a direct call into Kotlin.
+pub fn ask_daemon(method: &str, path: &str, body: Option<&serde_json::Value>) -> Result<serde_json::Value, String> {
+    let body = body.map(ToString::to_string).unwrap_or_default();
+    let answer = host_string("daemon", &[method, path, &body], &[]).ok_or(NO_ANSWER)?;
+    let v: serde_json::Value = serde_json::from_str(&answer).map_err(|e| e.to_string())?;
+    match v["error"].as_str() {
+        Some(e) => Err(e.into()),
+        None => Ok(v),
+    }
+}
+
+/// The port and token of the video server, which this starts.
+pub fn video_server() -> Result<String, String> {
+    host_string("videoServer", &[], &[]).ok_or_else(|| NO_ANSWER.into())
+}
+
+/// The engine's [`serafin_sources::Web`], a WebView of the app's own.
+pub fn web(url: &str, script: &str, repeat_ms: u64, timeout_ms: u64) -> Option<String> {
+    host_string("web", &[url, script], &[repeat_ms, timeout_ms])
+}
+
 /// Runs `f` in order on one worker thread: the media session and its notification are binder calls that can take tens of
 /// milliseconds, which would stall the frame that starts an animation.
 fn offload(f: impl FnOnce() + Send + 'static) {

@@ -232,7 +232,11 @@ impl Registry {
             "bandcamp" => Arc::new(Bandcamp::new(config, http)),
             "soundcloud" => {
                 let sc = SoundCloud::new(config, http);
-                Arc::new(if self.helper.is_file() { sc.with_browser(self.helper.clone()) } else { sc })
+                Arc::new(match &self.java.web {
+                    Some(web) => sc.with_web(web.clone()),
+                    None if self.helper.is_file() => sc.with_browser(self.helper.clone()),
+                    None => sc,
+                })
             }
             _ => return Err("Unknown kind of source".into()),
         };

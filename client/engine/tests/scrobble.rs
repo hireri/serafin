@@ -76,7 +76,7 @@ fn params(body: &str) -> BTreeMap<String, String> {
 fn last_fm(name: &str) -> (Arc<Store>, LastFm, Seen) {
     let (seen, base) = server(|_| (200, "{}".into()));
     let store = open(name);
-    let mut fm = LastFm::new(store.clone(), ureq::agent(), "/nonexistent".into());
+    let mut fm = LastFm::new(store.clone(), ureq::agent(), "/nonexistent".into(), None);
     fm.api = base;
     fm.set_key(&json!({ "apiKey": "key", "secret": "shh" })).unwrap();
     store.update(|c| c.lastfm = Some(store::LastFm { session: "sess".into(), username: "me".into(), avatar: None })).unwrap();

@@ -17,7 +17,7 @@ fn main() {
             Err(_) => Err("the daemon refused".to_string()),
         }
     };
-    let e = Engine::new(a[0].clone().into(), a[1].clone().into(), Java { call: Box::new(call), running: Box::new(|| false), has_browser: false });
+    let e = Engine::new(a[0].clone().into(), a[1].clone().into(), Java { call: Box::new(call), running: Box::new(|| false), web: None });
     let at = e.address().unwrap();
     println!("{} {}", at.url, at.token);
     // Each line `id<tab>title<tab>artist<tab>seconds<tab>album` is answered with everyone's lyrics.

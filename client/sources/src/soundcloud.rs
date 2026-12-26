@@ -6,7 +6,7 @@ use crate::*;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 /// The sidebar's "Liked songs", a virtual playlist.
@@ -23,6 +23,8 @@ pub struct SoundCloud {
     /// The login helper. It sends likes and follows from a real browser session, because DataDome (SoundCloud's bot
     /// protection) answers plain HTTP clients with a captcha on every mutation.
     pub helper: Option<PathBuf>,
+    /// The host's own browser (Android), used instead of the helper.
+    browser: Option<Arc<Web>>,
     client_id: Mutex<Option<String>>,
     me: OnceLock<String>,
     /// One helper at a time: parallel ones each raise their own captcha and look like a bot.
@@ -105,6 +107,7 @@ impl SoundCloud {
             api: "https://api-v2.soundcloud.com".into(),
             web: "https://soundcloud.com".into(),
             helper: std::env::var_os("SERAFIN_LOGIN_HELPER").map(PathBuf::from).filter(|p| p.is_file()),
+            browser: None,
             client_id: Mutex::new(None),
             me: OnceLock::new(),
             like_lock: Mutex::new(()),
@@ -115,6 +118,25 @@ impl SoundCloud {
     pub fn with_browser(mut self, helper: PathBuf) -> Self {
         self.helper = Some(helper);
         self
+    }
+
+    pub fn with_web(mut self, web: Arc<Web>) -> Self {
+        self.browser = Some(web);
+        self
+    }
+
+    /// The mutation as a `fetch` from soundcloud.com in the host's browser, which shares the sign-in's cookies. A captcha is
+    /// reported, not shown.
+    fn in_page(&self, web: &Web, method: &str, path: &str, label: &str) -> Result<()> {
+        let quote = |s: String| Value::from(s).to_string();
+        let url = quote(format!("{}{path}?client_id={}", self.api, self.client_id()?));
+        let auth = quote(format!("OAuth {}", self.token().unwrap_or_default()));
+        let script = format!("(async()=>{{try{{await new Promise(r=>setTimeout(r,1500));const r=await fetch({url},{{method:'{method}',headers:{{Authorization:{auth}}},credentials:'include'}});W.done(String(r.status))}}catch(e){{W.done('0')}}}})()");
+        let _one = self.like_lock.lock().unwrap_or_else(|e| e.into_inner());
+        match web("https://soundcloud.com/", &script, 0, 30_000).and_then(|s| s.parse::<u16>().ok()) {
+            Some(200..=299) => Ok(()),
+            status => Err(Error::Server(format!("SoundCloud {label} failed: {}", status.map_or("no answer".into(), |s| format!("HTTP {s}"))))),
+        }
     }
 
     fn token(&self) -> Option<&str> {
@@ -306,6 +328,9 @@ impl SoundCloud {
     fn mutate(&self, path: &str, on: bool, label: &str) -> Result<()> {
         let method = if on { "PUT" } else { "DELETE" };
         let failed = |why: String| Error::Server(format!("SoundCloud {label} failed{why}"));
+        if let Some(web) = &self.browser {
+            return self.in_page(&**web, method, path, label);
+        }
         let Some(helper) = &self.helper else {
             let status = self.call(method, path, &[])?.status();
             return if (200..300).contains(&status) { Ok(()) } else { Err(failed(format!(": HTTP {status}"))) };

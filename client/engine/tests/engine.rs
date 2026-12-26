@@ -19,7 +19,7 @@ fn engine(name: &str, running: bool) -> (Arc<Engine>, Asked) {
         log.lock().unwrap().push(format!("{m} {p}"));
         Ok(json!(["yoru"]))
     };
-    (Engine::new(dir, "/nonexistent".into(), Java { call: Box::new(call), running: Box::new(move || running), has_browser: false }), asked)
+    (Engine::new(dir, "/nonexistent".into(), Java { call: Box::new(call), running: Box::new(move || running), web: None }), asked)
 }
 
 const NOTHING: Value = Value::Null;

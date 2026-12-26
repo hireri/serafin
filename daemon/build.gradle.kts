@@ -19,7 +19,5 @@ dependencies {
     implementation(project(":upstream"))
     implementation("io.ktor:ktor-server-core:$ktor")
     implementation("io.ktor:ktor-server-cio:$ktor")
-    implementation("io.ktor:ktor-server-content-negotiation:$ktor")
-    implementation("io.ktor:ktor-server-status-pages:$ktor")
     testImplementation(kotlin("test"))
 }
