@@ -190,7 +190,7 @@ pub fn breakdown(ctx: &eframe::egui::Context) -> Option<Breakdown> {
         std::thread::spawn(move || {
             let data = crate::backend::data_dir();
             let cache = data.join("cache");
-            let music = ["audio", "spotify", "hls"].iter().map(|d| dir_size(&cache.join(d))).sum();
+            let music = ["audio", "spotify", "streams"].iter().map(|d| dir_size(&cache.join(d))).sum();
             let local = crate::local::list().iter().filter_map(|t| fs::metadata(&t.id).ok()).map(|m| m.len()).sum();
             let disks = sysinfo::Disks::new_with_refreshed_list();
             // The drive is the one mounted deepest along the data folder's path.

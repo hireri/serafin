@@ -280,13 +280,7 @@ impl Store {
             // The file is fine; treating it as empty would sign the user out of everything.
             Err(e) => return Err(format!("Can't read your saved sign-ins: {e}")),
         };
-        serde_json::from_slice(&bytes).or_else(|e| {
-            // Set aside, never overwritten, so a later save can't wipe the logins in it.
-            let bad = path.with_file_name(format!("credentials.json.bad-{}", now_ms()));
-            eprintln!("credentials: unreadable (line {}, column {}); kept as {}", e.line(), e.column(), bad.display());
-            std::fs::rename(&path, bad).map_err(say)?;
-            Ok(Creds::default())
-        })
+        serde_json::from_slice(&bytes).or_else(|e| set_aside(&path, &format!("line {}, column {}", e.line(), e.column())).map(|_| Creds::default()))
     }
 
     pub fn creds(&self) -> Result<Creds> {
@@ -301,18 +295,23 @@ impl Store {
         replace(&self.dir.join("credentials.json"), &serde_json::to_vec(&creds).map_err(say)?)
     }
 
-    fn read_prefs(&self) -> Prefs {
-        std::fs::read(self.dir.join("settings.preferences_pb")).ok().and_then(|b| Prefs::decode(&b)).unwrap_or_default()
+    fn read_prefs(&self) -> Result<Prefs> {
+        let path = self.dir.join("settings.preferences_pb");
+        match std::fs::read(&path) {
+            Ok(b) => Prefs::decode(&b).map_or_else(|| set_aside(&path, "damaged").map(|_| Prefs::default()), Ok),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Prefs::default()),
+            Err(e) => Err(format!("Can't read your saved settings: {e}")),
+        }
     }
 
     pub fn prefs(&self) -> Prefs {
         let _guard = self.lock.lock().unwrap();
-        self.read_prefs()
+        self.read_prefs().unwrap_or_default()
     }
 
     pub fn update_prefs(&self, change: impl FnOnce(&mut Prefs)) -> Result<()> {
         let _guard = self.lock.lock().unwrap();
-        let mut prefs = self.read_prefs();
+        let mut prefs = self.read_prefs()?;
         change(&mut prefs);
         replace(&self.dir.join("settings.preferences_pb"), &prefs.encode())
     }
@@ -330,6 +329,14 @@ impl Store {
             .or_else(|| find(bundled?))
             .unwrap_or_default()
     }
+}
+
+/// Keeps an unreadable file under another name, so a later save can't wipe what is in it.
+fn set_aside(path: &Path, why: &str) -> Result<()> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let bad = path.with_file_name(format!("{name}.bad-{}", now_ms()));
+    eprintln!("{name}: unreadable ({why}); kept as {}", bad.display());
+    std::fs::rename(path, bad).map_err(say)
 }
 
 /// Writes owner-only to a temporary file and renames it over `path`, so a crash mid-write leaves the old file intact.

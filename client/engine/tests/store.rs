@@ -35,3 +35,15 @@ fn an_unreadable_file_is_set_aside() {
     let kept = std::fs::read_dir(&store.dir).unwrap().flatten().find(|f| f.file_name().to_string_lossy().contains(".bad-")).unwrap();
     assert_eq!(std::fs::read_to_string(kept.path()).unwrap(), "{oops");
 }
+
+#[test]
+fn damaged_settings_are_kept_not_overwritten() {
+    let store = Store::new(std::env::temp_dir().join(format!("serafin-damaged-{}", std::process::id())));
+    std::fs::create_dir_all(&store.dir).unwrap();
+    std::fs::write(store.dir.join("settings.preferences_pb"), b"\x0a\xff").unwrap();
+    store.update_prefs(|p| p.set("audioQuality", Some(Pref::Str("HIGH".into())))).unwrap();
+    assert_eq!(store.prefs().str("audioQuality"), Some("HIGH"));
+    let kept = std::fs::read_dir(&store.dir).unwrap().flatten().find(|f| f.file_name().to_string_lossy().contains(".bad-")).unwrap();
+    assert_eq!(std::fs::read(kept.path()).unwrap(), b"\x0a\xff");
+    std::fs::remove_dir_all(&store.dir).unwrap();
+}

@@ -84,7 +84,8 @@ impl Engine {
             registry: registry::Registry::new(store.clone(), http.clone(), java.clone(), helper.clone()),
             lastfm: scrobble::LastFm::new(store.clone(), http.clone(), helper),
             listenbrainz: Arc::new(scrobble::ListenBrainz::new(store.clone(), http.clone())),
-            hls: hls::Hls::new(dir.join("cache/hls")),
+            // Not `cache/hls`: the daemon empties that when it starts, which can be in the middle of a song.
+            hls: hls::Hls::new(dir.join("cache/streams")),
             plays: playlog::PlayLog::new(dir.join("plays.jsonl")),
             matches: matching::Matches::load(dir.join("spotify-matches.json")),
             match_gate: Gate::default(),
