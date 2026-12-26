@@ -1,5 +1,5 @@
-//! Spotify through librespot: one approval in the user's own browser, then short-lived web-player tokens minted from the
-//! saved login. No webview and no developer app.
+//! Spotify through librespot: one approval on Spotify's own page, then short-lived web-player tokens minted from the
+//! saved login. No developer app.
 
 use librespot_core::{authentication::Credentials, config::SessionConfig, error::ErrorKind, session::Session};
 use librespot_protocol::authentication::AuthenticationType;
@@ -7,7 +7,7 @@ use std::time::Duration;
 
 /// Spotify's own desktop client identity, the one librespot streams with.
 const CLIENT_ID: &str = "65b708073fc0480ea92a077233ca87bd";
-const REDIRECT_ADDR: &str = "127.0.0.1:8898";
+pub const REDIRECT_ADDR: &str = "127.0.0.1:8898";
 /// Exit codes the app and the daemon tell apart from a plain failure (1).
 const REJECTED: i32 = 2;
 const PORT_BUSY: i32 = 3;
@@ -35,24 +35,21 @@ fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tokio runtime")
 }
 
-/// Opens the browser, waits for approval and hands the reusable login to the daemon.
+/// Prints "Browse to: <url>" for whoever shows that page (`webview.rs`, or the app on Android), waits for approval and hands
+/// the reusable login to the daemon.
 pub fn sign_in() -> ! {
     if std::net::TcpListener::bind(REDIRECT_ADDR).is_err() {
         eprintln!("port 8898 is in use");
         std::process::exit(PORT_BUSY);
     }
-    // A closed browser tab never calls back.
+    // A page nobody approves on never calls back.
     std::thread::spawn(|| {
         std::thread::sleep(Duration::from_secs(300));
         std::process::exit(1);
     });
     let result = (|| -> Result<(), Box<dyn std::error::Error>> {
-        let builder = librespot_oauth::OAuthClientBuilder::new(CLIENT_ID, &format!("http://{REDIRECT_ADDR}/login"), vec!["streaming"]);
-        // On Android there is no `open` crate backend: the app reads the printed "Browse to: <url>" line and opens it itself.
-        #[cfg(not(target_os = "android"))]
-        let builder = builder.open_in_browser();
-        let token = builder
-            .with_custom_message("<html><body>Signed in. You can close this tab and go back to Serafin.</body></html>")
+        let token = librespot_oauth::OAuthClientBuilder::new(CLIENT_ID, &format!("http://{REDIRECT_ADDR}/login"), vec!["streaming"])
+            .with_custom_message("<html><body>Signed in. Going back to Serafin.</body></html>")
             .build()?
             .get_access_token()?;
         let login = runtime().block_on(async {

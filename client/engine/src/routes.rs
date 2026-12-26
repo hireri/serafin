@@ -402,6 +402,7 @@ impl Engine {
         }
     }
 
+    /// Answers without asking the service who it is: the sign-in window waits for this, and the app asks for the status anyway.
     fn auth(&self, sign_in: bool, service: &str, body: &Value) -> Result<Value> {
         match service {
             "youtube" => {
@@ -411,7 +412,7 @@ impl Engine {
                 self.store.update(|c| c.youtube = sign_in.then(|| body.clone()))?;
                 self.registry.drop("yt");
                 self.java.tell(if sign_in { "POST" } else { "DELETE" }, "/auth/youtube", sign_in.then_some(body));
-                Ok(self.account("yt"))
+                NONE
             }
             "spotify" => {
                 if sign_in && !body["login"].is_object() {
@@ -422,7 +423,7 @@ impl Engine {
                 if sign_in {
                     self.registry.change("spotify", Change { enabled: Some(true), ..Default::default() })?;
                 }
-                Ok(self.account("spotify"))
+                NONE
             }
             "soundcloud" => {
                 let c = self.registry.configs()?.into_iter().find(|c| c.kind == "soundcloud").ok_or("There is no SoundCloud source")?;
