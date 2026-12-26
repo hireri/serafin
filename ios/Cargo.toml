@@ -1,0 +1,22 @@
+# The iPhone test app: does egui draw, and do the engine and InnerTubeX work there? A workspace of its own, so the desktop and
+# Android builds never touch it.
+[package]
+name = "serafin-ios"
+version = "0.0.0"
+edition = "2021"
+
+[workspace]
+
+[dependencies]
+serafin-engine = { path = "../client/engine" }
+# wgpu, because glutin (OpenGL) has no iOS backend.
+eframe = { version = "0.37", default-features = false, features = ["wgpu", "default_fonts"] }
+serde_json = "1"
+ureq = { version = "2", features = ["json", "socks-proxy"] }
+
+[profile.release]
+strip = true
+panic = "abort"
+
+[patch.crates-io]
+winit = { path = "../client/vendor/winit" }

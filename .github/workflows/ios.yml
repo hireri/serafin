@@ -1,0 +1,84 @@
+name: ios
+# The iPhone test app in ios/. The simulator build is started and photographed; the device build is an unsigned .ipa, to be
+# signed when it is installed (xtool, SideStore, …).
+on:
+  push:
+    branches: [ios-test]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: simulator, rust: aarch64-apple-ios-sim, kotlin: IosSimulatorArm64 }
+          - { name: iphone, rust: aarch64-apple-ios, kotlin: IosArm64 }
+    name: ${{ matrix.name }}
+    # Xcode 26: winit has no scene support, which Apple asks of apps built with the iOS 27 SDK.
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "21" }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { cache-read-only: false }
+      - uses: actions/cache@v4
+        with: { path: ~/.konan, key: "konan-${{ hashFiles('ios/youtube/build.gradle.kts') }}" }
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: "${{ matrix.rust }}" }
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: ios, key: "${{ matrix.name }}" }
+      - name: Xcode
+        run: |
+          ls -d /Applications/Xcode*.app
+          sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+      - name: InnerTubeX
+        run: ./gradlew -p ios/youtube linkReleaseStatic${{ matrix.kotlin }} --console=plain
+      - name: App
+        run: |
+          cargo build --release --manifest-path ios/Cargo.toml --target ${{ matrix.rust }}
+          mkdir -p Payload/Serafin.app
+          cp ios/target/${{ matrix.rust }}/release/serafin-ios ios/Info.plist Payload/Serafin.app/
+      - name: Package for iPhone
+        if: matrix.name == 'iphone'
+        run: |
+          plutil -replace CFBundleSupportedPlatforms -json '["iPhoneOS"]' Payload/Serafin.app/Info.plist
+          zip -qr Serafin-test.ipa Payload && ls -la Serafin-test.ipa
+      - name: Start it in the simulator
+        if: matrix.name == 'simulator'
+        run: |
+          plutil -replace CFBundleSupportedPlatforms -json '["iPhoneSimulator"]' Payload/Serafin.app/Info.plist
+          codesign -s - --force Payload/Serafin.app
+          runtime=$(xcrun simctl list runtimes -j | jq -r '[.runtimes[] | select(.platform == "iOS" and .isAvailable)] | last.identifier')
+          id=$(xcrun simctl create test "iPhone 11 Pro" "$runtime") || id=$(xcrun simctl create test "iPhone 16" "$runtime")
+          echo "$runtime $id"
+          xcrun simctl bootstatus "$id" -b
+          xcrun simctl install "$id" Payload/Serafin.app
+          xcrun simctl launch --console-pty "$id" fish.aveline.serafin.test > app.log 2>&1 &
+          for _ in $(seq 60); do grep -qE 'CHECK (finished|FAILED)' app.log && break; sleep 2; done
+          sleep 3
+          xcrun simctl io "$id" screenshot screen.png || true
+          cat app.log
+          cp ~/Library/Logs/DiagnosticReports/serafin-ios* . 2>/dev/null || true
+          grep -q 'CHECK finished' app.log && ! grep -q 'CHECK FAILED' app.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ios-${{ matrix.name }}
+          path: |
+            Serafin-test.ipa
+            screen.png
+            app.log
+            serafin-ios*.ips
