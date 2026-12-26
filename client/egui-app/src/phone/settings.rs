@@ -5,10 +5,9 @@ use super::layout::screen;
 use super::liquid::{self, MaterialKind};
 use super::nav::Nav;
 use super::scroll;
-use super::sheet;
 use crate::app::App;
-use crate::gfx::{font, font_w, held, icon, icon_scaled, mark, press, rad, squish, trunc, Weight};
-use crate::settings::Cat;
+use crate::gfx::{font, font_w, held, icon, icon_scaled, press, rad, trunc, Weight};
+use crate::settings::{Cat, Tab};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, Id, Rect, ScrollArea, Ui};
 use std::cell::RefCell;
 
@@ -31,7 +30,6 @@ fn row_rad(i: usize, len: usize, r: u8) -> egui::CornerRadius {
 struct St {
     nav: Nav<Cat>,
     q: String,
-    reset: bool,
     dev: bool,
     /// A row of the list was tapped; pushed once the nav stack is back in `st`.
     go: Option<Cat>,
@@ -57,23 +55,16 @@ pub fn push(cat: Cat) {
     ST.with(|s| s.borrow_mut().go = Some(cat));
 }
 
-/// Android back: closes the reset sheet, then pops a page. False when settings itself should close.
+/// Android back: pops a page. False when settings itself should close.
 pub fn back(app: &mut App) -> bool {
     let _ = app;
-    ST.with(|s| {
-        let mut s = s.borrow_mut();
-        if std::mem::take(&mut s.reset) {
-            return true;
-        }
-        s.nav.back()
-    })
+    ST.with(|s| s.borrow_mut().nav.back())
 }
 
-/// (icon, title, destination) of the list, by group.
-const MAIN: [(&str, &[(&str, &str, Cat)]); 3] = [
-    ("Personalise", &[(icon!("star"), "Appearance", Cat::Appearance), (icon!("play"), "Playback", Cat::Playback), (icon!("lyr"), "Lyrics", Cat::Lyrics)]),
-    ("Your music", &[(icon!("sliders"), "Content & region", Cat::Content), (icon!("lib"), "Sources", Cat::Sources), (icon!("macct"), "Accounts", Cat::Accounts), (icon!("dir"), "Library & storage", Cat::Storage)]),
-    ("General", &[(icon!("bell"), "Notifications", Cat::Notifications), (icon!("lock"), "Privacy & history", Cat::Privacy), (icon!("qmark"), "About & updates", Cat::About)]),
+/// (icon, title, destination) of the list: the desktop tabs in their order, then About.
+const MAIN: [&[(&str, &str, Cat)]; 2] = [
+    &[(icon!("sliders"), "General", Cat::Tab(Tab::General)), (icon!("star"), "Appearance", Cat::Tab(Tab::Appearance)), (icon!("play"), "Playback", Cat::Tab(Tab::Playback)), (icon!("lib"), "Library", Cat::Tab(Tab::Library)), (icon!("dir"), "Sources & storage", Cat::Tab(Tab::Storage)), (icon!("macct"), "Accounts & sharing", Cat::Tab(Tab::Accounts)), (icon!("lock"), "Privacy & data", Cat::Tab(Tab::Privacy))],
+    &[(icon!("qmark"), "About", Cat::About)],
 ];
 
 /// Row `i` of `len` in a rounded `card`: icon, title, a quiet value and a chevron. True when tapped.
@@ -92,7 +83,7 @@ pub(super) fn nav_row(ui: &Ui, t: &crate::theme::Theme, card: Rect, i: usize, le
     let tile = Rect::from_center_size(pos2(r.min.x + 16. + 18., r.center().y), vec2(36., 36.));
     p.rect_filled(tile, rad(11.), t.s3);
     icon(ui, ic, tile.center(), 20., t.tx);
-    trunc(p, pos2(tile.max.x + 14., r.center().y), r.width() - 64. - 40. - 90., title, font_w(16., Weight::Medium), t.tx);
+    trunc(p, pos2(tile.max.x + 14., r.center().y), r.width() - 64. - 40. - if value.is_empty() { 0. } else { 90. }, title, font_w(16., Weight::Medium), t.tx);
     if !value.is_empty() {
         p.text(pos2(r.max.x - 40., r.center().y), Align2::RIGHT_CENTER, value, font(15.), t.tm);
     }
@@ -116,7 +107,7 @@ impl App {
         let mut st = ST.with(|s| std::mem::take(&mut *s.borrow_mut()));
         if !std::mem::replace(&mut st.dev, true) {
             if let Some(c) = std::env::var("SERAFIN_PHONE_SETTINGS").ok().filter(|c| !c.is_empty()) {
-                if let Some(c) = Cat::ALL.into_iter().find(|k| k.title().to_lowercase().starts_with(&c.to_lowercase())) {
+                if let Some(c) = Tab::BAR.map(Cat::Tab).into_iter().chain([Cat::About]).find(|k| k.title().to_lowercase().starts_with(&c.to_lowercase())) {
                     st.nav.push(c);
                 }
             }
@@ -142,10 +133,6 @@ impl App {
         if pop {
             st.nav.pop();
         }
-        if let Some(true) = sheet::confirm_sheet(&ctx, &t, "settings-reset", &mut st.reset, "Reset preferences?", "Every setting returns to its default. Your accounts stay signed in.", "Reset") {
-            self.reset_opts(&ctx);
-            crate::toast::info("Preferences reset");
-        }
         self.phone_pick(ui);
         ST.with(|s| *s.borrow_mut() = st);
         if close && live {
@@ -165,7 +152,6 @@ impl App {
         let h = ctx.data(|d| d.get_temp::<f32>(hid)).unwrap_or(rect.height());
         let area = super::home::dev_scroll(ScrollArea::vertical().id_salt(id).auto_shrink(false).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden));
         let (area, pend) = scroll::pre(ui, id, area, false, false);
-        let mut reset = false;
         let mut go = None;
         let po = area.show(&mut super::layout::page_region(ui, rect), |ui| {
             ui.spacing_mut().item_spacing = vec2(0., 0.);
@@ -182,29 +168,11 @@ impl App {
             }
             match cat {
                 None if st.q.trim().is_empty() => {
-                    for (label, rows) in MAIN {
-                        y += 24.;
-                        ui.painter().text(pos2(x.0 + 8., y + 5.), Align2::LEFT_CENTER, label.to_uppercase(), font_w(12., Weight::Semi), t.tf);
-                        y += 18. + 8. - 8.;
+                    for rows in MAIN {
+                        y += 16.;
                         y = self.list_group(ui, x, y, rows, &mut go);
                     }
-                    y += 24.;
-                    let r = Rect::from_min_size(pos2(x.0, y), vec2(x.1 - x.0, 60.));
-                    let hit = press(ui, "settings-reset", r);
-                    let k = held(ui, &hit);
-                    let mk = mark(ui);
-                    ui.painter().rect_filled(r, rad(20.), t.s1);
-                    if k > 0.001 {
-                        ui.painter().rect_filled(r, rad(20.), t.tx.gamma_multiply(0.08 * k));
-                    }
-                    ui.painter().text(pos2(r.min.x + 16., r.min.y + 21.), Align2::LEFT_CENTER, "Reset preferences", font_w(16., Weight::Medium), Color32::from_rgb(0xff, 0x9f, 0xb4));
-                    ui.painter().text(pos2(r.min.x + 16., r.min.y + 41.), Align2::LEFT_CENTER, "Keeps your sign-ins", font(13.), t.tm);
-                    squish(ui, mk, r.center(), 1. - 0.015 * k);
-                    reset = hit.clicked() || scroll::touch_hold_tap(ui, hit.rect).1;
-                    if reset {
-                        super::gesture::haptic(super::gesture::Haptic::Tick);
-                    }
-                    y = r.max.y + 28.;
+                    y += 28.;
                     ui.painter().text(pos2((x.0 + x.1) / 2., y), Align2::CENTER_CENTER, format!("Serafin {} · built in Rust", crate::update::VERSION), font(13.), t.tf);
                     y += 20.;
                 }
@@ -218,9 +186,6 @@ impl App {
             }
         });
         scroll::post(&ctx, pend, &po);
-        if reset {
-            st.reset = true;
-        }
         if go.is_some() {
             st.go = go;
         }
@@ -259,8 +224,8 @@ impl App {
         ui.painter().rect_filled(card, rad(20.), t.s1);
         for (i, (ic, title, to)) in rows.iter().enumerate() {
             let value = match to {
-                Cat::Appearance => ["System", "Light", "Dark"][(self.opts.mode as usize).min(2)],
-                Cat::Privacy if self.private.is_some() => "Private",
+                Cat::Tab(Tab::Appearance) => ["System", "Light", "Dark"][(self.opts.mode as usize).min(2)],
+                Cat::Tab(Tab::Privacy) if self.private.is_some() => "Private",
                 Cat::About if crate::update::available() => "Update",
                 _ => "",
             };

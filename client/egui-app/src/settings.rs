@@ -546,36 +546,19 @@ fn sheet_pick(ui: &egui::Ui, t: &crate::theme::Theme, key: &str, opts: &[&str], 
     out
 }
 
-/// What the phone settings list is made of; each is a page of the push navigation.
+/// The pages of the phone settings list: the desktop tabs, in bar order, and two pages of its own.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Cat {
-    Appearance,
-    Playback,
-    Lyrics,
-    Content,
-    Sources,
-    Accounts,
-    Storage,
-    Notifications,
-    Privacy,
+    Tab(Tab),
     About,
     Import,
 }
 
 impl Cat {
-    pub const ALL: [Cat; 10] = [Cat::Appearance, Cat::Playback, Cat::Lyrics, Cat::Content, Cat::Sources, Cat::Accounts, Cat::Storage, Cat::Notifications, Cat::Privacy, Cat::About];
     pub fn title(self) -> &'static str {
         match self {
-            Cat::Appearance => "Appearance",
-            Cat::Playback => "Playback",
-            Cat::Lyrics => "Lyrics",
-            Cat::Content => "Content & region",
-            Cat::Sources => "Sources",
-            Cat::Accounts => "Accounts",
-            Cat::Storage => "Library & storage",
-            Cat::Notifications => "Notifications",
-            Cat::Privacy => "Privacy & history",
-            Cat::About => "About & updates",
+            Cat::Tab(t) => t.title(),
+            Cat::About => "About",
             Cat::Import => "Import playlists",
         }
     }
@@ -588,29 +571,13 @@ impl App {
             return self.import_phone_body(ui, (x0, x1), y);
         }
         let mut pg = Page { x0, x1, y, q: q.trim().to_lowercase(), tab: "", head: None, card: None, rows: 0, card_rows: 0, last_row: None, pad: 0., mark: Default::default(), narrow: true };
-        for c in Cat::ALL.into_iter().filter(|c| cat.is_none_or(|k| k == *c)) {
+        let pages = cat.map_or_else(|| Tab::BAR.map(Cat::Tab).to_vec(), |c| vec![c]);
+        for c in pages {
             pg.tab = c.title();
             match c {
-                Cat::Appearance => self.appearance(ui, &mut pg),
-                Cat::Playback => self.playback(ui, &mut pg),
-                Cat::Lyrics => self.lyrics(ui, &mut pg),
-                Cat::Content => {
-                    self.content(ui, &mut pg);
-                    self.network(ui, &mut pg);
-                }
-                Cat::Sources => self.sources_tab(ui, &mut pg),
-                Cat::Accounts if cat.is_some() => self.accounts(ui, &mut pg),
-                Cat::Accounts => {}
-                Cat::Storage => self.storage_tab(ui, &mut pg),
-                Cat::Notifications => self.party_notifications(ui, &mut pg),
-                Cat::Privacy => self.privacy_tab(ui, &mut pg),
+                Cat::Tab(t) => self.tab_body(ui, &mut pg, t),
                 Cat::About => self.about(ui, &mut pg),
                 Cat::Import => {}
-            }
-        }
-        if pg.q.is_empty() && cat == Some(Cat::Content) {
-            if let Err(e) = self.daemon(ui) {
-                self.info(ui, &mut pg, &e);
             }
         }
         if !pg.q.is_empty() && pg.rows == 0 {
@@ -1437,17 +1404,6 @@ impl App {
         }
     }
     #[allow(unused_variables)]
-    fn appearance(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
-        #[cfg(target_os = "android")]
-        self.app_icon_section(ui, pg);
-        self.appearance_theme(ui, pg);
-        self.appearance_density(ui, pg);
-        self.appearance_player(ui, pg);
-        self.appearance_visualizer(ui, pg);
-        self.general_interface(ui, pg);
-        self.general_startup(ui, pg);
-    }
-
     /// System / light / dark as three small window previews in the current accent.
     fn mode_tiles(&mut self, ui: &egui::Ui, body: Rect) {
         let t = self.t;
@@ -1955,12 +1911,6 @@ impl App {
         }
         self.proxy_buf = Some(buf);
     }
-    #[allow(unused_variables)]
-    fn network(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
-        self.net_region(ui, pg);
-        self.net_proxy(ui, pg);
-    }
-
     fn lyrics(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
         let right = pg.right();
         self.sec(ui, pg, "Lyrics");
@@ -2124,12 +2074,6 @@ impl App {
             }
         }
     }
-    #[allow(unused_variables)]
-    fn privacy_tab(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
-        self.privacy_history(ui, pg);
-        self.sync_devices(ui, pg);
-    }
-
     /// How much audio is kept on disk.
     #[allow(unused_variables)]
     fn st_cache(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
@@ -2231,16 +2175,6 @@ impl App {
             }
         }
     }
-    #[allow(unused_variables)]
-    fn storage_tab(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
-        self.space(ui, pg);
-        self.st_cache(ui, pg);
-        self.st_local(ui, pg);
-        self.st_cover(ui, pg);
-        self.st_files(ui, pg);
-        self.backup(ui, pg);
-    }
-
     /// Storage at a glance: the total Serafin keeps, one segmented bar (iOS style) splitting it into its parts, then each part
     /// with its size and the drive's free space. The bar spans Serafin's own total: against a whole drive every part is a sliver.
     fn space(&self, ui: &egui::Ui, pg: &mut Page) {
@@ -2791,6 +2725,8 @@ impl App {
                 self.about_updates(ui, pg);
             }
             Tab::Appearance => {
+                #[cfg(target_os = "android")]
+                self.app_icon_section(ui, pg);
                 self.appearance_theme(ui, pg);
                 self.appearance_density(ui, pg);
                 self.appearance_player(ui, pg);
@@ -2821,21 +2757,6 @@ impl App {
                 self.about_reset(ui, pg);
             }
             Tab::Help => self.help(ui, pg),
-        }
-    }
-
-    fn accounts(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
-        self.profile_settings(ui, pg);
-        // The sign-in cards are laid out by `accounts_panel` with 16px of inset, so give it a rect 16px wider each side.
-        let wide = Rect::from_min_max(pos2(pg.x0 - 16., pg.y), pos2(pg.x1 + 16., pg.y + 300.));
-        pg.y += self.accounts_panel(ui, wide, pg.y - 16.);
-        self.lastfm(ui, pg);
-        self.listenbrainz(ui, pg);
-        if !cfg!(target_os = "android") {
-            self.discord_settings(ui, pg);
-        }
-        if !pg.narrow {
-            self.party_notifications(ui, pg);
         }
     }
 
@@ -3289,28 +3210,14 @@ impl App {
     #[allow(unused_variables)]
     fn about(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
         if pg.narrow {
-            if pg.q.is_empty() {
-                pg.y = self.about_hero(ui, (pg.x0, pg.x1), pg.y);
-            }
-            // The page's own top does the checking; a search finds the way there.
+            pg.y = self.about_hero(ui, (pg.x0, pg.x1), pg.y);
+            // The page's own top does the checking, so the section keeps only the switch.
             self.sec(ui, pg, "Updates");
-            if !pg.q.is_empty() {
-                if let Some(cy) = self.row(ui, pg, "Check for updates", "") {
-                    if button(ui, &self.t, "update-page", pg.right(), cy, "Open") {
-                        crate::phone::settings::push(Cat::About);
-                    }
-                }
-            } else {
-                pg.head = None;
-            }
+            pg.head = None;
             self.auto_update_row(ui, pg);
-            if pg.q.is_empty() {
-                self.close(ui, pg);
-                pg.y = self.about_links(ui, (pg.x0, pg.x1), pg.y);
-                return;
-            }
-            self.about_legal(ui, pg);
-            return self.about_reset(ui, pg);
+            self.close(ui, pg);
+            pg.y = self.about_links(ui, (pg.x0, pg.x1), pg.y);
+            return;
         }
         self.about_updates(ui, pg);
         self.about_legal(ui, pg);
