@@ -105,8 +105,8 @@ pub trait Favorites {
 }
 
 pub trait Playlists {
-    /// Returns the new playlist's id.
-    fn create(&self, title: &str, tracks: &[String]) -> Result<String>;
+    /// Returns the new playlist's id. An empty `description` is none.
+    fn create(&self, title: &str, description: &str, tracks: &[String]) -> Result<String>;
     fn rename(&self, id: &str, title: &str) -> Result<()>;
     fn delete(&self, id: &str) -> Result<()>;
     /// `top` puts the songs at the start instead of the end.

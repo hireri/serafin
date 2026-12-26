@@ -55,7 +55,7 @@ fn server(reply: impl Fn(&Request) -> Reply + Send + 'static) -> (Seen, Options)
             let _ = write!(reader.get_mut(), "HTTP/1.1 {status} X\r\nRetry-After: 7\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{out}", out.len());
         }
     });
-    let options = Options { pathfinder: format!("{url}/query"), spclient: url, ..Default::default() };
+    let options = Options { pathfinder: format!("{url}/query"), image_upload: url.clone(), spclient: url, ..Default::default() };
     (seen, options)
 }
 
@@ -337,4 +337,72 @@ fn a_saved_page_is_shown_while_it_is_asked_again() {
     assert_eq!(restarted.test().unwrap().detail, "Signed in as 2");
     assert_eq!(seen.lock().unwrap().len(), 2);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The write endpoints; `refused` is a playlist change body that fails.
+fn writes(r: &Request, refused: &str) -> Reply {
+    if !refused.is_empty() && String::from_utf8_lossy(&r.body).contains(refused) {
+        return (500, String::new());
+    }
+    let reply = match r.path.as_str() {
+        "/query" => return data(json!({"me": {"libraryV3": {"totalCount": 0, "items": []}}})),
+        "/playlist/v2/playlist" => json!({"uri": "spotify:playlist:new"}),
+        "/v4/playlist" => json!({"uploadToken": "tok"}),
+        p if p.ends_with("/register-image") => json!({"picture": "pic"}),
+        _ => json!({"revision": "r1"}),
+    };
+    (200, reply.to_string())
+}
+
+const ROOTLIST: &str = "/playlist/v2/user/alice/rootlist/changes";
+const CHANGES: &str = "/playlist/v2/playlist/new/changes";
+
+fn paths(seen: &Seen) -> Vec<String> {
+    seen.lock().unwrap().iter().map(|r| r.path.clone()).collect()
+}
+
+#[test]
+fn creating_a_playlist_saves_it_fills_it_and_reads_the_library_again() {
+    let (seen, mut options) = server(|r| writes(r, ""));
+    let dir = std::env::temp_dir().join(format!("serafin-spotify-writes-{}", std::process::id()));
+    options.snapshot_dir = Some(dir.clone());
+    // Left on disk by an earlier run, so not in memory.
+    open(&options).library().unwrap().saved(ItemKind::Playlist).unwrap();
+    let spotify = open(&options);
+    let playlists = (&spotify as &dyn Source).playlists().unwrap();
+    let songs: Vec<String> = (0..101).map(|n| format!("t{n}")).collect();
+    assert_eq!(playlists.create("Mix", "About", &songs).unwrap(), "new");
+    spotify.library().unwrap().saved(ItemKind::Playlist).unwrap();
+    assert_eq!(paths(&seen), ["/query", "/playlist/v2/playlist", ROOTLIST, CHANGES, CHANGES, "/query"]);
+    let seen = seen.lock().unwrap();
+    let values = &seen[1].json()["ops"][0]["updateListAttributes"]["newAttributes"]["values"];
+    assert_eq!((values["name"].as_str(), values["description"].as_str()), (Some("Mix"), Some("About")));
+    assert_eq!(seen[2].json()["deltas"][0]["ops"][0]["add"]["items"][0]["uri"], "spotify:playlist:new");
+    let last = &seen[4].json()["deltas"][0]["ops"][0]["add"];
+    assert_eq!((last["items"][0]["uri"].as_str(), last["addLast"].as_bool()), (Some("spotify:track:t100"), Some(true)));
+    assert_eq!(playlists.delete("liked"), Err(Error::Unsupported));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_playlist_that_cant_be_filled_is_removed() {
+    let (seen, options) = server(|r| writes(r, "spotify:track:dead"));
+    let spotify = open(&options);
+    assert!((&spotify as &dyn Source).playlists().unwrap().create("Mix", "", &["dead".into()]).is_err());
+    assert_eq!(paths(&seen), ["/playlist/v2/playlist", ROOTLIST, CHANGES, ROOTLIST]);
+    assert_eq!(seen.lock().unwrap()[3].json()["deltas"][0]["ops"][0]["rem"]["items"][0]["uri"], "spotify:playlist:new");
+}
+
+#[test]
+fn a_cover_is_uploaded_registered_and_set() {
+    let (seen, options) = server(|r| writes(r, ""));
+    let spotify = open(&options);
+    let images = (&spotify as &dyn Source).images().unwrap();
+    assert_eq!(images.set_image(ItemKind::Playlist, "new", b"png", "image/png"), Err(Error::Unsupported));
+    images.set_image(ItemKind::Playlist, "new", b"jpeg", "image/jpeg").unwrap();
+    assert_eq!(paths(&seen), ["/v4/playlist", "/playlist/v2/playlist/new/register-image", CHANGES]);
+    let seen = seen.lock().unwrap();
+    assert!(seen[0].headers.contains("content-type: image/jpeg") && seen[0].body == b"jpeg");
+    assert_eq!(seen[1].json()["uploadToken"], "tok");
+    assert_eq!(seen[2].json()["deltas"][0]["ops"][0]["updateListAttributes"]["newAttributes"]["values"]["picture"], "pic");
 }

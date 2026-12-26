@@ -235,8 +235,8 @@ impl Favorites for YouTube {
     }
 }
 impl Playlists for YouTube {
-    fn create(&self, title: &str, tracks: &[String]) -> Result<String> {
-        account::create_playlist(self, title, tracks)
+    fn create(&self, title: &str, description: &str, tracks: &[String]) -> Result<String> {
+        account::create_playlist(self, title, description, tracks)
     }
     fn rename(&self, id: &str, title: &str) -> Result<()> {
         account::rename_playlist(self, id, title)

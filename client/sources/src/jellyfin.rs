@@ -514,7 +514,7 @@ impl Favorites for Jellyfin {
 }
 
 impl Playlists for Jellyfin {
-    fn create(&self, title: &str, tracks: &[String]) -> Result<String> {
+    fn create(&self, title: &str, _description: &str, tracks: &[String]) -> Result<String> {
         let body = json_body(json!({ "Name": title, "UserId": self.uid()?, "MediaType": "Audio", "Ids": tracks }));
         let o = self.call("POST", "/Playlists", &[], body)?;
         str_of(&o, "Id").ok_or_else(|| Error::Server("Jellyfin returned no playlist id".into()))

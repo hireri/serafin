@@ -184,7 +184,7 @@ fn favorites() {
 fn create_rename_delete() {
     let (seen, yt) = server(|r| if r.target.contains("create") { json!({"playlistId": "PLnew"}) } else { ok() });
     let p = yt.playlists().unwrap();
-    assert_eq!(p.create("Mix", &["a".into(), "b".into(), "a".into()]).unwrap(), "PLnew");
+    assert_eq!(p.create("Mix", "", &["a".into(), "b".into(), "a".into()]).unwrap(), "PLnew");
     p.rename("VLPL1", "New").unwrap();
     p.delete("VLPL1").unwrap();
     assert_eq!(bodies(&seen, "playlist/create"), [json!({"title": "Mix", "privacyStatus": "PRIVATE", "videoIds": ["a", "b"]})]);

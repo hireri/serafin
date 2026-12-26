@@ -96,6 +96,9 @@ fn sort_recents(order: &mut [usize], items: &[LibItem], used: &[String]) {
 
 impl App {
     pub fn touch_lib(&mut self, id: &str) {
+        if crate::data::is_radio(id) {
+            return;
+        }
         self.lib_played.retain(|u| u != id);
         self.lib_played.insert(0, id.to_string());
         self.lib_played.truncate(200);
@@ -412,7 +415,6 @@ impl App {
             LibView::Grid => cw + gap,
             LibView::Grid2 => cw - 16. + 58.,
         };
-        let cur = self.lib_current;
         let on_item = matches!(self.route, Route::Album | Route::Artist);
         let mut open_item: Option<(Route, &'static str, String)> = None;
         let mut play_req: Option<crate::data::Item> = None;
@@ -433,7 +435,7 @@ impl App {
                         let off = it.off.is_some();
                         ui.set_opacity(if off { base * 0.55 } else { base });
                         let offline = it.id == OFFLINE;
-                        let on = if offline { self.route == Route::Downloads } else { ix == cur && on_item };
+                        let on = if offline { self.route == Route::Downloads } else { on_item && self.sel.as_ref().is_some_and(|(k, i)| *k == it.endpoint() && *i == it.id) };
                         let ax = x0 + if view == LibView::Grid { 3. } else { 0. } + c as f32 * (cw + gap);
                         let cell = Rect::from_min_size(pos2(ax, row.min.y), vec2(cw, if view == LibView::Grid { cw } else { row_h }));
                         let hit = tonal(ui, &t, ("li", ix), cell, if view == LibView::Grid { 8. } else { row_rad }, (on && view != LibView::Grid).then_some(sel_fill));
@@ -451,7 +453,6 @@ impl App {
                             if let Some(why) = &it.off {
                                 crate::toast::info(why.clone());
                             } else {
-                                self.lib_current = ix;
                                 open_item = Some(if offline { (Route::Downloads, "", String::new()) } else { (it.route(), it.endpoint(), it.id.clone()) });
                             }
                         }

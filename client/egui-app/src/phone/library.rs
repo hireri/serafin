@@ -167,7 +167,6 @@ impl App {
                     match &it.off {
                         Some(why) => crate::toast::info(why.clone()),
                         None => {
-                            self.lib_current = ix;
                             open = Some(if offline { (Route::Downloads, "", String::new()) } else { (it.route(), it.endpoint(), it.id.clone()) });
                         }
                     }
