@@ -5,6 +5,8 @@ edition = "2021"
 
 [dependencies]
 serafin-sources = { path = "../sources" }
+# Japanese romaji. The IPADIC dictionary is fetched when building and baked into the binary (~47 MB).
+lindera = { version = "7.4.3", default-features = false, features = ["embed-ipadic"] }
 serde.workspace = true
 serde_json.workspace = true
 ureq.workspace = true

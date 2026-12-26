@@ -7,8 +7,10 @@ mod lrcred;
 mod lyricsplus;
 mod netease;
 mod paxsenix;
+mod romaji;
 mod text;
 
+pub use romaji::romanize;
 pub use text::{clean_title, drop_credits, is_chinese, is_japanese};
 
 /// In the order they are asked unless the user changes it.

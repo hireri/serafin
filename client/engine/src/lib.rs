@@ -1,7 +1,7 @@
 //! Everything between the app and the music services: which sources are set up, their logins and settings, and the
 //! views that merge them. Every call blocks, so run them on a worker thread.
 //!
-//! Only YouTube's streams (InnerTubeX) and the reading of Japanese lyrics are left to the Kotlin daemon, see [`Java`].
+//! Only YouTube's streams (InnerTubeX) are left to the Kotlin daemon, see [`Java`].
 
 pub mod hls;
 pub mod links;

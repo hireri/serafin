@@ -289,10 +289,7 @@ impl Engine {
 
             ("POST", ["romanize"]) => {
                 let lines: Vec<String> = read(body)?;
-                if lines.iter().any(|l| lyrics::is_japanese(l) && !lyrics::is_chinese(l)) {
-                    return (self.java.call)("POST", "/romanize", Some(body));
-                }
-                out(vec![""; lines.len()])
+                out(lines.iter().map(|l| if lyrics::is_japanese(l) && !lyrics::is_chinese(l) { lyrics::romanize(l) } else { String::new() }).collect::<Vec<_>>())
             }
             _ => Err(format!("No such call: {method} {path}")),
         }

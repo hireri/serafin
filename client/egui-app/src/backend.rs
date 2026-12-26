@@ -1,5 +1,5 @@
 //! The app's door to the engine, and to the Kotlin daemon behind it, which is only started once something needs it: a YouTube
-//! stream or video, or Japanese lyrics to romanize.
+//! stream or video.
 
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
