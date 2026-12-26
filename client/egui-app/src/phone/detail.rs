@@ -8,6 +8,7 @@ use crate::app::{App, Route};
 use crate::data::{Detail, Item, Section, State, Track};
 use crate::gfx::*;
 use crate::menu::Target;
+use crate::page::{disc_breaks, DISC_H};
 use crate::theme::{oklch, Theme};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, Rect, Response, ScrollArea, Sense, Ui};
 
@@ -931,10 +932,20 @@ impl App {
     /// `tracks` as swipe rows, only the visible ones drawn; a tap plays the list from there.
     pub(crate) fn track_block(&mut self, ui: &mut Ui, rect: Rect, vp: Rect, tracks: &[Track], key: &str, album: Option<&str>) {
         let (rh, _) = self.row_metrics();
-        let (_, body) = ui.allocate_space(vec2(rect.width(), tracks.len() as f32 * rh));
+        // Only an album is split by disc.
+        let breaks = album.map_or_else(Vec::new, |_| disc_breaks(tracks));
+        let extra = breaks.len() as f32 * DISC_H;
+        let (_, body) = ui.allocate_space(vec2(rect.width(), tracks.len() as f32 * rh + extra));
         let mut play = None;
-        for n in visible_rows(ui, vp, body, rh, tracks.len()) {
-            let row = Rect::from_min_size(pos2(rect.min.x + PAD, body.min.y + n as f32 * rh), vec2(rect.width() - 2. * PAD, rh));
+        let seen = visible_rows(ui, vp, body, rh, tracks.len());
+        // Dividers push rows down, so earlier ones than the range says can be on screen.
+        for n in seen.start.saturating_sub((extra / rh).ceil() as usize)..seen.end {
+            let above = breaks.partition_point(|&b| b <= n) as f32 * DISC_H;
+            let row = Rect::from_min_size(pos2(rect.min.x + PAD, body.min.y + n as f32 * rh + above), vec2(rect.width() - 2. * PAD, rh));
+            if breaks.binary_search(&n).is_ok() {
+                let head = Rect::from_min_size(row.min - vec2(0., DISC_H), vec2(row.width(), DISC_H));
+                self.disc_divider(&mut App::region(ui, head), tracks[n].disc.unwrap_or(0), (head.min.x, head.max.x));
+            }
             let tr = &tracks[n];
             let lead = album.map(|_| tr.track_no.unwrap_or(n as u32 + 1));
             // The album's own artist is on the page already, so a row names one only when it is somebody else.

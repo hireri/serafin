@@ -107,10 +107,10 @@ impl Acts {
 /// Centre of the number slot from the column's left edge; the number, play icon and equaliser all sit on it.
 const NUM_X: f32 = 17.;
 /// Height of the "Disc N" divider above the first song of each disc.
-const DISC_H: f32 = 34.;
+pub(crate) const DISC_H: f32 = 34.;
 
 /// Indices where a new disc starts, when the list spans more than one; none otherwise.
-fn disc_breaks(tracks: &[Track]) -> Vec<usize> {
+pub(crate) fn disc_breaks(tracks: &[Track]) -> Vec<usize> {
     let multi = tracks.iter().filter_map(|t| t.disc).any(|d| tracks.iter().any(|t| t.disc.is_some_and(|e| e != d)));
     if !multi {
         return vec![];
@@ -984,7 +984,7 @@ impl App {
         let order = shown.as_ref().map(|v| &v.0);
         let tracks = shown.as_ref().map_or(tracks, |v| &v.1[..]);
         let (all, n) = (order.map_or(tracks.len(), |_| usize::MAX), tracks.len());
-        let breaks = if order.is_none() { disc_breaks(tracks) } else { vec![] };
+        let breaks = if order.is_none() && self.on_album() { disc_breaks(tracks) } else { vec![] };
         // Offline listening: one chip per source (with "All" first) once the downloads come from more than one.
         let chips_id = egui::Id::unique("offline-chips");
         let (labels, cur_chip): (Vec<String>, usize) = if offline { ui.ctx().data(|d| d.get_temp(chips_id)).unwrap_or_default() } else { Default::default() };
@@ -1110,7 +1110,7 @@ impl App {
         }
     }
 
-    fn disc_divider(&self, ui: &mut egui::Ui, disc: u32, (tl, tr): (f32, f32)) {
+    pub(crate) fn disc_divider(&self, ui: &mut egui::Ui, disc: u32, (tl, tr): (f32, f32)) {
         let (_, r) = ui.allocate_space(vec2(tr - tl + 12., DISC_H));
         let (x, y) = (tl + NUM_X, r.center().y + 4.);
         icon(ui, icon!("alb"), pos2(x, y), 14., self.t.tf);
@@ -1306,6 +1306,11 @@ impl App {
         if self.opts.compact { COVER_ROW_COMPACT } else { COVER_ROW_H }
     }
 
+    /// Whether the rows drawn are an album's own, so tag disc and track numbers mean something; elsewhere rows count from 1.
+    fn on_album(&self) -> bool {
+        self.route == Route::Discography || matches!(self.sel.as_ref().map(|s| s.0), Some("albums" | "local-album" | "song"))
+    }
+
     pub fn cover_px(&self) -> f32 {
         self.cover_row_h() - COVER_PAD
     }
@@ -1420,7 +1425,7 @@ impl App {
             } else if hot {
                 icon(ui, icon!("play"), at, 14., t.tx);
             } else {
-                p.text(at, Align2::CENTER_CENTER, tk.track_no.map_or(ix + 1, |n| n as usize), font(13.5), t.tm);
+                p.text(at, Align2::CENTER_CENTER, tk.track_no.filter(|_| self.on_album()).map_or(ix + 1, |n| n as usize), font(13.5), t.tm);
             }
         }
 
