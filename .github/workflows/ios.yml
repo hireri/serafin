@@ -1,6 +1,6 @@
 name: ios
-# The iPhone test app in ios/. The simulator build is started and photographed; the device build is an unsigned .ipa, to be
-# signed when it is installed (xtool, SideStore, …).
+# The iPhone test app in ios/, started and photographed in the simulator. The app for a real iPhone is built on Linux by
+# ios/build.sh; only InnerTubeX's library for it has to come from a Mac, so that is made here too.
 on:
   push:
     branches: [ios-test]
@@ -13,14 +13,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { name: simulator, rust: aarch64-apple-ios-sim, kotlin: IosSimulatorArm64 }
-          - { name: iphone, rust: aarch64-apple-ios, kotlin: IosArm64 }
-    name: ${{ matrix.name }}
+  simulator:
     # Xcode 26: winit has no scene support, which Apple asks of apps built with the iOS 27 SDK.
     runs-on: macos-26
     timeout-minutes: 45
@@ -35,9 +28,9 @@ jobs:
       - uses: actions/cache@v4
         with: { path: ~/.konan, key: "konan-${{ hashFiles('ios/youtube/build.gradle.kts') }}" }
       - uses: dtolnay/rust-toolchain@stable
-        with: { targets: "${{ matrix.rust }}" }
+        with: { targets: aarch64-apple-ios-sim }
       - uses: Swatinem/rust-cache@v2
-        with: { workspaces: ios, key: "${{ matrix.name }}" }
+        with: { workspaces: ios }
       - name: Xcode
         run: |
           ls -d /Applications/Xcode*.app
@@ -45,19 +38,15 @@ jobs:
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
       - name: InnerTubeX
-        run: ./gradlew -p ios/youtube linkReleaseStatic${{ matrix.kotlin }} --console=plain
+        run: ./gradlew -p ios/youtube linkReleaseStaticIosSimulatorArm64 linkReleaseStaticIosArm64 --console=plain
+      - uses: actions/upload-artifact@v4
+        with: { name: youtube-iphone, path: ios/youtube/build/bin/iosArm64/releaseStatic/libyoutube.a }
       - name: App
         run: |
-          cargo build --release --manifest-path ios/Cargo.toml --target ${{ matrix.rust }}
+          cargo build --release --manifest-path ios/Cargo.toml --target aarch64-apple-ios-sim
           mkdir -p Payload/Serafin.app
-          cp ios/target/${{ matrix.rust }}/release/serafin-ios ios/Info.plist Payload/Serafin.app/
-      - name: Package for iPhone
-        if: matrix.name == 'iphone'
-        run: |
-          plutil -replace CFBundleSupportedPlatforms -json '["iPhoneOS"]' Payload/Serafin.app/Info.plist
-          zip -qr Serafin-test.ipa Payload && ls -la Serafin-test.ipa
+          cp ios/target/aarch64-apple-ios-sim/release/serafin-ios ios/Info.plist Payload/Serafin.app/
       - name: Start it in the simulator
-        if: matrix.name == 'simulator'
         run: |
           plutil -replace CFBundleSupportedPlatforms -json '["iPhoneSimulator"]' Payload/Serafin.app/Info.plist
           codesign -s - --force Payload/Serafin.app
@@ -67,18 +56,19 @@ jobs:
           xcrun simctl bootstatus "$id" -b
           xcrun simctl install "$id" Payload/Serafin.app
           xcrun simctl launch --console-pty "$id" fish.aveline.serafin.test > app.log 2>&1 &
-          for _ in $(seq 60); do grep -qE 'CHECK (finished|FAILED)' app.log && break; sleep 2; done
+          for _ in $(seq 60); do grep -qE 'CHECK (finished|FAILED)' app.log && break; kill -0 $! 2>/dev/null || break; sleep 2; done
           sleep 3
           xcrun simctl io "$id" screenshot screen.png || true
           cat app.log
+          xcrun simctl spawn "$id" log show --last 4m --style compact --predicate 'process == "serafin-ios" OR eventMessage CONTAINS "serafin.test"' > system.log 2>&1 || true
           cp ~/Library/Logs/DiagnosticReports/serafin-ios* . 2>/dev/null || true
           grep -q 'CHECK finished' app.log && ! grep -q 'CHECK FAILED' app.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ios-${{ matrix.name }}
+          name: simulator
           path: |
-            Serafin-test.ipa
             screen.png
             app.log
+            system.log
             serafin-ios*.ips

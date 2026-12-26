@@ -2292,6 +2292,7 @@ name = "serafin-ios"
 version = "0.0.0"
 dependencies = [
  "eframe",
+ "log",
  "serafin-engine",
  "serde_json",
  "ureq",

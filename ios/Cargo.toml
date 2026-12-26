@@ -11,6 +11,7 @@ edition = "2021"
 serafin-engine = { path = "../client/engine" }
 # wgpu, because glutin (OpenGL) has no iOS backend.
 eframe = { version = "0.37", default-features = false, features = ["wgpu", "default_fonts"] }
+log = "0.4"
 serde_json = "1"
 ureq = { version = "2", features = ["json", "socks-proxy"] }
 

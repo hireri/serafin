@@ -121,11 +121,31 @@ impl eframe::App for App {
     }
 }
 
+/// eframe only logs why it couldn't start, then exits with 0.
+struct Log;
+impl log::Log for Log {
+    fn enabled(&self, m: &log::Metadata) -> bool {
+        m.level() <= log::Level::Warn
+    }
+    fn log(&self, r: &log::Record) {
+        if self.enabled(r.metadata()) {
+            println!("{} {}: {}", r.level(), r.target(), r.args());
+        }
+    }
+    fn flush(&self) {}
+}
+
 fn main() -> eframe::Result {
     println!("CHECK started");
+    let _ = log::set_logger(&Log).map(|()| log::set_max_level(log::LevelFilter::Warn));
+    // egui asks for WebGPU's default limits, and the simulator's GPU is just under them.
+    let mut gpu = eframe::egui_wgpu::WgpuSetupCreateNew::without_display_handle();
+    gpu.device_descriptor = Arc::new(|a| eframe::wgpu::DeviceDescriptor { required_limits: a.limits(), ..Default::default() });
+    let mut options = eframe::NativeOptions::default();
+    options.wgpu_options.wgpu_setup = eframe::egui_wgpu::WgpuSetup::CreateNew(gpu);
     eframe::run_native(
         "Serafin",
-        Default::default(),
+        options,
         Box::new(|cc| {
             println!("CHECK window: {}", cc.wgpu_render_state.as_ref().map_or("no renderer".into(), |r| r.adapter.get_info().name));
             let app = App::default();
