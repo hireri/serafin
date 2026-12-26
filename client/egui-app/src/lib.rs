@@ -25,9 +25,11 @@ mod local;
 mod local_page;
 mod remux;
 mod discord;
-// Only the probe example uses it until the status test says how presence should behave.
+// Android's side of `discord`; built everywhere so the PC build checks and tests it.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+mod discord_phone;
 #[allow(dead_code)]
-mod discord_gateway;
+mod discord_web;
 mod notify;
 mod onboarding;
 mod openlink;

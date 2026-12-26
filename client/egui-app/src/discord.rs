@@ -4,8 +4,9 @@
 use std::sync::mpsc::{channel, Receiver};
 #[cfg(not(target_os = "android"))]
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 #[cfg(not(target_os = "android"))]
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 #[cfg(not(target_os = "android"))]
 use discord_rich_presence::{
@@ -13,17 +14,14 @@ use discord_rich_presence::{
     DiscordIpc, DiscordIpcClient,
 };
 
-#[cfg(not(target_os = "android"))]
-const APP_ID: &str = "1572980024091345097";
+pub(crate) const APP_ID: &str = "1572980024091345097";
 /// How long to wait before trying to reach Discord again after it was unavailable.
 #[cfg(not(target_os = "android"))]
 const RETRY: Duration = Duration::from_secs(15);
 /// Drift beyond this (vs. extrapolated position) counts as a seek.
-#[cfg(not(target_os = "android"))]
-const JUMP_SECS: f32 = 1.5;
+pub(crate) const JUMP_SECS: f32 = 1.5;
 /// Discord applies at most 5 activity updates per 20 s and silently drops the rest, so a burst of skips could leave a stale song up.
-#[cfg(not(target_os = "android"))]
-const GAP: Duration = Duration::from_secs(4);
+pub(crate) const GAP: Duration = Duration::from_secs(4);
 
 #[cfg(not(target_os = "android"))]
 #[derive(PartialEq)]
@@ -43,14 +41,13 @@ struct Shown {
 }
 
 /// The signed-in Discord user, from the READY message of the IPC handshake (no OAuth needed).
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Profile {
     pub name: String,
     pub avatar: String,
 }
 
-#[cfg(not(target_os = "android"))]
-fn profile(user: &serde_json::Value) -> Option<Profile> {
+pub(crate) fn profile(user: &serde_json::Value) -> Option<Profile> {
     let id = user["id"].as_str()?;
     let name = user["global_name"].as_str().filter(|n| !n.is_empty()).or(user["username"].as_str())?.to_owned();
     let avatar = match user["avatar"].as_str() {
@@ -77,8 +74,7 @@ pub struct Discord {
 }
 
 /// Discord rejects text under 2 or over 128 characters: cut long text, pad short with trailing spaces.
-#[cfg(not(target_os = "android"))]
-fn field(s: &str) -> String {
+pub(crate) fn field(s: &str) -> String {
     let mut t: String = s.chars().take(128).collect();
     while t.chars().count() < 2 {
         t.push(' ');
@@ -403,45 +399,9 @@ impl Discord {
     }
 }
 
-/// Discord's IPC is a desktop socket; there is nothing to reach on Android.
+/// Discord's IPC is a desktop socket; a phone signs in instead.
 #[cfg(target_os = "android")]
-pub struct Discord;
-
-#[cfg(target_os = "android")]
-impl Discord {
-    pub fn new() -> Self {
-        Self
-    }
-
-    pub fn start(&mut self, _ctx: &eframe::egui::Context) {}
-
-    pub fn profile(&self) -> Option<Profile> {
-        None
-    }
-
-    pub fn take_join(&self) -> Option<String> {
-        None
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn update(
-        &mut self,
-        _ctx: &eframe::egui::Context,
-        _song: Option<(&str, &str, &str, Option<&str>)>,
-        _kind: u8,
-        _status: u8,
-        _playing: bool,
-        _pos: f32,
-        _dur: f32,
-        _keep_paused: bool,
-        _party: Option<(&str, i32, bool)>,
-        _links: Vec<(&'static str, String)>,
-    ) {
-    }
-
-    pub fn clear(&mut self, _ctx: &eframe::egui::Context) {}
-}
-
+pub use crate::discord_phone::Discord;
 
 #[cfg(test)]
 mod tests {

@@ -2,24 +2,40 @@
 // Needs "Public Client" on and http://127.0.0.1:53134/callback listed under OAuth2 redirects in the developer portal.
 // cargo run -p serafin --example discord_probe
 
-#[path = "../src/discord_gateway.rs"]
+#[path = "../src/discord_web.rs"]
 #[allow(dead_code)]
-mod discord_gateway;
+mod discord_web;
 
 use std::io::{BufRead, BufReader, Write};
 use std::sync::mpsc::{channel, TryRecvError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use discord_gateway::{presence, Gateway, Login};
+use discord_web::{hide, presence, show, Gateway, Login};
 use serde_json::{json, Value};
 
 const APP_ID: &str = "1572980024091345097";
 const REDIRECT: &str = "http://127.0.0.1:53134/callback";
-const HELP: &str = "commands: play [idle|dnd|invisible] | clear [idle|dnd|invisible] | off (close) | on (connect) | quit";
+const HELP: &str = "commands: play (what the phone does) | stop | gateway [idle|dnd|invisible] (Metrolist's way, only if play shows nothing) | off | quit";
 
 fn song() -> Value {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
-    json!({ "name": "Serafin", "type": 2, "application_id": APP_ID, "details": "Status test song", "state": "Serafin", "timestamps": { "start": now, "end": now + 180_000 } })
+    json!({ "name": "Serafin", "type": 2, "platform": "android", "application_id": APP_ID, "details": "Status test song", "state": "Serafin", "timestamps": { "start": now, "end": now + 180_000 } })
+}
+
+/// Metrolist's identify: no presence in it (Discord answers that with 4000), so it is sent after READY.
+fn connect(access: &str, p: Value) -> Result<Gateway, String> {
+    let mut g = Gateway::connect(access, json!({ "intents": 0, "compress": false, "properties": { "os": "android", "browser": "Serafin", "device": "Serafin" } }))?;
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while std::time::Instant::now() < until {
+        if let Some((t, d)) = g.poll()? {
+            if t == "READY" {
+                println!("READY; sessions: {}", sessions(&d["sessions"]));
+                g.set_presence(p)?;
+                return Ok(g);
+            }
+        }
+    }
+    Err("no READY in 10 s".into())
 }
 
 /// Waits for the browser to come back to the redirect and returns the code.
@@ -53,7 +69,7 @@ fn main() -> Result<(), String> {
     println!("Sign in here:\n{}\n", login.url);
     let _ = std::process::Command::new("xdg-open").arg(&login.url).spawn();
     let code = callback(listener, &login.state)?;
-    let token = login.exchange(APP_ID, REDIRECT, &code)?;
+    let token = login.exchange(APP_ID, REDIRECT, &code).map_err(|e| format!("{e:?}"))?;
     println!("signed in (token lasts {} s, refresh token: {})\n{HELP}", token.expires_in, !token.refresh.is_empty());
 
     let (tx, rx) = channel();
@@ -66,39 +82,46 @@ fn main() -> Result<(), String> {
     });
 
     let mut gw: Option<Gateway> = None;
+    let mut session: Option<String> = None;
     loop {
         match rx.try_recv() {
             Ok(line) => {
                 let mut w = line.split_whitespace();
                 let (cmd, status) = (w.next().unwrap_or(""), w.next().unwrap_or("idle"));
-                let p = match cmd {
-                    "play" => presence(status, vec![song()]),
-                    "clear" | "on" => presence(status, vec![]),
+                match cmd {
+                    "play" => match show(&token.access, session.as_deref(), &song()) {
+                        Ok(id) => {
+                            println!("shown");
+                            session = Some(id);
+                        }
+                        Err(e) => println!("play failed: {e:?}"),
+                    },
+                    "stop" => match session.take() {
+                        Some(id) => println!("stop: {:?}", hide(&token.access, &id)),
+                        None => println!("nothing is shown"),
+                    },
+                    "gateway" => match connect(&token.access, presence(status, vec![song()])) {
+                        Ok(g) => {
+                            println!("sent: {status}");
+                            gw = Some(g);
+                        }
+                        Err(e) => println!("gateway failed: {e}"),
+                    },
                     "off" => {
                         if let Some(g) = gw.take() {
                             g.close();
                         }
                         println!("closed");
-                        continue;
                     }
                     "quit" => break,
-                    _ => {
-                        println!("{HELP}");
-                        continue;
-                    }
-                };
-                match gw.as_mut() {
-                    Some(g) => g.set_presence(p)?,
-                    None => gw = Some(Gateway::connect(&token.access, p)?),
+                    _ => println!("{HELP}"),
                 }
-                println!("sent: {cmd} {status}");
             }
             Err(TryRecvError::Disconnected) => break,
             Err(TryRecvError::Empty) => {}
         }
         match gw.as_mut().map(Gateway::poll) {
             Some(Ok(Some((name, d)))) => match name.as_str() {
-                "READY" => println!("READY; other sessions: {}", sessions(&d["sessions"])),
                 "SESSIONS_REPLACE" => println!("sessions changed: {}", sessions(&d)),
                 _ => println!("event: {name}"),
             },
@@ -109,6 +132,9 @@ fn main() -> Result<(), String> {
             Some(Ok(None)) => {}
             None => std::thread::sleep(std::time::Duration::from_millis(100)),
         }
+    }
+    if let Some(id) = session {
+        let _ = hide(&token.access, &id);
     }
     if let Some(g) = gw {
         g.close();

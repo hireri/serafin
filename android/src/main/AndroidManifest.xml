@@ -28,6 +28,7 @@
                 <data android:scheme="serafin" android:host="pair" />
                 <data android:scheme="serafin" android:host="join" />
             </intent-filter>
+                <data android:scheme="serafin" android:host="discord" />
             <intent-filter android:autoVerify="true">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />

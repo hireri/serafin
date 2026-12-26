@@ -1072,7 +1072,7 @@ impl App {
         } else {
             40.
         };
-        let (x, w) = (rect.min.x + 20. + pad, (rect.width() - 40. - CONTROL_W - pad).max(120.));
+        let (x, w) = (rect.min.x + 20. + pad, (rect.width() - 40. - if pg.narrow { 56. } else { CONTROL_W } - pad).max(120.));
         let ty = if r.desc.is_empty() { cy } else { rect.min.y + 23. };
         trunc(p, pos2(x, ty), w, r.title, font(13.), if r.on { t.tx } else { t.tm });
         if !r.desc.is_empty() {
@@ -1088,8 +1088,10 @@ impl App {
     fn info(&self, ui: &egui::Ui, pg: &mut Page, text: &str) {
         if pg.q.is_empty() {
             self.close(ui, pg);
-            trunc(ui.painter(), pos2(pg.x0 + 6., pg.y + 22.), pg.x1 - pg.x0 - 12., text, font(13.), self.t.tf);
-            pg.y += 44.;
+            let g = wrapped(ui.painter(), text, font(13.), self.t.tf, pg.x1 - pg.x0 - 12., 3);
+            let h = g.size().y;
+            ui.painter().galley(pos2(pg.x0 + 6., pg.y + 14.), g, self.t.tf);
+            pg.y += h + 28.;
         }
     }
 
@@ -2565,10 +2567,36 @@ impl App {
         }
     }
 
+    /// The sign-in row; returns why the rest can't be used while signed out.
+    #[cfg(target_os = "android")]
+    fn discord_account(&mut self, ui: &mut egui::Ui, pg: &mut Page) -> Option<&'static str> {
+        let (t, right) = (self.t, pg.right());
+        if self.discord.signed_in() {
+            let name = self.discord.profile().map_or_else(|| "Signed in".into(), |p| format!("Signed in as {}", p.name));
+            if let Some(cy) = self.row(ui, pg, "Discord account", &name) {
+                if button(ui, &t, "dc-out", right, cy, "Sign out") {
+                    self.discord.sign_out();
+                }
+            }
+            return None;
+        }
+        let desc = self.discord.error().unwrap_or_else(|| "Opens Discord to approve Serafin".into());
+        if let Some(cy) = self.row(ui, pg, "Discord account", &desc) {
+            if button(ui, &t, "dc-in", right, cy, "Sign in") {
+                self.opts.discord = true;
+                self.discord.sign_in(ui.ctx());
+            }
+        }
+        Some("Sign in to Discord first")
+    }
+
     fn discord_settings(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
         let t = self.t;
+        let phone = cfg!(target_os = "android");
         let off = (!self.opts.discord).then_some("Discord activity is off");
         self.sec(ui, pg, "Discord");
+        #[cfg(target_os = "android")]
+        let off = self.discord_account(ui, pg).or(off);
         if let Some(cy) = self.row(ui, pg, "Discord activity", "Current song on your Discord profile") {
             self.revert(ui, pg, |o, d| o.discord = d.discord);
             toggle(ui, &t, "discord", pg.right(), cy, &mut self.opts.discord);
@@ -2588,7 +2616,7 @@ impl App {
         if let Some(cy) = self.row(ui, pg, "Keep activity when paused", "Show as paused instead of clearing") {
             self.revert(ui, pg, |o, d| o.discord_paused = d.discord_paused);
             toggle(ui, &t, "discord-paused", pg.right(), cy, &mut self.opts.discord_paused);
-            self.gate(ui, pg, cy, "dc-paused", off);
+            self.gate(ui, pg, cy, "dc-paused", off.or(phone.then_some("On a phone the song always clears when you pause")));
         }
         self.sec(ui, pg, "Discord buttons");
         // Same list for both; the stored value is the index into `KINDS`, the screen order puts the song links first.
@@ -2615,7 +2643,7 @@ impl App {
         if let Some(cy) = self.row(ui, pg, "Allow joining from Discord", "Join button and chat invites while you host; Discord only offers them on the Playing type") {
             self.revert(ui, pg, |o, d| o.discord_join = d.discord_join);
             toggle(ui, &t, "discord-join", pg.right(), cy, &mut self.opts.discord_join);
-            self.gate(ui, pg, cy, "dc-join", off.or((!self.opts.discord_party).then_some("Needs Show listening party")).or((self.opts.discord_type == 0).then_some("Discord only offers invites on the Playing activity type")));
+            self.gate(ui, pg, cy, "dc-join", off.or(phone.then_some("Discord only offers joining from Serafin on a computer")).or((!self.opts.discord_party).then_some("Needs Show listening party")).or((self.opts.discord_type == 0).then_some("Discord only offers invites on the Playing activity type")));
         }
     }
 
@@ -2708,9 +2736,7 @@ impl App {
         self.sync_devices(ui, pg);
         self.lastfm(ui, pg);
         self.listenbrainz(ui, pg);
-        if !cfg!(target_os = "android") {
-            self.discord_settings(ui, pg);
-        }
+        self.discord_settings(ui, pg);
     }
 
     /// The rows of one desktop tab.
