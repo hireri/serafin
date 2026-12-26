@@ -278,11 +278,10 @@ impl<T: 'static> EventLoop<T> {
                     // XXX: also how do we expose state restoration to apps?
                     warn!("TODO: forward saveState notification to application");
                 },
-                MainEvent::Pause => {
-                    debug!("App Paused - stopped running");
-                    self.running = false;
-                },
+                // Serafin: a paused activity can still be on screen (picture-in-picture, split screen) and has to keep drawing;
+                // only a stopped one is hidden.
                 MainEvent::Stop => {
+                    self.running = false;
                     // XXX: how to forward this state to applications?
                     warn!("TODO: forward onStop notification to application");
                 },

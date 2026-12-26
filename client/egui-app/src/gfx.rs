@@ -73,6 +73,7 @@ const ICONS: &[(&str, &[u8])] = &[
     ("bytes://icons/eq.svg", include_bytes!("../assets/icons/eq.svg")),
     ("bytes://icons/col.svg", include_bytes!("../assets/icons/col.svg")),
     ("bytes://icons/colr.svg", include_bytes!("../assets/icons/colr.svg")),
+    ("bytes://icons/cdown.svg", include_bytes!("../assets/icons/cdown.svg")),
     ("bytes://icons/expand.svg", include_bytes!("../assets/icons/expand.svg")),
     ("bytes://icons/shrink.svg", include_bytes!("../assets/icons/shrink.svg")),
     ("bytes://icons/sliders.svg", include_bytes!("../assets/icons/sliders.svg")),
@@ -277,24 +278,76 @@ pub fn bezier(x1: f32, y1: f32, x2: f32, y2: f32, t: f32) -> f32 {
     at(y1, y2, (lo + hi) / 2.)
 }
 
+/// (from, to, start time, duration). The duration is kept: a reversal may ask for another one.
+type Tween = (f32, f32, f64, f32);
+
 /// Tween toward `target` over `secs` with `ease`; a new target starts from the value on screen, so it is interruptible.
 pub fn tween(ctx: &Context, id: egui::Id, target: f32, secs: f32, ease: impl Fn(f32) -> f32) -> f32 {
     let now = ctx.input(|i| i.time);
-    let (from, to, t0) = ctx.data(|d| d.get_temp::<(f32, f32, f64)>(id)).unwrap_or((target, target, f64::NEG_INFINITY));
-    let k = |t0: f64| if secs <= 0. { 1. } else { ((now - t0) / secs as f64).clamp(0., 1.) as f32 };
-    let (from, t0) = if to != target { (egui::lerp(from..=to, ease(k(t0))), now) } else { (from, t0) };
+    let (mut from, to, mut t0, mut dur) = ctx.data(|d| d.get_temp::<Tween>(id)).unwrap_or((target, target, f64::NEG_INFINITY, secs));
+    let k = |t0: f64, dur: f32| if dur <= 0. { 1. } else { ((now - t0) / dur as f64).clamp(0., 1.) as f32 };
+    if to != target {
+        (from, t0, dur) = (egui::lerp(from..=to, ease(k(t0, dur))), now, secs);
+    }
     // A jump leaves nothing to resume once `secs` is back.
-    let from = if secs <= 0. { target } else { from };
-    ctx.data_mut(|d| d.insert_temp(id, (from, target, t0)));
-    if k(t0) < 1. {
+    if secs <= 0. {
+        (from, dur) = (target, 0.);
+    }
+    ctx.data_mut(|d| d.insert_temp::<Tween>(id, (from, target, t0, dur)));
+    if k(t0, dur) < 1. {
         ctx.request_repaint();
     }
-    egui::lerp(from..=target, ease(k(t0)))
+    egui::lerp(from..=target, ease(k(t0, dur)))
 }
 
 /// Puts a [`tween`] at rest on `v`, so the next target animates from there.
 pub fn tween_set(ctx: &Context, id: egui::Id, v: f32) {
-    ctx.data_mut(|d| d.insert_temp(id, (v, v, f64::NEG_INFINITY)));
+    ctx.data_mut(|d| d.insert_temp::<Tween>(id, (v, v, f64::NEG_INFINITY, 0.)));
+}
+
+/// Where the [`tween`] `id` is heading, if it has run.
+pub fn tween_target(ctx: &Context, id: egui::Id) -> Option<f32> {
+    ctx.data(|d| d.get_temp::<Tween>(id)).map(|t| t.1)
+}
+
+/// A crossfade that takes a new picture at any point: each comes in over whatever is on screen, so nothing jumps.
+/// Bottom first: the picture, and when it started coming in.
+#[derive(Clone, Default)]
+pub struct Dissolve(Vec<(Option<String>, f64)>);
+
+impl Dissolve {
+    /// The newest picture.
+    pub fn top(&self) -> Option<&str> {
+        self.0.last()?.0.as_deref()
+    }
+
+    /// Starts over on `url`, with no crossfade.
+    pub fn snap(&mut self, url: Option<String>) {
+        self.0 = vec![(url, f64::NEG_INFINITY)];
+    }
+
+    /// Brings `url` in over what is there. No picture at all just replaces it.
+    pub fn show(&mut self, url: Option<String>, now: f64) {
+        if url.is_none() {
+            self.snap(url);
+        } else if self.top() != url.as_deref() {
+            self.0.push((url, now));
+        }
+    }
+
+    /// Bottom first, with how far each has come in (0..=1, not eased). Forgets what a finished one hides.
+    pub fn layers(&mut self, ctx: &Context, secs: f32) -> Vec<(Option<String>, f32)> {
+        let now = ctx.input(|i| i.time);
+        // A time still to come is from another window's clock: that fade is long over.
+        let k = |t0: f64| if secs <= 0. || t0 > now { 1. } else { ((now - t0) / secs as f64).min(1.) as f32 };
+        if let Some(i) = self.0.iter().rposition(|p| k(p.1) >= 1.) {
+            self.0.drain(..i);
+        }
+        if self.0.iter().any(|p| k(p.1) < 1.) {
+            ctx.request_repaint();
+        }
+        self.0.iter().map(|p| (p.0.clone(), k(p.1))).collect()
+    }
 }
 
 // Drag-to-reorder parts shared by the settings' ranked lists and the queue.
@@ -2100,7 +2153,8 @@ pub fn fade_blur_under(painter: &Painter, tex: TextureId, card: Rect, anchor: Re
         let held = i == ROWS;
         let f = i.min(ROWS - 1) as f32 / (ROWS - 1) as f32;
         let a = f * f * (3. - 2. * f) * alpha;
-        let a = a * (1. - over) / (1. - a * over);
+        // Nothing of this layer shows under a finished one (and `a == over == 1` would be 0 / 0).
+        let a = if over < 1. { a * (1. - over) / (1. - a * over) } else { 0. };
         let y = if held { hold } else { y0 + (y1 - y0) * f };
         let c = Color32::WHITE.gamma_multiply(a);
         let v = if held { backdrop_uv(anchor, Rect::from_min_max(egui::pos2(card.min.x, hold), card.max)).min.y } else { vy0 + (vy1 - vy0) * f };
@@ -2800,6 +2854,7 @@ mod tests {
 }
 
 /// egui's `animate_*` with the duration forced to zero under "Reduce motion", so every transition snaps.
+/// The eased one is a [`tween`]: `animate_bool_with_time_and_easing` jumps when an ease-out is reversed midway.
 pub trait Calm {
     fn calm_bool(&self, id: egui::Id, on: bool, secs: f32) -> f32;
     fn calm_bool_ease(&self, id: egui::Id, on: bool, secs: f32, ease: fn(f32) -> f32) -> f32;
@@ -2811,7 +2866,7 @@ impl Calm for egui::Context {
         self.animate_bool_with_time(id, on, if reduced_motion() { 0. } else { secs })
     }
     fn calm_bool_ease(&self, id: egui::Id, on: bool, secs: f32, ease: fn(f32) -> f32) -> f32 {
-        self.animate_bool_with_time_and_easing(id, on, if reduced_motion() { 0. } else { secs }, ease)
+        tween(self, id, on as u8 as f32, if reduced_motion() { 0. } else { secs }, ease)
     }
     fn calm_value(&self, id: egui::Id, to: f32, secs: f32) -> f32 {
         self.animate_value_with_time(id, to, if reduced_motion() { 0. } else { secs })
@@ -2895,5 +2950,60 @@ mod blur_tests {
             }
         });
         frame.textures_delta.clear();
+    }
+}
+
+#[cfg(test)]
+mod motion_tests {
+    #[test]
+    fn a_blur_under_a_finished_layer_is_clear_not_nan() {
+        let ctx = eframe::egui::Context::default();
+        ctx.run_ui(Default::default(), |ui| {
+            let r = eframe::egui::Rect::from_min_size(Default::default(), eframe::egui::vec2(10., 10.));
+            super::fade_blur_under(ui.painter(), Default::default(), r, r, 0., 5., 10., 1., 1.);
+        })
+        .textures_delta
+        .clear();
+    }
+
+    use super::*;
+
+    fn at(ctx: &Context, time: f64, mut f: impl FnMut(&Context) -> f32) -> f32 {
+        let mut v = 0.;
+        ctx.run_ui(egui::RawInput { time: Some(time), ..Default::default() }, |ui| v = f(ui.ctx())).textures_delta.clear();
+        v
+    }
+
+    #[test]
+    fn a_reversed_ease_out_carries_on_from_what_is_on_screen() {
+        let (ctx, id) = (Context::default(), egui::Id::unique("reverse"));
+        let quart: fn(f32) -> f32 = |t| 1. - (1. - t).powi(4);
+        at(&ctx, 0., |c| c.calm_bool_ease(id, false, 1., quart));
+        at(&ctx, 1., |c| c.calm_bool_ease(id, true, 1., quart));
+        let shown = at(&ctx, 1.3, |c| c.calm_bool_ease(id, true, 1., quart));
+        // Turned round, with a duration of its own: the same value on the frame it turns.
+        let turned = at(&ctx, 1.3, |c| c.calm_bool_ease(id, false, 0.2, quart));
+        assert!((shown - turned).abs() < 1e-5, "{shown} -> {turned}");
+        assert_eq!(at(&ctx, 1.6, |c| c.calm_bool_ease(id, false, 0.2, quart)), 0.);
+    }
+
+    #[test]
+    fn a_third_picture_mid_fade_leaves_the_first_two_as_they_were() {
+        let ctx = Context::default();
+        let mut d = Dissolve::default();
+        let layers = |d: &mut Dissolve, time| {
+            let mut out = vec![];
+            at(&ctx, time, |c| {
+                out = d.layers(c, 1.);
+                0.
+            });
+            out.into_iter().map(|(u, k)| (u.unwrap(), k)).collect::<Vec<_>>()
+        };
+        d.snap(Some("a".into()));
+        d.show(Some("b".into()), 10.);
+        assert_eq!(layers(&mut d, 10.5), [("a".into(), 1.), ("b".into(), 0.5)]);
+        d.show(Some("c".into()), 10.5);
+        assert_eq!(layers(&mut d, 10.5), [("a".into(), 1.), ("b".into(), 0.5), ("c".into(), 0.)]);
+        assert_eq!(layers(&mut d, 11.5), [("c".into(), 1.)]);
     }
 }

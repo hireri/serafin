@@ -35,12 +35,24 @@ fn lyr_ease(x: f32) -> f32 {
 struct LyricsPeekAnim {
     key: String,
     cur: Option<usize>,
-    prev: Option<usize>,
+    /// Lines on their way out.
+    out: Vec<Gone>,
     back: bool,
     t0: f64,
     shown: bool,
     pan: f32,
-    prev_pan: f32,
+}
+
+/// A line leaving the peek: where it left from and is going (in travel heights), its alpha and blur then, when, and its pan.
+#[derive(Clone, Copy)]
+struct Gone {
+    line: Option<usize>,
+    from: f32,
+    to: f32,
+    a: f32,
+    sigma: f32,
+    t0: f64,
+    pan: f32,
 }
 
 #[derive(Default)]
@@ -225,15 +237,18 @@ impl App {
                         let key = format!("{vid}:{}:{}", l.provider, l.lines.len());
                         let pk = &mut self.phone.party.peek;
                         if pk.key != key || !pk.shown {
-                            *pk = LyricsPeekAnim { key, cur, prev: None, back: false, t0: f64::NEG_INFINITY, shown: true, pan: -1., prev_pan: 0. };
+                            *pk = LyricsPeekAnim { key, cur, out: vec![], back: false, t0: f64::NEG_INFINITY, shown: true, pan: -1. };
                         } else if pk.cur != cur {
+                            // Where the line on show has got to: it leaves from there.
+                            let ek = if reduced_motion() { 1. } else { lyr_ease(((now - pk.t0) as f32 / LYR_DUR).clamp(0., 1.)) };
+                            let was = if pk.back { -1. } else { 1. };
                             pk.back = match (cur, pk.cur) {
                                 (Some(c), Some(pr)) => c < pr,
                                 (None, Some(_)) => true,
                                 _ => false,
                             };
-                            pk.prev = pk.cur;
-                            pk.prev_pan = pk.pan;
+                            let to = if pk.back { 1. } else { -1. };
+                            pk.out.push(Gone { line: pk.cur, from: was * (1. - ek), to, a: lerp(crate::gfx::UNSUNG..=1., ek), sigma: (1. - ek) * 1.2, t0: now, pan: pk.pan });
                             pk.cur = cur;
                             pk.t0 = now;
                             pk.pan = 0.;
@@ -241,7 +256,8 @@ impl App {
                         let still = reduced_motion();
                         let k = if still { 1. } else { ((now - pk.t0) as f32 / LYR_DUR).clamp(0., 1.) };
                         let ek = lyr_ease(k);
-                        if k < 1. {
+                        pk.out.retain(|g| !still && ((now - g.t0) as f32) < LYR_DUR);
+                        if k < 1. || !pk.out.is_empty() {
                             ctx.request_repaint();
                         }
                         let dir = if pk.back { -1. } else { 1. };
@@ -357,12 +373,14 @@ impl App {
                             }
                         };
 
-                        if k < 1. {
-                            draw_line(pk.prev, -dir * ek * travel, content_a * (1. - ek), if still { 0. } else { ek * 1.4 }, false, &mut pk.pan, pk.prev_pan);
+                        for g in pk.out.clone() {
+                            let q = lyr_ease(((now - g.t0) as f32 / LYR_DUR).clamp(0., 1.));
+                            let sigma = if still { 0. } else { lerp(g.sigma..=1.4, q) };
+                            draw_line(g.line, lerp(g.from..=g.to, q) * travel, content_a * g.a * (1. - q), sigma, false, &mut pk.pan, g.pan);
                         }
                         let in_a = content_a * lerp(crate::gfx::UNSUNG..=1., ek);
                         let in_sigma = if still { 0. } else { (1. - ek) * 1.2 };
-                        draw_line(pk.cur, dir * (1. - ek) * travel, in_a, in_sigma, true, &mut pk.pan, pk.prev_pan);
+                        draw_line(pk.cur, dir * (1. - ek) * travel, in_a, in_sigma, true, &mut pk.pan, 0.);
                     }
                 }
             }

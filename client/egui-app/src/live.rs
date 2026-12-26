@@ -1564,7 +1564,10 @@ impl App {
             self.avatar(ui, pic.as_deref(), pos2(row.min.x + 36., cy), 20., who);
             let import = svc == "spotify" && s.logged_in;
             let tx = row.min.x + 68.;
-            let tw = row.width() - if import { 380. } else { 220. };
+            // A phone has no room for the long label beside the account's name.
+            let import_text = if row.width() < 480. { "Import" } else { "Import playlists" };
+            let import_w = text_w(&p, import_text, font_w(13., Weight::Semi)) + 32.;
+            let tw = row.width() - if import { 136. + import_w + 52. } else { 220. };
             trunc(&p, pos2(tx, cy - 9.), tw, label, font_w(14., Weight::Semi), t.tx);
             let line = match (who, &s.error) {
                 (Some(n), _) if s.logged_in => format!("Signed in as {n}{}", if s.premium == Some(false) { " · Free account" } else { "" }),
@@ -1578,11 +1581,10 @@ impl App {
             let b = Rect::from_center_size(pos2(row.max.x - 16. - bw / 2., cy), vec2(bw, 36.));
             let r = ui.interact(b, ui.scope_id().with(("acct", svc)), egui::Sense::click());
             if import {
-                let iw = text_w(&p, "Import playlists", font_w(13., Weight::Semi)) + 32.;
-                let ib = Rect::from_center_size(pos2(b.min.x - 8. - iw / 2., cy), vec2(iw, 36.));
+                let ib = Rect::from_center_size(pos2(b.min.x - 8. - import_w / 2., cy), vec2(import_w, 36.));
                 let ir = ui.interact(ib, ui.scope_id().with("import"), egui::Sense::click());
                 p.rect_filled(ib, rad(18.), if ir.hovered() { t.s3.lerp_to_gamma(t.tx, 0.1) } else { t.s3 });
-                p.text(ib.center(), Align2::CENTER_CENTER, "Import playlists", font_w(13., Weight::Semi), t.tx);
+                p.text(ib.center(), Align2::CENTER_CENTER, import_text, font_w(13., Weight::Semi), t.tx);
                 if ir.hovered() {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 }

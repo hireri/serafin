@@ -27,6 +27,8 @@ pub struct Nav<P> {
     pages: Vec<P>,
     /// Page sliding out after a pop.
     leaving: Option<P>,
+    /// A page still leaving when another was opened: it carries on out by itself.
+    ghost: Option<(P, Spring)>,
     fresh: bool,
     /// The next frame restarts the slide at rest (a pop that cut a page still leaving short).
     snap: bool,
@@ -34,11 +36,11 @@ pub struct Nav<P> {
 
 impl<P> Default for Nav<P> {
     fn default() -> Self {
-        Nav { pages: Vec::new(), leaving: None, fresh: false, snap: false }
+        Nav { pages: Vec::new(), leaving: None, ghost: None, fresh: false, snap: false }
     }
 }
 
-impl<P> Nav<P> {
+impl<P: PartialEq> Nav<P> {
     pub fn push(&mut self, p: P) {
         self.pages.push(p);
         self.fresh = true;
@@ -67,6 +69,10 @@ impl<P> Nav<P> {
         let ctx = ui.ctx().clone();
         let sp = id.with("x");
         let w = rect.width();
+        // A swipe during a pop finishes that page at once, as a second back press does.
+        if held.is_some() && self.leaving.take().is_some() {
+            self.snap = true;
+        }
         let n = self.pages.len();
         // Level 0 is the root, level i the i-th page.
         let mut page = |ui: &mut Ui, level: usize, p: Option<&mut P>, dx: f32, live: bool| {
@@ -91,15 +97,22 @@ impl<P> Nav<P> {
         }
         if std::mem::take(&mut self.fresh) {
             // Starts off-screen unless a page was still leaving, in which case it keeps its position and turns back.
-            let x = ctx.data(|d| d.get_temp::<Spring>(sp)).filter(|_| self.leaving.is_some()).map_or(1., |s| s.x);
+            // The page still leaving turns back if it is the one opened again; another comes in while it finishes.
+            let was = ctx.data(|d| d.get_temp::<Spring>(sp)).zip(self.leaving.take());
+            let x = match was {
+                Some((s, p)) if self.pages.last() == Some(&p) => s.x,
+                Some((s, p)) => {
+                    self.ghost = Some((p, s));
+                    1.
+                }
+                None => 1.,
+            };
             ctx.data_mut(|d| d.insert_temp(sp, Spring::new(x, motion::P.0, motion::P.1)));
-            self.leaving = None;
         }
         if std::mem::take(&mut self.snap) {
             ctx.data_mut(|d| d.insert_temp(sp, Spring::new(0., motion::P.0, motion::P.1)));
         }
-        let held = held.filter(|_| self.leaving.is_none());
-        let x = motion::drag(&ctx, sp, held, if self.leaving.is_some() { 1. } else { 0. }, motion::PAGE);
+        let x = motion::drag_by(&ctx, sp, held, if self.leaving.is_some() { 1. } else { 0. }, motion::PAGE);
         // The page being arrived at takes touches at once; under a finger neither does.
         let popping = self.leaving.is_some();
         // The level that is sliding, over the one below it.
@@ -121,6 +134,20 @@ impl<P> Nav<P> {
         corners::restore(&over, moved, cut);
         if x >= 0.999 {
             self.leaving = None;
+        }
+        if let Some((p, s)) = self.ghost.as_mut() {
+            s.to = 1.;
+            s.step(ctx.input(|i| i.unstable_dt));
+            if s.x >= 0.999 || crate::gfx::reduced_motion() {
+                self.ghost = None;
+            } else {
+                let dx = s.x * w;
+                let moved = rect.translate(vec2(dx, 0.));
+                let cut = corners::save(&over, moved);
+                page(ui, top + 1, Some(p), dx, false);
+                corners::restore(&over, moved, cut);
+                ctx.request_repaint();
+            }
         }
     }
 }

@@ -450,7 +450,47 @@ class SerafinActivity : NativeActivity() {
 
     private var back: OnBackInvokedCallback? = null
 
-    /** Rust: keeps the screen on while a docked tablet plays. */
+    /** Rust: fullscreen video turns the screen on its side and hides the system bars, which a swipe from the edge brings back for a moment. */
+    @Suppress("DEPRECATION")
+    fun setFullscreen(on: Boolean) = runOnUiThread {
+        requestedOrientation = if (on) android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.insetsController?.run {
+                systemBarsBehavior = android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                if (on) hide(android.view.WindowInsets.Type.systemBars()) else show(android.view.WindowInsets.Type.systemBars())
+            }
+        } else {
+            val hidden = android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or android.view.View.SYSTEM_UI_FLAG_FULLSCREEN or android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+            window.decorView.run { systemUiVisibility = if (on) systemUiVisibility or hidden else systemUiVisibility and hidden.inv() }
+        }
+    }
+
+    private var pipShape = 0
+
+    private fun pipParams() = android.app.PictureInPictureParams.Builder().apply {
+        if (pipShape > 0) setAspectRatio(android.util.Rational(pipShape, 1000))
+        if (Build.VERSION.SDK_INT >= 31) setAutoEnterEnabled(pipShape > 0)
+    }.build()
+
+    /** Rust: the width of the video being watched for a height of 1000, or 0 when leaving the app should just leave. The media session puts the buttons on the window. */
+    fun setPip(shape: Int) = runOnUiThread {
+        pipShape = shape
+        // Refused where the device has no picture-in-picture.
+        runCatching { setPictureInPictureParams(pipParams()) }
+    }
+
+    /** Android 12 enters by itself. */
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (Build.VERSION.SDK_INT < 31 && pipShape > 0) runCatching { enterPictureInPictureMode(pipParams()) }
+    }
+
+    override fun onPictureInPictureModeChanged(inPip: Boolean, config: android.content.res.Configuration) {
+        super.onPictureInPictureModeChanged(inPip, config)
+        Playback.nativePip(inPip)
+    }
+
+    /** Rust: keeps the screen on while a docked tablet or a fullscreen video plays. */
     fun setAwake(on: Boolean) = runOnUiThread {
         val keep = android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
         if (on) window.addFlags(keep) else window.clearFlags(keep)
@@ -743,6 +783,7 @@ object Playback {
     @JvmStatic external fun nativeDestroy()
     @JvmStatic external fun nativeBack(phase: Int, progress: Float)
     @JvmStatic external fun nativeIme(px: Int)
+    @JvmStatic external fun nativePip(on: Boolean)
     @JvmStatic external fun nativeShake()
 
     /** Implemented in Rust (android.rs): Android is asking the process to shed caches. */

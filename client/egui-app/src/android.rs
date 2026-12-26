@@ -215,13 +215,17 @@ fn android_main(app: AndroidApp) {
         }), &el)
     };
     // eframe draws nothing while the activity is stopped, so without this tick the player would not see media-session commands or advance its queue.
+    let mut checked = Instant::now();
     while !DESTROYED.load(Ordering::Relaxed) && NEWEST.load(Ordering::Relaxed) == me {
         let idle = frames_stopped() && !PLAYING.load(Ordering::Relaxed);
         let wait = if idle { Duration::from_secs(5) } else { Duration::from_millis(250) };
         if let eframe::EframePumpStatus::Exit(_) = win.pump_eframe_app(&mut el, Some(wait)) {
             break;
         }
-        if SAVE_NOW.swap(false, Ordering::Relaxed) {
+        // Android can kill the app without `onStop`, and eframe's own autosave has no storage here.
+        let due = !idle && checked.elapsed() > Duration::from_secs(10);
+        if SAVE_NOW.swap(false, Ordering::Relaxed) || due {
+            checked = Instant::now();
             if let Some(a) = shared.borrow().as_ref() {
                 save_prefs(a);
             }
@@ -365,6 +369,35 @@ pub fn set_back(on: bool) {
     if BACK_ON.swap(on as usize, Ordering::Relaxed) != on as usize {
         call_activity("setBack", "(Z)V", &[jni::objects::JValue::Bool(on as u8)]);
     }
+}
+
+/// Fullscreen video: on its side whichever way the phone is locked, without the system's bars.
+pub fn set_fullscreen(on: bool) {
+    call_activity("setFullscreen", "(Z)V", &[jni::objects::JValue::Bool(on as u8)]);
+}
+
+static IN_PIP: AtomicBool = AtomicBool::new(false);
+
+/// Whether the app is showing as a picture-in-picture window.
+pub fn in_pip() -> bool {
+    IN_PIP.load(Ordering::Relaxed)
+}
+
+/// The shape of the video that leaving the app should shrink into a picture-in-picture window; `None` when it should not.
+pub fn set_pip(aspect: Option<f32>) {
+    // In thousandths; the system takes nothing past 2.39:1 either way.
+    static LAST: AtomicI32 = AtomicI32::new(0);
+    let shape = aspect.map_or(0, |a| (a.clamp(0.42, 2.38) * 1000.) as i32);
+    if LAST.swap(shape, Ordering::Relaxed) != shape {
+        call_activity("setPip", "(I)V", &[jni::objects::JValue::Int(shape)]);
+    }
+}
+
+/// Kotlin's `onPictureInPictureModeChanged`.
+#[no_mangle]
+pub extern "system" fn Java_fish_aveline_serafin_Playback_nativePip(_env: jni::JNIEnv, _class: jni::objects::JClass, on: jni::sys::jboolean) {
+    IN_PIP.store(on != 0, Ordering::Relaxed);
+    wake_ui();
 }
 
 static AWAKE_ON: AtomicUsize = AtomicUsize::new(0);

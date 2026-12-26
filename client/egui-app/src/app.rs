@@ -1005,7 +1005,7 @@ impl App {
         if !liquid && !open {
             return;
         }
-        if open && (self.palette.is_some() || self.ctx_menu.is_some() || ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))) {
+        if open && (self.palette_live() || self.ctx_menu.is_some() || ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))) {
             self.me_menu = None;
             open = false;
         }

@@ -6,6 +6,12 @@ use eframe::egui::Context;
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Mutex;
 
+static EVENTS: Mutex<std::collections::VecDeque<eframe::egui::Event>> = Mutex::new(std::collections::VecDeque::new());
+
+pub fn input(raw: &mut eframe::egui::RawInput) {
+    raw.events.extend(EVENTS.lock().unwrap().pop_front());
+}
+
 static LINES: Mutex<Option<Receiver<String>>> = Mutex::new(None);
 
 pub fn poll(app: &mut App, ctx: &Context) {
@@ -91,6 +97,38 @@ pub fn poll(app: &mut App, ctx: &Context) {
             (Some("code"), _) => app.party.room.as_ref().map_or("none".into(), |r| r.code.clone()),
             (Some("dump"), _) => app.pl.dump(),
             (Some("remote"), _) => format!("{:?}", app.pl.remote),
+            // One pointer event a frame: `mouse down|move|up x y`.
+            (Some("mouse"), Some(what)) => {
+                let mut n = || w.next().and_then(|s| s.parse().ok()).unwrap_or(0.);
+                let pos = eframe::egui::pos2(n(), n());
+                let mut q = EVENTS.lock().unwrap();
+                q.push_back(eframe::egui::Event::PointerMoved(pos));
+                if what != "move" {
+                    q.push_back(eframe::egui::Event::PointerButton { pos, button: eframe::egui::PointerButton::Primary, pressed: what == "down", modifiers: Default::default() });
+                }
+                "ok".into()
+            }
+            (Some("link"), Some(url)) => {
+                app.volume = 0.;
+                app.push_volume();
+                crate::openlink::set_pending(url, true);
+                "ok".into()
+            }
+            (Some("cinema"), _) => {
+                app.setup = None;
+                app.set_cinema(ctx, true);
+                "ok".into()
+            }
+            (Some("where"), _) => format!("on={} pos={:.1} dur={:.1} lyrics={:.0} queue={:.1}", app.phone.cinema.on, app.pl.pos, app.pl.dur(), app.im.lyrics_at(), app.im.queue_at_row()),
+            (Some("png"), Some(path)) => {
+                let path = path.to_string();
+                ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Screenshot(eframe::egui::ScreenshotCallback::new(move |img| {
+                    let [w, h] = img.size;
+                    let px: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
+                    let _ = image::save_buffer(&path, &px, w as u32, h as u32, image::ColorType::Rgba8);
+                })));
+                "ok".into()
+            }
             _ => "unknown".into(),
         };
         println!("@@ {out}");

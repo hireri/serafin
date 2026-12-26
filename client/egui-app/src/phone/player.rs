@@ -42,6 +42,15 @@ pub(crate) fn room_id() -> Id {
     Id::NULL.with("phone-room")
 }
 
+/// The touch on a list caught it coasting, so its tap only stops it.
+pub(crate) fn caught_id() -> Id {
+    Id::NULL.with("phone-list-caught")
+}
+
+pub(crate) fn caught(ctx: &Context) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(caught_id())).unwrap_or(false)
+}
+
 pub(crate) fn flinging(ctx: &Context) -> bool {
     ctx.data(|d| d.get_temp::<bool>(fling_id())).unwrap_or(false)
 }
@@ -62,11 +71,10 @@ fn backdrop_id() -> Id {
 
 /// The expanded player's blurred cover backdrop (or active MilkDrop visualizer) this frame, so modals opened
 /// over it can paint the same blurred background aligned 1:1 in screen space without bleeding player UI controls through.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) struct Backdrop {
-    pub old: Option<egui::TextureId>,
-    pub cur: Option<egui::TextureId>,
-    pub fade: f32,
+    /// The blurred covers, newest last, each with how far it has come in.
+    pub art: Vec<(Option<egui::TextureId>, f32)>,
     pub anchor: Rect,
     pub milk: f32,
     pub card: Rect,
@@ -83,7 +91,7 @@ pub(crate) fn set_backdrop(ctx: &Context, b: Option<Backdrop>) {
 
 /// True on a phone when the expanded player's blurred backdrop is active behind modals.
 pub(crate) fn has_backdrop(ctx: &Context) -> bool {
-    super::is_phone() && ctx.data(|d| d.get_temp::<Backdrop>(backdrop_id())).is_some_and(|b| b.cur.is_some() || b.old.is_some() || b.milk > 0.01)
+    super::is_phone() && ctx.data(|d| d.get_temp::<Backdrop>(backdrop_id())).is_some_and(|b| b.art.iter().any(|l| l.0.is_some()) || b.milk > 0.01)
 }
 
 /// Paints a modal/sheet surface using the expanded player's blurred backdrop (or blurred MilkDrop frame)
@@ -96,7 +104,7 @@ pub(crate) fn paint_modal_bg(ui: &egui::Ui, rect: Rect, corners: CornerRadius, t
     let b = super::is_phone()
         .then(|| ui.ctx().data(|d| d.get_temp::<Backdrop>(backdrop_id())))
         .flatten()
-        .filter(|b| b.cur.is_some() || b.old.is_some() || b.milk > 0.01);
+        .filter(|b| b.art.iter().any(|l| l.0.is_some()) || b.milk > 0.01);
     let Some(b) = b else {
         ui.painter().rect_filled(rect, corners, t.s2);
         ui.painter().rect_stroke(rect, corners, egui::Stroke::new(1., t.edge()), egui::StrokeKind::Inside);
@@ -105,11 +113,10 @@ pub(crate) fn paint_modal_bg(ui: &egui::Ui, rect: Rect, corners: CornerRadius, t
     let cover_a = (1. - b.milk).clamp(0., 1.);
     if cover_a > 0.01 {
         let uv = backdrop_uv(b.anchor, rect);
-        let layers = [b.old.filter(|_| b.fade < 1.).map(|o| (o, 1.)), b.cur.map(|c| (c, b.fade))];
-        if b.cur.is_none() || (b.fade < 1. && b.old.is_none()) {
+        if b.art.first().is_none_or(|l| l.0.is_none() || l.1 < 1.) || b.art.last().is_some_and(|l| l.0.is_none()) {
             ui.painter().rect_filled(rect, corners, t.s2);
         }
-        for (tex, a) in layers.into_iter().flatten() {
+        for (tex, a) in b.art.iter().filter_map(|&(tex, a)| Some((tex?, a))) {
             egui::Image::new(sized(tex, 1.)).fit_to_exact_size(rect.size()).uv(uv).corner_radius(corners).tint(Color32::WHITE.gamma_multiply(a * cover_a)).paint_at(ui, rect);
         }
     }

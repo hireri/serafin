@@ -99,7 +99,6 @@ pub struct State {
     sel: usize,
     /// Arrow keys were used since the last edit; until then the highlight follows the "Search for" row.
     moved: bool,
-    opened: f64,
     /// Set when it was dismissed: it fades out over `CLOSE` seconds and is then dropped.
     closing: Option<f64>,
     /// Last edit: suggestions are fetched once typing pauses.
@@ -110,7 +109,7 @@ pub struct State {
 
 impl State {
     fn new(now: f64, query: String, mode: Mode) -> Self {
-        State { mode, grid: None, base: query.clone(), query, sel: 0, moved: false, opened: now, closing: None, typed: now, last: None }
+        State { mode, grid: None, base: query.clone(), query, sel: 0, moved: false, closing: None, typed: now, last: None }
     }
 }
 
@@ -299,6 +298,11 @@ impl App {
         let mut edit = egui::text_edit::TextEditState::load(ctx, id).unwrap_or_default();
         edit.cursor.set_char_range(Some(egui::text::CCursorRange::select_all_str(&query)));
         edit.store(ctx, id);
+        // Reopened while still closing, it turns round from where it is instead.
+        if self.palette.is_none() {
+            tween_set(ctx, Id::unique("palette-veil"), 0.);
+            tween_set(ctx, Id::unique("palette-rise"), 0.);
+        }
         self.palette = Some(State::new(ctx.input(|i| i.time), query, mode));
     }
 
@@ -309,7 +313,7 @@ impl App {
                 match &mut self.palette {
                     Some(st) if st.closing.is_none() && st.mode == mode => st.closing = Some(ctx.input(|i| i.time)),
                     _ => {
-                        self.palette = None;
+                        self.palette.take_if(|st| st.closing.is_none());
                         self.open_palette(ctx, mode);
                     }
                 }
@@ -324,6 +328,11 @@ impl App {
         self.recents.retain(|s| s != q);
         self.recents.insert(0, q.to_string());
         self.recents.truncate(RECENTS);
+    }
+
+    /// Open and not on its way out: the only time it takes the input from what is under it.
+    pub(crate) fn palette_live(&self) -> bool {
+        self.palette.as_ref().is_some_and(|s| s.closing.is_none())
     }
 
     pub(crate) fn run_search(&mut self, q: &str) {
@@ -408,7 +417,7 @@ impl App {
             return;
         }
         let live = st.closing.is_none();
-        let [esc, enter, down, up] = ctx.input_mut(|i| [Key::Escape, Key::Enter, Key::ArrowDown, Key::ArrowUp].map(|k| i.consume_key(Modifiers::NONE, k)));
+        let [esc, enter, down, up] = if live { ctx.input_mut(|i| [Key::Escape, Key::Enter, Key::ArrowDown, Key::ArrowUp].map(|k| i.consume_key(Modifiers::NONE, k))) } else { [false; 4] };
 
         // Suggestions are asked for once typing pauses; until they arrive the previous ones stay up.
         let q = st.base.trim().to_string();
@@ -453,19 +462,11 @@ impl App {
         st.sel = st.sel.min(n.saturating_sub(1));
 
         // Open: see OPEN_*. Close: both 120ms, the same way back.
-        let (veil, rise) = match st.closing {
-            Some(c) if !calm => {
-                let k = 1. - ease_out(((now - c) / CLOSE) as f32);
-                (k, k)
-            }
-            Some(_) => (0., 0.),
-            None if calm => (1., 1.),
-            None => {
-                let t = (now - st.opened) as f32;
-                (ease_out((t / OPEN_VEIL).min(1.)), bezier(0.16, 1., 0.3, 1., (t / OPEN_BOX).min(1.)))
-            }
-        };
-        if st.closing.is_some() || (now - st.opened) < OPEN_BOX as f64 {
+        let secs = |opening: f32| if calm { 0. } else if live { opening } else { CLOSE as f32 };
+        let veil = tween(ctx, Id::unique("palette-veil"), live as u8 as f32, secs(OPEN_VEIL), ease_out);
+        let rise = tween(ctx, Id::unique("palette-rise"), live as u8 as f32, secs(OPEN_BOX), |t| bezier(0.16, 1., 0.3, 1., t));
+        // The clock that drops a closed one needs frames even once both are at rest.
+        if !live {
             ctx.request_repaint();
         }
 
@@ -504,15 +505,15 @@ impl App {
             }
         }
         let (mut run, mut close, mut clear, mut rm) = (None::<Kind>, esc && live, false, None::<String>);
-        Area::new(Id::unique("palette-scrim")).order(Order::Foreground).fixed_pos(scr.min).show(ctx, |ui| {
-            let r = ui.allocate_rect(scr, Sense::click_and_drag());
+        Area::new(Id::unique("palette-scrim")).order(Order::Foreground).fixed_pos(scr.min).interactable(live).show(ctx, |ui| {
+            let r = ui.allocate_rect(scr, if live { Sense::click_and_drag() } else { Sense::hover() });
             close |= r.clicked() && live;
             ui.painter().rect_filled(scr, 0., Color32::from_black_alpha((107. * veil) as u8));
         });
         let box_layer = LayerId::new(Order::Tooltip, Id::unique("palette-box"));
-        Area::new(box_layer.id).order(Order::Tooltip).fixed_pos(boxr.min).show(ctx, |ui| {
+        Area::new(box_layer.id).order(Order::Tooltip).fixed_pos(boxr.min).interactable(live).show(ctx, |ui| {
             ui.set_opacity(if search { 1. } else { veil });
-            ui.allocate_rect(shown, Sense::click_and_drag()); // clicks on the box must not count as outside
+            ui.allocate_rect(shown, if live { Sense::click_and_drag() } else { Sense::hover() }); // clicks on the box must not count as outside
             let p = ui.painter().clone().with_clip_rect(scr.expand(80.));
             let cr = if liquid {
                 if search { 17. + rise } else { 18. }

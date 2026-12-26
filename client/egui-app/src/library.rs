@@ -284,20 +284,31 @@ impl App {
                 trunc(&p, pos2(x0 + 58., y + 16.), tw, "Your library", font_w(14., Weight::Semi), t.tx.gamma_multiply(ta));
             }
         }
-        if self.lib_open && open_t > 0.55 {
+        // These fade with the width both ways. Only an open sidebar takes their clicks; otherwise they are just paint.
+        let live = self.lib_open && open_t > 0.55;
+        if ta > 0.01 {
             if !self.sources.with_cap("playlist_write").is_empty() {
-                let r = icon_button(ui, &t, "lib-new", pos2(x1 - 52., y + 16.), 32., icon!("plus"), 16., t.tm.gamma_multiply(ta));
-                crate::tip::tip(&r, &base_t, "New playlist", false);
-                if r.clicked() {
-                    self.new_playlist(pos2(x1 - 52., y + 36.), vec![]);
+                let (c, col) = (pos2(x1 - 52., y + 16.), t.tm.gamma_multiply(ta));
+                if live {
+                    let r = icon_button(ui, &t, "lib-new", c, 32., icon!("plus"), 16., col);
+                    crate::tip::tip(&r, &base_t, "New playlist", false);
+                    if r.clicked() {
+                        self.new_playlist(pos2(x1 - 52., y + 36.), vec![]);
+                    }
+                } else {
+                    icon(ui, icon!("plus"), c, 16., col);
                 }
             }
             let busy = self.lib_shuffle.is_some();
-            let c = pos2(x1 - 16., y + 16.);
-            let r = icon_button(ui, &t, "lib-shuffle", c, 32., icon!("shuf"), 16., if busy { t.tf } else { t.tm }.gamma_multiply(ta));
-            crate::tip::tip(&r, &base_t, if busy { "Gathering your library…" } else { "Shuffle your library" }, false);
-            if r.clicked() {
-                self.shuffle_library(ui.ctx());
+            let (c, col) = (pos2(x1 - 16., y + 16.), if busy { t.tf } else { t.tm }.gamma_multiply(ta));
+            if live {
+                let r = icon_button(ui, &t, "lib-shuffle", c, 32., icon!("shuf"), 16., col);
+                crate::tip::tip(&r, &base_t, if busy { "Gathering your library…" } else { "Shuffle your library" }, false);
+                if r.clicked() {
+                    self.shuffle_library(ui.ctx());
+                }
+            } else {
+                icon(ui, icon!("shuf"), c, 16., col);
             }
         }
         y += 32. + 8.;
@@ -309,6 +320,12 @@ impl App {
         if ta > 0.01 {
             p.rect_filled(sr, rad(sr_rad), subtle_fill.gamma_multiply(ta));
         }
+        let edit = Rect::from_min_size(pos2(sr.min.x + 48., sr.min.y), vec2((sr.max.x - sr.min.x - 56.).max(0.), 32.));
+        if !live && ta > 0.01 && edit.width() > 4. {
+            // What the field would show, fading with the width like the rest.
+            let (text, col) = if self.lib_search.is_empty() { ("Search your library", t.tm) } else { (self.lib_search.as_str(), t.tx) };
+            trunc(&p, pos2(edit.min.x + 4., edit.center().y), edit.width() - 8., text, font(12.5), col.gamma_multiply(ta));
+        }
         if !self.lib_open {
             let r = tonal(ui, &t, "lib-search-btn", sr, sr_rad, None);
             crate::tip::tip(&r, &base_t, "Search your library", false);
@@ -316,8 +333,7 @@ impl App {
                 self.lib_open = true;
                 self.focus_lib_search = true;
             }
-        } else if open_t > 0.55 {
-            let edit = Rect::from_min_size(pos2(sr.min.x + 48., sr.min.y), vec2((sr.max.x - sr.min.x - 56.).max(0.), 32.));
+        } else if live {
             if self.focus_lib_search {
                 ui.memory_mut(|m| m.request_focus(search_id));
                 self.focus_lib_search = false;
@@ -332,9 +348,14 @@ impl App {
 
         // Sort / view button (hidden when collapsed); its icon shows the current view.
         let vb = Rect::from_min_size(pos2(x1 - 32., y), vec2(32., 32.));
+        let cur = VIEWS.iter().find(|v| v.0 == self.lib_view).map_or(icon!("vl"), |v| v.1);
         if !self.lib_open {
             self.lib_menu = false;
-        } else if open_t > 0.55 {
+        }
+        if !live && ta > 0.01 {
+            p.rect_filled(vb, rad(sr_rad), subtle_fill.gamma_multiply(ta));
+            icon(ui, cur, vb.center(), 16., t.tm.gamma_multiply(ta));
+        } else if live {
             let r = ui.interact(vb, ui.scope_id().with("lib-view"), Sense::click());
             let vb_fill = if r.is_pointer_button_down_on() || r.hovered() {
                 if liquid { sel_fill } else { t.s3 }
@@ -348,7 +369,6 @@ impl App {
             if r.clicked() {
                 self.lib_menu = !self.lib_menu;
             }
-            let cur = VIEWS.iter().find(|v| v.0 == self.lib_view).map_or(icon!("vl"), |v| v.1);
             icon(ui, cur, vb.center(), 16., t.tm.gamma_multiply(ta));
         }
         let segs: Vec<_> = VIEWS.iter().enumerate().map(|(i, (v, ic, tip))| (10 + i, *ic, *tip, *v == self.lib_view)).collect();

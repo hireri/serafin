@@ -133,6 +133,8 @@ impl eframe::App for Carry {
     }
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        #[cfg(feature = "testctl")]
+        testctl::input(raw);
         // egui makes the font atlas this wide, and uploads and copies it by whole rows: at a phone GPU's 16384 that is 16 MB
         // for 256 rows of glyphs.
         let rows = if ctx.cumulative_pass_nr() > 0 { ctx.fonts(|f| f.font_image_size()[1]) } else { 0 };

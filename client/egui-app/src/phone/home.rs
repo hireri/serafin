@@ -130,7 +130,11 @@ impl App {
         let ws: Vec<f32> = labels.iter().map(|l| text_w(ui.painter(), l, font(14.)) + 36.).collect();
         let total = ws.iter().sum::<f32>() + 8. * labels.len().saturating_sub(1) as f32 + 2. * PAD;
         let off = hscroll(ui, ui.scope_id().with(("chips", key)), row, total, false);
-        let bed = super::layout::across(ui, row);
+        let mut bed = super::layout::across(ui, row);
+        // Something else is on the row's right (search's source button): stop there instead of running under it.
+        if rect.max.x < ui.max_rect().max.x - 1. {
+            bed.max.x = bed.max.x.min(rect.max.x);
+        }
         let p = ui.painter().with_clip_rect(bed.expand2(vec2(0., 16.)).intersect(ui.clip_rect()));
         let (mut x, mut sel) = (row.min.x + PAD - off, current);
         for (i, l) in labels.iter().enumerate() {

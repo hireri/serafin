@@ -362,7 +362,7 @@ impl App {
             },
             None => Some(1.),
         };
-        let target = target.unwrap_or_else(|| ctx.data(|d| d.get_temp::<(f32, f32, f64)>(id)).map_or(1., |s| s.1));
+        let target = target.unwrap_or_else(|| crate::gfx::tween_target(ctx, id).unwrap_or(1.));
         let a = crate::player::ease_to(ctx, id, target, if crate::gfx::reduced_motion() { 0. } else { crate::player::ART_FADE });
         let c = self.phone.anim.c.x.clamp(0., 1.);
         let dk = self.phone.anim.dock_k.clamp(0., 1.);

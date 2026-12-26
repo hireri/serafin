@@ -21,8 +21,8 @@ pub struct Immersive {
     was_fullscreen: bool,
     /// Just opened: whatever changed while closed is shown as it is now, not animated into place.
     snap: bool,
-    /// Backdrop being shown, the one it is replacing, and a counter that restarts the crossfade.
-    art: (Option<String>, Option<String>, u32),
+    /// The covers on screen, newest on top.
+    art: Dissolve,
     list: QueueScroll,
     /// The fullscreen lyrics scroll on their own, so the side card fading underneath does not fight it.
     anim: LyrAnim,
@@ -70,7 +70,7 @@ impl QueueScroll {
 
         // The scrollbar sits in the gutter right of the rows; its whole height takes the pointer.
         let track = Rect::from_min_max(pos2(area.max.x + 6. * s, area.min.y), pos2(area.max.x + 26. * s, area.max.y));
-        let wheel = if ui.rect_contains_pointer(area.union(track)) { ui.input(|i| i.smooth_scroll_delta.y) } else { 0. };
+        let wheel = if ui.rect_contains_pointer(area.union(track)) || crate::phone::player::flinging(&ctx) { ui.input(|i| i.smooth_scroll_delta.y) } else { 0. };
         if wheel != 0. {
             self.follow = None;
             self.mid = (top(self.mid) - wheel / row_h).clamp(0., max) + half;
@@ -385,6 +385,66 @@ fn scrim(p: &egui::Painter, r: Rect, radius: f32, alpha: f32) {
     p.add(m);
 }
 
+/// A touch screen has no wheel: dragging a list feeds it wheel delta, coasting after the finger lifts.
+pub(super) fn touch_scroll(ui: &mut egui::Ui, area: Rect, key: &str) {
+    if !crate::phone::is_phone() {
+        return;
+    }
+    use crate::phone::scroll::{self, Spline};
+    let ctx = ui.ctx().clone();
+    let r = ui.interact(area, ui.scope_id().with(key), Sense::drag());
+    let id = ui.scope_id().with((key, "fling"));
+    let mut fling = ctx.data(|d| d.get_temp::<Spline>(id)).unwrap_or_default();
+    let (pressed, down, dt) = ctx.input(|i| (i.pointer.any_pressed(), i.pointer.any_down(), i.stable_dt.min(0.05)));
+    let caught = pressed.then_some(fling.v != 0.);
+    let dy = if down {
+        fling = Spline::default();
+        if r.dragged() { scroll::dy(&ctx) } else { 0. }
+    } else {
+        if r.drag_stopped() && scroll::axis(&ctx) == Some(scroll::Axis::Vertical) {
+            fling = Spline::new(scroll::velocity(&ctx).y);
+        }
+        fling.step(dt)
+    };
+    if fling.v != 0. {
+        ctx.request_repaint();
+    }
+    ctx.data_mut(|d| {
+        d.insert_temp(id, fling);
+        d.insert_temp(crate::phone::player::fling_id(), dy != 0. && !down);
+        if let Some(c) = caught {
+            d.insert_temp(crate::phone::player::caught_id(), c);
+        }
+    });
+    if dy != 0. {
+        ctx.input_mut(|i| i.smooth_scroll_delta.y += dy);
+    }
+}
+
+impl Immersive {
+    /// The fullscreen lyrics' own scroll, put in the side player's place while they draw, and back again after.
+    pub(super) fn swap_lyrics(&mut self, pl: &mut Player) {
+        std::mem::swap(&mut pl.lyr_anim, &mut self.anim);
+        std::mem::swap(&mut pl.scroll, &mut self.scroll);
+    }
+
+    /// How far the lyrics are scrolled, and the row in the middle of the queue.
+    #[cfg(feature = "testctl")]
+    pub(crate) fn lyrics_at(&self) -> f32 {
+        self.anim.shown.first().copied().unwrap_or(self.scroll)
+    }
+
+    #[cfg(feature = "testctl")]
+    pub(crate) fn queue_at_row(&self) -> f32 {
+        self.list.mid
+    }
+
+    /// Lyrics and queue open on what is playing.
+    pub(super) fn show_from_start(&mut self) {
+        (self.list.followed, self.anim) = (None, Default::default());
+    }
+}
+
 impl App {
     pub fn set_immersive(&mut self, ctx: &egui::Context, on: bool) {
         if on == self.im.on || on && !crate::phone::is_phone() && !self.has_song() {
@@ -475,9 +535,12 @@ impl App {
         // new copy of the cover at every 64px step, mid-animation.
         let thumb_aspect = |u: &str| cover_aspect(&ctx, u, vec2(800., 800.));
         let ready = url.as_deref().is_none_or(|u| self.g.backdrop(&ctx, u).is_some() && thumb_aspect(u).is_some());
-        if ready && url != self.im.art.0 {
-            let old = std::mem::replace(&mut self.im.art.0, url.clone());
-            (self.im.art.1, self.im.art.2) = (old.filter(|_| !self.im.snap), self.im.art.2 + 1);
+        if ready && url.as_deref() != self.im.art.top() {
+            if self.im.snap {
+                self.im.art.snap(url.clone());
+            } else {
+                self.im.art.show(url.clone(), ctx.input(|i| i.time));
+            }
         }
         // Held until the window has faded in and the cover has loaded.
         let snap = self.im.snap;
@@ -487,7 +550,7 @@ impl App {
         // A video's thumbnail is wide: "Video" plays it, "Song" shows the thumbnail, still wide (unless videos are set to crop).
         let is_wide = |a: Option<f32>| a.filter(|a| *a > 1.2);
         let song_wide = is_wide(url.as_deref().and_then(thumb_aspect)).is_some();
-        let thumb_wide = is_wide(self.im.art.0.as_deref().and_then(thumb_aspect));
+        let thumb_wide = is_wide(self.im.art.top().and_then(thumb_aspect));
         let videos = self.sources.can("yt", "video") && cfg!(feature = "video");
         let want = (videos && self.video_on && song_wide).then(|| self.pl.song().map(|s| s.vid.clone())).flatten().filter(|v| !v.is_empty());
         #[cfg(feature = "video")]
@@ -527,50 +590,17 @@ impl App {
         let shown = |k: f32| ((k - 0.4) / 0.6).clamp(0., 1.);
         let (la, qa) = (shown(lk), shown(qk));
 
-        // A touch screen has no wheel: dragging a list feeds it wheel delta, coasting after the finger lifts.
-        let touch_scroll = |ui: &mut egui::Ui, area: Rect, key: &str| {
-            if !crate::phone::is_phone() {
-                return;
-            }
-            let ctx = ui.ctx().clone();
-            let r = ui.interact(area, ui.scope_id().with(key), Sense::drag());
-            let vid = ui.scope_id().with((key, "vel"));
-            let dt = ctx.input(|i| i.stable_dt).clamp(0.004, 0.05);
-            let mut v = ctx.data(|d| d.get_temp::<f32>(vid)).unwrap_or(0.);
-            let dy = if r.dragged() {
-                let dy = crate::phone::scroll::dy(&ctx);
-                v = v * 0.6 + dy / dt * 0.4;
-                dy
-            } else if v.abs() > 30. && !ctx.input(|i| i.pointer.any_down()) {
-                v *= (-3. * dt).exp();
-                ctx.request_repaint();
-                v * dt
-            } else {
-                v = 0.;
-                0.
-            };
-            ctx.data_mut(|d| {
-                d.insert_temp(vid, v);
-                d.insert_temp(crate::phone::player::fling_id(), v != 0. && !r.dragged());
-            });
-            if dy != 0. {
-                ctx.input_mut(|i| i.smooth_scroll_delta.y += dy);
-            }
-        };
-
-        let gen = self.im.art.2;
-        let fade = (ctx.calm_value(ui.scope_id().with("im-gen"), gen as f32, if still { 0. } else { ART_FADE }) - gen.saturating_sub(1) as f32).clamp(0., 1.);
-        let old = self.im.art.1.clone().and_then(|u| self.g.backdrop(&ctx, &u));
-        let cur = self.im.art.0.clone().and_then(|u| self.g.backdrop(&ctx, &u));
+        let covers: Vec<(String, f32)> = self.im.art.layers(&ctx, if still { 0. } else { ART_FADE }).into_iter().filter_map(|(u, k)| Some((u?, k))).collect();
+        let blurs: Vec<_> = covers.iter().filter_map(|(u, k)| Some((self.g.backdrop(&ctx, u)?, *k))).collect();
+        let cur = covers.last().and_then(|(u, _)| self.g.backdrop(&ctx, u));
         // The visualizer rises in rather than cutting in: MilkDrop fades over the backdrop, the others grow into their stage.
         let vk = tween(&ctx, egui::Id::unique("im-viz"), (self.im.viz && self.opts.viz_style > 0) as u8 as f32, if still { 0. } else { 0.6 }, ease_out);
         let milk_k = if self.opts.viz_style == crate::viz::MILKDROP { vk } else { 0. };
         let milk = milk_k > 0.;
-        let layers = [old.filter(|_| fade < 1.).map(|o| (o, 1.)), cur.map(|c| (c, fade))];
         // The two styles light the room differently: that eases across too.
         let yk = tween(&ctx, egui::Id::unique("im-yt"), youtube as u8 as f32, if reduced_motion() { 0. } else { 0.4 }, ease_in_out);
         p.rect_filled(back, rad(round), th.s1.lerp_to_gamma(Color32::from_rgb(12, 9, 16), yk));
-        for (tex, a) in layers.into_iter().flatten() {
+        for (tex, a) in blurs {
             // The texture comes dimmed to 150/255; ambient mode wants 55% of the undimmed cover.
             let tint = white(a).lerp_to_gamma(Color32::from_rgba_premultiplied((238. * a) as u8, (238. * a) as u8, (238. * a) as u8, (140. * a) as u8), yk);
             egui::Image::new(sized(tex, 1.)).fit_to_exact_size(back.size()).uv(backdrop_uv(fill_anchor(full), back)).corner_radius(rad(round)).tint(tint).paint_at(ui, back);
@@ -584,8 +614,7 @@ impl App {
             // The live copy goes with its video, so it only fades in; the cover's light fades back in under it when it stops.
             let live = live_glow;
             let room = (1. - milk_k) * seen;
-            let urls = [self.im.art.1.as_deref().filter(|_| fade < 1.).map(|u| (u, 1.)), self.im.art.0.as_deref().map(|u| (u, fade))];
-            for (u, a) in urls.into_iter().flatten() {
+            for (u, a) in covers.iter().map(|(u, k)| (u.as_str(), *k)) {
                 let k = crate::gfx::cover_shown(&ctx, u, art.size());
                 if let Some(tex) = ambient_cover(&ctx, u, art.size()) {
                     glow(&p, tex, art, k * a * room * (1. - lv));
@@ -630,11 +659,13 @@ impl App {
             ui.set_clip_rect(ctx.content_rect());
         }
         shadow(&ui.painter().clone(), art, r, 12, 40, (110. * card.map_or(t, |c| c.fade)) as u8);
-        if let Some(u) = self.im.art.1.as_deref().filter(|_| fade < 1. && self.im.art.0.is_some()) {
-            paint_cover(ui, u, art, rad(r), Color32::WHITE);
-        }
-        match &self.im.art.0 {
-            Some(u) => paint_cover(ui, u, art, rad(r), white(if self.im.art.1.is_some() { ease_in_out(fade) } else { 1. })),
+        match covers.split_last() {
+            Some(((u, k), under)) => {
+                for (u, k) in under {
+                    paint_cover(ui, u, art, rad(r), Color32::WHITE.gamma_multiply(ease_in_out(*k)));
+                }
+                paint_cover(ui, u, art, rad(r), white(if under.is_empty() { 1. } else { ease_in_out(*k) }));
+            }
             None => {
                 p.rect_filled(art, rad(r), th.s3);
                 icon(ui, icon!("song"), art.center(), 96. * s, th.tf);
@@ -692,11 +723,9 @@ impl App {
                 let mut region = App::region(ui, clip);
                 region.set_opacity(t * la);
                 let edge = cur.filter(|_| !youtube && vk == 0.).map(|tex| (tex, full, fill_anchor(full)));
-                std::mem::swap(&mut self.pl.lyr_anim, &mut self.im.anim);
-                std::mem::swap(&mut self.pl.scroll, &mut self.im.scroll);
+                self.im.swap_lyrics(&mut self.pl);
                 self.lyrics_view(&mut region, body, clip, th, t * la, size, true, edge);
-                std::mem::swap(&mut self.pl.lyr_anim, &mut self.im.anim);
-                std::mem::swap(&mut self.pl.scroll, &mut self.im.scroll);
+                self.im.swap_lyrics(&mut self.pl);
             }
         }
 
@@ -1074,6 +1103,9 @@ impl App {
         if video {
             items.push((4, icon!("vid"), self.video_on));
         }
+        if video && self.video_on {
+            items.push((7, icon!("expand"), false));
+        }
         if self.opts.viz_style > 0 {
             items.push((5, icon!("viz"), self.im.viz));
         }
@@ -1102,6 +1134,7 @@ impl App {
                 3 => self.pl.toggle_repeat(),
                 4 => self.video_on = !self.video_on,
                 5 => self.im.viz = !self.im.viz,
+                7 => self.set_cinema(ui.ctx(), true),
                 _ => self.im.desk_to = true,
             }
         }
@@ -1131,11 +1164,7 @@ impl App {
         let mut menu = None;
         if q > 0.5 {
             let area = Rect::from_min_max(at(20., 96.), at(rect.width() - 20., 312.));
-            // ponytail: follows the finger without a fling; the full screen's queue has one.
-            if ui.interact(area, ui.scope_id().with("card-q-drag"), Sense::drag()).dragged() {
-                let dy = crate::phone::scroll::dy(&ctx);
-                ctx.input_mut(|i| i.smooth_scroll_delta.y += dy);
-            }
+            touch_scroll(ui, area, "card-q-drag");
             let mut list = App::region(ui, area);
             list.set_opacity(a * (2. * q - 1.));
             menu = self.immersive_queue(&mut list, area, 0.9, true);
@@ -1186,7 +1215,7 @@ impl App {
     /// Rows are one size whatever is playing, so the list never rescales under the reader. Scrolled by hand rather
     /// than by a `ScrollArea`, so a song change glides to the new song.
     // ponytail: no drag-to-reorder here; the side player's queue has it.
-    fn immersive_queue(&mut self, ui: &mut egui::Ui, area: Rect, s: f32, youtube: bool) -> Option<(egui::Pos2, Target)> {
+    pub(super) fn immersive_queue(&mut self, ui: &mut egui::Ui, area: Rect, s: f32, youtube: bool) -> Option<(egui::Pos2, Target)> {
         let (n, cur) = (self.pl.queue.len(), self.pl.cur);
         if n == 0 {
             ui.painter().text(area.left_top() + vec2(8., 20.), Align2::LEFT_CENTER, "Nothing in the queue", font(14. * s), white(0.7));
@@ -1253,7 +1282,7 @@ impl App {
             if let (true, Some(pos)) = (resp.secondary_clicked(), resp.interact_pointer_pos()) {
                 menu = Some((pos, target()));
             }
-            if resp.clicked() && i != cur {
+            if resp.clicked() && i != cur && !crate::phone::player::caught(&ctx) {
                 play = Some(i);
             }
         }

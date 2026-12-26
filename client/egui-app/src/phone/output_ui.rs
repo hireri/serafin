@@ -128,8 +128,9 @@ type Entry = (String, &'static str, bool);
 #[derive(Clone)]
 struct CaptionSwap {
     cur: Entry,
-    prev: Option<Entry>,
     at: f64,
+    /// On their way out: the entry, the height and alpha it left from, and when.
+    out: Vec<(Entry, f32, f32, f64)>,
 }
 
 /// Icon and name, centred on `at`; crossfades cleanly when the active output changes. A tap opens the sheet.
@@ -145,24 +146,19 @@ pub fn caption(ui: &mut Ui, t: &Theme, at: Pos2, max_w: f32, user: Option<&str>,
     };
     let time = ctx.input(|i| i.time);
     let swap_id = Id::NULL.with("output-cap-swap");
-    let mut swap = ctx.data(|d| d.get_temp::<CaptionSwap>(swap_id)).unwrap_or_else(|| CaptionSwap { cur: now.clone(), prev: None, at: time - 1.0 });
+    let mut swap = ctx.data(|d| d.get_temp::<CaptionSwap>(swap_id)).unwrap_or_else(|| CaptionSwap { cur: now.clone(), at: time - 1.0, out: vec![] });
+    let k = |t0: f64| if crate::gfx::reduced_motion() { 1.0 } else { ease_out(((time - t0) as f32 / 0.18).clamp(0.0, 1.0)) };
     if swap.cur != now {
-        swap.prev = Some(std::mem::replace(&mut swap.cur, now));
+        let p = k(swap.at);
+        swap.out.push((std::mem::replace(&mut swap.cur, now), 4. * (1. - p), p, time));
         swap.at = time;
-        ctx.data_mut(|d| d.insert_temp(swap_id, swap.clone()));
     }
-    let p = if swap.prev.is_some() {
-        let raw = if crate::gfx::reduced_motion() { 1.0 } else { ((time - swap.at) as f32 / 0.18).clamp(0.0, 1.0) };
-        if raw < 1.0 {
-            ctx.request_repaint();
-        } else {
-            swap.prev = None;
-            ctx.data_mut(|d| d.insert_temp(swap_id, swap.clone()));
-        }
-        ease_out(raw)
-    } else {
-        1.0
-    };
+    let p = k(swap.at);
+    swap.out.retain(|o| k(o.3) < 1.);
+    if p < 1. || !swap.out.is_empty() {
+        ctx.request_repaint();
+    }
+    ctx.data_mut(|d| d.insert_temp(swap_id, swap.clone()));
 
     let f = font(12.);
     let w = text_w(ui.painter(), &swap.cur.0, f.clone()).min(max_w - 40.);
@@ -203,12 +199,11 @@ pub fn caption(ui: &mut Ui, t: &Theme, at: Pos2, max_w: f32, user: Option<&str>,
         ui.set_clip_rect(prev_clip);
     };
 
-    if let Some((old_name, old_ic, old_other)) = &swap.prev {
-        draw_entry(old_name, old_ic, *old_other, -4. * p, 1. - p);
-        draw_entry(&swap.cur.0, swap.cur.1, swap.cur.2, 4. * (1. - p), p);
-    } else {
-        draw_entry(&swap.cur.0, swap.cur.1, swap.cur.2, 0., 1.);
+    for ((name, ic, other), dy, a, t0) in &swap.out {
+        let q = k(*t0);
+        draw_entry(name, ic, *other, eframe::egui::lerp(*dy..=-4., q), a * (1. - q));
     }
+    draw_entry(&swap.cur.0, swap.cur.1, swap.cur.2, 4. * (1. - p), p);
 
     if hit.clicked() {
         #[cfg(target_os = "android")]

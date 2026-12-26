@@ -48,7 +48,7 @@ impl App {
         let full_rect = crate::liquid::popover_anchor(scr, self.eq_btn, vec2(W, h));
         if open {
             let close_hit = !naming && ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !full_rect.contains(p) && !self.eq_btn.contains(p)));
-            if self.palette.is_some() || self.ctx_menu.is_some() || close_hit || (!naming && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))) {
+            if self.palette_live() || self.ctx_menu.is_some() || close_hit || (!naming && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))) {
                 self.eq_open = None;
                 if !liquid {
                     return;

@@ -78,6 +78,8 @@ pub struct Dock {
     pub t0: f64,
     /// Page slide in progress: (the page on top, the one under it).
     pub slide: Option<(crate::app::Loc, crate::app::Loc)>,
+    /// A page that was still sliding out when the slide was taken over: it carries on by itself.
+    pub ghost: Option<(crate::app::Loc, super::motion::Spring)>,
     /// History length last frame, which tells a push from a pop.
     pub depth: usize,
     /// Page depth last frame while searching: going deeper from the results means the query was used.

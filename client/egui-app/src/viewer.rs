@@ -110,13 +110,14 @@ impl Viewer {
 
 impl App {
     pub fn open_viewer(&mut self, ctx: &Context, url: &str, title: &str, from: Rect, radius: f32) {
+        // Caught on its way back: turn round from where it is.
+        if let Some(v) = self.viewer.as_mut().filter(|v| v.closing && v.url == url) {
+            v.closing = false;
+            return ctx.request_repaint();
+        }
         // Seed the tween at 0 so the first frame starts on the hero.
-        ctx.data_mut(|d| {
-            d.remove::<(f32, f32, f64)>(anim_id());
-            d.remove::<(f32, f32, f64)>(base_id());
-        });
-        tween(ctx, anim_id(), 0., 1., ease_out_soft);
-        tween(ctx, base_id(), 0., 1., ease_out_soft);
+        tween_set(ctx, anim_id(), 0.);
+        tween_set(ctx, base_id(), 0.);
         self.ctx_menu = None;
         self.viewer = Some(Viewer { url: url.into(), title: title.into(), page: (self.route, self.sel.clone()), from, radius, k: 0., closing: false, menu: None });
     }
@@ -140,11 +141,11 @@ impl App {
             let base = tween(ctx, base_id(), 1., secs, ease_out_soft);
             let k = base * (1. - 0.25 * peek);
             // Seed the close/cancel tween at the peeked progress so releasing back doesn't snap to 1.
-            ctx.data_mut(|d| d.insert_temp(anim_id(), (k, k, f64::NEG_INFINITY)));
+            tween_set(ctx, anim_id(), k);
             k
         } else {
             let k = tween(ctx, anim_id(), if v.closing { 0. } else { 1. }, secs, ease_out_soft);
-            ctx.data_mut(|d| d.insert_temp(base_id(), (k, k, f64::NEG_INFINITY)));
+            tween_set(ctx, base_id(), k);
             k
         };
         // Dropped after this frame's overlay is drawn: the page skipped its own art while the viewer was up, so dropping it here
@@ -184,10 +185,13 @@ impl App {
         let mut dismiss = false;
         let mut right = None;
         let mut picked = None;
-        crate::phone::scroll::block(ctx, scr, true);
+        let live = !v.closing;
+        if live {
+            crate::phone::scroll::block(ctx, scr, true);
+        }
         // No fade-in of its own: the hero it replaces vanishes at once, so a fading area reads as a blink.
-        Area::new(Id::unique("viewer")).order(Order::Foreground).fixed_pos(scr.min).fade_in(false).show(ctx, |ui| {
-            let r = ui.allocate_rect(scr, Sense::click_and_drag()); // also keeps clicks and the wheel off the page
+        Area::new(Id::unique("viewer")).order(Order::Foreground).fixed_pos(scr.min).fade_in(false).interactable(live).show(ctx, |ui| {
+            let r = ui.allocate_rect(scr, if live { Sense::click_and_drag() } else { Sense::hover() }); // also keeps clicks and the wheel off the page
             ui.painter().rect_filled(scr, 0., Color32::from_black_alpha((215. * k) as u8));
             shadow(ui.painter(), rect, corners.nw as f32, 16, 40, (lerp(71.0..=120., k) * shown) as u8);
             let tex = big.unwrap_or(small);

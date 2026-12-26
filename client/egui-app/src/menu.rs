@@ -419,6 +419,8 @@ impl App {
             closing(ctx, &self.t, "pl-pick");
             return;
         };
+        // A playlist made since the library was last on screen has to be in the list.
+        self.sync_library(ctx);
         let targets = self.playlist_targets(&tracks);
         let names: Vec<String> = targets.iter().map(|s| self.sources.name(s)).collect();
         let many = targets.len() > 1;
