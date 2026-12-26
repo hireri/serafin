@@ -1,5 +1,5 @@
 name: canary
-# Live smoke test of the YouTube side (search, home, stream resolve + first bytes). Runs daily because YouTube changes without warning;
+# Live smoke test of the YouTube side (stream resolve + first bytes). Runs daily because YouTube changes without warning;
 # the innertubex bump workflow also dispatches it on its branch before anyone merges a new version.
 on:
   schedule:

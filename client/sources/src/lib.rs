@@ -14,6 +14,10 @@ mod types;
 
 pub use types::*;
 
+/// A page in the host's own browser: `(url, script, repeat every ms, timeout ms)`. The script runs after the page loads and
+/// hands its result to `W.done(string)`; `None` when none came.
+pub type Web = dyn Fn(&str, &str, u64, u64) -> Option<String> + Send + Sync;
+
 pub trait Source: Send + Sync {
     /// Connectivity and credentials check; may sign in again.
     fn test(&self) -> Result<Account>;

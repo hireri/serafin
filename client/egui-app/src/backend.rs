@@ -130,18 +130,10 @@ fn daemon_command() -> Command {
     cmd
 }
 
-/// The Kotlin daemon runs inside this process (DaemonService) and publishes its port and token in a file.
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
-fn android_handshake() -> Result<(String, String), String> {
-    let path = data_dir().join("daemon.json");
-    for _ in 0..300 {
-        if let Ok(text) = std::fs::read_to_string(&path) {
-            let v: serde_json::Value = serde_json::from_str(text.trim()).map_err(|e| format!("bad handshake {text:?}: {e}"))?;
-            return Ok((format!("http://127.0.0.1:{}", v["port"]), v["token"].as_str().unwrap_or_default().to_string()));
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
-    Err("the daemon service did not start".into())
+/// The `{"port":..,"token":..}` line the daemon (on Android, its video server) announces itself with.
+fn handshake(line: &str) -> Result<(String, String), String> {
+    let v: serde_json::Value = serde_json::from_str(line.trim()).map_err(|e| format!("bad handshake {line:?}: {e}"))?;
+    Ok((format!("http://127.0.0.1:{}", v["port"]), v["token"].as_str().unwrap_or_default().to_string()))
 }
 
 fn engine() -> &'static Arc<Engine> {
@@ -151,13 +143,19 @@ fn engine() -> &'static Arc<Engine> {
             call: Box::new(ask_daemon),
             // On Android it is part of the app and always there.
             running: Box::new(|| cfg!(target_os = "android") || CONN.get().is_some_and(Result::is_ok)),
-            has_browser: cfg!(target_os = "android"),
+            #[cfg(target_os = "android")]
+            web: Some(Arc::new(crate::android::web)),
+            #[cfg(not(target_os = "android"))]
+            web: None,
         };
         Engine::new(data_dir(), login_helper(), java)
     })
 }
 
+#[cfg_attr(target_os = "android", allow(unreachable_code))]
 fn ask_daemon(method: &str, path: &str, body: Option<&serde_json::Value>) -> Result<serde_json::Value, String> {
+    #[cfg(target_os = "android")]
+    return crate::android::ask_daemon(method, path, body);
     let (url, token) = conn()?;
     let r = ureq::request(method, &format!("{url}{path}")).set("X-Metrolist-Token", token);
     let r = match body {
@@ -173,11 +171,11 @@ fn ask_daemon(method: &str, path: &str, body: Option<&serde_json::Value>) -> Res
 }
 
 /// Blocking on first call: starts the daemon and reads its `{"port":..,"token":..}` handshake line.
+#[cfg_attr(target_os = "android", allow(unreachable_code))]
 fn conn() -> Result<&'static (String, String), String> {
     CONN.get_or_init(|| {
-        if cfg!(target_os = "android") {
-            return android_handshake();
-        }
+        #[cfg(target_os = "android")]
+        return handshake(&crate::android::video_server()?);
         let mut child = daemon_command().env("METROLIST_LOG", "1").env("SERAFIN_EXIT_ON_STDIN_EOF", "1").env("SERAFIN_POTOKEN_HELPER", potoken_helper()).env("SERAFIN_LOGIN_HELPER", login_helper()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(log_file()).spawn().map_err(|e| format!("cannot start daemon: {e}"))?;
         let mut line = String::new();
         BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).map_err(|e| e.to_string())?;
@@ -188,8 +186,7 @@ fn conn() -> Result<&'static (String, String), String> {
             return Err(format!("daemon exited at startup: {}", tail.into_iter().rev().collect::<Vec<_>>().join(" | ")));
         }
         *DAEMON.lock().unwrap() = Some(child);
-        let v: serde_json::Value = serde_json::from_str(line.trim()).map_err(|e| format!("bad handshake {line:?}: {e}"))?;
-        Ok((format!("http://127.0.0.1:{}", v["port"]), v["token"].as_str().unwrap_or_default().to_string()))
+        handshake(&line)
     })
     .as_ref()
     .map_err(Clone::clone)

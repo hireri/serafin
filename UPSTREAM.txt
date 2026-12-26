@@ -7,14 +7,13 @@ Keep a clone of Metrolist next to this repo for reference, and port from it by h
 
 Vendored from Metrolist v13.7.0 (commit e6fea3b), unmodified at the time of copying
   innertube/src/main/kotlin    upstream's :innertube module (YouTube API wrapper, models, pages)
-  upstream/src/main/kotlin     lyrics providers (lrclib, kugou, paxsenix, betterlyrics, lyrics/), the Last.fm client,
-                               preference keys (music/constants), InnerTubeXPlayer, PoTokenResult
+  upstream/src/main/kotlin     preference keys (music/constants), InnerTubeXPlayer, PoTokenResult
   gradle/libs.versions.toml    version catalog; gradlew and gradle/wrapper come from there too
 Our own code
   shims/      source-compatible stand-ins for the Android/Timber/DataStore symbols the vendored files touch.
               Now that the files are ours, prefer editing them to remove the dependency over growing a shim.
-  upstream/src, daemon/   adapters and the Ktor HTTP API on 127.0.0.1 (random port + per-run token),
-              credential store, YouTube/Spotify/Last.fm auth, services.
+  daemon/     YouTube stream and video resolution for the Rust engine (client/engine), which has everything else: a
+              Ktor server on 127.0.0.1 (random port + per-run token); on Android a direct JNI call, the server only for video.
   client/     Rust: serafin-login (wry popup) and serafin (the app, egui).
 Ported from BitChord (kushagrasinghx/BitChord, GPL-3.0) at commit 7f45c768
   daemon/.../PoTokenJs.kt   the PoToken page and its JavaScript helpers (PoTokenPage.kt, JavaScriptUtil.kt)

@@ -81,7 +81,10 @@ class WebViewPage private constructor(private val webView: WebView) : PoToken.Js
     }
 }
 
-/** Android's [dev.metrolist.desktop.WebTask]: a throwaway WebView on the app's shared cookie jar, so it sees the sign-ins done in [Login]. */
+/**
+ * Loads [url] and runs [script] after each page load (and every [repeatMs] if > 0); the script hands back its result with
+ * `W.done(string)`. Null on timeout. A throwaway WebView on the app's shared cookie jar, so it sees the sign-ins done in [Login].
+ */
 @SuppressLint("SetJavaScriptEnabled")
 suspend fun webTask(context: Context, url: String, script: String, repeatMs: Long, timeoutMs: Long): String? {
     val main = Handler(Looper.getMainLooper())

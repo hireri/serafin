@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Live smoke test of the YouTube side, anonymous: search, home, resolve a stream, download its first bytes.
+"""Live smoke test of the YouTube side, anonymous: resolve a stream, download its first bytes.
 Needs the daemon built (./gradlew :daemon:installDist). Exits non-zero with the failing step. Used by the canary workflow."""
-import json, os, queue, subprocess, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request
+import json, os, queue, subprocess, sys, tempfile, threading, time, urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DAEMON = os.path.join(ROOT, "daemon", "build", "install", "daemon", "bin", "daemon")
@@ -40,18 +40,6 @@ def main():
     cfg = tempfile.mkdtemp(prefix="serafin-canary-")
     p, base, token = start(cfg)
     try:
-        def search():
-            r = call(base, token, "/youtube/search?q=" + urllib.parse.quote("daft punk get lucky"))
-            assert r and r[0]["id"], "no results"
-            return f"{len(r)} results, first {r[0]['title']!r}"
-        check("search", search)
-
-        def home():
-            r = call(base, token, "/youtube/home")
-            assert r and any(s["items"] for s in r), "no shelves"
-            return f"{len(r)} shelves"
-        check("home", home)
-
         def stream():
             s = call(base, token, "/stream/dQw4w9WgXcQ")
             assert s["url"], "no stream url"
