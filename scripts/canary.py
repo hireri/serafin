@@ -1,10 +1,21 @@
 #!/usr/bin/env python3
-"""Live smoke test of the YouTube side, anonymous: search, home, resolve a stream, download its first bytes.
-Needs the daemon built (./gradlew :daemon:installDist). Exits non-zero with the failing step. Used by the canary workflow."""
+"""Live smoke test of the YouTube side, anonymous: search and home through the Rust engine, then resolve a stream through the
+daemon and download its first bytes. Needs both built (./gradlew :daemon:installDist; cargo build -p serafin-engine --example serve,
+which this runs if missing). Exits non-zero with the failing step. Used by the canary workflow."""
 import json, os, queue, subprocess, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DAEMON = os.path.join(ROOT, "daemon", "build", "install", "daemon", "bin", "daemon")
+CLIENT = os.path.join(ROOT, "client")
+
+
+def start_engine(cfg):
+    subprocess.run(["cargo", "build", "-p", "serafin-engine", "--example", "serve"], cwd=CLIENT, check=True)
+    target = os.environ.get("CARGO_TARGET_DIR", os.path.join(CLIENT, "target"))
+    # The second argument is the sign-in helper, which nothing anonymous runs.
+    p = subprocess.Popen([os.path.join(target, "debug", "examples", "serve"), os.path.join(cfg, "engine"), "unused"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    url, token = p.stdout.readline().split()
+    return p, url, token
 
 
 def start(cfg):
@@ -39,15 +50,17 @@ def check(name, fn, tries=2):
 def main():
     cfg = tempfile.mkdtemp(prefix="serafin-canary-")
     p, base, token = start(cfg)
+    engine, rust, key = start_engine(cfg)
     try:
         def search():
-            r = call(base, token, "/youtube/search?q=" + urllib.parse.quote("daft punk get lucky"))
-            assert r and r[0]["id"], "no results"
-            return f"{len(r)} results, first {r[0]['title']!r}"
+            r = call(rust, key, "/mix/search?q=" + urllib.parse.quote("daft punk get lucky"))
+            found = [t for t in r if t.get("source") == "youtube"]
+            assert found, f"no YouTube results in {len(r)}"
+            return f"{len(found)} results, first {found[0]['title']!r}"
         check("search", search)
 
         def home():
-            r = call(base, token, "/youtube/home")
+            r = call(rust, key, "/mix/home?layout=separate")
             assert r and any(s["items"] for s in r), "no shelves"
             return f"{len(r)} shelves"
         check("home", home)
@@ -68,6 +81,7 @@ def main():
         raise
     finally:
         p.kill()
+        engine.kill()
 
 
 main()

@@ -4,6 +4,7 @@
 //! Tokens come from the caller's [`Mint`] (librespot, see [`helper_mint`]). The saved login never rotates, so there is
 //! nothing to hand back for storing; a login Spotify refuses shows up as [`Error::Auth`].
 
+use crate::Held;
 use crate::*;
 use md5::{Digest, Md5};
 use serde_json::{json, Value};
@@ -194,7 +195,7 @@ fn image_id(url: &str) -> Option<&str> {
 
 impl Inner {
     fn signed_in(&self) -> bool {
-        self.config.secret.is_some() && !self.tokens.lock().unwrap().refused
+        self.config.secret.is_some() && !self.tokens.held().refused
     }
 
     fn tokens(&self, recheck: bool) -> Result<Tokens> {
@@ -202,7 +203,7 @@ impl Inner {
             return Err(Error::Auth);
         }
         // Held while minting, so only one mint runs.
-        let mut state = self.tokens.lock().unwrap();
+        let mut state = self.tokens.held();
         if state.refused {
             return Err(Error::Auth);
         }
@@ -257,7 +258,7 @@ impl Inner {
                 if code == 429 {
                     let secs = r.header("Retry-After").and_then(|s| s.parse().ok()).unwrap_or(1u64).min(30);
                     let until = Instant::now() + Duration::from_secs(secs);
-                    let mut blocked = self.blocked_until.lock().unwrap();
+                    let mut blocked = self.blocked_until.held();
                     *blocked = Some(blocked.map_or(until, |b| b.max(until)));
                 }
                 Ok(r)
@@ -281,30 +282,30 @@ impl Inner {
     /// A fresh answer is reused; a stale one is returned at once and asked again behind it; nothing is sent while
     /// Spotify says to wait.
     fn gated(self: &Arc<Self>, key: String, keep: Duration, fetch: impl FnOnce(&Inner) -> Result<Value> + Send + 'static) -> Result<Value> {
-        let old = self.answers.lock().unwrap().get(&key).cloned();
+        let old = self.answers.held().get(&key).cloned();
         let Some((at, value)) = old else { return self.fetch(key, fetch) };
-        if at.elapsed().unwrap_or_default() >= keep && self.refreshing.lock().unwrap().insert(key.clone()) {
+        if at.elapsed().unwrap_or_default() >= keep && self.refreshing.held().insert(key.clone()) {
             let inner = self.clone();
             std::thread::spawn(move || {
                 let _ = inner.fetch(key.clone(), fetch);
-                inner.refreshing.lock().unwrap().remove(&key);
+                inner.refreshing.held().remove(&key);
             });
         }
         Ok(value)
     }
 
     fn fetch(&self, key: String, fetch: impl FnOnce(&Inner) -> Result<Value>) -> Result<Value> {
-        let wait = self.blocked_until.lock().unwrap().and_then(|b| b.checked_duration_since(Instant::now()));
+        let wait = self.blocked_until.held().and_then(|b| b.checked_duration_since(Instant::now()));
         if let Some(wait) = wait.filter(|w| !w.is_zero()) {
             return Err(Error::Server(format!("Spotify asked Serafin to slow down. Try again in {} s.", wait.as_secs() + 1)));
         }
         let (count, free) = &self.in_flight;
-        *free.wait_while(count.lock().unwrap(), |n| *n >= 6).unwrap() += 1;
+        *free.wait_while(count.held(), |n| *n >= 6).unwrap_or_else(std::sync::PoisonError::into_inner) += 1;
         let value = fetch(self);
-        *count.lock().unwrap() -= 1;
+        *count.held() -= 1;
         free.notify_one();
         let value = value?;
-        let mut answers = self.answers.lock().unwrap();
+        let mut answers = self.answers.held();
         if answers.len() > 200 {
             answers.clear();
         }
@@ -324,7 +325,7 @@ impl Inner {
         // A snapshot counts as an answer from when it was written, so a restart shows it and asks again behind it.
         if let Some(f) = &file {
             let read = || Some((std::fs::metadata(f).ok()?.modified().ok()?, serde_json::from_slice(&std::fs::read(f).ok()?).ok()?));
-            let mut answers = self.answers.lock().unwrap();
+            let mut answers = self.answers.held();
             if !answers.contains_key(&key) {
                 if let Some(saved) = read() {
                     answers.insert(key.clone(), saved);
@@ -388,7 +389,7 @@ impl Inner {
         let duration = if e["trackDuration"].is_null() { &e["duration"] } else { &e["trackDuration"] };
         let thumbnail = image(&of["coverArt"]["sources"]).or_else(|| album?.thumbnail.clone());
         if let Some(cover) = thumbnail.as_deref().and_then(image_id) {
-            self.covers.lock().unwrap().insert(id.clone(), cover.into());
+            self.covers.held().insert(id.clone(), cover.into());
         }
         Some(Track {
             id,
@@ -995,7 +996,7 @@ impl Lyrics for Spotify {
             return None;
         }
         // A row read this run remembers its cover; a restored queue only has the thumbnail, whose last segment is the image id.
-        let known = self.inner.covers.lock().unwrap().get(id).cloned();
+        let known = self.inner.covers.held().get(id).cloned();
         let cover = known.or_else(|| cover?.rsplit('/').next().filter(|c| !c.is_empty()).map(enc));
         let image = cover.map(|c| format!("/image/spotify:image:{c}")).unwrap_or_default();
         let path = format!("/color-lyrics/v2/track/{}{image}?format=json&vocalRemoval=false&market=from_token", enc(id));

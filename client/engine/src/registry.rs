@@ -1,5 +1,6 @@
 //! The configured sources: their order (also which copy of a duplicate wins), and turning configs into live ones.
 
+use serafin_sources::Held;
 use crate::store::{Creds, SourceConfig, Store};
 use crate::syncplay::SyncPlay;
 use crate::{say, Java, Result};
@@ -167,12 +168,12 @@ impl Registry {
 
     /// Also for a source that is off, which only the settings and sign-in pages may ask for.
     pub fn live(&self, c: &SourceConfig) -> Result<Arc<Live>> {
-        if let Some(l) = self.live.lock().unwrap().get(&c.id) {
+        if let Some(l) = self.live.held().get(&c.id) {
             return Ok(l.clone());
         }
         let l = Arc::new(self.build(c)?);
         // Another thread may have built it meanwhile; everyone must share one, as it holds the session.
-        Ok(self.live.lock().unwrap().entry(c.id.clone()).or_insert(l).clone())
+        Ok(self.live.held().entry(c.id.clone()).or_insert(l).clone())
     }
 
     /// The proxy is for YouTube only: a server at home must stay reachable.
@@ -230,14 +231,14 @@ impl Registry {
 
     /// Forgets the live source, to be built again from its config.
     pub fn drop(&self, id: &str) {
-        let old = self.live.lock().unwrap().remove(id);
-        self.tested.lock().unwrap().remove(id);
+        let old = self.live.held().remove(id);
+        self.tested.held().remove(id);
         drop(old);
     }
 
     pub fn status(&self, c: &SourceConfig) -> Value {
         let live = self.live(c).ok();
-        let tested = self.tested.lock().unwrap().get(&c.id).cloned();
+        let tested = self.tested.held().get(&c.id).cloned();
         let status = tested.as_ref().map_or("unchecked", |t| if t.ok { "ok" } else { "error" });
         let t = tested.unwrap_or_default();
         json!({
@@ -258,7 +259,7 @@ impl Registry {
     pub fn test(&self, id: &str) -> Result<Value> {
         let live = self.live(&self.config(id)?)?;
         let t = test(&*live.source);
-        self.tested.lock().unwrap().insert(id.into(), t.clone());
+        self.tested.held().insert(id.into(), t.clone());
         Ok(t.json())
     }
 

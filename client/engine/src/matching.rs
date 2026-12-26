@@ -1,5 +1,6 @@
 //! Whether two listings from different services are the same recording.
 
+use serafin_sources::Held;
 use crate::store::{now_ms, replace};
 use serafin_sources::Track;
 use serde::{Deserialize, Serialize};
@@ -151,20 +152,20 @@ impl Matches {
 
     /// `Some(None)` when it is known not to be there.
     pub fn get(&self, key: &str) -> Option<Option<Track>> {
-        let entries = self.entries.lock().unwrap();
+        let entries = self.entries.held();
         let e = entries.entries.get(key)?;
         (e.track.is_some() || now_ms().saturating_sub(e.at) < MISS_MS).then(|| e.track.clone())
     }
 
     pub fn put(self: &Arc<Self>, key: String, track: Option<Track>) {
-        self.entries.lock().unwrap().entries.insert(key, Entry { track, at: now_ms() });
+        self.entries.held().entries.insert(key, Entry { track, at: now_ms() });
         // Matches come in bursts, so one save covers a couple of seconds of them.
-        if !std::mem::replace(&mut *self.saving.lock().unwrap(), true) {
+        if !std::mem::replace(&mut *self.saving.held(), true) {
             let me = self.clone();
             std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_secs(2));
-                *me.saving.lock().unwrap() = false;
-                let bytes = serde_json::to_vec(&*me.entries.lock().unwrap());
+                *me.saving.held() = false;
+                let bytes = serde_json::to_vec(&*me.entries.held());
                 if let Err(e) = bytes.map_err(|e| e.to_string()).and_then(|b| replace(&me.file, &b)) {
                     eprintln!("matches: {e}");
                 }

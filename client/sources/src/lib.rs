@@ -10,6 +10,17 @@ pub mod navidrome;
 pub mod soundcloud;
 pub mod spotify;
 pub mod youtube;
+
+/// `lock()` that carries on after a thread crashed while holding it, so one crash doesn't become one on every later call.
+pub trait Held<T> {
+    fn held(&self) -> std::sync::MutexGuard<'_, T>;
+}
+
+impl<T> Held<T> for std::sync::Mutex<T> {
+    fn held(&self) -> std::sync::MutexGuard<'_, T> {
+        self.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
 mod types;
 
 pub use types::*;

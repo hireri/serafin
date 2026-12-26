@@ -1,3 +1,4 @@
+use serafin_sources::Held;
 use super::Play;
 use crate::store::{self, AppKey, Pref, Store};
 use crate::{enc, say, Result};
@@ -122,7 +123,7 @@ impl LastFm {
     }
 
     fn forget(&self) {
-        *self.pending.lock().unwrap() = None;
+        *self.pending.held() = None;
         self.avatar_tried.store(false, Ordering::SeqCst);
     }
 
@@ -172,12 +173,12 @@ impl LastFm {
         }
         let (_, reply) = self.call("auth.getToken", &[])?;
         let token = reply["token"].as_str().ok_or_else(|| shown(reply["message"].as_str()).unwrap_or_else(|| say("Last.fm is unreachable")))?;
-        *self.pending.lock().unwrap() = Some(token.to_string());
+        *self.pending.held() = Some(token.to_string());
         Ok(json!({ "url": format!("https://www.last.fm/api/auth/?api_key={}&token={}", enc(&key), enc(token)) }))
     }
 
     pub fn finish(&self) -> Result<Value> {
-        let token = self.pending.lock().unwrap().clone().ok_or("Start the sign-in first")?;
+        let token = self.pending.held().clone().ok_or("Start the sign-in first")?;
         let unconfirmed = "Last.fm has not confirmed the sign-in yet: approve it in your browser, then try again";
         let (_, reply) = self.call("auth.getSession", &[("token", token)]).map_err(|_| say(unconfirmed))?;
         let (Some(session), Some(username)) = (reply["session"]["key"].as_str(), reply["session"]["name"].as_str()) else {

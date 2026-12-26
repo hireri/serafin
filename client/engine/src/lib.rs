@@ -20,6 +20,7 @@ pub mod settings;
 pub mod store;
 pub mod syncplay;
 
+use serafin_sources::Held;
 use serafin_sources::ItemKind;
 use serde_json::Value;
 use std::path::PathBuf;
@@ -115,6 +116,11 @@ fn kind_of(name: &str) -> Result<ItemKind> {
     })
 }
 
+/// Turns a crash inside `job` into an ordinary error, so the app says so and keeps playing.
+fn guard<T>(job: impl FnOnce() -> std::result::Result<T, String>) -> std::result::Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)).unwrap_or_else(|_| Err("Something went wrong inside Serafin. The log has the details.".into()))
+}
+
 /// Runs `job` for every item at once. One that isn't done within `limit` is `None`, and is left to finish on its own.
 fn fan<A: Send + 'static, T: Send + 'static>(items: Vec<A>, limit: Duration, job: impl Fn(A) -> T + Send + Sync + 'static) -> Vec<Option<T>> {
     let (job, deadline) = (Arc::new(job), Instant::now() + limit);
@@ -142,14 +148,14 @@ struct Gate(Mutex<(Option<Instant>, u32)>);
 impl Gate {
     fn run<T>(&self, job: impl FnOnce() -> serafin_sources::Result<T>) -> serafin_sources::Result<T> {
         let start = {
-            let mut g = self.0.lock().unwrap();
+            let mut g = self.0.held();
             let start = g.0.map_or_else(Instant::now, |next| next.max(Instant::now()));
             g.0 = Some(start + Duration::from_millis(350));
             start
         };
         std::thread::sleep(start.saturating_duration_since(Instant::now()));
         let r = job();
-        let mut g = self.0.lock().unwrap();
+        let mut g = self.0.held();
         match &r {
             Ok(_) => g.1 = 0,
             // No network is not a request to slow down.
@@ -161,5 +167,21 @@ impl Gate {
             }
         }
         r
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_crash_is_an_error_and_its_lock_still_opens() {
+        let lock = Mutex::new(1);
+        let got: std::result::Result<(), String> = guard(|| {
+            let _held = lock.held();
+            panic!("boom")
+        });
+        assert!(got.unwrap_err().starts_with("Something went wrong"));
+        assert_eq!(*lock.held(), 1);
     }
 }

@@ -1,3 +1,4 @@
+use serafin_sources::Held;
 use super::lastfm::shown;
 use super::Play;
 use crate::store::{self, now_ms, Pref, Store};
@@ -147,7 +148,7 @@ impl ListenBrainz {
             "username": login.map(|l| l.username),
             "enabled": p.bool(ENABLED).unwrap_or(false),
             "nowPlaying": p.bool(NOW_PLAYING).unwrap_or(true),
-            "error": *self.error.lock().unwrap(),
+            "error": *self.error.held(),
         }))
     }
 
@@ -178,19 +179,19 @@ impl ListenBrainz {
             ("code_challenge_method", "S256"),
         ]);
         self.listen()?;
-        *self.error.lock().unwrap() = None;
-        *self.pending.lock().unwrap() = Some((state, verifier));
+        *self.error.held() = None;
+        *self.pending.held() = Some((state, verifier));
         Ok(json!({ "url": format!("{}/authorize?{query}", self.oauth) }))
     }
 
     /// Answers one `/callback`, then closes; gives up after 5 minutes, or when a new sign-in or a logout takes the slot.
     fn listen(self: &Arc<Self>) -> Result<()> {
-        let mut slot = self.listener.lock().unwrap();
+        let mut slot = self.listener.held();
         *slot = None;
         let busy = |_| format!("Port {} is in use, so ListenBrainz sign-in can't listen for the reply", self.port);
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, self.port)).map_err(busy)?;
         listener.set_nonblocking(true).map_err(say)?;
-        let mut starts = self.starts.lock().unwrap();
+        let mut starts = self.starts.held();
         *starts += 1;
         let number = *starts;
         *slot = Some((number, listener));
@@ -199,7 +200,7 @@ impl ListenBrainz {
             let deadline = Instant::now() + Duration::from_secs(300);
             loop {
                 let accepted = {
-                    let mut slot = this.listener.lock().unwrap();
+                    let mut slot = this.listener.held();
                     let Some((_, listener)) = slot.as_ref().filter(|s| s.0 == number) else { return };
                     if Instant::now() > deadline {
                         *slot = None;
@@ -245,7 +246,7 @@ impl ListenBrainz {
             return false;
         }
         {
-            let mut slot = self.listener.lock().unwrap();
+            let mut slot = self.listener.held();
             if slot.as_ref().is_some_and(|s| s.0 == number) {
                 *slot = None;
             }
@@ -269,7 +270,7 @@ impl ListenBrainz {
     pub fn reply(&self, query: &str) -> Result<()> {
         let result = self.finish(query);
         if let Err(e) = &result {
-            *self.error.lock().unwrap() = Some(e.clone());
+            *self.error.held() = Some(e.clone());
         }
         result
     }
@@ -277,7 +278,7 @@ impl ListenBrainz {
     fn finish(&self, query: &str) -> Result<()> {
         let get = |name: &str| query.split('&').filter_map(|p| p.split_once('=')).find(|p| p.0 == name).map(|p| decode(p.1));
         let (code, verifier) = {
-            let mut pending = self.pending.lock().unwrap();
+            let mut pending = self.pending.held();
             let Some((state, _)) = pending.as_ref() else { return Err("The sign-in took too long; start again".into()) };
             if get("state").as_ref() != Some(state) {
                 return Err("The sign-in reply didn't match; start again".into());
@@ -310,7 +311,7 @@ impl ListenBrainz {
 
     /// The access token, refreshed first when it is about to expire. Refresh tokens rotate, so the new one is saved at once.
     fn token(&self) -> Result<Option<String>> {
-        let _one = self.refresh.lock().unwrap();
+        let _one = self.refresh.held();
         let Some(mut login) = self.store.creds()?.listenbrainz else { return Ok(None) };
         if login.expires_at.saturating_sub(now_ms()) > 60_000 {
             return Ok(Some(login.access));
@@ -340,9 +341,9 @@ impl ListenBrainz {
     }
 
     pub fn logout(&self) -> Result<Value> {
-        *self.listener.lock().unwrap() = None;
-        *self.pending.lock().unwrap() = None;
-        *self.error.lock().unwrap() = None;
+        *self.listener.held() = None;
+        *self.pending.held() = None;
+        *self.error.held() = None;
         self.store.update(|c| c.listenbrainz = None)?;
         self.get()
     }

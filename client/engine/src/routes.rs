@@ -5,7 +5,7 @@ use crate::matching::{self, normalized, Wanted};
 use crate::registry::{Change, Live};
 use crate::scrobble::Play as Scrobble;
 use crate::store::now_ms;
-use crate::{fan, kind_of, lyrics, namespace as ns, radio, say, settings, within, Engine, Result};
+use crate::{guard, fan, kind_of, lyrics, namespace as ns, radio, say, settings, within, Engine, Result};
 use serafin_sources::{Error, Item, ItemKind, Page, Play, Playback, Playlists, Track};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -54,6 +54,10 @@ pub struct Song {
 
 impl Engine {
     pub fn call(self: &Arc<Self>, method: &str, path: &str, body: &Value) -> Result<Value> {
+        guard(|| self.route(method, path, body))
+    }
+
+    fn route(self: &Arc<Self>, method: &str, path: &str, body: &Value) -> Result<Value> {
         let (path, query) = path.split_once('?').unwrap_or((path, ""));
         let query: HashMap<&str, String> = query.split('&').filter_map(|p| p.split_once('=')).map(|(k, v)| (k, decode(v))).collect();
         let q = |k: &str| query.get(k).map_or("", String::as_str);
@@ -297,6 +301,10 @@ impl Engine {
 
     /// `kind` is album, artist or playlist; the bytes are a JPEG, PNG or WebP.
     pub fn set_image(&self, kind: &str, id: &str, mime: &str, bytes: &[u8]) -> Result<()> {
+        guard(|| self.upload(kind, id, mime, bytes))
+    }
+
+    fn upload(&self, kind: &str, id: &str, mime: &str, bytes: &[u8]) -> Result<()> {
         if !["image/jpeg", "image/png", "image/webp"].contains(&mime) {
             return Err("Use a JPEG, PNG or WebP image".into());
         }
@@ -502,7 +510,11 @@ impl Engine {
 
     /// Asks every provider at once and hands `on` each answer as it arrives: its place in the user's order (the song's
     /// own server is 0), the provider and the text. `on` returning false ends it.
-    pub fn lyrics(&self, song: &Song, mut on: impl FnMut(usize, &str, String) -> bool) -> Result<()> {
+    pub fn lyrics(&self, song: &Song, on: impl FnMut(usize, &str, String) -> bool) -> Result<()> {
+        guard(|| self.each_lyrics(song, on))
+    }
+
+    fn each_lyrics(&self, song: &Song, mut on: impl FnMut(usize, &str, String) -> bool) -> Result<()> {
         let (source, raw) = self.split(&song.id)?;
         let prefs = self.store.prefs();
         // YouTube looks songs up by video, and must not be sent another source's id.
@@ -591,6 +603,7 @@ fn writable(live: &Live) -> Result<&dyn Playlists> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serafin_sources::Held;
     use std::sync::Mutex;
 
     /// Refuses any request with the song "dead" in it.
@@ -604,7 +617,7 @@ mod tests {
             if songs.iter().any(|s| s == "dead") {
                 return Err(Error::Server("no such video".into()));
             }
-            self.0.lock().unwrap().extend_from_slice(songs);
+            self.0.held().extend_from_slice(songs);
             Ok(())
         }
         fn rename(&self, _: &str, _: &str) -> serafin_sources::Result<()> {
@@ -622,6 +635,6 @@ mod tests {
     fn a_dead_song_does_not_lose_the_playlist() {
         let p = Picky(Mutex::default());
         assert_eq!(create(&p, "Mix", &["a".into(), "dead".into(), "b".into()]), Ok(("new".into(), 2)));
-        assert_eq!(*p.0.lock().unwrap(), ["a", "b"]);
+        assert_eq!(*p.0.held(), ["a", "b"]);
     }
 }

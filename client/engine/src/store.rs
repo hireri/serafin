@@ -1,6 +1,7 @@
 //! The logins (`credentials.json`) and settings (`settings.preferences_pb`) in the data folder. The Kotlin daemon reads
 //! and writes the same files, so both are read afresh each time and keep whatever this side doesn't know.
 
+use serafin_sources::Held;
 use crate::{say, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -284,12 +285,12 @@ impl Store {
     }
 
     pub fn creds(&self) -> Result<Creds> {
-        let _guard = self.lock.lock().unwrap();
+        let _guard = self.lock.held();
         self.read()
     }
 
     pub fn update(&self, change: impl FnOnce(&mut Creds)) -> Result<()> {
-        let _guard = self.lock.lock().unwrap();
+        let _guard = self.lock.held();
         let mut creds = self.read()?;
         change(&mut creds);
         replace(&self.dir.join("credentials.json"), &serde_json::to_vec(&creds).map_err(say)?)
@@ -305,12 +306,12 @@ impl Store {
     }
 
     pub fn prefs(&self) -> Prefs {
-        let _guard = self.lock.lock().unwrap();
+        let _guard = self.lock.held();
         self.read_prefs().unwrap_or_default()
     }
 
     pub fn update_prefs(&self, change: impl FnOnce(&mut Prefs)) -> Result<()> {
-        let _guard = self.lock.lock().unwrap();
+        let _guard = self.lock.held();
         let mut prefs = self.read_prefs()?;
         change(&mut prefs);
         replace(&self.dir.join("settings.preferences_pb"), &prefs.encode())

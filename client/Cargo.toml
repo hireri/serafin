@@ -16,7 +16,6 @@ opt-level = 2
 lto = "thin"
 codegen-units = 1
 strip = true
-panic = "abort"
 
 # librespot-core with OS = "linux" on Android (see vendor/librespot-core/src/config.rs).
 [patch.crates-io]
