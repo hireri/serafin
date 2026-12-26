@@ -31,6 +31,7 @@ prost = "0.14"
 flate2 = "1"
 # Checks the update installer against the digest GitHub publishes for the asset.
 sha2 = "0.10"
+base64 = "0.22"
 # Pairing-code history sync: end-to-end encrypted frames, and the pairing QR.
 chacha20poly1305 = "0.10"
 # Listening parties: each member's X25519 key for the pairwise encryption.

@@ -25,6 +25,9 @@ mod local;
 mod local_page;
 mod remux;
 mod discord;
+// Only the probe example uses it until the status test says how presence should behave.
+#[allow(dead_code)]
+mod discord_gateway;
 mod notify;
 mod onboarding;
 mod openlink;
