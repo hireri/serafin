@@ -1648,6 +1648,11 @@ impl App {
         (self.me_menu, self.party_open, self.ctx_menu, self.palette, self.lib_menu, self.vol_open, self.eq_open) = (None, None, None, None, false, false, None);
         self.viewer = None;
         self.pl.reset_clock();
+        // On its way out there is nothing left of it to show.
+        self.setup.take_if(|s| !s.covers());
+        if let Some(s) = &mut self.setup {
+            s.reset_clock();
+        }
         self.theme_anim.2 = f64::NEG_INFINITY;
     }
 
@@ -1930,7 +1935,7 @@ impl App {
             2 => true,
             _ => ctx.system_theme() != Some(egui::Theme::Light),
         };
-        self.setup.as_ref().and_then(|s| s.theme(dark)).unwrap_or_else(|| self.theme_for(dark))
+        self.theme_for(dark)
     }
 
     /// Fetches the current and next covers (backdrop + tone) and lyrics ahead of use, and eases the theme toward the current cover's tone.

@@ -15,6 +15,18 @@ pub enum State<T> {
     Failed(String),
 }
 
+/// Cheap, for drawing from: whatever is drawn may need the lock itself.
+impl<T> Clone for State<T> {
+    fn clone(&self) -> Self {
+        match self {
+            State::Idle => State::Idle,
+            State::Loading => State::Loading,
+            State::Ready(v) => State::Ready(v.clone()),
+            State::Failed(e) => State::Failed(e.clone()),
+        }
+    }
+}
+
 /// The value, a generation that `reset`/`replace` bump (so a fetch started before one cannot overwrite what came after),
 /// when the last load or refresh failed (unix seconds, 0 = it didn't), and whether a refresh is in flight.
 pub struct Remote<T>(Arc<Mutex<State<T>>>, Arc<std::sync::atomic::AtomicU64>, Arc<AtomicU64>, Arc<AtomicBool>);
@@ -1897,6 +1909,12 @@ impl Data {
     }
 
     pub fn reset_content(&self) {
+        // The saved pages first: a page asked for in between would come back from disk with the old account's content.
+        PAGES_GEN.fetch_add(1, Ordering::SeqCst);
+        // Tests call this too; they must not wipe the real cache.
+        if !cfg!(test) {
+            let _ = std::fs::remove_dir_all(pages_dir());
+        }
         self.status.reset();
         self.home.reset();
         self.history.reset();
@@ -1906,11 +1924,6 @@ impl Data {
         self.provider_likes.lock().unwrap().clear();
         self.trim_caches();
         self.matcher.clear();
-        PAGES_GEN.fetch_add(1, Ordering::SeqCst);
-        // Tests call this too; they must not wipe the real cache.
-        if !cfg!(test) {
-            let _ = std::fs::remove_dir_all(pages_dir());
-        }
     }
 
     /// Adds or removes a sidebar entry (`n`: 1 playlist, 2 album, 3 artist) right away, without waiting on YouTube's eventually-consistent library.

@@ -152,9 +152,13 @@ impl App {
         if url == Some(icon!("serafin")) {
             return icon(ui, icon!("serafin"), c, r * 1.5, self.t.ax);
         }
-        p.text(c, Align2::CENTER_CENTER, name.and_then(|n| n.chars().next()).unwrap_or('?').to_uppercase().to_string(), font_w(r * 0.75, Weight::Semi), self.t.tx);
+        let size = vec2(r * 2., r * 2.);
+        // Not under a picture that is there: it would show through one that is fading.
+        if url.is_none_or(|u| cover_shown(ui.ctx(), u, size) < 1.) {
+            p.text(c, Align2::CENTER_CENTER, name.and_then(|n| n.chars().next()).unwrap_or('?').to_uppercase().to_string(), font_w(r * 0.75, Weight::Semi), self.t.tx);
+        }
         if let Some(u) = url {
-            paint_cover(ui, u, Rect::from_center_size(c, vec2(r * 2., r * 2.)), rad(r), Color32::WHITE);
+            paint_cover(ui, u, Rect::from_center_size(c, size), rad(r), Color32::WHITE);
         }
     }
 
@@ -442,8 +446,8 @@ impl App {
             return self.wall(ui, card, top, &items, "shelf");
         }
         let d = self.data.clone();
-        let g = d.home.lock();
-        let State::Ready(secs) = &*g else { return self.wall_skeleton(ui, card, top) };
+        let g = d.home.lock().clone();
+        let State::Ready(secs) = &g else { return self.wall_skeleton(ui, card, top) };
         let kind = CHIPS[self.home_chip].1;
         let items: Vec<&Item> = secs.iter().filter(|s| s.title == title).flat_map(|s| &s.items).filter(|i| kind.is_empty() || i.r#type == kind).collect();
         self.wall(ui, card, top, &items, "shelf");
@@ -805,8 +809,8 @@ impl App {
     pub fn home_page(&mut self, ui: &mut egui::Ui, card: Rect, top: f32) {
         let user = self.home_prep(ui);
         let d = self.data.clone();
-        let g = d.home.lock();
-        match &*g {
+        let g = d.home.lock().clone();
+        match &g {
             State::Ready(s) => self.home_feed(ui, card, top, s, user.as_ref()),
             State::Failed(e) => {
                 let y = self.home_head(ui, card, top + self.page_top_inset(), user.as_ref());
@@ -1834,6 +1838,7 @@ pub fn source_icon(src: &str) -> Option<&'static str> {
         "" => None,
         "spotify" => Some(icon!("mspot")),
         "jellyfin" => Some(icon!("src-jellyfin")),
+        "navidrome" => Some(icon!("src-navidrome")),
         "soundcloud" => Some(icon!("src-soundcloud")),
         "bandcamp" => Some(icon!("src-bandcamp")),
         _ => Some(icon!("src-generic")),

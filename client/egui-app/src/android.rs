@@ -116,6 +116,36 @@ pub fn insets_px() -> [f32; 4] {
     v
 }
 
+/// The screen's corner radius in physical pixels (the top left one stands for all). 0 below Android 13, which keeps
+/// pages square.
+pub fn corner_px() -> f32 {
+    static SDK: OnceLock<i32> = OnceLock::new();
+    with_activity(|env, act| {
+        let sdk = match SDK.get() {
+            Some(v) => *v,
+            None => {
+                let v = env.get_static_field("android/os/Build$VERSION", "SDK_INT", "I")?.i()?;
+                *SDK.get_or_init(|| v)
+            }
+        };
+        if sdk < 33 {
+            return Ok(0.);
+        }
+        let window = env.call_method(act, "getWindow", "()Landroid/view/Window;", &[])?.l()?;
+        let decor = env.call_method(&window, "getDecorView", "()Landroid/view/View;", &[])?.l()?;
+        let wi = env.call_method(&decor, "getRootWindowInsets", "()Landroid/view/WindowInsets;", &[])?.l()?;
+        if wi.is_null() {
+            return Ok(0.);
+        }
+        let corner = env.call_method(&wi, "getRoundedCorner", "(I)Landroid/view/RoundedCorner;", &[0.into()])?.l()?;
+        if corner.is_null() {
+            return Ok(0.);
+        }
+        Ok(env.call_method(&corner, "getRadius", "()I", &[])?.i()? as f32)
+    })
+    .unwrap_or(0.)
+}
+
 /// The system's "Touch & hold delay" setting.
 pub fn long_press_secs() -> f64 {
     let ms = with_activity(|env, _| env.call_static_method("android/view/ViewConfiguration", "getLongPressTimeout", "()I", &[])?.i()).ok();

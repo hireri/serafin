@@ -541,8 +541,8 @@ impl App {
         if pr.triggered {
             d.home.refresh(ui.ctx(), self.home_loader());
         }
-        let g = d.home.lock();
-        let secs: Option<&[Section]> = match &*g {
+        let g = d.home.lock().clone();
+        let secs: Option<&[Section]> = match &g {
             State::Ready(s) => Some(s),
             _ => None,
         };
@@ -563,7 +563,7 @@ impl App {
             let (from, y) = (mark(ui), ui.cursor().min.y);
             self.phone_home_head(ui, rect, user.as_ref());
             crate::onboarding::settle(ui, from, Rect::from_x_y_ranges(rect.x_range(), y..=ui.cursor().min.y));
-            match &*g {
+            match &g {
                 State::Failed(e) => {
                     let (_, r) = ui.allocate_space(vec2(rect.width(), 60.));
                     trunc(ui.painter(), pos2(rect.min.x + PAD, r.center().y), rect.width() - 2. * PAD, e, font(13.), self.t.tf);

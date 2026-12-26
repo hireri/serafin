@@ -7,6 +7,7 @@
 
 pub mod about;
 pub mod controls;
+pub mod corners;
 pub mod detail;
 pub mod eq_ui;
 pub mod gesture;
@@ -378,9 +379,13 @@ impl App {
                 let under = morph::between(&ctx);
                 ui.painter().rect_filled(full, 0., nav::shade(x));
                 let r = full.translate(vec2(x * w, 0.));
-                ui.painter().with_clip_rect(full).rect_filled(r, 0., self.t.s0);
+                let over = ui.painter().with_clip_rect(full);
+                let cut = if x > 0. { corners::save(&over, r) } else { None };
+                over.rect_filled(r, 0., self.t.s0);
                 crate::glass::new_layer(&ctx);
                 self.phone_draw(ui, page, x * w, &top);
+                // Before the flying cover, which must not be cut.
+                corners::restore(&over, r, cut);
                 self.morph_fly(ui, full, under, top.origin(), x, under_dx, x * w);
                 scroll::set_inert(&ctx, was);
                 return;

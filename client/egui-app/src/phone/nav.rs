@@ -2,6 +2,7 @@
 //! The Android back press goes to [`Nav::back`], which says whether it consumed it.
 
 use super::{
+    corners,
     motion::{self, Spring},
     scroll,
 };
@@ -109,10 +110,15 @@ impl<P> Nav<P> {
             page(ui, under, under.checked_sub(1).map(|i| &mut self.pages[i]), dx, popping);
             ui.painter().rect_filled(rect, 0., shade(x));
         }
+        // A moving page has the screen's corners.
+        let over = ui.painter().with_clip_rect(rect);
+        let moved = rect.translate(vec2(x * w, 0.));
+        let cut = if x > 0.001 { corners::save(&over, moved) } else { None };
         match self.leaving.as_mut() {
             Some(p) => page(ui, top, Some(p), x * w, false),
             None => page(ui, top, self.pages.last_mut(), x * w, held.is_none()),
         }
+        corners::restore(&over, moved, cut);
         if x >= 0.999 {
             self.leaving = None;
         }

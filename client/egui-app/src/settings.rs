@@ -393,6 +393,7 @@ pub(crate) fn source_icons(ty: &str) -> (&'static str, Option<&'static str>) {
     match ty {
         "youtube" => (icon!("src-youtube"), Some(icon!("src-youtube-color"))),
         "jellyfin" => (icon!("src-jellyfin"), Some(icon!("src-jellyfin-color"))),
+        "navidrome" => (icon!("src-navidrome"), Some(icon!("src-navidrome-color"))),
         "soundcloud" => (icon!("src-soundcloud"), Some(icon!("src-soundcloud-color"))),
         "bandcamp" => (icon!("src-bandcamp"), Some(icon!("src-bandcamp-color"))),
         "spotify" => (icon!("mspot"), Some(icon!("src-spotify-color"))),
@@ -3190,7 +3191,7 @@ impl App {
     fn about_reset(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
         let right = pg.right();
         self.sec(ui, pg, "Reset");
-        if let Some(cy) = self.row(ui, pg, "Run setup again", "Accounts, your name and picture, and scrobbling. Nothing is signed out") {
+        if let Some(cy) = self.row(ui, pg, "Run setup again", "Accounts, your name and picture. Nothing is signed out") {
             if button(ui, &self.t, "setup-again", right, cy, "Start") {
                 self.setup_again(ui.ctx());
             }

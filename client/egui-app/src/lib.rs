@@ -217,6 +217,8 @@ pub fn run() -> eframe::Result {
         let opts = eframe::NativeOptions {
             // Asked for by hand, setup must not open at the size the window was left at.
             persist_window: std::env::var_os("SERAFIN_ONBOARDING").is_none(),
+            // Setup only: it would override where the app's window was left. Windows opens new windows at the top left.
+            centered: setup,
             viewport: if setup { view.with_max_inner_size(onboarding::WINDOW) } else { view }
                 .with_icon(icon.clone())
                 .with_title("Serafin")

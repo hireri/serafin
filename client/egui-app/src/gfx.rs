@@ -18,6 +18,7 @@ macro_rules! icon {
 }
 
 const ICONS: &[(&str, &[u8])] = &[
+    ("bytes://icons/serafin-code.svg", include_bytes!("../assets/icons/serafin-code.svg")),
     ("bytes://icons/offcover.svg", include_bytes!("../assets/icons/offcover.svg")),
     ("bytes://icons/offcover-front.svg", include_bytes!("../assets/icons/offcover-front.svg")),
     ("bytes://icons/qmark.svg", include_bytes!("../assets/icons/qmark.svg")),
@@ -121,11 +122,13 @@ const ICONS: &[(&str, &[u8])] = &[
     ("bytes://icons/vl.svg", include_bytes!("../assets/icons/vl.svg")),
     ("bytes://icons/src-youtube.svg", include_bytes!("../assets/sources/youtube.svg")),
     ("bytes://icons/src-jellyfin.svg", include_bytes!("../assets/sources/jellyfin.svg")),
+    ("bytes://icons/src-navidrome.svg", include_bytes!("../assets/sources/navidrome.svg")),
     ("bytes://icons/src-soundcloud.svg", include_bytes!("../assets/sources/soundcloud.svg")),
     ("bytes://icons/src-bandcamp.svg", include_bytes!("../assets/sources/bandcamp.svg")),
     ("bytes://icons/src-generic.svg", include_bytes!("../assets/sources/generic.svg")),
     ("bytes://icons/src-youtube-color.svg", include_bytes!("../assets/sources/youtube-color.svg")),
     ("bytes://icons/src-jellyfin-color.svg", include_bytes!("../assets/sources/jellyfin-color.svg")),
+    ("bytes://icons/src-navidrome-color.svg", include_bytes!("../assets/sources/navidrome-color.svg")),
     ("bytes://icons/src-soundcloud-color.svg", include_bytes!("../assets/sources/soundcloud-color.svg")),
     ("bytes://icons/src-bandcamp-color.svg", include_bytes!("../assets/sources/bandcamp-color.svg")),
     ("bytes://icons/src-spotify-color.svg", include_bytes!("../assets/sources/spotify-color.svg")),
@@ -135,7 +138,8 @@ const ICONS: &[(&str, &[u8])] = &[
     ("bytes://icons/vidoff.svg", include_bytes!("../assets/icons/vidoff.svg"))
 ];
 
-/// Allo axes besides weight (wght 100..900 is set per entry below). opsz 9..32; egui can't auto-size it, so pick one.
+/// Allo axes besides weight (wght 100..900 is set per entry below). opsz 9..32; egui can't auto-size it, so pick one, and
+/// the tighter cut for `Weight::Display`.
 const ALLO_OPSZ: f32 = 9.;
 
 pub fn install(ctx: &Context) {
@@ -167,7 +171,7 @@ pub fn set_fonts(ctx: &Context, user: &str) -> bool {
     let mut defs = egui::FontDefinitions::default();
     let fallback = defs.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
     // One font entry per weight so FontId can pick weight through its family.
-    let weights = [("400", 400., FontFamily::Proportional), ("500", 500., w(Weight::Medium)), ("600", 600., w(Weight::Semi)), ("650", 650., w(Weight::Bold)), ("800", 800., w(Weight::Extra))];
+    let weights = [("400", 400., FontFamily::Proportional), ("500", 500., w(Weight::Medium)), ("600", 600., w(Weight::Semi)), ("650", 650., w(Weight::Bold)), ("800", 800., w(Weight::Extra)), ("display", 650., w(Weight::Display))];
     let user = user.trim();
     let mut ok = true;
     // Japanese glyphs Allo lacks, in a rounded face that suits it.
@@ -200,7 +204,7 @@ pub fn set_fonts(ctx: &Context, user: &str) -> bool {
         let mine: Option<FontData> = None;
         ok &= mine.is_some() || user.is_empty();
         let data = FontData::from_static(include_bytes!("../assets/fonts/AlloVariable-Round60.ttf"))
-            .tweak(egui::FontTweak { coords: VariationCoords::new([(b"wght", wght), (b"opsz", ALLO_OPSZ)]), ..Default::default() });
+            .tweak(egui::FontTweak { coords: VariationCoords::new([(b"wght", wght), (b"opsz", if tag == "display" { 32. } else { ALLO_OPSZ })]), ..Default::default() });
         defs.font_data.insert(format!("allo-{tag}"), data.into());
         let mut list = vec![];
         if let Some(d) = mine {
@@ -223,10 +227,12 @@ pub enum Weight {
     Semi,
     Bold,
     Extra,
+    /// Bold in the cut drawn for large sizes, from about 30 up.
+    Display,
 }
 
 fn w(weight: Weight) -> FontFamily {
-    FontFamily::Name(match weight { Weight::Medium => "w500", Weight::Semi => "w600", Weight::Bold => "w650", Weight::Extra => "w800" }.into())
+    FontFamily::Name(match weight { Weight::Medium => "w500", Weight::Semi => "w600", Weight::Bold => "w650", Weight::Extra => "w800", Weight::Display => "display" }.into())
 }
 
 pub fn font(size: f32) -> FontId {
@@ -284,6 +290,11 @@ pub fn tween(ctx: &Context, id: egui::Id, target: f32, secs: f32, ease: impl Fn(
         ctx.request_repaint();
     }
     egui::lerp(from..=target, ease(k(t0)))
+}
+
+/// Puts a [`tween`] at rest on `v`, so the next target animates from there.
+pub fn tween_set(ctx: &Context, id: egui::Id, v: f32) {
+    ctx.data_mut(|d| d.insert_temp(id, (v, v, f64::NEG_INFINITY)));
 }
 
 // Drag-to-reorder parts shared by the settings' ranked lists and the queue.
