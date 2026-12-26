@@ -22,8 +22,9 @@ pub mod store;
 pub mod syncplay;
 
 use serafin_sources::Held;
-use serafin_sources::{ItemKind, Web};
+use serafin_sources::{ItemKind, Track, Web};
 use serde_json::Value;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -74,6 +75,8 @@ pub struct Engine {
     plays: playlog::PlayLog,
     matches: Arc<matching::Matches>,
     match_gate: Gate,
+    /// The YouTube Music tracks of albums whose songs were matched; `None` for an album asked about once, not yet fetched.
+    match_albums: Mutex<HashMap<String, Option<Vec<Track>>>>,
     address: OnceLock<Result<server::Address>>,
 }
 
@@ -90,6 +93,7 @@ impl Engine {
             plays: playlog::PlayLog::new(dir.join("plays.jsonl")),
             matches: matching::Matches::load(dir.join("spotify-matches.json")),
             match_gate: Gate::default(),
+            match_albums: Mutex::default(),
             address: OnceLock::new(),
             store,
             java,

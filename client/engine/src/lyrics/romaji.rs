@@ -1,4 +1,4 @@
-//! Romaji for Japanese lyrics, a port of `LyricsUtils.romanizeJapanese` (Kuromoji) on Lindera with the same IPADIC.
+//! Romaji for Japanese lyrics, from `LyricsUtils.romanizeJapanese` (Kuromoji), on Lindera with the same IPADIC.
 
 use lindera::dictionary::load_dictionary;
 use lindera::mode::Mode;
@@ -18,12 +18,28 @@ pub fn romanize(text: &str) -> String {
     let readings: Vec<String> = tokens
         .iter_mut()
         .map(|t| {
+            // Particles are written は and へ but said "wa" and "e".
+            if t.get_detail(0) == Some("助詞") {
+                match t.surface.as_ref() {
+                    "は" => return "ワ".to_owned(),
+                    "へ" => return "エ".to_owned(),
+                    _ => {}
+                }
+            }
             let reading = t.get_detail(7).filter(|r| !r.is_empty() && *r != "*").map(str::to_owned);
             reading.unwrap_or_else(|| t.surface.to_string())
         })
         .collect();
     let next = readings.iter().skip(1).map(|r| r.chars().next()).chain([None]);
-    readings.iter().zip(next).map(|(r, next)| to_romaji(r, next)).collect::<Vec<_>>().join(" ")
+    let mut out = String::new();
+    for (r, next) in readings.iter().zip(next) {
+        out.push_str(&to_romaji(r, next));
+        // A word cut at its っ ("negat|te") goes on in the next one.
+        if !(r.ends_with('ッ') && next.is_some_and(|n| single(n).is_some())) {
+            out.push(' ');
+        }
+    }
+    out.trim_end_matches(' ').to_owned()
 }
 
 /// `next` starts the following word, for a っ that ends this one.

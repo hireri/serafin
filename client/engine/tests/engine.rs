@@ -88,16 +88,16 @@ fn plays_are_logged_once_and_not_when_paused() {
 }
 
 #[test]
-fn japanese_is_romanized_like_the_daemon_did() {
+fn japanese_is_romanized_as_it_is_said() {
     let (e, asked) = engine("romaji", false);
     let cases = [
         ("hello", ""),
-        ("私は君を待っている", "watashi ha kimi o mat te iru"),
-        ("東京へ行こうよ", "toukyou he iko u yo"),
-        ("言っちゃった", "ic chat ta"),
+        ("私は君を待っている", "watashi wa kimi o matte iru"),
+        ("東京へ行こうよ", "toukyou e iko u yo"),
+        ("言っちゃった", "icchatta"),
         ("コーヒーとタバコの匂い", "kohi to tabako no nioi"),
         ("君のLove Songが聴こえる", "kimi no love   song ga kikoeru"),
-        ("夢の中へ！？", "yume no naka he ！ ？"),
+        ("夢の中へ！？", "yume no naka e ！ ？"),
         // The daemon got these wrong: a っ inside a word doubled the next word's first letter.
         ("ずっと", "zutto"),
         ("まっすぐ", "massugu"),

@@ -442,12 +442,13 @@ pub(crate) struct Match {
 /// The daemon route that finds a track's YouTube Music counterpart.
 pub(crate) fn match_path(t: &Track) -> String {
     format!(
-        "/youtube/match?id={}&title={}&artist={}&duration={}&album={}",
+        "/youtube/match?id={}&title={}&artist={}&duration={}&album={}&no={}",
         backend::enc(&t.id),
         backend::enc(&t.title),
         backend::enc(&t.artists.join(", ")),
         t.duration_sec.map_or(String::new(), |d| d.to_string()),
         backend::enc(t.album.as_deref().unwrap_or("")),
+        t.track_no.filter(|_| t.disc.unwrap_or(1) == 1).map_or(String::new(), |n| n.to_string()),
     )
 }
 

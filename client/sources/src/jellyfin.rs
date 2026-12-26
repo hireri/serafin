@@ -604,8 +604,18 @@ impl Reporter for Jellyfin {
         let (path, body) = match event {
             Play::Start { pos } => ("/Sessions/Playing", info(pos, false)),
             Play::Progress { pos, paused } => ("/Sessions/Playing/Progress", info(pos, paused)),
-            Play::Stop { pos } => ("/Sessions/Playing/Stopped", json!({ "ItemId": id, "PositionTicks": ticks(pos) })),
-            Play::Finish { .. } => return Ok(()),
+            // The server's scrobble plugins count any stop past the middle, however it got there; only `Finish` may count.
+            Play::Stop { .. } => ("/Sessions/Playing/Stopped", json!({ "ItemId": id, "PositionTicks": 0 })),
+            Play::Finish { at, pos, len } => {
+                self.call("POST", "/Sessions/Playing/Stopped", &[], json_body(json!({ "ItemId": id, "PositionTicks": ticks(len) })))?;
+                // The stop took the song off the dashboard; put it back, unless this is a late retry. Failing here must
+                // not have the counted stop sent again.
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+                if now.saturating_sub(at) < (len * 1000.) as u64 + 30_000 {
+                    let _ = self.call("POST", "/Sessions/Playing/Progress", &[], json_body(info(pos, false)));
+                }
+                return Ok(());
+            }
         };
         self.call("POST", path, &[], json_body(body)).map(drop)
     }

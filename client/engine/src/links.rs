@@ -62,6 +62,9 @@ pub fn parse(text: &str) -> Option<Link> {
                 i if i.starts_with("UC") => youtube(ItemKind::Artist, id),
                 i => youtube(ItemKind::Playlist, Some(i.strip_prefix("VL").unwrap_or(i))),
             },
+            // A channel by name, which only YouTube can turn into its id.
+            f if f.len() > 1 && f.starts_with('@') => Some(Link { service: Service::YouTube, kind: ItemKind::Artist, id: f.into(), country: "us".into() }),
+            f @ ("c" | "user") => Some(Link { service: Service::YouTube, kind: ItemKind::Artist, id: format!("{f}/{}", id?), country: "us".into() }),
             _ => None,
         },
         _ => None,

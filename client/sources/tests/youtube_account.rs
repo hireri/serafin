@@ -249,8 +249,8 @@ fn a_finished_play_enters_the_history() {
     let reporter = yt.reporter().unwrap();
     reporter.report("v1", Play::Stop { pos: 1.0 }).unwrap();
     assert!(seen.lock().unwrap().is_empty());
-    reporter.report("v1", Play::Finish { at: 0 }).unwrap();
-    reporter.report("v1", Play::Finish { at: 0 }).unwrap();
+    reporter.report("v1", Play::Finish { at: 0, pos: 30.0, len: 60.0 }).unwrap();
+    reporter.report("v1", Play::Finish { at: 0, pos: 30.0, len: 60.0 }).unwrap();
 
     let player = &bodies(&seen, "/player?")[0];
     assert_eq!((&player["videoId"], &player["playbackContext"]["contentPlaybackContext"]["signatureTimestamp"]), (&json!("v1"), &json!(20100)));
@@ -269,7 +269,7 @@ fn a_foreign_tracking_url_gets_nothing() {
         true => json!({"playbackTracking": {"videostatsPlaybackUrl": {"baseUrl": "https://example.com/api/stats/playback"}}}),
         false => json!(""),
     });
-    assert!(yt.reporter().unwrap().report("v1", Play::Finish { at: 0 }).is_err());
+    assert!(yt.reporter().unwrap().report("v1", Play::Finish { at: 0, pos: 30.0, len: 60.0 }).is_err());
     assert_eq!(seen.lock().unwrap().len(), 2);
 }
 

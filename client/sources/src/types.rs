@@ -199,6 +199,6 @@ pub enum Play {
     /// Periodic, and on pause or resume.
     Progress { pos: f64, paused: bool },
     Stop { pos: f64 },
-    /// The play counts; `at` is epoch milliseconds.
-    Finish { at: u64 },
+    /// The play counts; `at` is when it began, in epoch milliseconds. It may still be playing, at `pos` of `len` seconds.
+    Finish { at: u64, pos: f64, len: f64 },
 }

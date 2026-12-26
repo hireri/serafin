@@ -467,6 +467,9 @@ impl Inner {
             artist_id: id_of(&e["artists"]["items"][0], "artist"),
             album_id: id_of(of, "album").or_else(|| album.map(|a| a.id.clone())),
             explicit: e["contentRating"]["label"] == "EXPLICIT",
+            // Only an album lists its songs by these; a playlist would show them as its own numbers.
+            disc: album.and(e["discNumber"].as_u64()).map(|n| n as u32),
+            track_no: album.and(e["trackNumber"].as_u64()).map(|n| n as u32),
             ..Default::default()
         })
     }

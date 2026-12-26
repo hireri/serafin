@@ -48,6 +48,31 @@ fn core(title: &str, artist: &str) -> String {
     }
 }
 
+/// Written in letters other than Latin ones.
+fn foreign(s: &str) -> bool {
+    s.nfkd().any(|c| c.is_alphabetic() && !is_combining_mark(c) && c > '\u{24f}')
+}
+
+/// Every name a title goes by: its core, and both halves of one given in two scripts ("祝福 - The Blessing").
+fn cores(title: &str, artist: &str) -> Vec<String> {
+    let mut all = vec![core(title, artist)];
+    if let Some((a, b)) = title.split_once(" - ").filter(|(a, b)| foreign(a) != foreign(b)) {
+        all.extend([core(a, artist), core(b, artist)]);
+    }
+    all.retain(|c| !c.is_empty());
+    all
+}
+
+/// Japanese in Latin letters without spaces or long vowels, which everyone writes differently.
+fn sound(s: &str) -> String {
+    let latin = crate::lyrics::romanize(s);
+    let mut s = normalized(if latin.is_empty() { s } else { &latin }).replace(' ', "");
+    for (long, short) in [("ou", "o"), ("oo", "o"), ("uu", "u"), ("wo", "o")] {
+        s = s.replace(long, short);
+    }
+    s
+}
+
 fn names(artists: &str) -> BTreeSet<String> {
     let mut names = vec![String::new()];
     for word in artists.replace([',', '&', '/'], " , ").split_whitespace() {
@@ -68,21 +93,25 @@ pub struct Wanted<'a> {
     pub artist: &'a str,
     pub seconds: Option<u32>,
     pub album: Option<&'a str>,
+    /// Its place on the album's first disc.
+    pub no: Option<u32>,
 }
 
 /// `None` when `hit` is something else. A song by other artists only counts when the title and the length are the same.
 fn score(hit: &Track, want: &Wanted) -> Option<u32> {
-    let (a, b) = (core(want.title, want.artist), core(&hit.title, want.artist));
-    if a.is_empty() || b.is_empty() || versions(want.title) != versions(&hit.title) {
+    if versions(want.title) != versions(&hit.title) {
         return None;
     }
-    let long = |s: &str| s.chars().count() > 3;
-    let exact = a == b;
-    if !exact && !(long(&a) && long(&b) && (a.contains(&b) || b.contains(&a))) {
-        return None;
-    }
+    let (a, b) = (cores(want.title, want.artist), cores(&hit.title, want.artist));
     let shared = !names(want.artist).is_disjoint(&names(&hit.artists.join(", ")));
     let drift = want.seconds.zip(hit.duration_sec).map(|(a, b)| a.abs_diff(b));
+    let long = |s: &str| s.chars().count() > 3;
+    let exact = a.iter().any(|a| b.contains(a));
+    let part = || a.iter().any(|a| b.iter().any(|b| long(a) && long(b) && (a.contains(b.as_str()) || b.contains(a.as_str()))));
+    let sounds = || shared && drift.is_some_and(|d| d <= 3) && a.iter().any(|a| b.iter().any(|b| foreign(a) != foreign(b) && sound(a) == sound(b)));
+    if !exact && !part() && !sounds() {
+        return None;
+    }
     if drift.is_some_and(|d| d > 30) || !(shared || exact && drift.is_some_and(|d| d <= 2)) {
         return None;
     }
@@ -107,10 +136,53 @@ pub fn best(hits: Vec<Track>, want: &Wanted) -> Option<Track> {
     top.map(|t| t.1)
 }
 
+/// The song among the tracks of its own album, where a title in another language is told by its place or, failing that,
+/// its length. Nothing when two tracks are about as long.
+pub fn on_album(tracks: Vec<Track>, want: &Wanted) -> Option<Track> {
+    if let Some(t) = best(tracks.clone(), want) {
+        return Some(t);
+    }
+    let seconds = want.seconds?;
+    let place = want.no.and_then(|n| tracks.get(n.checked_sub(1)? as usize));
+    if let Some(t) = place.filter(|t| t.duration_sec.is_some_and(|d| d.abs_diff(seconds) <= 3) && versions(&t.title) == versions(want.title)) {
+        return Some(t.clone());
+    }
+    let mut near: Vec<(u32, Track)> = tracks
+        .into_iter()
+        .filter(|t| foreign(&t.title) != foreign(want.title) && versions(&t.title) == versions(want.title))
+        .filter_map(|t| Some((t.duration_sec?.abs_diff(seconds), t)))
+        .collect();
+    near.sort_by_key(|n| n.0);
+    let clear = near.get(1).is_none_or(|second| second.0 >= near[0].0 + 2);
+    near.into_iter().next().filter(|n| n.0 <= 2 && clear).map(|n| n.1)
+}
+
+/// Whether an album in search results ("Artists · 2023") is the one the song is on.
+pub fn same_album(title: &str, by: &str, want: &Wanted) -> bool {
+    let (a, b) = (core(title, ""), core(want.album.unwrap_or_default(), ""));
+    !a.is_empty() && a == b && !names(want.artist).is_disjoint(&names(by.split(" · ").next().unwrap_or_default()))
+}
+
+/// The upload on youtube.com that is this song: as long, and naming both it and the artist.
+pub fn upload(hits: Vec<Track>, want: &Wanted) -> Option<Track> {
+    let (title, artists, seconds) = (core(want.title, want.artist), names(want.artist), want.seconds?);
+    let within = |text: &str, part: &str| format!(" {text} ").contains(&format!(" {part} "));
+    hits.into_iter().find(|t| {
+        let (name, channel) = (normalized(&t.title), normalized(&t.artists.join(" ")));
+        !title.is_empty()
+            && within(&name, &title)
+            && title != channel
+            && artists.iter().any(|a| within(&channel, a) || within(&name, a) && *a != title)
+            && versions(&t.title) == versions(want.title)
+            && !["歌ってみた", "カバー", "reaction", "tutorial"].iter().any(|w| t.title.to_lowercase().contains(w))
+            && t.duration_sec.is_some_and(|d| d.abs_diff(seconds) <= 3)
+    })
+}
+
 /// Like [`best`], but only the same edit, to stand in for a song that can't be played.
 pub fn same_edit(hits: Vec<Track>, title: &str, artist: &str, seconds: Option<u32>) -> Option<Track> {
     let near = |t: &Track| seconds.zip(t.duration_sec).is_none_or(|(a, b)| a.abs_diff(b) <= 5);
-    best(hits.into_iter().filter(near).collect(), &Wanted { title, artist, seconds, album: None })
+    best(hits.into_iter().filter(near).collect(), &Wanted { title, artist, seconds, album: None, no: None })
 }
 
 #[derive(Clone, Serialize, Deserialize)]

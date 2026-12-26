@@ -223,14 +223,20 @@ fn reports_positions_in_ticks() {
     let (state, config) = server();
     let jf = open(&config);
     let report = jf.reporter().unwrap();
-    for event in [Play::Start { pos: 12.5 }, Play::Progress { pos: 20.0, paused: true }, Play::Finish { at: 1 }, Play::Stop { pos: 30.0 }] {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    for event in [Play::Start { pos: 12.5 }, Play::Progress { pos: 20.0, paused: true }, Play::Finish { at: now, pos: 30.0, len: 60.0 }, Play::Finish { at: 1, pos: 30.0, len: 60.0 }, Play::Stop { pos: 30.0 }] {
         report.report("s1", event).unwrap();
     }
     let sent: Vec<String> = state.lock().unwrap().seen.iter().filter(|r| r.contains("/Sessions/")).cloned().collect();
-    assert_eq!(sent.len(), 3);
+    assert_eq!(sent.len(), 6);
     assert!(sent[0].starts_with("POST /Sessions/Playing ") && sent[0].contains(r#""PositionTicks":125000000"#) && sent[0].contains(r#""IsPaused":false"#));
     assert!(sent[1].starts_with("POST /Sessions/Playing/Progress ") && sent[1].contains(r#""PositionTicks":200000000"#) && sent[1].contains(r#""IsPaused":true"#));
-    assert!(sent[2].starts_with("POST /Sessions/Playing/Stopped ") && sent[2].contains(r#""PositionTicks":300000000"#));
+    // A play that counts is stopped at its full length, then carries on; one sent late does not come back.
+    assert!(sent[2].starts_with("POST /Sessions/Playing/Stopped ") && sent[2].contains(r#""PositionTicks":600000000"#));
+    assert!(sent[3].starts_with("POST /Sessions/Playing/Progress ") && sent[3].contains(r#""PositionTicks":300000000"#) && sent[3].contains(r#""IsPaused":false"#));
+    assert!(sent[4].starts_with("POST /Sessions/Playing/Stopped ") && sent[4].contains(r#""PositionTicks":600000000"#));
+    // Leaving a song never counts it.
+    assert!(sent[5].starts_with("POST /Sessions/Playing/Stopped ") && sent[5].contains(r#""PositionTicks":0"#));
 }
 
 #[test]

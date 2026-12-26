@@ -462,7 +462,7 @@ impl Lyrics for Navidrome {
 /// now-playing just expires.
 impl Reporter for Navidrome {
     fn report(&self, id: &str, event: Play) -> Result<()> {
-        if let Play::Finish { at } = event {
+        if let Play::Finish { at, .. } = event {
             let at = at.to_string();
             let mut params = vec![("id", id), ("submission", "true")];
             if at != "0" {
