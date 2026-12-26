@@ -45,6 +45,11 @@ jobs:
         # seconds later, so retry instead of losing the release.
         run: |
           ./gradlew :daemon:installDist || { sleep 15; ./gradlew :daemon:installDist; }
+      - name: Kotlin/Native compiler
+        uses: actions/cache@v4
+        with: { path: ~/.konan, key: "konan-${{ matrix.name }}-${{ hashFiles('resolver/build.gradle.kts') }}" }
+      - name: YouTube resolver
+        run: resolver/build.sh
       - name: Bundled JRE
         run: |
           lib=daemon/build/install/daemon/lib
@@ -115,6 +120,7 @@ jobs:
           mkdir -p "dist/daemon"
           cp -r daemon/build/install/daemon/. dist/daemon/
           cp client/target/release/serafin* dist/
+          cp resolver/build/out/serafin-resolver* dist/
           rm -f dist/*.d dist/*.pdb
           if [ "$RUNNER_OS" = Linux ]; then cp client/egui-app/packaging/serafin.desktop client/egui-app/packaging/serafin.png dist/; fi
           if [ "$RUNNER_OS" = Linux ]; then
