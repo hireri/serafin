@@ -195,8 +195,67 @@ jobs:
           name: android
           path: Serafin-*.apk
 
+  ios:
+    runs-on: macos-26 # Xcode 26, see ios.yml
+    timeout-minutes: 60
+    env:
+      IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "21" }
+      - uses: gradle/actions/setup-gradle@v4
+      - uses: actions/cache@v4
+        with: { path: ~/.konan, key: "konan-${{ hashFiles('ios/youtube/build.gradle.kts') }}" }
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: aarch64-apple-ios }
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: ios }
+      - name: Xcode
+        run: |
+          sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
+          xcodebuild -version
+      - name: Last.fm key
+        env:
+          LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
+          LASTFM_SECRET: ${{ secrets.LASTFM_SECRET }}
+        run: |
+          mkdir -p daemon/src/main/resources
+          printf 'LASTFM_API_KEY=%s\nLASTFM_SECRET=%s\n' "$LASTFM_API_KEY" "$LASTFM_SECRET" | tee daemon/src/main/resources/lastfm.properties >> "$GITHUB_ENV"
+      - name: Version from tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        # BSD sed has no `0,/re/`; without /g this replaces the first match only.
+        run: V="${GITHUB_REF_NAME#v}" perl -0pi -e 's/^version = .*/version = "$ENV{V}"/m' client/egui-app/Cargo.toml
+      - name: InnerTubeX
+        run: ./gradlew -p ios/youtube linkReleaseStaticIosArm64 --console=plain
+      - name: App
+        run: cargo build --release --manifest-path ios/Cargo.toml --target aarch64-apple-ios --bin serafin
+      - name: IPA
+        # Unsigned: AltStore and friends sign it with the user's own account.
+        run: |
+          app=Payload/Serafin.app
+          mkdir -p $app
+          cp ios/target/aarch64-apple-ios/release/serafin ios/icons/*.png ios/icons/Assets.car $app/
+          cp ios/App-Info.plist $app/Info.plist
+          plutil -replace CFBundleSupportedPlatforms -json '["iPhoneOS"]' $app/Info.plist
+          if [[ $GITHUB_REF == refs/tags/v* ]]; then
+            v=${GITHUB_REF_NAME#v}
+            plutil -replace CFBundleShortVersionString -string "${v%%-*}" $app/Info.plist # iOS takes numbers only
+            plutil -replace CFBundleVersion -string "${{ github.run_number }}" $app/Info.plist
+          fi
+          zip -qr "Serafin-$GITHUB_REF_NAME.ipa" Payload
+      - name: AltStore source
+        if: startsWith(github.ref, 'refs/tags/')
+        run: python3 scripts/altstore.py "Serafin-$GITHUB_REF_NAME.ipa" --tag "$GITHUB_REF_NAME" --out altstore.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios
+          path: |
+            Serafin-*.ipa
+            altstore.json
+
   release:
-    needs: [build, android]
+    needs: [build, android, ios]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     steps:
