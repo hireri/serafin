@@ -645,8 +645,8 @@ impl App {
                 // `full` rides the card: the flight ends where the cover rests.
                 let dest = art.translate(vec2(0., c.screen.min.y - full.min.y));
                 r = lerp(crate::phone::mini::ART_R as f32..=r, grow);
-                Rect::from_center_size(
-                    pos2(lerp(c.from.center().x..=dest.center().x, grow), lerp(c.from.center().y..=dest.center().y, rise)),
+                Rect::from_min_size(
+                    pos2(lerp(c.from.min.x..=dest.min.x, grow), lerp(c.from.min.y..=dest.min.y, rise)),
                     vec2(lerp(c.from.width()..=dest.width(), grow), lerp(c.from.height()..=dest.height(), grow)),
                 )
             }

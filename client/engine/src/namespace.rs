@@ -31,6 +31,45 @@ pub fn page(p: Page, source: &str) -> Page {
     }
 }
 
+/// Ids used to be picked per device, so a play can name a server this one doesn't know: synced from another, or counted
+/// here while following it. With one server of that kind here it is the same one. `known` is this device's (id, kind) pairs.
+// ponytail: only for plays logged before ids named the user (`rekey`); it can't tell two old servers apart.
+pub fn adopt(t: &mut Track, known: &[(String, String)]) {
+    // Only the random ids (four digits) of older versions: a longer one names a user, and another is another.
+    let Some((kind, _)) = t.source.split_once('-').filter(|(k, tag)| matches!(*k, "jellyfin" | "navidrome") && tag.len() == 4) else { return };
+    let mut mine = known.iter().filter(|s| s.1 == kind);
+    let (Some((here, _)), None) = (mine.next(), mine.next()) else { return };
+    if known.iter().any(|s| s.0 == t.source) {
+        return;
+    }
+    let there = format!("{}:", t.source);
+    let move_over = |v: &mut String| {
+        if let Some(raw) = v.strip_prefix(&there) {
+            *v = id(raw.into(), here);
+        }
+    };
+    move_over(&mut t.id);
+    t.artist_id.iter_mut().chain(&mut t.album_id).for_each(move_over);
+    t.source = here.clone();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_old_unknown_server_id_is_taken_for_the_one_here() {
+        let known = [("jellyfin-1111".to_string(), "jellyfin".to_string())];
+        let mut t = Track { id: "jellyfin-2222:a".into(), album_id: Some("jellyfin-2222:b".into()), source: "jellyfin-2222".into(), ..Default::default() };
+        adopt(&mut t, &known);
+        assert_eq!((t.id.as_str(), t.album_id.as_deref(), t.source.as_str()), ("jellyfin-1111:a", Some("jellyfin-1111:b"), "jellyfin-1111"));
+        let two = [known[0].clone(), ("jellyfin-3333".to_string(), "jellyfin".to_string())];
+        let mut t = Track { id: "jellyfin-2222:a".into(), source: "jellyfin-2222".into(), ..Default::default() };
+        adopt(&mut t, &two);
+        assert_eq!(t.source, "jellyfin-2222");
+    }
+}
+
 /// A song in a list, as something to play.
 pub fn track_of(i: Item) -> Track {
     Track {

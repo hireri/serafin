@@ -275,7 +275,10 @@ impl App {
             let on = wide && self.video_on && self.sources.can("yt", "video");
             let want = song.map(|s| s.0).filter(|v| on && !v.is_empty());
             let frame = self.video_frame(&ctx, want.as_deref(), self.video_h, false);
-            let vf = ctx.calm_bool_ease(Id::NULL.with("phone-vid"), frame.is_some(), ART_FADE, ease_in_out);
+            // Not drawn while the player was up: whatever it last saw is stale, and fading from it would flash the thumbnail.
+            let (vid, pass) = (Id::NULL.with("phone-vid"), ctx.cumulative_pass_nr());
+            let seen = ctx.data_mut(|d| std::mem::replace(d.get_temp_mut_or_default::<u64>(vid.with("seen")), pass));
+            let vf = ctx.calm_bool_ease(vid, frame.is_some(), if seen + 1 < pass { 0. } else { ART_FADE }, ease_in_out);
             if let Some((tex, a)) = frame.filter(|_| vf > 0.) {
                 if whole {
                     let vr = Rect::from_center_size(cr.center(), vec2(cr.width(), cr.width() / a));

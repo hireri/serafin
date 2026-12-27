@@ -1067,6 +1067,9 @@ pub struct Engine {
     ctl: OnceLock<Sender<(Arc<OnceLock<Option<cpal::Stream>>>, bool)>>,
     /// Whether the device stream was last told to run.
     stream_on: AtomicBool,
+    /// See [`Engine::hold`].
+    #[cfg(target_os = "ios")]
+    held: AtomicBool,
     tx: Mutex<Option<Sender<f32>>>,
 }
 
@@ -1123,7 +1126,7 @@ impl Engine {
             lost: AtomicBool::new(false),
             wake: Arc::new(wake),
         });
-        Engine { shared, device, stream: Arc::default(), ctl: OnceLock::new(), stream_on: AtomicBool::new(false), tx: Mutex::new(None) }
+        Engine { shared, device, stream: Arc::default(), ctl: OnceLock::new(), stream_on: AtomicBool::new(false), #[cfg(target_os = "ios")] held: AtomicBool::new(false), tx: Mutex::new(None) }
     }
 
     /// True once the output device has disappeared; the engine is then silent and should be replaced.
@@ -1183,6 +1186,17 @@ impl Engine {
             self.drive(false);
         }
         (self.shared.wake)();
+    }
+
+    /// Keeps the device stream running on silence while nothing plays here.
+    #[cfg(target_os = "ios")]
+    pub fn hold(&self, on: bool) {
+        if on {
+            self.held.store(true, Relaxed);
+            self.resume_stream();
+        } else if self.held.swap(false, Relaxed) && !self.is_playing() && self.stream_on.swap(false, Relaxed) {
+            self.drive(false);
+        }
     }
 
     fn stream(&self) -> Option<&cpal::Stream> {

@@ -114,7 +114,11 @@ mod imp {
             if st.field == Some(te.id) {
                 st.field = None;
                 SHOWN.store(false, Ordering::Relaxed);
-                crate::android::ime_close();
+                // Focus gone to another field: that one takes the keyboard over, and closing it here would make it flinch
+                // away, which `pump` reads as the user dismissing it.
+                if ctx.memory(|m| m.focused()).is_none() {
+                    crate::android::ime_close();
+                }
             }
             return false;
         }
@@ -124,6 +128,7 @@ mod imp {
         let (s, e) = (utf16_of(text, a.min(b)), utf16_of(text, a.max(b)));
         if st.field != Some(te.id) {
             st.field = Some(te.id);
+            SHOWN.store(false, Ordering::Relaxed);
             INCOMING.lock().unwrap().take();
             st.sent = (text.clone(), s, e);
             crate::android::ime_open(text, s, e);

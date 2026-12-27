@@ -8,10 +8,17 @@ use egui_glow::glow::{self, HasContext as _};
 use objc2::{class, encode::{Encode, Encoding}, msg_send, rc::Retained, runtime::{AnyObject, Bool}};
 use objc2_core_foundation::{CGFloat, CGPoint, CGRect, CGSize};
 use objc2_foundation::NSString;
-use std::{ffi::{c_char, c_void, CStr}, rc::Rc, sync::{atomic::{AtomicU32, Ordering::Relaxed}, Arc, Mutex, OnceLock}, time::{Duration, Instant}};
+use std::{ffi::{c_char, c_void, CStr}, rc::Rc, sync::{atomic::{AtomicBool, AtomicU32, Ordering::Relaxed}, Arc, Mutex, OnceLock}, time::{Duration, Instant}};
 use winit::{application::ApplicationHandler, event::WindowEvent, event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy}, raw_window_handle::{HasWindowHandle, RawWindowHandle}, window::{Window, WindowId}};
 
-pub use system::{airplay, copy_image, haptic, outputs, save_image, set_app_icon, set_awake, set_playing, set_system_volume, system_volume, take_cmds};
+mod batch;
+mod camera;
+mod files;
+mod glyphs;
+pub use glyphs::rasterizer;
+pub use files::{ask_to_notify, device, documents_url, moved_home, music_folder, notify, open_url, pick_image};
+pub use camera::{open_app_settings, poll_scan, stop_scan};
+pub use system::{airplay, copy_image, haptic, outputs, save_image, set_app_icon, set_awake, set_liked, set_playing, set_system_volume, system_volume, take_cmds};
 pub use login::{close_login, finish_login, login_host, login_state, place_login, sign_in, start_login};
 
 #[link(name = "OpenGLES", kind = "framework")]
@@ -68,12 +75,12 @@ unsafe impl Encode for Edges {
 
 type Obj = Retained<AnyObject>;
 
-/// iOS has no framebuffer 0: the screen is one of ours. Whoever binds 0 means the screen, so they get that.
-static SCREEN: AtomicU32 = AtomicU32::new(0);
+/// iOS has no framebuffer 0. Whoever binds 0 means the screen, so they get the canvas that is copied there.
+static CANVAS: AtomicU32 = AtomicU32::new(0);
 static BIND: OnceLock<unsafe extern "system" fn(u32, u32)> = OnceLock::new();
 unsafe extern "system" fn bind_framebuffer(target: u32, fbo: u32) {
     if let Some(f) = BIND.get() {
-        f(target, if fbo == 0 { SCREEN.load(Relaxed) } else { fbo });
+        f(target, if fbo == 0 { CANVAS.load(Relaxed) } else { fbo });
     }
 }
 
@@ -87,13 +94,58 @@ unsafe fn gl_symbol(name: &CStr) -> *const c_void {
     f
 }
 
+static SCREEN_HZ: AtomicU32 = AtomicU32::new(60);
+
+objc2::define_class!(
+    #[unsafe(super(objc2::runtime::NSObject))]
+    #[name = "SerafinTicker"]
+    struct Ticker;
+
+    impl Ticker {
+        // Nothing to do: the call wakes the run loop, so `about_to_wait` comes right after.
+        #[unsafe(method(tick:))]
+        fn tick(&self, _link: &AnyObject) {}
+    }
+);
+
+/// `CAFrameRateRange`
+#[repr(C)]
+struct FrameRates {
+    minimum: f32,
+    maximum: f32,
+    preferred: f32,
+}
+unsafe impl Encode for FrameRates {
+    const ENCODING: Encoding = Encoding::Struct("CAFrameRateRange", &[f32::ENCODING; 3]);
+}
+
+/// The screen. OpenGL draws a frame on `canvas`, which is then copied to one of three pictures that Metal can read too, and
+/// Metal shows it: OpenGL's own layer has no say in how that is done (see `present`).
 struct Surface {
     context: Obj,
     layer: Obj,
     view: Obj,
+    queue: Obj,
     gl: Arc<glow::Context>,
-    colour: glow::Renderbuffer,
+    canvas: glow::Renderbuffer,
+    size: [u32; 2],
+    /// As many as the layer has drawables, so that the one a frame is copied to has been shown and is free.
+    shared: Vec<SharedPicture>,
+    at: usize,
+    /// See `hurry`. Only on a 120 Hz screen, from iOS 18 on.
+    update: Option<Obj>,
+    hurrying: bool,
 }
+
+/// One piece of memory as OpenGL and as Metal see it.
+struct SharedPicture {
+    fbo: glow::Framebuffer,
+    tex: glow::Texture,
+    metal: Obj,
+}
+
+/// `MTLPixelFormatBGRA8Unorm`
+const BGRA8: usize = 80;
 
 impl Surface {
     unsafe fn new(window: &Window) -> Result<Surface, String> {
@@ -104,47 +156,152 @@ impl Surface {
         let context: *mut AnyObject = msg_send![context, initWithAPI: 3usize];
         let context: Obj = Retained::from_raw(context).ok_or("no OpenGL ES 3")?;
         let _: Bool = msg_send![class!(EAGLContext), setCurrentContext: &*context];
-        let layer: Obj = msg_send![class!(CAEAGLLayer), layer];
+        let layer: Obj = msg_send![class!(CAMetalLayer), layer];
+        let device: Option<Obj> = msg_send![&*layer, preferredDevice];
+        let device = device.ok_or("no Metal")?;
+        let queue: *mut AnyObject = msg_send![&*device, newCommandQueue];
+        let queue: Obj = Retained::from_raw(queue).ok_or("no Metal queue")?;
+        let _: () = msg_send![&*layer, setDevice: &*device];
+        let _: () = msg_send![&*layer, setPixelFormat: BGRA8];
+        let _: () = msg_send![&*layer, setMaximumDrawableCount: 3usize];
+        // See `present`.
+        let _: () = msg_send![&*layer, setPresentsWithTransaction: Bool::YES];
+        // Copied to, not drawn on.
+        let _: () = msg_send![&*layer, setFramebufferOnly: Bool::NO];
         let _: () = msg_send![&*layer, setOpaque: Bool::YES];
         let parent: Obj = msg_send![&*view, layer];
         let _: () = msg_send![&*parent, addSublayer: &*layer];
+        let update: Option<Obj> = objc2::runtime::AnyClass::get(c"UIUpdateLink").filter(|_| SCREEN_HZ.load(Relaxed) > 60).and_then(|c| msg_send![c, updateLinkForView: &*view]);
+        if let Some(u) = &update {
+            let ticker: Retained<Ticker> = msg_send![<Ticker as objc2::ClassType>::class(), new];
+            let _: () = msg_send![&**u, addActionWithTarget: &*ticker, selector: objc2::sel!(tick:)];
+            let _: () = msg_send![&**u, setRequiresContinuousUpdates: Bool::YES];
+            let _: () = msg_send![&**u, setPreferredFrameRateRange: FrameRates { minimum: 80., maximum: 120., preferred: 120. }];
+            // The link may hold it weakly.
+            std::mem::forget(ticker);
+        }
         let gl = Arc::new(glow::Context::from_loader_function_cstr(|n| gl_symbol(n)));
-        let colour = gl.create_renderbuffer()?;
-        let screen = gl.create_framebuffer()?;
-        SCREEN.store(screen.0.get(), Relaxed);
-        let s = Surface { context, layer, view, gl, colour };
+        let canvas = gl.create_renderbuffer()?;
+        CANVAS.store(gl.create_framebuffer()?.0.get(), Relaxed);
+        let mut s = Surface { context, layer, view, queue, gl, canvas, size: [0; 2], shared: Vec::new(), at: 0, update, hurrying: false };
         s.resize(window);
         Ok(s)
     }
 
-    unsafe fn resize(&self, window: &Window) {
+    unsafe fn resize(&mut self, window: &Window) {
         let bounds: CGRect = msg_send![&*self.view, bounds];
+        let scale = window.scale_factor() as CGFloat;
+        let size = [bounds.size.width, bounds.size.height].map(|v| (v * scale).round().max(1.) as u32);
         // Layers glide to a new size by themselves unless told not to.
         let _: () = msg_send![class!(CATransaction), begin];
         let _: () = msg_send![class!(CATransaction), setDisableActions: Bool::YES];
-        let _: () = msg_send![&*self.layer, setContentsScale: window.scale_factor() as CGFloat];
+        let _: () = msg_send![&*self.layer, setContentsScale: scale];
         let _: () = msg_send![&*self.layer, setFrame: bounds];
+        let _: () = msg_send![&*self.layer, setDrawableSize: CGSize { width: size[0] as CGFloat, height: size[1] as CGFloat }];
         let _: () = msg_send![class!(CATransaction), commit];
+        if size == self.size {
+            return;
+        }
+        self.size = size;
         let gl = &self.gl;
+        for old in self.shared.drain(..) {
+            gl.delete_framebuffer(old.fbo);
+            gl.delete_texture(old.tex);
+        }
         gl.bind_framebuffer(glow::FRAMEBUFFER, None);
-        gl.bind_renderbuffer(glow::RENDERBUFFER, Some(self.colour));
-        let ok: Bool = msg_send![&*self.context, renderbufferStorage: glow::RENDERBUFFER as usize, fromDrawable: &*self.layer];
-        gl.framebuffer_renderbuffer(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::RENDERBUFFER, Some(self.colour));
+        gl.bind_renderbuffer(glow::RENDERBUFFER, Some(self.canvas));
+        gl.renderbuffer_storage(glow::RENDERBUFFER, glow::RGBA8, size[0] as i32, size[1] as i32);
+        gl.framebuffer_renderbuffer(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::RENDERBUFFER, Some(self.canvas));
         let state = gl.check_framebuffer_status(glow::FRAMEBUFFER);
-        if !ok.as_bool() || state != glow::FRAMEBUFFER_COMPLETE {
+        if state != glow::FRAMEBUFFER_COMPLETE {
             eprintln!("ios: no picture to draw on ({state:#x})");
+        }
+        match (0..3).map(|_| self.share()).collect() {
+            Ok(v) => self.shared = v,
+            Err(e) => eprintln!("ios: nothing to show frames with: {e}"),
+        }
+        self.gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+    }
+
+    unsafe fn share(&self) -> Result<SharedPicture, String> {
+        let (gl, [w, h]) = (&self.gl, self.size);
+        let about: Obj = msg_send![class!(NSMutableDictionary), dictionary];
+        // The last is "BGRA".
+        for (key, v) in [("IOSurfaceWidth", w), ("IOSurfaceHeight", h), ("IOSurfaceBytesPerElement", 4), ("IOSurfaceBytesPerRow", (w * 4 + 255) & !255), ("IOSurfacePixelFormat", 0x4247_5241)] {
+            let v: Obj = msg_send![class!(NSNumber), numberWithUnsignedInt: v];
+            let _: () = msg_send![&*about, setObject: &*v, forKey: &*NSString::from_str(key)];
+        }
+        let memory: *mut AnyObject = msg_send![class!(IOSurface), alloc];
+        let memory: *mut AnyObject = msg_send![memory, initWithProperties: &*about];
+        let memory: Obj = Retained::from_raw(memory).ok_or("no shared memory")?;
+
+        let what: Obj = msg_send![class!(MTLTextureDescriptor), texture2DDescriptorWithPixelFormat: BGRA8, width: w as usize, height: h as usize, mipmapped: Bool::NO];
+        let device: Obj = msg_send![&*self.queue, device];
+        let metal: *mut AnyObject = msg_send![&*device, newTextureWithDescriptor: &*what, iosurface: &*memory, plane: 0usize];
+        let metal: Obj = Retained::from_raw(metal).ok_or("Metal can't read it")?;
+
+        let (tex, fbo) = (gl.create_texture()?, gl.create_framebuffer()?);
+        gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+        for k in [glow::TEXTURE_MIN_FILTER, glow::TEXTURE_MAG_FILTER] {
+            gl.tex_parameter_i32(glow::TEXTURE_2D, k, glow::NEAREST as i32);
+        }
+        let ok: Bool = msg_send![&*self.context, texImageIOSurface: &*memory, target: glow::TEXTURE_2D as usize, internalFormat: glow::RGBA as usize, width: w, height: h, format: glow::BGRA as usize, type: glow::UNSIGNED_BYTE as usize, plane: 0u32];
+        gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
+        gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(tex), 0);
+        let state = gl.check_framebuffer_status(glow::FRAMEBUFFER);
+        gl.bind_texture(glow::TEXTURE_2D, None);
+        if !ok.as_bool() || state != glow::FRAMEBUFFER_COMPLETE {
+            return Err(format!("OpenGL can't draw on it ({}, {state:#x})", ok.as_bool()));
+        }
+        Ok(SharedPicture { fbo, tex, metal })
+    }
+
+    /// Asks for all of a 120 Hz screen while things move; iOS keeps an app at 60 until something in it says it needs more.
+    /// On an iPhone 17 (iOS 27) this was the fastest of five ways: frames drawn on a `CADisplayLink`'s ticks came at 20.
+    unsafe fn hurry(&mut self, on: bool) {
+        if on == self.hurrying {
+            return;
+        }
+        self.hurrying = on;
+        if let Some(u) = &self.update {
+            let _: () = msg_send![&**u, setEnabled: Bool::new(on)];
         }
     }
 
-    /// The size of what is drawn on, which the window may be ahead of while it turns.
-    unsafe fn size(&self) -> [u32; 2] {
-        self.gl.bind_renderbuffer(glow::RENDERBUFFER, Some(self.colour));
-        [glow::RENDERBUFFER_WIDTH, glow::RENDERBUFFER_HEIGHT].map(|p| self.gl.get_renderbuffer_parameter_i32(glow::RENDERBUFFER, p).max(0) as u32)
-    }
-
-    unsafe fn present(&self) {
-        self.gl.bind_renderbuffer(glow::RENDERBUFFER, Some(self.colour));
-        let _: Bool = msg_send![&*self.context, presentRenderbuffer: glow::RENDERBUFFER as usize];
+    /// Shows what is on the canvas.
+    unsafe fn present(&mut self) {
+        let (gl, [w, h]) = (&self.gl, self.size.map(|v| v as i32));
+        // The GPU gets going on the frame now, rather than once the screen is free.
+        gl.flush();
+        if self.shared.is_empty() {
+            return;
+        }
+        objc2::rc::autoreleasepool(|_| {
+            let drawable: Option<Obj> = msg_send![&*self.layer, nextDrawable];
+            let Some(drawable) = drawable else { return };
+            self.at = (self.at + 1) % self.shared.len();
+            let to = &self.shared[self.at];
+            gl.disable(glow::SCISSOR_TEST);
+            gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(to.fbo));
+            // Upside down: OpenGL counts rows from the bottom, Metal from the top.
+            gl.blit_framebuffer(0, 0, w, h, 0, h, w, 0, glow::COLOR_BUFFER_BIT, glow::NEAREST);
+            gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+            // Metal sees what OpenGL has flushed before it.
+            gl.flush();
+            let target: Obj = msg_send![&*drawable, texture];
+            let commands: Obj = msg_send![&*self.queue, commandBuffer];
+            let copy: Obj = msg_send![&*commands, blitCommandEncoder];
+            let _: () = msg_send![&*copy, copyFromTexture: &*to.metal, toTexture: &*target];
+            let _: () = msg_send![&*copy, endEncoding];
+            // Shown as part of a Core Animation transaction. On an iPhone 11 Pro (iOS 18.5) frames shown without one come on
+            // screen after one refresh and two by turns, 40 a second, even with nothing drawn on them; so they come at 60.
+            let _: () = msg_send![class!(CATransaction), begin];
+            let _: () = msg_send![&*commands, commit];
+            let _: () = msg_send![&*commands, waitUntilScheduled];
+            let _: () = msg_send![&*drawable, present];
+            let _: () = msg_send![class!(CATransaction), commit];
+        });
     }
 }
 
@@ -152,6 +309,7 @@ struct Shown {
     window: Arc<Window>,
     surface: Surface,
     painter: egui_glow::Painter,
+    batch: batch::Batch,
     input: egui_winit::State,
     info: egui::ViewportInfo,
 }
@@ -166,14 +324,26 @@ struct Runner {
     background: bool,
     /// When to draw next.
     next: Option<Instant>,
+    /// When the last frame was started.
+    drew: Instant,
+    /// How long after one frame the next may start: just under one refresh of the screen, 60 or 120 a second.
+    frame_time: Duration,
 }
 
 impl Runner {
     fn start(&mut self, el: &ActiveEventLoop) -> Result<(), String> {
         let window = Arc::new(el.create_window(Window::default_attributes().with_title("Serafin")).map_err(|e| e.to_string())?);
+        let fps: isize = unsafe {
+            let screen: Obj = msg_send![class!(UIScreen), mainScreen];
+            msg_send![&*screen, maximumFramesPerSecond]
+        };
+        self.frame_time = Duration::from_secs_f64(0.96 / fps.max(60) as f64);
+        SCREEN_HZ.store(fps.max(60) as u32, Relaxed);
+        // It asks for frames by the speed of the screen.
         let surface = unsafe { Surface::new(&window)? };
         println!("ios: {} on {}, {:?} at {}", unsafe { surface.gl.get_parameter_string(glow::VERSION) }, unsafe { surface.gl.get_parameter_string(glow::RENDERER) }, window.inner_size(), window.scale_factor());
         let painter = egui_glow::Painter::new(surface.gl.clone(), "", None, false).map_err(|e| e.to_string())?;
+        let batch = unsafe { batch::Batch::new(&surface.gl)? };
         let input = egui_winit::State::new(self.ctx.clone(), egui::ViewportId::ROOT, el, Some(window.scale_factor() as f32), None, Some(painter.max_texture_side()));
         let proxy = self.proxy.clone();
         self.ctx.set_request_repaint_callback(move |r| {
@@ -184,13 +354,15 @@ impl Runner {
         crate::toast::init(&self.ctx);
         crate::tray::set_ctx(Some(self.ctx.clone()));
         watch_keyboard(window.scale_factor());
+        println!("ios: a screen of {fps} Hz");
         window.request_redraw();
-        self.shown = Some(Shown { window, surface, painter, input, info: Default::default() });
+        self.shown = Some(Shown { window, surface, painter, batch, input, info: Default::default() });
         Ok(())
     }
 
     fn draw(&mut self) {
         let Some(s) = self.shown.as_mut().filter(|_| !self.background) else { return };
+        self.drew = Instant::now();
         let scale = s.window.scale_factor() as f32;
         let e: Edges = unsafe { msg_send![&*s.surface.view, safeAreaInsets] };
         *INSETS.lock().unwrap() = [e.left, e.top, e.right, e.bottom].map(|v| v as f32 * scale);
@@ -213,25 +385,42 @@ impl Runner {
                 copy_text(t);
                 false
             }
+            egui::OutputCommand::OpenUrl(to) => {
+                open_url(&to.url);
+                false
+            }
             _ => true,
         });
+        // On a tap in a focused field egui-winit hides and shows the keyboard, to end a composition; iOS has none to end.
+        if let Some(ime) = &mut out.platform_output.ime {
+            ime.should_interrupt_composition = false;
+        }
         s.input.handle_platform_output(&s.window, out.platform_output);
         let prims = self.ctx.tessellate(out.shapes, out.pixels_per_point);
         unsafe {
             let gl = &s.surface.gl;
             let _: Bool = msg_send![class!(EAGLContext), setCurrentContext: &*s.surface.context];
-            let size = s.surface.size();
+            let size = s.surface.size;
             gl.bind_framebuffer(glow::FRAMEBUFFER, None);
             gl.viewport(0, 0, size[0] as i32, size[1] as i32);
             gl.disable(glow::SCISSOR_TEST);
             let [r, g, b, a] = app.clear_color(&self.ctx.global_style().visuals);
             gl.clear_color(r, g, b, a);
             gl.clear(glow::COLOR_BUFFER_BIT);
-            s.painter.paint_and_update_textures(size, out.pixels_per_point, &prims, &mut out.textures_delta);
+            for (id, deltas) in out.textures_delta.set.drain() {
+                for d in deltas {
+                    s.batch.upload(&mut s.painter, id, d);
+                }
+            }
+            s.batch.paint(&mut s.painter, size, out.pixels_per_point, &prims);
+            for id in out.textures_delta.free.drain() {
+                s.painter.free_texture(id);
+            }
             s.surface.present();
         }
         let tidy = system::tidy_volume();
         if let Some(v) = out.viewport_output.get(&egui::ViewportId::ROOT) {
+            unsafe { s.surface.hurry(v.repaint_delay < Duration::from_millis(50)) };
             if let Some(at) = Instant::now().checked_add(v.repaint_delay) {
                 self.wake_at(at);
             }
@@ -282,6 +471,7 @@ impl ApplicationHandler<Instant> for Runner {
             WindowEvent::Occluded(hidden) => {
                 self.background = *hidden;
                 if *hidden {
+                    unsafe { s.surface.hurry(false) };
                     unsafe { s.surface.gl.finish() };
                 }
             }
@@ -290,16 +480,17 @@ impl ApplicationHandler<Instant> for Runner {
             WindowEvent::KeyboardInput { event: k, .. } if matches!(&k.logical_key, winit::keyboard::Key::Character(c) if c == "\n") => {
                 let pressed = k.state.is_pressed();
                 s.input.egui_input_mut().events.push(egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers: Default::default() });
-                s.window.request_redraw();
-                return;
+                return self.wake_at(Instant::now());
             }
             _ => {}
         }
         if s.input.on_window_event(&s.window, &event).repaint {
-            s.window.request_redraw();
+            self.wake_at(Instant::now());
         }
     }
 
+    // Frames are drawn from here and never through winit's `request_redraw`: for this view that is `setNeedsDisplay`,
+    // which has UIKit prepare a screen-sized bitmap on the CPU each time, under the GL layer that is actually drawn.
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         let now = Instant::now();
         if self.background {
@@ -310,17 +501,14 @@ impl ApplicationHandler<Instant> for Runner {
             }
             return el.set_control_flow(ControlFlow::WaitUntil(now + Duration::from_millis(250)));
         }
-        match self.next {
-            Some(at) if at <= now => {
-                self.next = None;
-                if let Some(s) = &self.shown {
-                    s.window.request_redraw();
-                }
-                el.set_control_flow(ControlFlow::Wait);
-            }
-            Some(at) => el.set_control_flow(ControlFlow::WaitUntil(at)),
-            None => el.set_control_flow(ControlFlow::Wait),
+        // ponytail: paced by a timer a little ahead of the screen's refresh; `present` waits for the screen when that is too early.
+        let frame_time = self.frame_time;
+        let pace = |drew: Instant, at: Instant| at.max(drew + frame_time);
+        if self.next.is_some_and(|at| pace(self.drew, at) <= now) {
+            self.next = None;
+            self.draw();
         }
+        el.set_control_flow(self.next.map_or(ControlFlow::Wait, |at| ControlFlow::WaitUntil(pace(self.drew, at))));
     }
 }
 
@@ -391,7 +579,7 @@ pub fn run(stream: Stream) {
         Ok(el) => el,
         Err(e) => return eprintln!("ios: event loop: {e}"),
     };
-    let mut runner = Runner { proxy: el.create_proxy(), ctx: Default::default(), frame: eframe::Frame::_new_kittest(), app: Rc::default(), shown: None, background: false, next: None };
+    let mut runner = Runner { proxy: el.create_proxy(), ctx: Default::default(), frame: eframe::Frame::_new_kittest(), app: Rc::default(), shown: None, background: false, next: None, drew: Instant::now(), frame_time: Duration::from_millis(16) };
     if let Err(e) = el.run_app(&mut runner) {
         eprintln!("ios: {e}");
     }
@@ -624,6 +812,34 @@ mod system {
 
     pub fn set_playing(on: bool) {
         PLAYING.store(on, Relaxed);
+    }
+
+    /// Offers "Favorite" in the system's player for the current song (`None`: there is none) and says whether it is one.
+    /// iOS decides where that shows, if anywhere.
+    pub fn set_liked(liked: Option<bool>) {
+        static WAS: Mutex<Option<Option<bool>>> = Mutex::new(None);
+        let mut was = WAS.lock().unwrap();
+        if *was == Some(liked) {
+            return;
+        }
+        unsafe {
+            let centre: Obj = msg_send![class!(MPRemoteCommandCenter), sharedCommandCenter];
+            let like: Obj = msg_send![&*centre, likeCommand];
+            if was.is_none() {
+                let title = NSString::from_str("Favorite");
+                let _: () = msg_send![&*like, setLocalizedTitle: &*title];
+                let _: () = msg_send![&*like, setLocalizedShortTitle: &*title];
+                // 0 is MPRemoteCommandHandlerStatusSuccess.
+                let tapped = block2::RcBlock::new(|_: *mut AnyObject| -> isize {
+                    push(Cmd::Like);
+                    0
+                });
+                let _: Option<Obj> = msg_send![&*like, addTargetWithHandler: &*tapped];
+            }
+            let _: () = msg_send![&*like, setEnabled: Bool::new(liked.is_some())];
+            let _: () = msg_send![&*like, setActive: Bool::new(liked == Some(true))];
+        }
+        *was = Some(liked);
     }
 
     pub fn take_cmds() -> Vec<Cmd> {

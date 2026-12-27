@@ -1,5 +1,5 @@
 //! Phone UI: the opening a pairing code is scanned through, shaped like the code it is for. The camera is Android's (`Scan.kt`),
-//! which hands its picture and any code it reads in here.
+//! or the iPhone's (`ios.rs`), which hands its picture and any code it reads in here.
 
 use super::sheet;
 use crate::gfx::*;
@@ -30,12 +30,30 @@ fn id() -> Id {
 fn poll(_ask: bool) -> i32 {
     #[cfg(target_os = "android")]
     return crate::android::poll_scan(_ask);
-    #[cfg(not(target_os = "android"))]
+    #[cfg(target_os = "ios")]
+    return crate::ios::poll_scan(_ask);
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     NO_CAMERA
 }
 
+/// The camera's newest picture.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub(crate) fn picture(img: ColorImage) {
+    *FRAME.lock().unwrap() = Some(img);
+    crate::host::wake_ui();
+}
+
+/// What a code in front of the camera says.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub(crate) fn read(text: &str) {
+    if let Some(code) = pairing(text) {
+        *FOUND.lock().unwrap() = Some(code);
+        crate::host::wake_ui();
+    }
+}
+
 /// Only a pairing code or link of ours: any address may end in 64 hex digits.
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
 fn pairing(text: &str) -> Option<String> {
     let ours = text.contains("/pair#") || text.starts_with("serafin://pair") || text.trim().len() == 64;
     crate::sync::parse_code(text).filter(|_| ours)
@@ -97,6 +115,8 @@ pub fn view(ui: &mut Ui, t: &Theme) -> Option<String> {
                 if st.cam == BLOCKED {
                     #[cfg(target_os = "android")]
                     crate::android::open_app_settings();
+                    #[cfg(target_os = "ios")]
+                    crate::ios::open_app_settings();
                 } else {
                     st.cam = poll(true);
                 }
@@ -114,6 +134,8 @@ pub fn close(ctx: &Context) {
     if ctx.data_mut(|d| d.remove_temp::<St>(id())).is_some() {
         #[cfg(target_os = "android")]
         crate::android::stop_scan();
+        #[cfg(target_os = "ios")]
+        crate::ios::stop_scan();
     }
 }
 
@@ -159,18 +181,14 @@ mod native {
             crate::video::native::yuv_to_rgb(n, n, plane(&y)?.get(cy * 2 * ys + cx * 2..)?, plane(&u)?.get(uv..)?, plane(&v)?.get(uv..)?, ys, uvs, uvp)
         })();
         if let Some(px) = px {
-            *FRAME.lock().unwrap() = Some(ColorImage::new([n, n], turned(&px, n, turn)));
-            crate::android::wake_ui();
+            picture(ColorImage::new([n, n], turned(&px, n, turn)));
         }
     }
 
     #[no_mangle]
     pub extern "system" fn Java_fish_aveline_serafin_Scanner_nativeText(mut env: JNIEnv, _: JClass, text: JString) {
         let Ok(text) = env.get_string(&text).map(String::from) else { return };
-        if let Some(code) = pairing(&text) {
-            *FOUND.lock().unwrap() = Some(code);
-            crate::android::wake_ui();
-        }
+        read(&text);
     }
 }
 

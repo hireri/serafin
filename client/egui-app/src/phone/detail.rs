@@ -98,6 +98,7 @@ fn adaptive_icon_button(
     // Adapts as the pill beside it does (`button_group_icons`).
     let col = ink.unwrap_or_else(|| bd.adapt_ink(t, t.tx));
     icon_scaled(ui, icon_uri, body.center(), icon_size, gel.scale, col);
+    crate::gfx::hold_hint(&r, icon_uri);
     r
 }
 
@@ -766,6 +767,7 @@ impl App {
                 "keep" if saving => crate::page::spinner(ui.painter(), c, 10., ui.input(|i| i.time) as f32, ink),
                 _ => icon_scaled(ui, ic, c, 22., gel.scale, ink),
             }
+            crate::gfx::hold_hint(&hit, ic);
             hit.clicked()
         };
         let (mut toggle_save, mut open_disc) = (false, false);

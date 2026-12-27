@@ -192,6 +192,7 @@ impl App {
             _ => None,
         };
 
+        let framed = v.radius > 0.;
         let mut dismiss = false;
         let mut right = None;
         let mut picked = None;
@@ -208,6 +209,10 @@ impl App {
             // Cropped like the hero at the start, the whole picture by the end.
             let uv = crop_uv(tex.size.x / tex.size.y, rect.width() / rect.height());
             egui::Image::new(tex).fit_to_exact_size(rect.size()).uv(uv).corner_radius(corners).tint(Color32::WHITE.gamma_multiply(shown)).paint_at(ui, rect);
+            // The cover's hairline comes back on the way home rather than on arrival.
+            if framed {
+                glint(ui, rect, corners, Color32::WHITE.gamma_multiply(1. - go));
+            }
             crate::gfx::glint(ui, rect, corners, Color32::WHITE.gamma_multiply(shown));
             if phone {
                 let alpha = ((k - 0.35) / 0.65).clamp(0., 1.);

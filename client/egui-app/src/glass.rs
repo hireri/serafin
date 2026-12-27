@@ -937,6 +937,37 @@ fn capture_box(rects: impl Iterator<Item = Rect>, ppp: f32, pad: i32, (w, h): (i
     [x0, y0, ((px(r.max.x) + pad + 31) & !31).clamp(x0, w), ((h - px(r.min.y) + pad + 31) & !31).clamp(y0, h)]
 }
 
+/// Copies the box `[x0, y0, x1, y1]` of what is drawn so far into the bound backdrop texture `tex`.
+#[cfg(not(target_os = "ios"))]
+unsafe fn capture(_: &mut Gl, gl: &glow::Context, _: glow::Texture, [x0, y0, x1, y1]: [i32; 4]) {
+    gl.copy_tex_sub_image_2d(glow::TEXTURE_2D, 0, x0, y0, x0, y0, x1 - x0, y1 - y0);
+}
+
+/// The same pixels by a blit: `glCopyTexSubImage2D` held the CPU for some 6 ms each time on an A13.
+#[cfg(target_os = "ios")]
+unsafe fn capture(st: &mut Gl, gl: &glow::Context, tex: glow::Texture, [x0, y0, x1, y1]: [i32; 4]) {
+    if st.fbo.is_none() {
+        st.fbo = gl.create_framebuffer().ok();
+    }
+    blit_screen(gl, st.fbo, tex, &[([x0, y0, x1 - x0, y1 - y0], [x0, y0])]);
+}
+
+/// Copies each box `[x, y, w, h]` of what is drawn so far to its place in `tex`, through `fbo`.
+#[cfg(target_os = "ios")]
+pub(crate) unsafe fn blit_screen(gl: &glow::Context, fbo: Option<glow::Framebuffer>, tex: glow::Texture, boxes: &[([i32; 4], [i32; 2])]) {
+    let prev = std::num::NonZeroU32::new(gl.get_parameter_i32(glow::FRAMEBUFFER_BINDING) as u32).map(glow::NativeFramebuffer);
+    gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, fbo);
+    gl.framebuffer_texture_2d(glow::DRAW_FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(tex), 0);
+    // Unlike a texture copy, a blit is cut by the scissor.
+    gl.disable(glow::SCISSOR_TEST);
+    for &([x, y, w, h], [tx, ty]) in boxes {
+        gl.blit_framebuffer(x, y, x + w, y + h, tx, ty, tx + w, ty + h, glow::COLOR_BUFFER_BIT, glow::NEAREST);
+    }
+    gl.enable(glow::SCISSOR_TEST);
+    gl.framebuffer_texture_2d(glow::DRAW_FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, None, 0);
+    gl.bind_framebuffer(glow::FRAMEBUFFER, prev);
+}
+
 /// Fills mip levels `1..=max_mip` of the bound backdrop texture within `rect` (`[x0, y0, x1, y1]`) using a scissored
 /// tent-filter downsample chain, restoring framebuffer binding, scissor box, and texture levels.
 unsafe fn blur_chain(
@@ -984,7 +1015,7 @@ unsafe fn blur_chain(
         gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_BASE_LEVEL, i - 1);
         gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAX_LEVEL, i - 1);
         gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(tex), i);
-        #[cfg(target_os = "android")]
+        #[cfg(any(target_os = "android", target_os = "ios"))]
         if full_screen {
             // Tell TBDR GPUs (Adreno/Mali) to skip loading old mip contents from RAM into tile memory.
             gl.invalidate_framebuffer(glow::FRAMEBUFFER, &[glow::COLOR_ATTACHMENT0]);
@@ -1246,7 +1277,7 @@ fn emit(painter: &egui::Painter, rect: Rect, radius: f32, opacity: f32, spec: Op
                 if x1 <= x0 || y1 <= y0 {
                     return;
                 }
-                gl.copy_tex_sub_image_2d(glow::TEXTURE_2D, 0, x0, y0, x0, y0, x1 - x0, y1 - y0);
+                capture(&mut st, gl, tex, [x0, y0, x1, y1]);
                 st.captures += 1;
                 LAST_CAPTURES.store(st.captures, Ordering::Relaxed);
                 st.blur_dirty = Some(st.region);
@@ -1254,7 +1285,7 @@ fn emit(painter: &egui::Painter, rect: Rect, radius: f32, opacity: f32, spec: Op
                 // Only re-copy and re-blur this element's padded read region (32px pad aligned outward to 32px).
                 let [x0, y0, x1, y1] = capture_box(std::iter::once(copy), ppp, 32, (cw, ch));
                 if x1 > x0 && y1 > y0 {
-                    gl.copy_tex_sub_image_2d(glow::TEXTURE_2D, 0, x0, y0, x0, y0, x1 - x0, y1 - y0);
+                    capture(&mut st, gl, tex, [x0, y0, x1, y1]);
                     st.captures += 1;
                     LAST_CAPTURES.store(st.captures, Ordering::Relaxed);
                     st.blur_dirty = Some(match st.blur_dirty {

@@ -320,6 +320,9 @@ pub struct App {
     pub(crate) phone: crate::phone::State,
     /// Last YouTube song whose missing artist/album ids were filled from `song_info`.
     filled_song: String,
+    /// When another device was last playing what is shown here.
+    #[cfg(target_os = "ios")]
+    mirror_played: Option<std::time::Instant>,
 }
 
 /// Selectable video heights; the player's floating rect is at most ~720px wide, so 480 is the default.
@@ -427,12 +430,32 @@ fn album_of(t: &Track, info: Option<&Track>) -> Option<crate::data::Item> {
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         install(&cc.egui_ctx);
+        // Before anything reads the saved files or starts on them.
+        #[allow(unused_mut)]
+        let (mut renames, unknown) = serafin_engine::rekey::run(&crate::backend::data_dir());
+        #[cfg(target_os = "ios")]
+        if let Some(moved) = crate::ios::moved_home(&crate::backend::data_dir()) {
+            serafin_engine::rekey::rename(&crate::backend::data_dir(), std::slice::from_ref(&moved));
+            renames.push(moved);
+        }
         crate::sync::start();
         // eframe finds no data directory on Android, so the phone UI keeps its prefs in a file of its own (`prefs_file`).
         #[cfg(any(target_os = "android", target_os = "ios"))]
         let saved_prefs: Option<Prefs> = crate::prefs_file::load();
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         let saved_prefs: Option<Prefs> = cc.storage.and_then(|s| eframe::get_value(s, PREFS));
+        let saved_prefs = saved_prefs.map(|p| {
+            let renamed = serde_json::to_string(&p).ok().filter(|_| !renames.is_empty()).and_then(|json| serde_json::from_str(&serafin_engine::rekey::renamed(&json, &renames)).ok());
+            renamed.unwrap_or(p)
+        });
+        // Signing in tells a server's user id; the next launch renames it.
+        for id in unknown {
+            std::thread::spawn(move || {
+                if let Err(e) = crate::backend::post(&format!("/sources/{id}/test")) {
+                    eprintln!("sources: {id}: {e}");
+                }
+            });
+        }
         let setup = crate::onboarding::Setup::start(saved_prefs.as_ref().is_none_or(|p| !p.onboarded));
         let mut prefs = saved_prefs.unwrap_or_default();
         prefs.opts.sanitize();
@@ -462,6 +485,9 @@ impl App {
         cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
         #[cfg(target_os = "android")]
         cc.egui_ctx.options_mut(|o| o.input_options.max_click_duration = crate::android::long_press_secs());
+        // `UILongPressGestureRecognizer`'s.
+        #[cfg(target_os = "ios")]
+        cc.egui_ctx.options_mut(|o| o.input_options.max_click_duration = 0.5);
         crate::settings::set_scale(&cc.egui_ctx, prefs.opts.ui_scale);
         crate::settings::set_scroll_speed(&cc.egui_ctx, prefs.opts.scroll_speed);
         if prefs.opts.custom_titlebar {
@@ -594,6 +620,8 @@ impl App {
             setup,
             phone: Default::default(),
             filled_song: String::new(),
+            #[cfg(target_os = "ios")]
+            mirror_played: None,
         };
         // Opens in its colours, or everything would be drawn in the default ones first and change.
         app.t = app.wanted_theme(&cc.egui_ctx);
@@ -1875,6 +1903,16 @@ impl App {
                 None => m.set_stopped(),
             }
             cmds.extend(m.poll());
+            #[cfg(target_os = "ios")]
+            {
+                crate::ios::set_liked(self.pl.song().map(|_| self.pl.liked));
+                // iOS shows its player only for an app that is making sound itself, and lets only such an app run in the
+                // background. Kept a while after a pause, so that playing on from the lock screen still reaches the device.
+                if mirrored && self.pl.playing {
+                    self.mirror_played = Some(std::time::Instant::now());
+                }
+                self.pl.engine.hold(mirrored && self.mirror_played.is_some_and(|t| t.elapsed().as_secs() < 300));
+            }
         }
         for cmd in cmds {
             match cmd {

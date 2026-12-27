@@ -412,7 +412,7 @@ const BAR_H: f32 = 44.;
 const CONTROL_W: f32 = 320.;
 
 /// The three launcher icons, decoded once; 0 flat, 1 metal, 2 fuzzy.
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 fn app_icon_texture(ctx: &egui::Context, n: u8) -> egui::TextureHandle {
     let id = egui::Id::NULL.with(("settings-app-icon", n));
     if let Some(t) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
@@ -724,7 +724,8 @@ impl App {
                 let hint = egui::RichText::new("Search settings").font(font(13.)).color(t.tf);
                 let mut field = ui.new_child(egui::UiBuilder::new().max_rect(edit));
                 field.set_clip_rect(search.intersect(ui.clip_rect()));
-                field.put(edit, egui::TextEdit::singleline(&mut self.settings_q).id(sid).frame(egui::Frame::NONE).font(font(13.)).hint_text(hint).align(Align2::LEFT_CENTER).desired_width(edit.width()));
+                let te = field.put(edit, egui::TextEdit::singleline(&mut self.settings_q).id(sid).frame(egui::Frame::NONE).font(font(13.)).hint_text(hint).align(Align2::LEFT_CENTER).desired_width(edit.width()));
+                crate::phone::ime::bind(ui.ctx(), &te, &mut self.settings_q);
             }
             let b = Rect::from_center_size(pos2(search.max.x - 18., search.center().y), vec2(24., 24.));
             let hit = press(ui, "settings-search-clear", b);
@@ -1493,7 +1494,7 @@ impl App {
             }
             self.gate(ui, pg, cy, "loudness", (!self.opts.normalize).then_some("Needs Normalize volume"));
         }
-        #[cfg(target_os = "android")]
+        #[cfg(any(target_os = "android", target_os = "ios"))]
         if let Some(cy) = self.row(ui, pg, "Independent volume", "Player slider controls app volume instead of device volume") {
             self.revert(ui, pg, |o, d| o.independent_volume = d.independent_volume);
             if toggle(ui, &self.t, "independent-volume", right, cy, &mut self.opts.independent_volume) {
@@ -1693,7 +1694,7 @@ impl App {
     }
     #[allow(unused_variables)]
     /// The launcher icon as three live previews; picking one re-themes it on the home screen and in the titlebar.
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     fn app_icon_section(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
         self.sec(ui, pg, "App");
         let Some((_, body)) = self.block(ui, pg, "App icon", "Shown on your home screen and in the app", 100.) else { return };
@@ -2128,7 +2129,7 @@ impl App {
             self.opts.local_dirs.remove(i);
             crate::local::set_dirs(&self.opts.local_dirs);
         }
-        let sub = if crate::local::scanning() { "Looking for music…".to_string() } else { "Songs in it show up under Local Music".to_string() };
+        let sub = if crate::local::scanning() { "Looking for music…".to_string() } else { if cfg!(target_os = "ios") { "Makes a Music folder under Serafin in the Files app; songs put there show up under Local Music" } else { "Songs in it show up under Local Music" }.to_string() };
         if let Some(cy) = self.row(ui, pg, "Add a folder", &sub) {
             if button(ui, &self.t, "local-add", right, cy, "Add…") {
                 if let Some(dir) = rfd::FileDialog::new().set_title("Choose a music folder").pick_folder().and_then(|d| d.to_str().map(String::from)) {
@@ -2178,6 +2179,15 @@ impl App {
     fn st_files(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
         let right = pg.right();
         self.sec(ui, pg, "Files");
+        #[cfg(target_os = "ios")]
+        {
+            if let Some(cy) = self.row(ui, pg, "Log file", "serafin.log, in the Files app") {
+                if button(ui, &self.t, "open-log", right, cy, "Open") {
+                    ui.ctx().open_url(egui::OpenUrl::same_tab(crate::ios::documents_url()));
+                }
+            }
+        }
+        #[cfg(not(target_os = "ios"))]
         for (key, title, path) in [("open-data", "Data folder", crate::backend::data_dir()), ("open-log", "Log file", crate::backend::log_path())] {
             if let Some(cy) = self.row(ui, pg, title, &path.display().to_string()) {
                 if button(ui, &self.t, key, right, cy, "Open") {
@@ -2763,7 +2773,7 @@ impl App {
                 self.about_updates(ui, pg);
             }
             Tab::Appearance => {
-                #[cfg(target_os = "android")]
+                #[cfg(any(target_os = "android", target_os = "ios"))]
                 self.app_icon_section(ui, pg);
                 self.appearance_theme(ui, pg);
                 self.appearance_density(ui, pg);

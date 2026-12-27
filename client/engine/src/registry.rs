@@ -273,6 +273,12 @@ impl Registry {
     pub fn test(&self, id: &str) -> Result<Value> {
         let live = self.live(&self.config(id)?)?;
         let t = test(&*live.source);
+        // Kept for `rekey`, which renames the source at the next launch.
+        if let Some(account) = live.jellyfin.as_ref().and_then(|j| j.user_id().ok()) {
+            if self.config(id)?.account.as_deref() != Some(account.as_str()) {
+                self.store.update(|c| c.sources.iter_mut().filter(|s| s.id == id).for_each(|s| s.account = Some(account.clone())))?;
+            }
+        }
         self.tested.held().insert(id.into(), t.clone());
         Ok(t.json())
     }
@@ -292,7 +298,7 @@ impl Registry {
         let mut tag = [0; 2];
         getrandom::fill(&mut tag).map_err(say)?;
         let name = filled(&new.name).unwrap_or_else(|| format!("{}{}", kind[..1].to_uppercase(), &kind[1..]));
-        let c = SourceConfig {
+        let mut c = SourceConfig {
             url: filled(&new.url).map(|u| address(&u)),
             username: filled(&new.username),
             secret: new.secret.filter(|s| !s.is_empty()),
@@ -300,6 +306,13 @@ impl Registry {
             scrobble_via: new.scrobble_via.unwrap_or_else(|| "serafin".into()),
             ..SourceConfig::new(&format!("{kind}-{:02x}{:02x}", tag[0], tag[1]), &kind, &name)
         };
+        // A server that can't be reached now keeps the random id until a later sign-in names the user.
+        if kind == "jellyfin" {
+            c.account = self.build(&c)?.jellyfin.and_then(|j| j.user_id().ok());
+        }
+        if let Some(id) = crate::rekey::id_for(&c).filter(|id| self.config(id).is_err()) {
+            c.id = id;
+        }
         self.store.update(|creds| {
             if creds.source_order.is_empty() {
                 creds.source_order.push("yt".into());
@@ -331,6 +344,9 @@ impl Registry {
                 creds.sources.push(current);
             }
             let Some(s) = creds.sources.iter_mut().find(|s| s.id == id) else { return };
+            if new.url.is_some() || new.username.is_some() {
+                s.account = None;
+            }
             s.name = filled(&new.name).unwrap_or(std::mem::take(&mut s.name));
             s.url = new.url.as_deref().map(address).or(s.url.take());
             s.username = new.username.or(s.username.take());

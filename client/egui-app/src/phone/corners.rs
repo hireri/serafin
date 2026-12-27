@@ -29,6 +29,8 @@ struct Gl {
     prog: Option<crate::glass::Prog>,
     /// Per slot: the texture and the side of one corner square in it.
     tex: Vec<Option<(glow::Texture, i32)>>,
+    #[cfg(target_os = "ios")]
+    fbo: Option<glow::Framebuffer>,
 }
 
 /// Held by the context, like the glass programs: a reopened window has a new GL context.
@@ -98,11 +100,21 @@ pub fn save(p: &egui::Painter, rect: Rect) -> Option<usize> {
                 st.tex[slot] = Some((t, side));
             }
             gl.bind_texture(glow::TEXTURE_2D, st.tex[slot].map(|t| t.0));
-            for (i, at) in blocks(rect, info.pixels_per_point, screen[1], side).into_iter().enumerate() {
-                if let Some([x, y, w, h]) = on_screen(at, side, screen) {
-                    let (tx, ty) = ((i as i32 & 1) * side + x - at[0], (i as i32 >> 1) * side + y - at[1]);
-                    gl.copy_tex_sub_image_2d(glow::TEXTURE_2D, 0, tx, ty, x, y, w, h);
+            let boxes: Vec<_> = blocks(rect, info.pixels_per_point, screen[1], side).into_iter().enumerate().filter_map(|(i, at)| {
+                let b @ [x, y, ..] = on_screen(at, side, screen)?;
+                Some((b, [(i as i32 & 1) * side + x - at[0], (i as i32 >> 1) * side + y - at[1]]))
+            }).collect();
+            // See `glass::capture`.
+            #[cfg(target_os = "ios")]
+            if let Some((tex, _)) = st.tex[slot] {
+                if st.fbo.is_none() {
+                    st.fbo = gl.create_framebuffer().ok();
                 }
+                crate::glass::blit_screen(gl, st.fbo, tex, &boxes);
+            }
+            #[cfg(not(target_os = "ios"))]
+            for ([x, y, w, h], [tx, ty]) in boxes {
+                gl.copy_tex_sub_image_2d(glow::TEXTURE_2D, 0, tx, ty, x, y, w, h);
             }
         }
     });

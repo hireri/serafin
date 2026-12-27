@@ -8,6 +8,8 @@ use crate::theme::Theme;
 use eframe::egui::{pos2, vec2, Context, Id, Pos2, Rect, Sense, Ui};
 
 const OPEN: &str = "output-open";
+/// In place of a card's mark: not an icon, a spinner.
+const SPINNER: &str = "spinner";
 
 #[allow(dead_code)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -306,7 +308,7 @@ fn sync_device_list(ctx: &Context, open: bool, devs: &[OutputDevice]) -> Vec<Tra
 
 /// One 64 pt output device card with a crisp ease-out colour/opacity transition when active changes,
 /// and smooth expand/collapse + fade when added or removed.
-fn device_card(ui: &mut Ui, t: &Theme, id: Id, entry: &TrackedDevice, user: Option<&str>) -> bool {
+fn device_card(ui: &mut Ui, t: &Theme, id: Id, entry: &TrackedDevice, user: Option<&str>, moving: bool) -> bool {
     let vis = entry.vis.clamp(0.0, 1.0);
     if vis <= 0.005 {
         return false;
@@ -358,6 +360,9 @@ fn device_card(ui: &mut Ui, t: &Theme, id: Id, entry: &TrackedDevice, user: Opti
         let title_y = r.center().y - 9. * a * sc;
         let title_font = if a > 0.5 { font_w(15. * sc, Weight::Semi) } else { font(15. * sc) };
         trunc(&p, pos2(x, title_y), w, &title, title_font, t.tx.gamma_multiply((0.85 + 0.15 * a) * content_a));
+        if moving {
+            spin(ui, t, pos2(r.max.x - 24. * sc, r.center().y), sc);
+        }
         if a > 0.02 {
             trunc(&p, pos2(x, r.center().y + 11. * sc), w, "Playing here", font(12. * sc), t.tm.gamma_multiply(a * content_a));
             icon_scaled(ui, icon!("check"), pos2(r.max.x - 24. * sc, r.center().y), 16., sc, t.tx.gamma_multiply(a * content_a));
@@ -366,6 +371,12 @@ fn device_card(ui: &mut Ui, t: &Theme, id: Id, entry: &TrackedDevice, user: Opti
     ui.set_clip_rect(prev_clip);
     ui.add_space(6. * vis);
     entry.present && !d.active && hit.is_some_and(|h| h.clicked())
+}
+
+/// Where the check will be, while the music is still on its way.
+fn spin(ui: &Ui, t: &Theme, at: Pos2, sc: f32) {
+    crate::page::spinner(ui.painter(), at, 7. * sc, ui.input(|i| i.time) as f32, t.tx);
+    ui.ctx().request_repaint();
 }
 
 /// One 64 pt action/info card (Cast, Audio quality).
@@ -386,7 +397,9 @@ fn card(ui: &mut Ui, t: &Theme, key: &str, ic: &'static str, title: &str, sub: &
     let (x, w) = (body.min.x + 68. * sc, body.width() - (68. + if mark.is_some() { 44. } else { 16. }) * sc);
     trunc(ui.painter(), pos2(x, body.center().y - 9. * sc), w, title, font(15. * sc), t.tx.gamma_multiply(0.88));
     trunc(ui.painter(), pos2(x, body.center().y + 11. * sc), w, sub, font(12. * sc), t.tm);
-    if let Some(m) = mark {
+    if mark == Some(SPINNER) {
+        spin(ui, t, pos2(body.max.x - 24. * sc, body.center().y), sc);
+    } else if let Some(m) = mark {
         icon_scaled(ui, m, pos2(body.max.x - 24. * sc, body.center().y), 16., sc, t.tm);
     }
     ui.add_space(6.);
@@ -416,9 +429,12 @@ pub fn show(ctx: &Context, t: &Theme, app: &mut App) {
     let (mut volume, mut picked, mut cast, mut eq_open) = (None, None, false, false);
     let (cards, mirrored) = (app.dev_cards(), app.pl.remote.is_some());
     let mut moved: Option<String> = None;
+    let moving_here = app.moving_here();
 
     sheet::sheet(ctx, t, "output", &mut open, |ui| {
         let mut devs = outputs();
+        // The output the music comes back to.
+        let here = devs.iter().find(|d| d.active).map(|d| d.id);
         // Another device is the speaker: no local output is "playing here", and tapping one brings the music back.
         if mirrored {
             devs.iter_mut().for_each(|d| d.active = false);
@@ -428,7 +444,7 @@ pub fn show(ctx: &Context, t: &Theme, app: &mut App) {
         sheet::title(ui, t, "Audio output");
 
         for entry in &tracked {
-            if device_card(ui, t, id, entry, user.as_deref()) {
+            if device_card(ui, t, id, entry, user.as_deref(), moving_here && here == Some(entry.dev.id)) {
                 picked = Some(entry.dev.id);
             }
         }
@@ -440,8 +456,9 @@ pub fn show(ctx: &Context, t: &Theme, app: &mut App) {
                 let speaker = app.pl.remote.as_deref() == Some(&c.dev);
                 let sub = if c.playing && !c.off { format!("Playing · {}", c.sub) } else { c.sub.clone() };
                 let hit = ui.scope(|ui| {
-                    ui.set_opacity(if c.off { 0.45 } else { 1. });
-                    card(ui, t, &format!("out-dev-{}", c.dev), c.icon(), &c.name, &sub, speaker.then_some(icon!("check")), !c.off && !speaker)
+                    ui.set_opacity(if c.off && !c.moving { 0.45 } else { 1. });
+                    let mark = if c.moving { Some(SPINNER) } else { speaker.then_some(icon!("check")) };
+                    card(ui, t, &format!("out-dev-{}", c.dev), c.icon(), &c.name, &sub, mark, !c.off && !speaker)
                 });
                 if hit.inner {
                     moved = Some(c.dev.clone());
@@ -455,9 +472,9 @@ pub fn show(ctx: &Context, t: &Theme, app: &mut App) {
 
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 64.), Sense::hover());
         ui.painter().rect_filled(r, 16., t.tx.gamma_multiply(0.05));
-        #[cfg(target_os = "android")]
+        #[cfg(any(target_os = "android", target_os = "ios"))]
         let shown_vol = if mirrored { app.volume } else { crate::player::sys_volume_display(ctx, "out-vol") };
-        #[cfg(not(target_os = "android"))]
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         let shown_vol = app.volume;
         let vol_ic = if shown_vol > 0.01 { icon!("vhi") } else { icon!("vlo") };
         icon(ui, vol_ic, pos2(r.min.x + 24., r.center().y), 18., t.tm);
@@ -478,11 +495,11 @@ pub fn show(ctx: &Context, t: &Theme, app: &mut App) {
         }
     });
 
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     if !mirrored {
         crate::player::sys_volume_commit(ctx, "out-vol", volume);
     }
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     let volume = volume.filter(|_| mirrored);
     if let Some(v) = volume {
         app.volume = v;

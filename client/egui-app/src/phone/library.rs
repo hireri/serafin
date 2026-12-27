@@ -48,6 +48,7 @@ impl App {
             let busy = self.lib_shuffle.is_some();
             let (shuf, sgel) = liquid::plain_press_button(ui, &t, "lib-shuffle", Rect::from_center_size(pos2(bx, cy), vec2(40., 40.)), 20., t.s2, false);
             icon_scaled(ui, icon!("shuf"), sgel.rect.center(), 20., sgel.scale, if busy { t.tf } else { t.tx });
+            crate::gfx::hold_hint(&shuf, icon!("shuf"));
             if shuf.clicked() {
                 self.shuffle_library(ui.ctx());
             }
@@ -55,7 +56,8 @@ impl App {
             if !self.sources.with_cap("playlist_write").is_empty() {
                 let (add, agel) = liquid::plain_press_button(ui, &t, "lib-new", Rect::from_center_size(pos2(bx, cy), vec2(40., 40.)), 20., t.s2, false);
                 icon_scaled(ui, icon!("plus"), agel.rect.center(), 20., agel.scale, t.tx);
-                if add.clicked() {
+                crate::gfx::hold_hint(&add, icon!("plus"));
+            if add.clicked() {
                     self.new_playlist(pos2(bx, cy + 22.), vec![]);
                 }
             }
@@ -90,6 +92,7 @@ impl App {
             let sq = Rect::from_min_size(pos2(rect.max.x - PAD - 46., r.min.y), vec2(46., 46.));
             let (hit, pe) = liquid::plain_press_button(ui, &t, "lib-sort", sq, 23., t.s2, false);
             icon_scaled(ui, icon!("que"), pe.rect.center(), 21., pe.scale, t.tx);
+            crate::gfx::hold_hint(&hit, icon!("que"));
             if hit.clicked() {
                 sort_sheet = true;
             }

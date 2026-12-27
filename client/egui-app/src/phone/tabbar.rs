@@ -504,6 +504,9 @@ pub(crate) fn search_bubble_themed(ui: &mut Ui, t: &Theme, r: Rect, id: Id, inte
     let frame_dt = dt(&ctx);
     let resp = interactive.then(|| ui.interact(r, id, Sense::click()));
     let held = resp.as_ref().is_some_and(|r| r.is_pointer_button_down_on());
+    if let Some(r) = &resp {
+        crate::gfx::hold_hint(r, icon!("search"));
+    }
     let press = spring(&ctx, id.with("press"), held as u8 as f32, Tuning::new(0.30, 0.74), frame_dt);
     let k = if crate::gfx::reduced_motion() { 0. } else { rest };
     let (sx, sy) = (1. + 0.040 * press * k, 1. + 0.030 * press * k);

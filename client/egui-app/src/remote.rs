@@ -105,6 +105,8 @@ pub struct Card {
     pub playing: bool,
     /// Can't be moved to: the song's source is missing there, or the move is under way.
     pub off: bool,
+    /// The music is on its way there.
+    pub moving: bool,
 }
 
 impl Card {
@@ -141,11 +143,16 @@ impl App {
                     (_, _, Some(t)) => line(t),
                     _ => "Idle".into(),
                 };
-                Card { dev: p.dev.clone(), pc: p.who.kind != "phone", name: p.who.name.clone(), sub, playing: live.is_some(), off: missing.is_some() || moving }
+                Card { dev: p.dev.clone(), pc: p.who.kind != "phone", name: p.who.name.clone(), sub, playing: live.is_some(), off: missing.is_some() || moving, moving }
             })
             .collect();
         out.sort_by(|a, b| a.name.cmp(&b.name));
         out
+    }
+
+    /// The music is on its way back to this device.
+    pub fn moving_here(&self) -> bool {
+        self.devs.moving.as_ref().is_some_and(|m| m.dev == sync::device())
     }
 
     /// Name and kind of the device being mirrored.
@@ -455,7 +462,7 @@ impl App {
             ctx.request_repaint();
         }
         let cards = self.dev_cards();
-        let mirroring = self.pl.remote.is_some();
+        let (mirroring, moving_here, t_now) = (self.pl.remote.is_some(), self.moving_here(), now as f32);
         let (pad, row) = (14., 52.);
         let h = pad * 2. + 34. + row + 26. + if cards.is_empty() { 30. } else { cards.len() as f32 * row };
         let scr = ctx.content_rect();
@@ -494,7 +501,7 @@ impl App {
                 trunc(&p, pos2(l, y + 11.), w, "Play on", font_w(15., Weight::Bold), t.tx);
                 y += 34.;
                 let here = if mirroring { "Idle".to_string() } else if self.pl.playing { "Playing here".into() } else { "This device".into() };
-                let dev = |ui: &egui::Ui, key: &str, y: f32, ic: &'static str, name: &str, sub: &str, active: bool, dim: bool| {
+                let dev = |ui: &egui::Ui, key: &str, y: f32, ic: &'static str, name: &str, sub: &str, active: bool, dim: bool, moving: bool| {
                     let r = Rect::from_min_size(pos2(l, y), vec2(w, row - 4.));
                     let hit = if open {
                         press(ui, key, r)
@@ -509,13 +516,16 @@ impl App {
                     icon(ui, ic, pos2(r.min.x + 22., r.center().y), 17., t.tx.gamma_multiply(0.8 * a));
                     trunc(&p, pos2(r.min.x + 50., r.center().y - 8.), w - 50. - 30., name, font_w(13., Weight::Semi), t.tx.gamma_multiply(a));
                     trunc(&p, pos2(r.min.x + 50., r.center().y + 9.), w - 50. - 30., sub, font(11.5), t.tm);
-                    if active {
+                    if moving {
+                        crate::page::spinner(&p, pos2(r.max.x - 16., r.center().y), 7., t_now, t.tx);
+                        ui.ctx().request_repaint();
+                    } else if active {
                         icon(ui, icon!("check"), pos2(r.max.x - 16., r.center().y), 15., t.tx);
                     }
                     open && hit.clicked() && !dim
                 };
                 let this = if crate::phone::is_phone() { "This phone" } else { "This computer" };
-                if dev(ui, "pop-here", y, if crate::phone::is_phone() { icon!("phone") } else { icon!("desktop") }, this, &here, !mirroring, false) && mirroring {
+                if dev(ui, "pop-here", y, if crate::phone::is_phone() { icon!("phone") } else { icon!("desktop") }, this, &here, !mirroring, false, moving_here) && mirroring {
                     pick = Some(None);
                 }
                 y += row;
@@ -526,7 +536,7 @@ impl App {
                 }
                 for c in &cards {
                     let active = self.pl.remote.as_deref() == Some(&c.dev);
-                    if dev(ui, &c.dev, y, c.icon(), &c.name, &c.sub, active, c.off) && !active {
+                    if dev(ui, &c.dev, y, c.icon(), &c.name, &c.sub, active, c.off && !c.moving, c.moving) && !active {
                         pick = Some(Some(c.dev.clone()));
                     }
                     y += row;

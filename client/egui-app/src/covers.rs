@@ -120,7 +120,11 @@ fn work(shared: &Shared, ctx: &egui::Context) {
         if !shared.entries.lock().unwrap().contains_key(&url) {
             continue;
         }
-        let got = fetch(&url).map(Into::into);
+        let got: Result<Arc<[u8]>, String> = fetch(&url).map(Into::into);
+        if let Err(e) = &got {
+            // Without the query, which may carry a sign-in.
+            eprintln!("cover {}: {}", url.split('?').next().unwrap_or_default(), e.split('?').next().unwrap_or_default());
+        }
         if let Some(e) = shared.entries.lock().unwrap().get_mut(&url) {
             *e = Poll::Ready(got);
         }
@@ -134,7 +138,9 @@ impl BytesLoader for Loader {
     }
 
     fn load(&self, ctx: &egui::Context, uri: &str) -> BytesLoadResult {
-        if !uri.starts_with("https://") && !uri.starts_with("http://") {
+        // A phone's keyboard capitalises a typed server address, and the covers' addresses start with it.
+        let scheme = uri.split_once("://").map_or("", |(s, _)| s);
+        if !scheme.eq_ignore_ascii_case("https") && !scheme.eq_ignore_ascii_case("http") {
             return Err(LoadError::NotSupported);
         }
         let mut entries = self.0.entries.lock().unwrap();

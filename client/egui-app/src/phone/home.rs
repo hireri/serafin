@@ -64,6 +64,11 @@ pub(crate) fn band(raw: f32, max: f32, back: bool) -> f32 {
     end + (raw - end) * if back { 1. / GIVE } else { GIVE }
 }
 
+/// [`band`] for a strip `view` wide, as the system's own lists give.
+pub(crate) fn strip_band(raw: f32, max: f32, view: f32, back: bool) -> f32 {
+    if super::scroll::IOS { super::scroll::ios_band(raw, max, view, back) } else { band(raw, max, back) }
+}
+
 /// Scroll state of a [`hscroll`] strip.
 #[derive(Clone, Copy, Default)]
 struct Strip {
@@ -84,16 +89,20 @@ pub(crate) fn hscroll(ui: &Ui, id: Id, row: Rect, content_w: f32, wrap: bool) ->
         s.fling = Default::default();
     }
     if sp.dragging {
-        s.off = if wrap { s.off - sp.dx } else { band(band(s.off, max, true) - sp.dx, max, false) };
+        s.off = if wrap { s.off - sp.dx } else { strip_band(strip_band(s.off, max, row.width(), true) - sp.dx, max, row.width(), false) };
     } else {
         if sp.up {
             s.fling = super::scroll::Spline::new(-sp.vx);
         }
-        if s.fling.v != 0. {
+        if super::scroll::IOS && !wrap {
+            if super::scroll::ios_settle(&mut s.off, &mut s.fling.v, max, dt) {
+                ctx.request_repaint();
+            }
+        } else if s.fling.v != 0. {
             s.off += s.fling.step(dt);
             ctx.request_repaint();
         }
-        if !wrap {
+        if !super::scroll::IOS && !wrap {
             let to = s.off.clamp(0., max);
             if (s.off - to).abs() > 0.2 {
                 s.off += (to - s.off) * (1. - (-14. * dt).exp());

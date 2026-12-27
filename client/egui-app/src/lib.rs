@@ -2,6 +2,7 @@
 
 #[macro_use]
 mod gfx;
+mod fonts;
 mod glass;
 pub mod liquid;
 mod about;
@@ -323,7 +324,7 @@ mod rfd {
     }
 }
 
-/// iPhone has no picker here yet, so each of these answers as if it was closed.
+/// The photo picker, and for a folder the one Serafin has in the Files app: apps can't keep reading any other.
 #[cfg(target_os = "ios")]
 mod rfd {
     use std::path::PathBuf;
@@ -333,8 +334,8 @@ mod rfd {
         pub fn new() -> Self { Self }
         pub fn set_title(self, _: &str) -> Self { self }
         pub fn add_filter(self, _: &str, _: &[&str]) -> Self { self }
-        pub fn pick_file(self) -> Option<PathBuf> { None }
-        pub fn pick_folder(self) -> Option<PathBuf> { None }
+        pub fn pick_file(self) -> Option<PathBuf> { crate::ios::pick_image() }
+        pub fn pick_folder(self) -> Option<PathBuf> { crate::ios::music_folder() }
     }
 }
 

@@ -5,8 +5,10 @@
 
 use eframe::egui::{emath::TSTransform, layers::ShapeIdx, scroll_area::{DragScroll, ScrollAreaOutput, ScrollSource}, vec2, Context, Id, LayerId, Pos2, Rect, ScrollArea, Ui, Vec2};
 
-/// Movement before a touch counts as a drag (Android's touch slop).
-const SLOP: f32 = 8.;
+/// Movement before a touch counts as a drag (Android's touch slop; `UIPanGestureRecognizer` takes 10).
+const SLOP: f32 = if IOS { 10. } else { 8. };
+/// Lists glide, give and bounce as each system's own do.
+pub(crate) const IOS: bool = cfg!(target_os = "ios");
 /// `ViewConfiguration`'s fling limits, in dp/s (points are dp on a phone).
 const MIN_FLING: f32 = 50.;
 const MAX_FLING: f32 = 8000.;
@@ -207,6 +209,9 @@ pub struct Spline {
 
 impl Spline {
     pub fn new(v: f32) -> Self {
+        if IOS {
+            return Spline { v, ..Default::default() };
+        }
         // ln 0.78 / ln 0.9, and ViewConfiguration's scroll friction times OverScroller's physical coefficient (g, inches, 160 dpi).
         const DECEL: f32 = 2.358_201_8;
         const DRAG: f32 = 0.015 * 9.80665 * 39.37 * 160. * 0.84;
@@ -223,6 +228,9 @@ impl Spline {
         if self.v == 0. {
             return 0.;
         }
+        if IOS {
+            return ios_glide(&mut self.v, dt);
+        }
         self.t += dt;
         let a = (self.t / self.duration).min(1.);
         let at = spline(a);
@@ -231,6 +239,54 @@ impl Spline {
         self.v = if a < 1. { (spline(a + 0.01) - at) / 0.01 * self.distance / self.duration } else { 0. };
         d
     }
+}
+
+/// `UIScrollView`'s glide at its normal deceleration rate: the velocity keeps 0.998 of itself each millisecond.
+fn ios_glide(v: &mut f32, dt: f32) -> f32 {
+    const RATE: f32 = 2.002; // -1000 ln 0.998
+    let left = (-RATE * dt).exp();
+    let d = *v * (1. - left) / RATE;
+    *v *= left;
+    if v.abs() < 8. {
+        *v = 0.;
+    }
+    d
+}
+
+/// `UIScrollView`'s give past an end: pulled `x` past it, a list `view` long shows this much.
+fn ios_give(x: f32, view: f32) -> f32 {
+    x.signum() * view * (1. - 1. / (x.abs() * 0.55 / view + 1.))
+}
+
+/// The offset shown for a finger that has moved a list to `raw`, and (`back`) the finger's offset for one shown.
+pub(crate) fn ios_band(raw: f32, max: f32, view: f32, back: bool) -> f32 {
+    let (end, view) = (raw.clamp(0., max), view.max(1.));
+    let x = raw - end;
+    end + if back { x.signum() * view / 0.55 * (1. / (1. - (x.abs() / view).min(0.99)) - 1.) } else { ios_give(x, view) }
+}
+
+/// Moves a list nobody touches: it glides, runs past an end with the speed it has left and springs back. False once at rest.
+pub(crate) fn ios_settle(off: &mut f32, v: &mut f32, max: f32, dt: f32) -> bool {
+    /// How fast the spring at the ends is, critically damped, per second.
+    const SPRING: f32 = 11.;
+    let end = off.clamp(0., max);
+    let past = *off - end;
+    if past == 0. {
+        if *v == 0. {
+            return false;
+        }
+        *off += ios_glide(v, dt);
+        return true;
+    }
+    let (push, left) = (*v + SPRING * past, (-SPRING * dt).exp());
+    let now = (past + push * dt) * left;
+    *v = (*v - SPRING * push * dt) * left;
+    if now * past <= 0. || (now.abs() < 0.3 && v.abs() < 10.) {
+        (*off, *v) = (end, 0.);
+        return false;
+    }
+    *off = end + now;
+    true
 }
 
 /// Share of the distance covered at share `a` of the time: OverScroller's Bezier (inflexion 0.35, tensions 0.5 and 1), solved for `a`.
@@ -568,6 +624,9 @@ pub fn pre(ui: &Ui, id: impl std::hash::Hash + std::fmt::Debug, area: ScrollArea
         if p.up {
             if !freeze {
                 st.fling = Spline::new(-p.v.y);
+                if IOS && (st.off < 0. || st.off > st.max) {
+                    st.fling.v *= 0.3; // the list moved less than the finger there
+                }
             }
         } else if p.down {
             dy = p.d.y;
@@ -576,7 +635,20 @@ pub fn pre(ui: &Ui, id: impl std::hash::Hash + std::fmt::Debug, area: ScrollArea
     } else if p.origin.is_some() && p.axis == 0 && inside {
         st.fling = Spline::default(); // a touch stops a fling
     }
-    if !freeze {
+    if IOS {
+        let (max, view) = (st.max.max(0.), st.rect.map_or(1., |r| r.height()));
+        let held = p.down && !p.up && inside && owner == Some(sid);
+        if held {
+            st.fling = Spline::default();
+            if dy != 0. && !freeze && max > 0. {
+                st.off = ios_band(ios_band(st.off, max, view, true) - dy, max, view, false);
+            }
+        } else if max == 0. {
+            st.fling = Spline::default(); // nothing to scroll
+        } else if (!freeze || st.off < 0.) && ios_settle(&mut st.off, &mut st.fling.v, max, dt) {
+            ctx.request_repaint();
+        }
+    } else if !freeze {
         use super::home::band;
         if dy != 0. {
             st.off = band(band(st.off, st.max, true) - dy, st.max, false).max(0.);
@@ -610,8 +682,8 @@ pub fn post<R>(ctx: &Context, mut pend: Pending, out: &ScrollAreaOutput<R>) {
         }
     }
     // Content that just changed height is not being pulled past its end.
-    let over = if max > 0. && (max - pend.st.max).abs() < 1. { (pend.st.off - max).max(0.) } else { 0. };
-    if over > 0. {
+    let over = if max > 0. && (max - pend.st.max).abs() < 1. { pend.st.off - pend.st.off.clamp(0., max) } else { 0. };
+    if over != 0. {
         let (layer, start) = pend.from;
         let lift = TSTransform::from_translation(vec2(0., -over));
         ctx.graphics_mut(|g| {
@@ -734,6 +806,27 @@ mod tests {
             t += 1. / 120.;
         }
         assert!((far - 1309.).abs() < 5. && (t - 1.246f32).abs() < 0.02, "{far} in {t}");
+    }
+
+    #[test]
+    fn an_ios_list_glides_bounces_and_comes_to_rest_at_its_end() {
+        // Far from the end it goes v / 2.002, as `UIScrollView` does.
+        let run = |mut off: f32, mut v: f32, max: f32| {
+            let mut furthest = off;
+            for _ in 0..2000 {
+                if !ios_settle(&mut off, &mut v, max, 1. / 120.) && v == 0. {
+                    break;
+                }
+                furthest = furthest.max(off);
+            }
+            (off, furthest)
+        };
+        assert!((run(0., 2002., 1e6).0 - 1000.).abs() < 10.);
+        let (off, furthest) = run(900., 3000., 1000.);
+        assert!(off == 1000. && furthest > 1040. && furthest < 1140., "{off} {furthest}");
+        for raw in [-200., 300., 1500.] {
+            assert!((ios_band(ios_band(raw, 1000., 700., false), 1000., 700., true) - raw).abs() < 0.1);
+        }
     }
 
     #[test]

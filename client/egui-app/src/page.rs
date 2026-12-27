@@ -1173,8 +1173,9 @@ impl App {
             // A child ui: `put` on the page's own would move its cursor and pull the list up.
             let mut field = ui.new_child(egui::UiBuilder::new().max_rect(edit));
             field.set_clip_rect(r.intersect(ui.clip_rect()));
-            field.put(edit, egui::TextEdit::singleline(&mut f.query).id(id).frame(egui::Frame::NONE).align(Align2::LEFT_CENTER)
+            let te = field.put(edit, egui::TextEdit::singleline(&mut f.query).id(id).frame(egui::Frame::NONE).align(Align2::LEFT_CENTER)
                 .font(font(12.5)).hint_text(egui::RichText::new("Find a song").color(t.tm)).desired_width(edit.width()));
+            crate::phone::ime::bind(ui.ctx(), &te, &mut f.query);
             f.open = !f.query.is_empty() || ui.memory(|m| m.has_focus(id));
         }
         if (f.query.clone(), f.open) != before {

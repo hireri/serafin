@@ -335,7 +335,11 @@ pub fn set_device_name(name: &str) {
 fn hostname() -> &'static str {
     static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     NAME.get_or_init(|| {
+        #[cfg_attr(target_os = "ios", allow(unused_variables))]
         let cmd = |prog: &str, args: &[&str]| std::process::Command::new(prog).args(args).output().ok().and_then(|o| String::from_utf8(o.stdout).ok());
+        #[cfg(target_os = "ios")]
+        return crate::ios::device();
+        #[allow(unreachable_code)]
         let raw = if cfg!(target_os = "android") {
             cmd("getprop", &["ro.product.model"])
         } else if cfg!(windows) {

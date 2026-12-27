@@ -300,8 +300,12 @@ impl App {
                 self.phone_search_open(true);
             }
         } else {
+            // The same surface and lift as the mini player above it.
+            let t = super::liquid::backdrop(&ctx, Id::NULL.with("phone-mini-glass"), t.dark, false).ink_theme(&t);
+            sb_t = t;
             let rd = crate::gfx::rad(h / 2.);
             for r in [nav, sb] {
+                crate::gfx::shadow(&p, r, rd, 6, 24, 110);
                 p.rect_filled(r, rd, t.s2);
                 p.rect_stroke(r, rd, egui::Stroke::new(1., t.tx.gamma_multiply(0.09)), egui::StrokeKind::Inside);
             }
@@ -366,8 +370,7 @@ impl App {
                 let scale = 1. + 0.09 * grab;
                 let pr = Rect::from_center_size(pr.center(), pr.size() * scale);
                 let pr_rd = crate::gfx::rad(pr.height() / 2.);
-                p.rect_filled(pr, pr_rd, t.axc.gamma_multiply(0.62 * pill_a));
-                p.rect_stroke(pr, pr_rd, egui::Stroke::new(1., t.tx.gamma_multiply(0.12 * pill_a)), egui::StrokeKind::Inside);
+                p.rect_filled(pr, pr_rd, t.tx.gamma_multiply(0.10 * pill_a));
             }
             // Tabs: icon over label; the labels fold away and the other tabs fade as the bar becomes a circle.
             let icon_k = mix(1., 0.88, c_eff);
@@ -380,7 +383,7 @@ impl App {
                     continue;
                 }
                 let lit = active || hov == Some(i);
-                let ink = if lit { t.tx } else { t.tm }.gamma_multiply(a);
+                let ink = if lit { t.ax } else { t.tm }.gamma_multiply(a);
                 let dy = if active { mix(-8.5 * s, 0., nav_circle) } else { -8.5 * s };
                 let press = nr.is_pointer_button_down_on()
                     && drag_x.is_none()
@@ -429,6 +432,7 @@ impl App {
 
             // Search button, growing into the bar.
             let sr = ui.interact(sb, ui.scope_id().with("sbtn"), Sense::click());
+            crate::gfx::hold_hint(&sr, icon!("search"));
             let ink = crate::theme::mix(t.tm, t.tx, kv);
             crate::gfx::icon_scaled(ui, icon!("search"), pos2(sb.min.x + sb_w_closed / 2., sb.center().y), 24., icon_k, ink);
             if live && !searching && sr.clicked() {
@@ -563,6 +567,7 @@ impl App {
             // The flat dock's own look (`phone_dock`), standing up.
             let line = |a: f32| egui::Stroke::new(1., t.tx.gamma_multiply(a));
             for r in [pill, circle] {
+                crate::gfx::shadow(&p, r, crate::gfx::rad(r.width() / 2.), 6, 24, 110);
                 p.rect_filled(r, crate::gfx::rad(r.width() / 2.), t.s2);
                 p.rect_stroke(r, crate::gfx::rad(r.width() / 2.), line(0.09), egui::StrokeKind::Inside);
             }
@@ -581,13 +586,12 @@ impl App {
             }
             let chosen = |r: Rect, a: f32| {
                 let rd = crate::gfx::rad(r.width().min(r.height()) / 2.);
-                p.rect_filled(r, rd, t.axc.gamma_multiply(0.62 * a));
-                p.rect_stroke(r, rd, line(0.12 * a), egui::StrokeKind::Inside);
+                p.rect_filled(r, rd, t.tx.gamma_multiply(0.10 * a));
             };
             chosen(slot(ind), 1. - kv);
             for (i, (label, off, on)) in TABS.into_iter().enumerate() {
                 let (c, lit) = (slot(i as f32).center(), i == cur && !searching);
-                let ink = if lit { t.tx } else { t.tm };
+                let ink = if lit { t.ax } else { t.tm };
                 icon(ui, if lit { on } else { off }, c - vec2(0., 8.5), 24., ink);
                 p.text(c + vec2(0., 13.), Align2::CENTER_CENTER, label, font_w(11., if lit { Weight::Semi } else { Weight::Medium }), ink);
             }

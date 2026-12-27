@@ -194,23 +194,38 @@ impl Media {
 /// The `file://` address of the cover at `url`, fetching it first if needed.
 #[cfg(target_os = "ios")]
 fn artwork(url: &str) -> Option<String> {
-    static ASKED: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+    /// The picture asked for last, and its file once there is one.
+    static NOW: std::sync::Mutex<(String, Option<std::path::PathBuf>)> = std::sync::Mutex::new((String::new(), None));
     if url.starts_with("file://") {
         return Some(url.to_owned());
     }
+    let address = |f: &std::path::Path| format!("file://{}", f.display());
     if let Some(f) = crate::covers::file(url).filter(|f| f.exists()) {
-        return Some(format!("file://{}", f.display()));
+        return Some(address(&f));
     }
-    let mut asked = ASKED.lock().unwrap();
-    if *asked != url {
-        *asked = url.to_owned();
-        let url = url.to_owned();
-        std::thread::spawn(move || {
-            if crate::covers::fetch(&url).is_ok() {
-                crate::ios::wake_ui();
-            }
+    let mut now = NOW.lock().unwrap();
+    if now.0 == url {
+        return now.1.as_deref().map(address);
+    }
+    *now = (url.to_owned(), None);
+    let url = url.to_owned();
+    std::thread::spawn(move || {
+        let Ok(bytes) = crate::covers::fetch(&url) else { return };
+        // A server's own picture isn't kept by `covers`, so the one playing gets a file of its own.
+        let file = crate::covers::file(&url).filter(|f| f.exists()).or_else(|| {
+            static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let dir = crate::backend::data_dir().join("cache").join("now-playing");
+            let _ = std::fs::remove_dir_all(&dir);
+            // A new name each time: iOS may go by the name and keep the old picture.
+            let f = dir.join(N.fetch_add(1, std::sync::atomic::Ordering::Relaxed).to_string());
+            std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&f, bytes)).ok().map(|()| f)
         });
-    }
+        let mut now = NOW.lock().unwrap();
+        if now.0 == url {
+            now.1 = file;
+            crate::ios::wake_ui();
+        }
+    });
     None
 }
 

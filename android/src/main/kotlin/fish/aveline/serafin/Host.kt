@@ -608,6 +608,10 @@ class SerafinActivity : NativeActivity() {
     /** Rust: the field's text or selection changed on its side. */
     fun imeSet(text: String, start: Int, end: Int) = runOnUiThread { imeView?.set(text, start, end) }
 
+    fun systemToast(text: String) = runOnUiThread {
+        android.widget.Toast.makeText(this, text, android.widget.Toast.LENGTH_SHORT).show()
+    }
+
     fun imeClose() = runOnUiThread {
         imeView?.let {
             // Not focusable while idle, or Android hands the focus straight back to the only view that can take it.

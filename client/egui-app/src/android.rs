@@ -921,6 +921,17 @@ fn ime_call(name: &str, text: &str, start: i32, end: i32) {
     }
 }
 
+/// The system's own toast.
+pub fn system_toast(text: &str) {
+    if let Err(e) = with_activity(|env, act| {
+        let s = env.new_string(text)?;
+        env.call_method(act, "systemToast", "(Ljava/lang/String;)V", &[jni::objects::JValue::Object(&s)])?;
+        Ok(())
+    }) {
+        eprintln!("android: toast failed: {e}");
+    }
+}
+
 /// A text field took focus: hands its text and selection (UTF-16 offsets) to the keyboard's own field and shows the keyboard.
 pub fn ime_open(text: &str, start: i32, end: i32) {
     ime_call("imeOpen", text, start, end);

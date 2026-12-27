@@ -3,11 +3,13 @@
 pub fn send(title: &str, body: &str) {
     #[cfg(target_os = "android")]
     return crate::android::notify(title, body);
-    #[cfg(not(target_os = "android"))]
+    #[cfg(target_os = "ios")]
+    return crate::ios::notify(title, body, true);
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     send_desktop(title, body);
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn send_desktop(title: &str, body: &str) {
     let (title, body) = (title.to_owned(), body.to_owned());
     std::thread::spawn(move || {
@@ -21,7 +23,9 @@ fn send_desktop(title: &str, body: &str) {
 pub fn send_quiet(title: &str, body: &str) {
     #[cfg(target_os = "android")]
     return crate::android::notify_quiet(title, body);
-    #[cfg(not(target_os = "android"))]
+    #[cfg(target_os = "ios")]
+    return crate::ios::notify(title, body, false);
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         let (title, body) = (title.to_owned(), body.to_owned());
         std::thread::spawn(move || {

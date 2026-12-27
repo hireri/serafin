@@ -6,7 +6,6 @@ edition = "2021"
 [dependencies]
 serafin-sources = { path = "../sources" }
 # Japanese romaji. The IPADIC dictionary is fetched when building and baked into the binary (~47 MB).
-lindera = { version = "7.4.3", default-features = false, features = ["embed-ipadic"] }
 serde.workspace = true
 serde_json.workspace = true
 ureq.workspace = true
@@ -21,3 +20,7 @@ tungstenite = { version = "0.30", default-features = false, features = ["handsha
 unicode-normalization = "0.1"
 iana-time-zone = "0.1"
 sys-locale = "0.3"
+
+# The iPhone reads Japanese with the system's own tokenizer, which spares it the 47 MB dictionary.
+[target.'cfg(not(target_os = "ios"))'.dependencies]
+lindera = { version = "7.4.3", default-features = false, features = ["embed-ipadic"] }
