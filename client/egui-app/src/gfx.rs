@@ -846,8 +846,8 @@ pub fn crop_uv(src: f32, dst: f32) -> Rect {
 /// egui's image loaders keep bytes, decoded pixels and a GPU texture per URI forever; track last use so `trim_covers` can bound that.
 /// Two tiers: the last `COVER_KEEP` drawn keep a texture; `BYTES_PER_TEXTURE` times that keep only their small downloaded file,
 /// so scrolling back re-decodes them without a download.
-static COVER_KEEP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(if cfg!(target_os = "android") { 48 } else { 96 });
-const BYTES_PER_TEXTURE: usize = if cfg!(target_os = "android") { 2 } else { 3 };
+static COVER_KEEP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(if cfg!(any(target_os = "android", target_os = "ios")) { 48 } else { 96 });
+const BYTES_PER_TEXTURE: usize = if cfg!(any(target_os = "android", target_os = "ios")) { 2 } else { 3 };
 
 /// uri -> (pass it was last drawn in, whether it may hold a texture).
 type Covers = HashMap<String, (u64, bool)>;
@@ -872,7 +872,7 @@ pub fn clear_covers(ctx: &Context) {
 }
 
 /// Drops cached covers, derived gray/ambient textures, and blurred lyric textures.
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 pub fn trim_memory(ctx: &Context) {
     clear_covers(ctx);
     ctx.data_mut(|d| {
@@ -2185,7 +2185,7 @@ struct Backdrop {
     tone: Option<(f32, f32)>,
 }
 
-const MAX_ARTS: usize = if cfg!(target_os = "android") { 12 } else { 24 };
+const MAX_ARTS: usize = if cfg!(any(target_os = "android", target_os = "ios")) { 12 } else { 24 };
 
 /// Light over a whole page from one cover, easing over when the cover or the colour changes.
 struct Ambience {
@@ -2214,7 +2214,7 @@ impl Gfx {
         Gfx { ambience: None, arts: HashMap::new(), failed: HashMap::new(), making: HashMap::new(), tick: 0 }
     }
 
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     pub fn trim(&mut self) {
         self.arts.clear();
         self.failed.clear();

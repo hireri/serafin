@@ -365,7 +365,7 @@ pub(crate) struct Prefs {
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { onboarded: true, lib_open: true, player_open: true, lib_w: LIB_OPEN, player_w: PLAYER_W, lib_sort: LibSort::Recents, lib_view: LibView::List, view: PlayerView::Art, volume: if cfg!(target_os = "android") { 1.0 } else { 0.7 }, opts: Opts::default(), recents: Vec::new(), pin_flipped: Vec::new(), lib_played: Vec::new(), shuffle: false, repeat: 0, guest: String::new(), me: Default::default(), party: None, queue: Vec::new(), queue_cur: 0, played: Vec::new(), queue_pos: 0., lyr_pick: Default::default() }
+        Prefs { onboarded: true, lib_open: true, player_open: true, lib_w: LIB_OPEN, player_w: PLAYER_W, lib_sort: LibSort::Recents, lib_view: LibView::List, view: PlayerView::Art, volume: if cfg!(any(target_os = "android", target_os = "ios")) { 1.0 } else { 0.7 }, opts: Opts::default(), recents: Vec::new(), pin_flipped: Vec::new(), lib_played: Vec::new(), shuffle: false, repeat: 0, guest: String::new(), me: Default::default(), party: None, queue: Vec::new(), queue_cur: 0, played: Vec::new(), queue_pos: 0., lyr_pick: Default::default() }
     }
 }
 
@@ -427,10 +427,10 @@ impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         install(&cc.egui_ctx);
         crate::sync::start();
-        // eframe finds no data directory on Android, so the phone UI keeps its prefs in a file of its own (`android::saved_prefs`).
-        #[cfg(target_os = "android")]
-        let saved_prefs: Option<Prefs> = crate::android::saved_prefs();
-        #[cfg(not(target_os = "android"))]
+        // eframe finds no data directory on Android, so the phone UI keeps its prefs in a file of its own (`prefs_file`).
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        let saved_prefs: Option<Prefs> = crate::prefs_file::load();
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         let saved_prefs: Option<Prefs> = cc.storage.and_then(|s| eframe::get_value(s, PREFS));
         let setup = crate::onboarding::Setup::start(saved_prefs.as_ref().is_none_or(|p| !p.onboarded));
         let mut prefs = saved_prefs.unwrap_or_default();
@@ -438,7 +438,7 @@ impl App {
         let volume = prefs.volume.clamp(0., 1.);
         let mut pl = Player::new(audio::Engine::on(crate::tray::wake, &prefs.opts.output));
         let media = Media::new(crate::tray::wake, os_window(cc));
-        pl.engine.set_volume(if cfg!(target_os = "android") && !prefs.opts.independent_volume { 1.0 } else { volume });
+        pl.engine.set_volume(if cfg!(any(target_os = "android", target_os = "ios")) && !prefs.opts.independent_volume { 1.0 } else { volume });
         pl.endless = prefs.opts.endless;
         pl.no_dupes = prefs.opts.no_dupes;
         crate::data::ADD_TOP.store(prefs.opts.add_top, std::sync::atomic::Ordering::Relaxed);
@@ -612,7 +612,7 @@ impl App {
     /// Software gain applied by the audio engine before the sleep fade.
     /// On Android, system media volume controls loudness unless Independent volume is enabled.
     pub(crate) fn engine_volume(&self) -> f32 {
-        #[cfg(target_os = "android")]
+        #[cfg(any(target_os = "android", target_os = "ios"))]
         if !self.opts.independent_volume {
             return 1.0;
         }
@@ -2025,7 +2025,7 @@ impl App {
     }
 
     /// Releases transient UI, image, visualizer and data caches on memory pressure or when backgrounded.
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     pub fn trim_memory(&mut self, ctx: Option<&egui::Context>) {
         self.g.trim();
         self.data.trim_caches();
@@ -2057,6 +2057,11 @@ impl eframe::App for App {
         eframe::set_value(storage, PREFS, &self.prefs());
     }
 
+    // eframe is built without glow there, which leaves the argument out.
+    #[cfg(target_os = "ios")]
+    fn on_exit(&mut self) {}
+
+    #[cfg(not(target_os = "ios"))]
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.sp.close();
         crate::history::flush(&mut self.history);

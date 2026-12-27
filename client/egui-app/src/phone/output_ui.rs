@@ -72,9 +72,9 @@ fn phone_fallback() -> OutputDevice {
 
 /// Every available music output on this device, with one marked active.
 fn outputs() -> Vec<OutputDevice> {
-    #[cfg(target_os = "android")]
-    let list = crate::android::outputs();
-    #[cfg(not(target_os = "android"))]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    let list = crate::host::outputs();
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let list: Vec<OutputDevice> = Vec::new();
     if list.is_empty() {
         vec![phone_fallback()]
@@ -455,7 +455,8 @@ pub fn show(ctx: &Context, t: &Theme, app: &mut App) {
             ui.add_space(6.);
         }
 
-        cast = card(ui, t, "out-cast", icon!("cast"), "Cast", "TVs and speakers", Some(icon!("fwd")), true);
+        let (name, of) = if cfg!(target_os = "ios") { ("AirPlay", "Speakers and TVs") } else { ("Cast", "TVs and speakers") };
+        cast = card(ui, t, "out-cast", icon!("cast"), name, of, Some(icon!("fwd")), true);
 
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 64.), Sense::hover());
         ui.painter().rect_filled(r, 16., t.tx.gamma_multiply(0.05));
@@ -513,6 +514,8 @@ pub fn show(ctx: &Context, t: &Theme, app: &mut App) {
         haptic(Haptic::Tick);
         #[cfg(target_os = "android")]
         crate::android::open_cast();
+        #[cfg(target_os = "ios")]
+        crate::ios::airplay();
         open = false;
     }
     if eq_open {

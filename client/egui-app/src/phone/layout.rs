@@ -103,21 +103,21 @@ pub fn metrics(ctx: &Context, full: Rect) -> Metrics {
     Metrics { top, bottom, w: full.width(), h: full.height() }
 }
 
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 fn insets(ctx: &Context) -> (f32, f32) {
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
     static C: Mutex<Option<(Instant, [f32; 4])>> = Mutex::new(None);
     let mut c = C.lock().unwrap();
     if c.is_none_or(|(t, _)| t.elapsed() > Duration::from_secs(1)) {
-        *c = Some((Instant::now(), crate::android::insets_px()));
+        *c = Some((Instant::now(), crate::host::insets_px()));
     }
     let k = ctx.pixels_per_point();
     let [_, t, _, b] = c.unwrap().1;
     (t / k, b / k)
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn insets(_: &Context) -> (f32, f32) {
     (34., 24.)
 }

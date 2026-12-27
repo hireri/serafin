@@ -1,4 +1,7 @@
+mod innertubex;
+
 use eframe::egui::{self, Color32, RichText};
+use innertubex::innertubex;
 use serafin_engine::{Engine, Java};
 use serde_json::Value;
 use std::path::PathBuf;
@@ -8,27 +11,6 @@ use std::time::Instant;
 type Outcome = Result<String, String>;
 
 const STEPS: [&str; 3] = ["Search YouTube Music", "Get the audio address", "Download the first piece"];
-
-#[cfg(target_os = "ios")]
-fn innertubex(id: &str) -> Result<Value, String> {
-    use std::ffi::{c_char, CStr, CString};
-    extern "C" {
-        fn serafin_stream(id: *const c_char) -> *const c_char;
-    }
-    let id = CString::new(id).map_err(|e| e.to_string())?;
-    // Kotlin allocates the answer; a test app can leak a few of them.
-    let json = unsafe { CStr::from_ptr(serafin_stream(id.as_ptr())) }.to_string_lossy();
-    let v: Value = serde_json::from_str(&json).map_err(|e| e.to_string())?;
-    match v["error"].as_str() {
-        Some(e) => Err(e.into()),
-        None => Ok(v),
-    }
-}
-
-#[cfg(not(target_os = "ios"))]
-fn innertubex(_: &str) -> Result<Value, String> {
-    Err("only on iOS".into())
-}
 
 fn engine() -> Arc<Engine> {
     let dir = PathBuf::from(std::env::var("HOME").unwrap_or_default()).join("Library/Application Support/serafin-test");

@@ -193,7 +193,7 @@ fn android_main(app: AndroidApp) {
         }
         if SAVE_NOW.swap(false, Ordering::Relaxed) {
             if let Some(a) = shared.borrow().as_ref() {
-                save_prefs(a);
+                crate::prefs_file::save(a);
             }
         }
         if TRIM_REQUESTED.swap(false, Ordering::AcqRel) {
@@ -209,7 +209,7 @@ fn android_main(app: AndroidApp) {
     }
     // A task removal kills the process as soon as the activity is gone, so what the next start restores has to be on disk now.
     if let Some(a) = shared.borrow().as_ref() {
-        save_prefs(a);
+        crate::prefs_file::save(a);
     }
     SAVED.store(true, Ordering::Relaxed);
     *APP.lock().unwrap() = None;
@@ -235,7 +235,7 @@ fn start_parked_tick() {
                     a.headless(&ctx);
                     // Nothing but the sleep timer and the playhead moves here; settings are saved when an activity goes away.
                     if saved.elapsed() > Duration::from_secs(300) {
-                        save_prefs(a);
+                        crate::prefs_file::save(a);
                         saved = Instant::now();
                     }
                 }
@@ -245,36 +245,6 @@ fn start_parked_tick() {
             }
         });
     });
-}
-
-/// Where the UI prefs live. eframe finds no data directory on Android (`storage_dir` is `None` there), so they sit next to
-/// the daemon's own files: prefs.json instead of eframe's app.ron.
-fn prefs_file() -> std::path::PathBuf {
-    crate::backend::data_dir().join("prefs.json")
-}
-
-pub(crate) fn saved_prefs() -> Option<crate::app::Prefs> {
-    let path = prefs_file();
-    let json = std::fs::read_to_string(&path).ok()?;
-    serde_json::from_str(&json).map_err(|e| eprintln!("android: {}: {e}", path.display())).ok()
-}
-
-/// Writes what the next start restores, and only when it changed.
-pub fn save_prefs(a: &crate::app::App) {
-    static LAST: Mutex<String> = Mutex::new(String::new());
-    let Ok(json) = serde_json::to_string(&a.prefs()) else { return };
-    let mut last = LAST.lock().unwrap();
-    if *last == json {
-        return;
-    }
-    let path = prefs_file();
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let tmp = path.with_extension("json.tmp");
-    if std::fs::write(&tmp, &json).is_ok() && std::fs::rename(&tmp, &path).is_ok() {
-        *last = json;
-    }
 }
 
 /// Kotlin's `SerafinActivity.onStop`, on the main thread: wake `android_main` so changed prefs are saved before a recents swipe.

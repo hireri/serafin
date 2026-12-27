@@ -3,7 +3,7 @@
 //! shader interface of GLSL 140 / ES 300 or newer; anywhere else `usable` turns false and `viz` draws with meshes.
 
 use eframe::egui::{self, Color32, Context, Rect};
-use eframe::egui_glow::{self, glow, glow::HasContext};
+use egui_glow::{self, glow, glow::HasContext};
 use std::sync::{Arc, Mutex};
 
 /// Modes 1..=5 are the visualizer styles, numbered as in `viz::STYLES`.

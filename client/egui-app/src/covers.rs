@@ -23,7 +23,7 @@ fn root() -> PathBuf {
 }
 
 /// Where the picture at `url` is kept, or none if it shouldn't be.
-fn file(url: &str) -> Option<PathBuf> {
+pub(crate) fn file(url: &str) -> Option<PathBuf> {
     let host = url.strip_prefix("https://")?.split(['/', '?', '#']).next()?;
     let known = KEPT.iter().any(|k| host.strip_suffix(k).is_some_and(|sub| sub.is_empty() || sub.ends_with('.')));
     let fnv = |seed: u64| url.bytes().fold(seed, |h, b| (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3));

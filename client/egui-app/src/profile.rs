@@ -167,7 +167,7 @@ pub fn set_avatar_from_bytes(bytes: &[u8]) -> Result<(), String> {
 
 /// Asks for a picture file and makes it the profile's.
 pub fn pick(ctx: &egui::Context) {
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     use crate::rfd;
     let ctx = ctx.clone();
     std::thread::spawn(move || {

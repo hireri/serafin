@@ -17,7 +17,7 @@ pub mod home;
 pub mod layout;
 mod lift;
 mod login_sheet;
-#[cfg_attr(not(target_os = "android"), allow(unused_imports))]
+#[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(unused_imports))]
 pub use login_sheet::begin as login_begin;
 pub mod library;
 pub(crate) use crate::liquid;
@@ -44,7 +44,7 @@ use std::sync::OnceLock;
 /// Android always; on desktop only with `SERAFIN_PHONE` set, so the layout can be developed and screenshotted on a PC.
 pub fn is_phone() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| cfg!(target_os = "android") || std::env::var_os("SERAFIN_PHONE").is_some())
+    *ON.get_or_init(|| cfg!(any(target_os = "android", target_os = "ios")) || std::env::var_os("SERAFIN_PHONE").is_some())
 }
 
 /// Window size of the dev phone: Pixel 9 in CSS px.

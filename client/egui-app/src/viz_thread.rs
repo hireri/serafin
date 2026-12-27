@@ -2,7 +2,7 @@
 
 use crate::viz_gl;
 use crate::viz_pm::{self, Handle};
-use eframe::egui_glow::{glow, glow::HasContext};
+use egui_glow::{glow, glow::HasContext};
 use libloading::Library;
 use std::ffi::{c_char, c_void, CString};
 use std::path::PathBuf;

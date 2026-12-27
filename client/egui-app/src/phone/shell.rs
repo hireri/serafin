@@ -646,9 +646,9 @@ pub(super) fn lift_for_ime(full: Rect, ime: f32, lift: f32) -> f32 {
 
 /// Soft keyboard height in points (0 on desktop or when hidden).
 pub fn ime(_ctx: &Context) -> f32 {
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     {
-        return crate::android::ime_px() / _ctx.pixels_per_point();
+        return crate::host::ime_px() / _ctx.pixels_per_point();
     }
     #[allow(unreachable_code)]
     0.

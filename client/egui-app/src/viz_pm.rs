@@ -5,7 +5,7 @@
 
 use crate::{viz_gl, viz_thread};
 use eframe::egui::{self, pos2, Align2, Color32, Context, FontId, Rect, Sense, Ui};
-use eframe::egui_glow::{self, glow, glow::HasContext};
+use egui_glow::{self, glow, glow::HasContext};
 use libloading::Library;
 use std::ffi::{c_char, c_void, CString};
 use std::path::{Path, PathBuf};
@@ -151,7 +151,7 @@ pub fn trim_idle(ctx: &Context, max_idle_secs: f64) {
 }
 
 /// Immediately drops the projectM worker and clears its cached GPU state.
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 pub fn drop_now(ctx: &Context) {
     let id = gpu_id();
     let Some(st) = ctx.data(|d| d.get_temp::<Arc<Mutex<Gpu>>>(id)) else { return };

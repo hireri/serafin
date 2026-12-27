@@ -234,8 +234,8 @@ impl Scrobbler {
                 Ok(c) => {
                     *cfg.lock().unwrap() = Some(c);
                     *pending.lock().unwrap() = None;
-                    #[cfg(target_os = "android")]
-                    crate::android::finish_login(true);
+                    #[cfg(any(target_os = "android", target_os = "ios"))]
+                    crate::host::finish_login(true);
                 }
                 Err(e) if loud => crate::toast::error(format!("Last.fm: {e}")),
                 Err(_) => {}

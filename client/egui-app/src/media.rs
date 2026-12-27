@@ -92,6 +92,11 @@ impl Media {
     }
 
     pub fn set_metadata(&mut self, title: &str, artist: &str, album: &str, cover_url: Option<&str>, duration_secs: Option<f32>) {
+        // iOS takes artwork only from a file, so the cover is pushed once it is on disk.
+        #[cfg(target_os = "ios")]
+        let kept = cover_url.and_then(artwork);
+        #[cfg(target_os = "ios")]
+        let cover_url = kept.as_deref();
         let unchanged = self.meta.as_ref().is_some_and(|m| {
             m.title == title
                 && m.artist == artist
@@ -120,6 +125,11 @@ impl Media {
             cover_url: cover_url.map(str::to_owned),
             duration_secs,
         });
+        // The new dictionary has no position in it yet.
+        #[cfg(target_os = "ios")]
+        {
+            self.progress = None;
+        }
     }
 
     pub fn set_playback(&mut self, playing: bool, position_secs: f32) {
@@ -145,6 +155,8 @@ impl Media {
             eprintln!("media: set_playback failed: {e:?}");
         }
         self.progress = Some(Progress { playing, pos_secs: pos, at: now });
+        #[cfg(target_os = "ios")]
+        crate::ios::set_playing(playing);
     }
 
     /// Publishes the volume (0..1). Only MPRIS exposes one; elsewhere this is a no-op.
@@ -161,6 +173,8 @@ impl Media {
 
     pub fn set_stopped(&mut self) {
         if self.progress.take().is_some() {
+            #[cfg(target_os = "ios")]
+            crate::ios::set_playing(false);
             if let Err(e) = self.controls.set_playback(MediaPlayback::Stopped) {
                 eprintln!("media: set_playback(stopped) failed: {e:?}");
             }
@@ -169,8 +183,35 @@ impl Media {
 
     /// Drains commands received from the OS since the last call.
     pub fn poll(&self) -> Vec<Cmd> {
-        self.rx.try_iter().collect()
+        #[allow(unused_mut)]
+        let mut cmds: Vec<Cmd> = self.rx.try_iter().collect();
+        #[cfg(target_os = "ios")]
+        cmds.extend(crate::ios::take_cmds());
+        cmds
     }
+}
+
+/// The `file://` address of the cover at `url`, fetching it first if needed.
+#[cfg(target_os = "ios")]
+fn artwork(url: &str) -> Option<String> {
+    static ASKED: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+    if url.starts_with("file://") {
+        return Some(url.to_owned());
+    }
+    if let Some(f) = crate::covers::file(url).filter(|f| f.exists()) {
+        return Some(format!("file://{}", f.display()));
+    }
+    let mut asked = ASKED.lock().unwrap();
+    if *asked != url {
+        *asked = url.to_owned();
+        let url = url.to_owned();
+        std::thread::spawn(move || {
+            if crate::covers::fetch(&url).is_ok() {
+                crate::ios::wake_ui();
+            }
+        });
+    }
+    None
 }
 
 #[cfg(not(target_os = "android"))]

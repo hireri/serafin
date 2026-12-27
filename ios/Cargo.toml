@@ -1,13 +1,25 @@
-# The iPhone test app: does egui draw, and do the engine and InnerTubeX work there? A workspace of its own, so the desktop and
-# Android builds never touch it.
+# Serafin for the iPhone (src/app.rs), and a small test app (src/main.rs): does egui draw, and do the engine and InnerTubeX work
+# there? A workspace of its own, so the desktop and Android builds never touch it.
 [package]
 name = "serafin-ios"
 version = "0.0.0"
 edition = "2021"
 
+default-run = "serafin-ios"
+
+[[bin]]
+name = "serafin-ios"
+path = "src/main.rs"
+
+[[bin]]
+name = "serafin"
+path = "src/app.rs"
+
 [workspace]
 
 [dependencies]
+# Without music videos, which need ffmpeg.
+serafin = { path = "../client/egui-app", default-features = false }
 serafin-engine = { path = "../client/engine" }
 # wgpu, because glutin (OpenGL) has no iOS backend.
 eframe = { version = "0.37", default-features = false, features = ["wgpu", "default_fonts"] }
@@ -16,6 +28,8 @@ serde_json = "1"
 ureq = { version = "2", features = ["json", "socks-proxy"] }
 
 [profile.release]
+lto = "thin"
+codegen-units = 1
 strip = true
 panic = "abort"
 

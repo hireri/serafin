@@ -162,8 +162,8 @@ impl App {
             self.im.desk_to = self.im.desk;
         }
         // A tablet set down to be watched keeps its screen on.
-        #[cfg(target_os = "android")]
-        crate::android::set_awake(wide && self.im.desk && self.pl.playing);
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        crate::host::set_awake(wide && self.im.desk && self.pl.playing);
         if wide {
             self.wide_card(ui, full);
             return;

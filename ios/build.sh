@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds an unsigned Serafin-test.ipa for a real iPhone, on Linux.
+# Builds an unsigned Serafin.ipa for a real iPhone, on Linux. `TEST=1 ./build.sh` builds the small test app instead.
 #
 # Needs, once: rustup target add aarch64-apple-ios; clang; xtool sdk install <Xcode 26 .xip>; and
 # ios/youtube/build/bin/iosArm64/releaseStatic/libyoutube.a, which only a Mac can make (the ios workflow's youtube-iphone artifact).
@@ -15,10 +15,12 @@ lld=$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | sed -n 's/^host: //p')/bi
 export CC_aarch64_apple_ios=clang AR_aarch64_apple_ios=llvm-ar
 export CARGO_TARGET_AARCH64_APPLE_IOS_LINKER=clang
 export CARGO_TARGET_AARCH64_APPLE_IOS_RUSTFLAGS="-Clink-arg=-fuse-ld=lld -Clink-arg=--ld-path=$lld -Clink-arg=-isysroot -Clink-arg=$SDKROOT -Clink-arg=$rt"
-cargo build --release --target aarch64-apple-ios "$@"
+if [ -n "${TEST:-}" ]; then bin=serafin-ios plist=Info.plist ipa=Serafin-test.ipa; else bin=serafin plist=App-Info.plist ipa=Serafin.ipa; fi
+cargo build --release --target aarch64-apple-ios --bin $bin "$@"
 
 rm -rf target/ipa && mkdir -p target/ipa/Payload/Serafin.app
-cp target/aarch64-apple-ios/release/serafin-ios target/ipa/Payload/Serafin.app/
-sed 's|^</dict>|\t<key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>\n&|' Info.plist > target/ipa/Payload/Serafin.app/Info.plist
-(cd target/ipa && zip -qr Serafin-test.ipa Payload)
-ls -lh "$PWD/target/ipa/Serafin-test.ipa"
+cp target/aarch64-apple-ios/release/$bin target/ipa/Payload/Serafin.app/
+[ -n "${TEST:-}" ] || cp icons/*.png target/ipa/Payload/Serafin.app/
+sed 's|^</dict>|\t<key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>\n&|' $plist > target/ipa/Payload/Serafin.app/Info.plist
+(cd target/ipa && zip -qr $ipa Payload)
+ls -lh "$PWD/target/ipa/$ipa"

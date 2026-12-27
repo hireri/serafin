@@ -21,8 +21,8 @@ pub enum Haptic {
 
 /// Vibration tick; does nothing on desktop.
 pub fn haptic(_kind: Haptic) {
-    #[cfg(target_os = "android")]
-    crate::android::haptic(match _kind {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    crate::host::haptic(match _kind {
         Haptic::Detent => 27,
         Haptic::Tick => 4,
         Haptic::Notch => 26,

@@ -2,7 +2,7 @@
 
 use eframe::egui::{self, emath::TSTransform, pos2, vec2, Color32, LayerId, Mesh, Order, Painter, Rect, Shape};
 use eframe::emath::GuiRounding as _;
-use eframe::egui_glow::{self, glow, glow::HasContext as _};
+use egui_glow::{self, glow, glow::HasContext as _};
 use eframe::epaint::Vertex;
 use std::mem::offset_of;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};

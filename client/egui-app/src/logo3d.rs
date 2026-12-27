@@ -321,12 +321,12 @@ pub fn install_launcher_icon(n: u8) {
     });
 }
 
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 pub fn install_launcher_icon(n: u8) {
-    crate::android::set_app_icon(n.min(2));
+    crate::host::set_app_icon(n.min(2));
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
+#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "ios")))]
 pub fn install_launcher_icon(_: u8) {}
 
 /// Window icon for logo choice `n` (0 flat, 1 metal, 2 fuzzy), decoded once.

@@ -8,7 +8,7 @@
 //! the bars with the frost pass too.
 
 use eframe::egui::{self, Rect};
-use eframe::egui_glow::{self, glow, glow::HasContext};
+use egui_glow::{self, glow, glow::HasContext};
 use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 

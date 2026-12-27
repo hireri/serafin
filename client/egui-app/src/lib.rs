@@ -187,6 +187,7 @@ fn hover_before_tap(ctx: &egui::Context, raw: &mut egui::RawInput) {
     });
 }
 
+#[cfg(not(target_os = "ios"))]
 pub fn run() -> eframe::Result {
     // glibc keeps freed blocks of up to 32 MB for itself once a few that size have come and gone, which every decoded cover
     // is. Fixed thresholds hand them back: about 50 MB less after some browsing. Not lower: at 256 KB / 1 MB the buffers
@@ -288,6 +289,15 @@ pub fn run() -> eframe::Result {
 
 #[cfg(target_os = "android")]
 pub mod android;
+#[cfg(target_os = "ios")]
+pub mod ios;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+mod prefs_file;
+/// What the phone UI asks of the system, under one name on both phones.
+#[cfg(target_os = "android")]
+use android as host;
+#[cfg(target_os = "ios")]
+use ios as host;
 /// The system pickers over JNI (`android::pick`). Saving goes through `android::save_image` instead.
 #[cfg(target_os = "android")]
 mod rfd {
@@ -300,6 +310,21 @@ mod rfd {
         pub fn add_filter(self, _: &str, _: &[&str]) -> Self { self }
         pub fn pick_file(self) -> Option<PathBuf> { crate::android::pick("image") }
         pub fn pick_folder(self) -> Option<PathBuf> { crate::android::pick("folder") }
+    }
+}
+
+/// iPhone has no picker here yet, so each of these answers as if it was closed.
+#[cfg(target_os = "ios")]
+mod rfd {
+    use std::path::PathBuf;
+    #[derive(Default)]
+    pub struct FileDialog;
+    impl FileDialog {
+        pub fn new() -> Self { Self }
+        pub fn set_title(self, _: &str) -> Self { self }
+        pub fn add_filter(self, _: &str, _: &[&str]) -> Self { self }
+        pub fn pick_file(self) -> Option<PathBuf> { None }
+        pub fn pick_folder(self) -> Option<PathBuf> { None }
     }
 }
 

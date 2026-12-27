@@ -158,6 +158,10 @@ fn engine() -> &'static Arc<Engine> {
 }
 
 fn ask_daemon(method: &str, path: &str, body: Option<&serde_json::Value>) -> Result<serde_json::Value, String> {
+    #[cfg(target_os = "ios")]
+    if let ("GET", Some(id)) = (method, path.strip_prefix("/stream/")) {
+        return crate::ios::stream(id);
+    }
     let (url, token) = conn()?;
     let r = ureq::request(method, &format!("{url}{path}")).set("X-Metrolist-Token", token);
     let r = match body {
@@ -177,6 +181,9 @@ fn conn() -> Result<&'static (String, String), String> {
     CONN.get_or_init(|| {
         if cfg!(target_os = "android") {
             return android_handshake();
+        }
+        if cfg!(target_os = "ios") {
+            return Err("not available on iPhone".into()); // an app can't start other programs there
         }
         let mut child = daemon_command().env("METROLIST_LOG", "1").env("SERAFIN_EXIT_ON_STDIN_EOF", "1").env("SERAFIN_POTOKEN_HELPER", potoken_helper()).env("SERAFIN_LOGIN_HELPER", login_helper()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(log_file()).spawn().map_err(|e| format!("cannot start daemon: {e}"))?;
         let mut line = String::new();
@@ -492,13 +499,13 @@ pub struct Status {
 
 /// Opens a service's web page to approve this app on: the browser, or on Android the sign-in sheet.
 pub fn approve_page(ctx: &eframe::egui::Context, service: &str, page: &str) -> Result<(), String> {
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     {
         let _ = ctx;
         let at = engine().address()?;
-        return crate::android::start_login(service, page, &at.url, &at.token);
+        return crate::host::start_login(service, page, &at.url, &at.token);
     }
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         let _ = service;
         ctx.open_url(eframe::egui::OpenUrl::new_tab(page));
@@ -507,7 +514,7 @@ pub fn approve_page(ctx: &eframe::egui::Context, service: &str, page: &str) -> R
 }
 
 /// Blocking: opens the login helper window (the credentials go straight from it to the engine).
-#[cfg_attr(target_os = "android", allow(unreachable_code))]
+#[cfg_attr(any(target_os = "android", target_os = "ios"), allow(unreachable_code))]
 pub fn sign_in(svc: &str) -> Result<(), String> {
     let serafin_engine::server::Address { url, token } = &engine().address()?;
     #[cfg(target_os = "android")]
@@ -518,6 +525,11 @@ pub fn sign_in(svc: &str) -> Result<(), String> {
             spotify_webview_sign_in(url, token)
         }
         _ => Err("This sign-in isn't available on Android yet".into()),
+    };
+    #[cfg(target_os = "ios")]
+    return match svc {
+        "youtube" | "soundcloud" => crate::ios::sign_in(svc, url, token),
+        _ => Err("This sign-in isn't available on iPhone yet".into()),
     };
     if svc == "spotify" {
         crate::spotify::stop();

@@ -62,7 +62,12 @@ fn copy(ctx: Context, url: String, title: String) {
                 crate::toast::error("Couldn't copy the image");
             }
         }
-        #[cfg(not(target_os = "android"))]
+        #[cfg(target_os = "ios")]
+        {
+            let _ = (&ctx, &title);
+            if crate::ios::copy_image(&bytes) { crate::toast::info("Image copied") } else { crate::toast::error("Couldn't copy the image") }
+        }
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         match image::load_from_memory(&bytes).ok() {
             Some(img) => {
                 let _ = &title;
@@ -76,6 +81,7 @@ fn copy(ctx: Context, url: String, title: String) {
     });
 }
 
+#[cfg(not(target_os = "ios"))]
 /// A file name for `title` that every platform accepts, with the extension matching the bytes.
 fn file_name(title: &str, bytes: &[u8]) -> String {
     let stem: String = title.chars().map(|c| if c.is_control() || "/\\:*?\"<>|".contains(c) { '_' } else { c }).take(80).collect();
@@ -85,11 +91,15 @@ fn file_name(title: &str, bytes: &[u8]) -> String {
 }
 
 fn save(url: String, title: String) {
+    #[cfg(target_os = "ios")]
+    let _ = &title; // Photos names its own
     std::thread::spawn(move || {
         let Some(bytes) = fetch(&url) else { return crate::toast::error("Couldn't download the image") };
         #[cfg(target_os = "android")]
         if crate::android::save_image(&file_name(&title, &bytes), &bytes) { crate::toast::info("Saved to Pictures/Serafin") } else { crate::toast::error("Couldn't save the image") }
-        #[cfg(not(target_os = "android"))]
+        #[cfg(target_os = "ios")]
+        if crate::ios::save_image(&bytes) { crate::toast::info("Saved to Photos") } else { crate::toast::error("Allow Serafin to add photos in Settings") }
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         {
             let Some(path) = rfd::FileDialog::new().set_title("Save image").set_file_name(file_name(&title, &bytes)).save_file() else { return };
             match std::fs::write(&path, bytes) {

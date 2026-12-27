@@ -1,6 +1,6 @@
 //! Settings page: a tab bar (with a search button at its right end) above titled sections of rows and blocks (cards), one tab at a time.
 
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 use crate::rfd;
 use crate::menu::Item;
 use crate::gfx::Calm;
@@ -1359,7 +1359,7 @@ impl App {
             toggle(ui, &self.t, "viz-logo", right, cy, &mut self.opts.viz_logo);
         }
         // On Android the icon picker above covers this; the titlebar logo follows the same choice.
-        if !cfg!(target_os = "android") {
+        if !cfg!(any(target_os = "android", target_os = "ios")) {
             if let Some(cy) = self.row(ui, pg, "Logo", "Metal is a 3D logo you can drag") {
                 self.revert(ui, pg, |o, d| o.logo = d.logo);
                 self.opts.logo = segmented(ui, &self.t, "logo", right, cy, &["Flat", "Metal", "Fuzzy"], (self.opts.logo as usize).min(2)) as u8;
@@ -1395,7 +1395,7 @@ impl App {
                 set_scale(ui.ctx(), self.opts.ui_scale);
             }
         }
-        if !cfg!(target_os = "android") {
+        if !cfg!(any(target_os = "android", target_os = "ios")) {
         if let Some(cy) = self.row(ui, pg, "Window opacity", "Lets the desktop show through the background; needs a compositor") {
             self.revert(ui, pg, |o, d| o.opacity = d.opacity);
             let labels = OPACITIES.map(|v| format!("{v}%"));
@@ -1415,7 +1415,7 @@ impl App {
     fn general_startup(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
         let right = pg.right();
         // Tray and autostart mean nothing on Android: the activity owns the one window.
-        if !cfg!(target_os = "android") {
+        if !cfg!(any(target_os = "android", target_os = "ios")) {
         self.sec(ui, pg, "Startup");
         if let Some(cy) = self.row(ui, pg, "Keep playing in the tray", "Closing the window keeps music playing") {
             self.revert(ui, pg, |o, d| o.close_tray = d.close_tray);
@@ -1759,7 +1759,7 @@ impl App {
                 // Switching the alias stops this process (its task came from the alias being disabled), so the choice
                 // has to be on disk before the switch; the next start would otherwise read the old one back.
                 #[cfg(target_os = "android")]
-                crate::android::save_prefs(self);
+                crate::prefs_file::save(self);
                 crate::logo3d::install_launcher_icon(i as u8);
             }
         }
@@ -2772,7 +2772,7 @@ impl App {
         self.sync_devices(ui, pg);
         self.lastfm(ui, pg);
         self.listenbrainz(ui, pg);
-        if !cfg!(target_os = "android") {
+        if !cfg!(any(target_os = "android", target_os = "ios")) {
             self.discord_settings(ui, pg);
         }
     }
@@ -2830,7 +2830,7 @@ impl App {
         pg.y += self.accounts_panel(ui, wide, pg.y - 16.);
         self.lastfm(ui, pg);
         self.listenbrainz(ui, pg);
-        if !cfg!(target_os = "android") {
+        if !cfg!(any(target_os = "android", target_os = "ios")) {
             self.discord_settings(ui, pg);
         }
         if !pg.narrow {
@@ -3385,7 +3385,7 @@ impl App {
         // Only a change needs the switch, and only after the prefs are safe: it stops this process.
         #[cfg(target_os = "android")]
         if self.opts.logo != old_logo {
-            crate::android::save_prefs(self);
+            crate::prefs_file::save(self);
             crate::logo3d::install_launcher_icon(self.opts.logo);
         }
     }

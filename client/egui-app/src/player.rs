@@ -2177,7 +2177,7 @@ pub(crate) fn ease_to(ctx: &egui::Context, id: egui::Id, to: f32, secs: f32) -> 
 
 /// Visual fraction (`0..=1`) for a slider bound to Android's system media volume:
 /// tracks the finger continuously while dragging, and eases smoothly toward external/stepped changes otherwise.
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 pub(crate) fn sys_volume_display(ctx: &egui::Context, key: &str) -> f32 {
     let id = egui::Id::NULL.with(("sys-vol", key));
     let now = ctx.input(|i| i.time);
@@ -2193,13 +2193,15 @@ pub(crate) fn sys_volume_display(ctx: &egui::Context, key: &str) -> f32 {
         ctx.data_mut(|d| d.insert_temp(id.with("seen"), now));
         ctx.data(|d| d.get_temp(id.with("drag")))
     };
-    let target = drag.unwrap_or_else(crate::android::system_volume);
+    let target = drag.unwrap_or_else(crate::host::system_volume);
+    #[cfg(target_os = "ios")]
+    ctx.request_repaint_after(std::time::Duration::from_millis(200));
     let secs = if drag.is_some() || fresh || crate::gfx::reduced_motion() { 0. } else { 0.08 };
     ease_to(ctx, id.with("ease"), target, secs)
 }
 
 /// Applies the result of a system-volume slider interaction (`Some(v)` while pressed, `None` when released).
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 pub(crate) fn sys_volume_commit(ctx: &egui::Context, key: &str, drag: Option<f32>) {
     let id = egui::Id::NULL.with(("sys-vol", key));
     let prev: Option<f32> = ctx.data(|d| d.get_temp(id.with("drag")));
@@ -2210,7 +2212,7 @@ pub(crate) fn sys_volume_commit(ctx: &egui::Context, key: &str, drag: Option<f32
         None => d.remove::<f32>(id.with("drag")),
     });
     if let Some(v) = drag {
-        crate::android::set_system_volume(v);
+        crate::host::set_system_volume(v);
     }
     if drag != prev {
         ctx.request_repaint();
@@ -2955,13 +2957,13 @@ impl App {
         icon(ui, icon!("vlo"), pos2(x0 + 8., vol_y), 16., dodge_at(pos2(x0 + 8., vol_y), 0.67, false));
         icon(ui, icon!("vhi"), pos2(x1 - 8., vol_y), 16., dodge_at(pos2(x1 - 8., vol_y), 0.67, false));
         let vol_rect = Rect::from_min_max(pos2(x0 + 26., vol_y - s(2., 3.5)), pos2(x1 - 26., vol_y + s(2., 3.5)));
-        #[cfg(target_os = "android")]
+        #[cfg(any(target_os = "android", target_os = "ios"))]
         let sys_vol = !self.opts.independent_volume && pl.remote.is_none();
-        #[cfg(not(target_os = "android"))]
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         let sys_vol = false;
-        #[cfg(target_os = "android")]
+        #[cfg(any(target_os = "android", target_os = "ios"))]
         let shown_vol = if sys_vol { sys_volume_display(ui.ctx(), "player-vol") } else { self.volume };
-        #[cfg(not(target_os = "android"))]
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         let shown_vol = self.volume;
         let vol_hit = bar_hit_grad(
             ui,
@@ -2975,7 +2977,7 @@ impl App {
             6.,
         );
         if sys_vol {
-            #[cfg(target_os = "android")]
+            #[cfg(any(target_os = "android", target_os = "ios"))]
             sys_volume_commit(ui.ctx(), "player-vol", vol_hit);
         } else if let Some(v) = vol_hit {
             self.volume = v;

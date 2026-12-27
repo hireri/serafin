@@ -5,7 +5,7 @@ use super::sheet;
 use crate::app::App;
 use crate::gfx::*;
 use eframe::egui::{pos2, Context};
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 use eframe::egui::{vec2, Rect};
 use std::sync::{atomic::{AtomicU32, Ordering}, Mutex};
 
@@ -23,12 +23,12 @@ struct Page {
 }
 
 /// Called once the page has been started, from any thread.
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
 pub fn begin(service: &str) {
     static N: AtomicU32 = AtomicU32::new(0);
     *NOW.lock().unwrap() = Some(Page { n: N.fetch_add(1, Ordering::Relaxed), service: service.into(), open: true, host: String::new(), polled: 0. });
-    #[cfg(target_os = "android")]
-    crate::android::wake_ui();
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    crate::host::wake_ui();
 }
 
 const ID: &str = "login-page";
@@ -39,10 +39,10 @@ impl App {
         let (t, now) = (self.t, ctx.input(|i| i.time));
         if pg.open && now - pg.polled > 0.15 {
             pg.polled = now;
-            #[cfg(target_os = "android")]
+            #[cfg(any(target_os = "android", target_os = "ios"))]
             {
-                pg.open = crate::android::login_state() == 0;
-                pg.host = crate::android::login_host();
+                pg.open = crate::host::login_state() == 0;
+                pg.host = crate::host::login_host();
             }
         }
         let was = pg.open;
@@ -57,23 +57,23 @@ impl App {
             p.galley(pos2(x, r.min.y + 10. - g.size().y / 2.), g, t.tm);
             // On the page's own ground until it has something to show.
             crate::page::spinner(p, r.center(), 12., now as f32, t.tm);
-            #[cfg(target_os = "android")]
+            #[cfg(any(target_os = "android", target_os = "ios"))]
             {
                 let page = Rect::from_min_max(rest.min + vec2(-8., 30.), pos2(rest.max.x + 8., rest.max.y + 4.));
-                crate::android::place_login(page * ui.ctx().pixels_per_point(), (r.min.y - rest.min.y).max(0.) * ui.ctx().pixels_per_point(), was);
+                crate::host::place_login(page * ui.ctx().pixels_per_point(), (r.min.y - rest.min.y).max(0.) * ui.ctx().pixels_per_point(), was);
             }
         });
         if was && !pg.open {
             // Dismissed; a page that finished closed the sheet above.
-            #[cfg(target_os = "android")]
-            crate::android::finish_login(false);
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            crate::host::finish_login(false);
             self.scrobbler.login_closed(ctx, &pg.service);
         }
         ctx.request_repaint_after(std::time::Duration::from_millis(150));
         let gone = !pg.open && !sheet::visible(ctx, ID);
-        #[cfg(target_os = "android")]
+        #[cfg(any(target_os = "android", target_os = "ios"))]
         if gone {
-            crate::android::close_login();
+            crate::host::close_login();
         }
         // Unless another sign-in began meanwhile.
         let mut n = NOW.lock().unwrap();
