@@ -152,6 +152,7 @@ pub fn install(ctx: &Context) {
         ctx.include_bytes(*uri, *bytes);
     }
     set_fonts(ctx, "");
+    ctx.add_font_provider(std::sync::Arc::new(crate::fonts::AnyFont::new()));
 }
 
 fn system_cjk() -> Option<&'static std::sync::Arc<FontData>> {
@@ -745,8 +746,12 @@ fn shadow_alpha(painter: &Painter, alpha: u8) -> u8 {
 pub const MINI_GUTTER: f32 = 92.;
 
 pub fn shadow(painter: &Painter, rect: Rect, r: impl Into<CornerRadius>, dy: i8, blur: u8, alpha: u8) {
+    painter.add(shadow_shape(painter, rect, r, dy, blur, alpha));
+}
+
+pub fn shadow_shape(painter: &Painter, rect: Rect, r: impl Into<CornerRadius>, dy: i8, blur: u8, alpha: u8) -> egui::epaint::RectShape {
     let alpha = shadow_alpha(painter, alpha);
-    painter.add(egui::Shadow { offset: [0, dy], blur, spread: 0, color: Color32::from_black_alpha(alpha) }.as_shape(rect, r));
+    egui::Shadow { offset: [0, dy], blur, spread: 0, color: Color32::from_black_alpha(alpha) }.as_shape(rect, r)
 }
 
 /// Single-line text, left/centre anchored at `pos`, ellipsised at `max_w`.
@@ -788,6 +793,57 @@ pub fn text_w(painter: &Painter, text: &str, font: FontId) -> f32 {
 }
 
 /// Like [`icon_button`], but hover and press are a translucent wash of the text colour, so what lies beneath shows through.
+/// What a button showing only the icon at `uri` does.
+#[cfg(any(target_os = "android", test))]
+fn icon_label(uri: &str) -> Option<&'static str> {
+    Some(match uri.rsplit('/').next()?.strip_suffix(".svg")? {
+        "back" => "Back",
+        "more" => "More options",
+        "search" => "Search",
+        "que" | "quef" | "quetile" => "Queue",
+        "lyr" | "lyrtile" => "Lyrics",
+        "shuf" => "Shuffle",
+        "rep" => "Repeat",
+        "rep1" => "Repeat one",
+        "inf" => "Endless mode",
+        "star" => "Add to favourites",
+        "starf" => "Remove from favourites",
+        "rw" => "Previous",
+        "ff" => "Next",
+        "fwd" => "Forward",
+        "play" => "Play",
+        "pause" => "Pause",
+        "x" => "Close",
+        "speaker" => "Devices",
+        "expand" => "Full screen",
+        "shrink" => "Exit full screen",
+        "viz" => "Visualizer",
+        "colr" => "Hide player",
+        "col" => "Show player",
+        "cdown" => "Collapse",
+        "eq" => "Equalizer",
+        "gear" => "Settings",
+        "menu" => "Menu",
+        "plus" => "New playlist",
+        "pin" => "Pin",
+        "refresh" => "Refresh",
+        "msave" => "Save radio",
+        "alb" => "Discography",
+        "mlink" => "Copy link",
+        _ => return None,
+    })
+}
+
+/// Android's own toast naming an icon-only button that is held. A long touch is not a click, so nothing else happens.
+pub fn hold_hint(resp: &Response, uri: &str) {
+    #[cfg(target_os = "android")]
+    if let Some(label) = resp.long_touched().then(|| icon_label(uri)).flatten() {
+        crate::android::system_toast(label);
+    }
+    #[cfg(not(target_os = "android"))]
+    let _ = (resp, uri);
+}
+
 pub fn glass_button(ui: &Ui, t: &Theme, key: impl std::hash::Hash + std::fmt::Debug, center: Pos2, size: f32, uri: &'static str, glyph: f32, color: Color32) -> Response {
     let resp = press(ui, key, Rect::from_center_size(center, egui::vec2(size, size)));
     let a = if resp.is_pointer_button_down_on() { 0.18 } else if resp.hovered() { 0.1 } else { 0. };
@@ -795,6 +851,7 @@ pub fn glass_button(ui: &Ui, t: &Theme, key: impl std::hash::Hash + std::fmt::De
         ui.painter().circle_filled(center, size / 2., t.tx.gamma_multiply(a));
     }
     icon(ui, uri, center, glyph, color);
+    hold_hint(&resp, uri);
     resp
 }
 
@@ -871,6 +928,7 @@ pub fn glyph_button(ui: &Ui, key: impl std::hash::Hash + std::fmt::Debug, center
         (true, false) => color.lerp_to_gamma(Color32::WHITE, 0.45),
     };
     icon_scaled(ui, uri, center, glyph, if resp.is_pointer_button_down_on() && !crate::phone::is_phone() { 0.9 } else { 1. }, col);
+    hold_hint(&resp, uri);
     resp
 }
 
@@ -880,6 +938,7 @@ pub fn play_button(ui: &Ui, key: impl std::hash::Hash + std::fmt::Debug, center:
         return glyph_button(ui, key, center, size, if playing { icon!("pause") } else { icon!("play") }, glyph, color);
     }
     let resp = press(ui, key, Rect::from_center_size(center, egui::vec2(size, size)));
+    hold_hint(&resp, if playing { icon!("pause") } else { icon!("play") });
     let k = tween(ui.ctx(), resp.id.with("pp"), playing as u8 as f32, if reduced_motion() { 0. } else { 0.34 }, |t| t);
     let (sharp, soft) = if k < 0.5 { (icon!("play"), icon!("playblur")) } else { (icon!("pause"), icon!("pauseblur")) };
     // 0 = at rest, 1 = gone (the midpoint, where the glyphs swap).
@@ -900,6 +959,7 @@ pub fn icon_button(ui: &Ui, t: &Theme, key: impl std::hash::Hash + std::fmt::Deb
     let rect = Rect::from_center_size(center, egui::vec2(size, size));
     let resp = tonal(ui, t, key, rect, size / 2., None);
     icon(ui, uri, center, glyph, color);
+    hold_hint(&resp, uri);
     resp
 }
 
@@ -2239,6 +2299,8 @@ struct Art {
     alt: TextureHandle,
     card_px: std::sync::Arc<SampleGrid>,
     alt_px: std::sync::Arc<SampleGrid>,
+    /// The [`mesh`] behind the card's queue and lyrics, as `card` and `alt`.
+    mesh: [(TextureHandle, std::sync::Arc<SampleGrid>); 2],
     light: bool,
     tone: Option<(f32, f32)>,
     /// The [`picture`] it was made from.
@@ -2254,6 +2316,7 @@ struct Backdrop {
     alt: ColorImage,
     card_px: SampleGrid,
     alt_px: SampleGrid,
+    mesh: [ColorImage; 2],
     light: bool,
     tone: Option<(f32, f32)>,
 }
@@ -2421,7 +2484,11 @@ impl Gfx {
         // One made over (from a better picture) takes the place of the last without coming in again.
         let at = self.arts.get(url).map_or(ctx.input(|i| i.time), |a| a.at);
         let load = |name, img| ctx.load_texture(name, img, TextureOptions { wrap_mode: egui::TextureWrapMode::MirroredRepeat, ..TextureOptions::LINEAR });
-        self.arts.insert(url.to_owned(), Art { tex: load("backdrop", b.dim), card: load("backdrop-card", b.card), alt: load("backdrop-alt", b.alt), card_px: b.card_px.into(), alt_px: b.alt_px.into(), light: b.light, tone: b.tone, of: picture(&uri), at, used: self.tick });
+        let mesh = b.mesh.map(|m| {
+            let px = std::sync::Arc::new(SampleGrid::from_image(&m));
+            (load("backdrop-mesh", m), px)
+        });
+        self.arts.insert(url.to_owned(), Art { mesh, tex: load("backdrop", b.dim), card: load("backdrop-card", b.card), alt: load("backdrop-alt", b.alt), card_px: b.card_px.into(), alt_px: b.alt_px.into(), light: b.light, tone: b.tone, of: picture(&uri), at, used: self.tick });
     }
 
     /// How far in what is drawn from the backdrop or tone at `url` is, 0..1: they arrive after the cover, and would pop.
@@ -2454,6 +2521,15 @@ impl Gfx {
         self.fetch(ctx, url);
         self.touch_art(url);
         self.arts.get(url).map(|a| if force.is_some_and(|l| l != a.light) { a.alt.id() } else { a.card.id() })
+    }
+
+    /// [`Gfx::card_backdrop`]'s colour-field sibling, with its sample grid; `None` until the cover has loaded.
+    pub fn card_mesh(&mut self, url: &str, force: Option<bool>) -> Option<(TextureId, std::sync::Arc<SampleGrid>)> {
+        self.touch_art(url);
+        self.arts.get(url).map(|a| {
+            let (tex, px) = &a.mesh[force.is_some_and(|l| l != a.light) as usize];
+            (tex.id(), px.clone())
+        })
     }
 
     /// CPU sample grid matching what `card_backdrop` draws for `url` and `force`.
@@ -2489,7 +2565,42 @@ fn make_backdrop(bytes: &[u8]) -> Option<Backdrop> {
     let out = blur(&ColorImage::from_rgba_unmultiplied([side as usize, 2 * side as usize], &both), 96, 192, 4.);
     let light = is_light(&out);
     let [card, alt] = [light, !light].map(|l| map_pixels(&out, |p| card_pixel(p, l)));
-    Some(Backdrop { dim: map_pixels(&out, dim), card_px: SampleGrid::from_image(&card), alt_px: SampleGrid::from_image(&alt), card, alt, light, tone })
+    let field = mesh(&sq);
+    let mesh = [light, !light].map(|l| map_pixels(&field, |p| card_pixel(p, l)));
+    Some(Backdrop { mesh, dim: map_pixels(&out, dim), card_px: SampleGrid::from_image(&card), alt_px: SampleGrid::from_image(&alt), card, alt, light, tone })
+}
+
+/// The cover as a soft colour field (after BitChord's artwork mesh): the average colour of each cell of a coarse grid,
+/// eased between, at the backdrop's size. Flipped so it starts in the colours the cover ends in, and every row under the
+/// first is slid round sideways so it doesn't read as a reflection.
+fn mesh(sq: &image::RgbaImage) -> ColorImage {
+    // Half as many columns as rows: the card is about twice as tall as it is wide, so the cells come out square on it.
+    const COLS: usize = 3;
+    const ROWS: usize = 6;
+    let (w, h) = (96, 192);
+    let cells = image::imageops::thumbnail(sq, COLS as u32, ROWS as u32);
+    // Seeded by the cover itself, so it lands the same way every time.
+    let seed = cells.as_raw().iter().map(|&v| v as usize).sum::<usize>();
+    let cell = |x: usize, y: usize| {
+        let x = if y == 0 { x } else if seed & 8 == 0 { (x + seed) % COLS } else { (COLS - 1 - x + seed) % COLS };
+        let p = cells.get_pixel(x as u32, (ROWS - 1 - y) as u32);
+        [p[0], p[1], p[2]].map(f32::from)
+    };
+    // The cell before `i` of `len` pixels, the one after, and how far between them, eased so cell edges don't crease.
+    let at = |i: usize, len: usize, n: usize| {
+        let f = ((i as f32 + 0.5) / len as f32 * n as f32 - 0.5).clamp(0., (n - 1) as f32);
+        (f as usize, (f as usize + 1).min(n - 1), smooth(f.fract()))
+    };
+    let px = (0..w * h).map(|i| {
+        let ((x0, x1, tx), (y0, y1, ty)) = (at(i % w, w, COLS), at(i / w, h, ROWS));
+        let (a, b, c, d) = (cell(x0, y0), cell(x1, y0), cell(x0, y1), cell(x1, y1));
+        let [r, g, b] = std::array::from_fn(|k| {
+            let top = a[k] + (b[k] - a[k]) * tx;
+            (top + (c[k] + (d[k] - c[k]) * tx - top) * ty).round() as u8
+        });
+        Color32::from_rgb(r, g, b)
+    });
+    blur(&ColorImage::new([w, h], px.collect()), w as u32, h as u32, 4.)
 }
 
 fn map_pixels(img: &ColorImage, f: impl Fn([u8; 3]) -> [u8; 3]) -> ColorImage {

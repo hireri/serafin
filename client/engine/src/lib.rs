@@ -10,6 +10,7 @@ pub mod lyrics;
 pub mod matching;
 pub mod mix;
 pub mod namespace;
+pub mod rekey;
 pub mod playlog;
 pub mod radio;
 pub mod registry;

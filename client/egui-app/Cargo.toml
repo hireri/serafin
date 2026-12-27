@@ -12,6 +12,9 @@ name = "serafin"
 path = "src/main.rs"
 
 [dependencies]
+# Same builds as egui_system_font_provider uses, to look a font up by its family name or by what it draws.
+fontique = { version = "0.11", default-features = false, features = ["system", "fontconfig-dlopen"] }
+skrifa = { version = "0.44", default-features = false, features = ["std"] }
 serafin-engine = { path = "../engine" }
 # glow (OpenGL) instead of the default wgpu: far lower idle RAM/VRAM for a 2D UI; no accesskit (system_fonts stays for CJK fallback; Inter has no CJK glyphs).
 eframe = { version = "0.37", default-features = false, features = ["persistence", "glow", "default_fonts", "system_fonts", "clipboard", "links", "wayland", "x11", "android-native-activity"] }
@@ -68,8 +71,6 @@ winresource = "0.1"
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 rfd = "0.18.0"
-# Same build as egui_system_font_provider uses, to look a font up by its family name.
-fontique = { version = "0.11", default-features = false, features = ["system", "fontconfig-dlopen"] }
 souvlaki = { version = "0.9", default-features = false, features = ["use_zbus"] }
 discord-rich-presence = "1.1.0"
 notify-rust = { version = "4.19.0", default-features = false, features = ["z"] }

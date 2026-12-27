@@ -594,6 +594,16 @@ pub fn frames_stopped() -> bool {
     now.saturating_sub(LAST_FRAME_MS.load(Ordering::Relaxed)) > 400
 }
 
+/// The phone's name in its system settings ("OnePlus 12"), which unlike the model is never a code like "CPH2581".
+pub fn device_name() -> Option<String> {
+    with_host(|env, host| {
+        let resolver = env.call_method(host, "getContentResolver", "()Landroid/content/ContentResolver;", &[])?.l()?;
+        let key = env.new_string("device_name")?;
+        let name = env.call_static_method("android/provider/Settings$Global", "getString", "(Landroid/content/ContentResolver;Ljava/lang/String;)Ljava/lang/String;", &[(&resolver).into(), (&key).into()])?.l()?;
+        Ok(env.get_string(&name.into())?.into())
+    }).ok().filter(|n: &String| !n.trim().is_empty())
+}
+
 fn call_activity_int(name: &str, sig: &str, args: &[jni::objects::JValue]) -> Option<i32> {
     with_activity(|env, act| env.call_method(act, name, sig, args)?.i()).ok()
 }
@@ -948,6 +958,17 @@ fn ime_call(name: &str, text: &str, start: i32, end: i32) {
         if !matches!(e, jni::errors::Error::NullPtr(_)) {
             eprintln!("android: {name} failed: {e}");
         }
+    }
+}
+
+/// The system's own toast.
+pub fn system_toast(text: &str) {
+    if let Err(e) = with_activity(|env, act| {
+        let s = env.new_string(text)?;
+        env.call_method(act, "systemToast", "(Ljava/lang/String;)V", &[jni::objects::JValue::Object(&s)])?;
+        Ok(())
+    }) {
+        eprintln!("android: toast failed: {e}");
     }
 }
 

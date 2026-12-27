@@ -724,7 +724,8 @@ impl App {
                 let hint = egui::RichText::new("Search settings").font(font(13.)).color(t.tf);
                 let mut field = ui.new_child(egui::UiBuilder::new().max_rect(edit));
                 field.set_clip_rect(search.intersect(ui.clip_rect()));
-                field.put(edit, egui::TextEdit::singleline(&mut self.settings_q).id(sid).frame(egui::Frame::NONE).font(font(13.)).hint_text(hint).align(Align2::LEFT_CENTER).desired_width(edit.width()));
+                let te = field.put(edit, egui::TextEdit::singleline(&mut self.settings_q).id(sid).frame(egui::Frame::NONE).font(font(13.)).hint_text(hint).align(Align2::LEFT_CENTER).desired_width(edit.width()));
+                crate::phone::ime::bind(ui.ctx(), &te, &mut self.settings_q);
             }
             let b = Rect::from_center_size(pos2(search.max.x - 18., search.center().y), vec2(24., 24.));
             let hit = press(ui, "settings-search-clear", b);
@@ -2751,6 +2752,10 @@ impl App {
     fn tab_body(&mut self, ui: &mut egui::Ui, pg: &mut Page, tab: Tab) {
         match tab {
             Tab::General => {
+                // Also under Accounts & sharing, which is where a search finds it.
+                if pg.q.is_empty() {
+                    self.profile_settings(ui, pg);
+                }
                 self.net_region(ui, pg);
                 if let Err(e) = self.daemon(ui) {
                     self.info(ui, pg, &e);
@@ -2836,14 +2841,20 @@ impl App {
         if ui.memory(|m| m.has_focus(id)) {
             ui.painter().rect_stroke(field, rad(12.), egui::Stroke::new(2., t.ax), egui::StrokeKind::Inside);
         }
-        let mut buf = ui.data(|d| d.get_temp::<String>(id.with("buf"))).unwrap_or_else(crate::profile::name);
+        // Held only while typing and shared by both tabs that show the field, so neither goes stale nor loses an edit to a tab switch.
+        let buf_id = egui::Id::unique("profile-name-buf");
+        let typed = ui.data(|d| d.get_temp::<String>(buf_id));
+        let typing = typed.is_some();
+        let mut buf = typed.unwrap_or_else(crate::profile::name);
         let edit = field.shrink2(vec2(12., 0.));
         let te = ui.put(edit, egui::TextEdit::singleline(&mut buf).id(id).frame(egui::Frame::NONE).font(font_w(if phone { 17. } else { 16. }, Weight::Semi)).hint_text("Your name").align(Align2::LEFT_CENTER).desired_width(edit.width()));
         crate::phone::ime::bind(ui.ctx(), &te, &mut buf);
-        if te.lost_focus() {
+        if ui.memory(|m| m.has_focus(id)) {
+            ui.data_mut(|d| d.insert_temp(buf_id, buf));
+        } else if typing {
             crate::profile::save_name(&buf);
+            ui.data_mut(|d| d.remove::<String>(buf_id));
         }
-        ui.data_mut(|d| d.insert_temp(id.with("buf"), buf));
         trunc(ui.painter(), pos2(x + 2., field.max.y + 16.), (right - x).max(80.), "Friends see this in parties", font(12.), t.tm);
 
         enum Act {

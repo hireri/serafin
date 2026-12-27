@@ -8,6 +8,8 @@ use crate::theme::Theme;
 use eframe::egui::{pos2, vec2, Context, Id, Pos2, Rect, Sense, Ui};
 
 const OPEN: &str = "output-open";
+/// In place of a card's mark: not an icon, a spinner.
+const SPINNER: &str = "spinner";
 
 #[allow(dead_code)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -100,7 +102,7 @@ fn icon_for(d: &OutputDevice) -> &'static str {
     }
 }
 
-fn label_for(d: &OutputDevice, user: Option<&str>) -> String {
+fn label_for(d: &OutputDevice) -> String {
     if !d.name.trim().is_empty() {
         return d.name.clone();
     }
@@ -108,17 +110,17 @@ fn label_for(d: &OutputDevice, user: Option<&str>) -> String {
         OutputKind::Wired => "Wired headphones".into(),
         OutputKind::Usb => "USB audio".into(),
         OutputKind::Hdmi => "HDMI".into(),
-        _ => user.and_then(|u| u.split_whitespace().next()).map_or_else(|| "This phone".into(), |u| format!("{u}’s Phone")),
+        _ => crate::sync::device_name(),
     }
 }
 
 /// Name and icon of the active output, derived from the same device list the sheet shows.
-fn current(user: Option<&str>) -> (String, &'static str) {
+fn current() -> (String, &'static str) {
     let devs = outputs();
     let active = devs.iter().find(|d| d.active).or(devs.first());
     match active {
-        Some(d) => (label_for(d, user), icon_for(d)),
-        None => (label_for(&phone_fallback(), user), icon!("phone")),
+        Some(d) => (label_for(d), icon_for(d)),
+        None => (label_for(&phone_fallback()), icon!("phone")),
     }
 }
 
@@ -135,12 +137,12 @@ struct CaptionSwap {
 
 /// Icon and name, centred on `at`; crossfades cleanly when the active output changes. A tap opens the sheet.
 /// `mirror`: the device being played on (name, is a computer), which replaces the local output.
-pub fn caption(ui: &mut Ui, t: &Theme, at: Pos2, max_w: f32, user: Option<&str>, mirror: Option<(String, bool)>) {
+pub fn caption(ui: &mut Ui, t: &Theme, at: Pos2, max_w: f32, mirror: Option<(String, bool)>) {
     let ctx = ui.ctx().clone();
     let now = match mirror {
         Some((name, pc)) => (name, if pc { icon!("desktop") } else { icon!("phone") }, true),
         None => {
-            let (n, i) = current(user);
+            let (n, i) = current();
             (n, i, false)
         }
     };
@@ -306,7 +308,7 @@ fn sync_device_list(ctx: &Context, open: bool, devs: &[OutputDevice]) -> Vec<Tra
 
 /// One 64 pt output device card with a crisp ease-out colour/opacity transition when active changes,
 /// and smooth expand/collapse + fade when added or removed.
-fn device_card(ui: &mut Ui, t: &Theme, id: Id, entry: &TrackedDevice, user: Option<&str>) -> bool {
+fn device_card(ui: &mut Ui, t: &Theme, id: Id, entry: &TrackedDevice, moving: bool) -> bool {
     let vis = entry.vis.clamp(0.0, 1.0);
     if vis <= 0.005 {
         return false;
@@ -353,11 +355,14 @@ fn device_card(ui: &mut Ui, t: &Theme, id: Id, entry: &TrackedDevice, user: Opti
         p.circle_filled(c, 20. * sc, t.tx.gamma_multiply((0.08 + 0.08 * a) * content_a));
         icon_scaled(ui, icon_for(d), c, 19., sc, t.tx.gamma_multiply((0.70 + 0.30 * a) * content_a));
 
-        let title = label_for(d, user);
+        let title = label_for(d);
         let (x, w) = (r.min.x + 68. * sc, r.width() - (68. + 44.) * sc);
         let title_y = r.center().y - 9. * a * sc;
         let title_font = if a > 0.5 { font_w(15. * sc, Weight::Semi) } else { font(15. * sc) };
         trunc(&p, pos2(x, title_y), w, &title, title_font, t.tx.gamma_multiply((0.85 + 0.15 * a) * content_a));
+        if moving {
+            spin(ui, t, pos2(r.max.x - 24. * sc, r.center().y), sc);
+        }
         if a > 0.02 {
             trunc(&p, pos2(x, r.center().y + 11. * sc), w, "Playing here", font(12. * sc), t.tm.gamma_multiply(a * content_a));
             icon_scaled(ui, icon!("check"), pos2(r.max.x - 24. * sc, r.center().y), 16., sc, t.tx.gamma_multiply(a * content_a));
@@ -366,6 +371,12 @@ fn device_card(ui: &mut Ui, t: &Theme, id: Id, entry: &TrackedDevice, user: Opti
     ui.set_clip_rect(prev_clip);
     ui.add_space(6. * vis);
     entry.present && !d.active && hit.is_some_and(|h| h.clicked())
+}
+
+/// Where the check will be, while the music is still on its way.
+fn spin(ui: &Ui, t: &Theme, at: Pos2, sc: f32) {
+    crate::page::spinner(ui.painter(), at, 7. * sc, ui.input(|i| i.time) as f32, t.tx);
+    ui.ctx().request_repaint();
 }
 
 /// One 64 pt action/info card (Cast, Audio quality).
@@ -386,7 +397,9 @@ fn card(ui: &mut Ui, t: &Theme, key: &str, ic: &'static str, title: &str, sub: &
     let (x, w) = (body.min.x + 68. * sc, body.width() - (68. + if mark.is_some() { 44. } else { 16. }) * sc);
     trunc(ui.painter(), pos2(x, body.center().y - 9. * sc), w, title, font(15. * sc), t.tx.gamma_multiply(0.88));
     trunc(ui.painter(), pos2(x, body.center().y + 11. * sc), w, sub, font(12. * sc), t.tm);
-    if let Some(m) = mark {
+    if mark == Some(SPINNER) {
+        spin(ui, t, pos2(body.max.x - 24. * sc, body.center().y), sc);
+    } else if let Some(m) = mark {
         icon_scaled(ui, m, pos2(body.max.x - 24. * sc, body.center().y), 16., sc, t.tm);
     }
     ui.add_space(6.);
@@ -410,15 +423,17 @@ pub fn show(ctx: &Context, t: &Theme, app: &mut App) {
         return;
     }
     let sheet_open = open;
-    let user = app.profile_name();
     let quality = app.pl.quality_label().map(|q| q.1);
     let eq_sub = super::eq_ui::summary(&app.opts.eq, &app.opts.eq_presets);
     let (mut volume, mut picked, mut cast, mut eq_open) = (None, None, false, false);
     let (cards, mirrored) = (app.dev_cards(), app.pl.remote.is_some());
     let mut moved: Option<String> = None;
+    let moving_here = app.moving_here();
 
     sheet::sheet(ctx, t, "output", &mut open, |ui| {
         let mut devs = outputs();
+        // The output the music comes back to.
+        let here = devs.iter().find(|d| d.active).map(|d| d.id);
         // Another device is the speaker: no local output is "playing here", and tapping one brings the music back.
         if mirrored {
             devs.iter_mut().for_each(|d| d.active = false);
@@ -428,7 +443,7 @@ pub fn show(ctx: &Context, t: &Theme, app: &mut App) {
         sheet::title(ui, t, "Audio output");
 
         for entry in &tracked {
-            if device_card(ui, t, id, entry, user.as_deref()) {
+            if device_card(ui, t, id, entry, moving_here && here == Some(entry.dev.id)) {
                 picked = Some(entry.dev.id);
             }
         }
@@ -440,8 +455,9 @@ pub fn show(ctx: &Context, t: &Theme, app: &mut App) {
                 let speaker = app.pl.remote.as_deref() == Some(&c.dev);
                 let sub = if c.playing && !c.off { format!("Playing · {}", c.sub) } else { c.sub.clone() };
                 let hit = ui.scope(|ui| {
-                    ui.set_opacity(if c.off { 0.45 } else { 1. });
-                    card(ui, t, &format!("out-dev-{}", c.dev), c.icon(), &c.name, &sub, speaker.then_some(icon!("check")), !c.off && !speaker)
+                    ui.set_opacity(if c.off && !c.moving { 0.45 } else { 1. });
+                    let mark = if c.moving { Some(SPINNER) } else { speaker.then_some(icon!("check")) };
+                    card(ui, t, &format!("out-dev-{}", c.dev), c.icon(), &c.name, &sub, mark, !c.off && !speaker)
                 });
                 if hit.inner {
                     moved = Some(c.dev.clone());

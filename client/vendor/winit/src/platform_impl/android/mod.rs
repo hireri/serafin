@@ -914,13 +914,9 @@ impl Window {
 
     pub fn set_ime_cursor_area(&self, _position: Position, _size: Size) {}
 
-    pub fn set_ime_allowed(&self, allowed: bool) {
-        if allowed {
-            self.app.show_soft_input(true);
-        } else {
-            self.app.hide_soft_input(true);
-        }
-    }
+    // The app drives the keyboard through its own `InputConnection` (Serafin's ime.rs). egui calling this as well
+    // hid and re-showed it on every tap inside a field.
+    pub fn set_ime_allowed(&self, _allowed: bool) {}
 
     pub fn set_ime_purpose(&self, _purpose: ImePurpose) {}
 

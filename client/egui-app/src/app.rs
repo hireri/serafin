@@ -427,12 +427,26 @@ fn album_of(t: &Track, info: Option<&Track>) -> Option<crate::data::Item> {
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         install(&cc.egui_ctx);
+        // Before anything reads the saved files or starts on them.
+        let (renames, unknown) = serafin_engine::rekey::run(&crate::backend::data_dir());
         crate::sync::start();
         // eframe finds no data directory on Android, so the phone UI keeps its prefs in a file of its own (`android::saved_prefs`).
         #[cfg(target_os = "android")]
         let saved_prefs: Option<Prefs> = crate::android::saved_prefs();
         #[cfg(not(target_os = "android"))]
         let saved_prefs: Option<Prefs> = cc.storage.and_then(|s| eframe::get_value(s, PREFS));
+        let saved_prefs = saved_prefs.map(|p| {
+            let renamed = serde_json::to_string(&p).ok().filter(|_| !renames.is_empty()).and_then(|json| serde_json::from_str(&serafin_engine::rekey::renamed(&json, &renames)).ok());
+            renamed.unwrap_or(p)
+        });
+        // Signing in tells a server's user id; the next launch renames it.
+        for id in unknown {
+            std::thread::spawn(move || {
+                if let Err(e) = crate::backend::post(&format!("/sources/{id}/test")) {
+                    eprintln!("sources: {id}: {e}");
+                }
+            });
+        }
         let setup = crate::onboarding::Setup::start(saved_prefs.as_ref().is_none_or(|p| !p.onboarded));
         let mut prefs = saved_prefs.unwrap_or_default();
         prefs.opts.sanitize();

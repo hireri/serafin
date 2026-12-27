@@ -13,7 +13,7 @@ use eframe::egui::{self, lerp, pos2, vec2, Context, CornerRadius, Id, Pos2, Rect
 pub const H_MINI: f32 = 56.;
 pub const BOTTOM: f32 = 100.;
 /// The cover's side, its insets in the pill and its corner.
-const ART: f32 = 40.;
+pub(crate) const ART: f32 = 40.;
 const ART_AT: egui::Vec2 = vec2(12., 8.);
 pub(crate) const ART_R: f32 = 8.;
 /// Horizontal swipe distance that arms prev/next.
@@ -382,7 +382,7 @@ impl App {
 
     /// Draws the mini pill (shell, pause button, progress; the cover and text too while the player is closed) and runs its gestures.
     /// `search`: 0..1, how far the dock has turned into the search bar (the pill fades down and away). `up`: points the keyboard lifts it. Returns whether it was drawn.
-    pub(crate) fn phone_mini(&mut self, ui: &mut Ui, full: Rect, search: f32, up: f32) -> bool {
+    pub(crate) fn phone_mini(&mut self, ui: &mut Ui, full: Rect, search: f32, up: f32, under_dock: egui::layers::ShapeIdx) -> bool {
         let t = self.t;
         let ctx = ui.ctx().clone();
         let has = self.pl.song().is_some();
@@ -460,7 +460,9 @@ impl App {
         let solid = (e / 0.3).clamp(0., 1.);
         let alpha = lerp(160.0..=110., dk);
         if !crate::glass::liquid_on() {
-            shadow(&p, rect, rd, 6, 24, alpha as u8);
+            // Closed it falls beneath the dock; it rises over it as the pill turns into the player.
+            p.set(under_dock, crate::gfx::shadow_shape(&p, rect, rd, 6, 24, (alpha * (1. - solid)) as u8));
+            shadow(&p, rect, rd, 6, 24, (alpha * solid) as u8);
         } else if solid > 0.01 {
             shadow(&p, rect, rd, 6, 24, (alpha * solid) as u8);
         }
@@ -516,7 +518,13 @@ impl App {
                 let ui2 = &mut *ui;
                 ui2.set_opacity(art_o);
                 if e < 0.001 {
-                    // From here on the player draws its cover, flying out of the pill.
+                    // From here on the player draws its cover, flying out of the pill. It lands on the pill at rest, so the
+                    // cover is drawn there, not on what is left of the card's morph.
+                    let (thumb, art_r) = if c > 0. { (thumb, art_r) } else {
+                        let morph = self.phone.anim.rect(full);
+                        let s = (rect.height() - (morph.height() - base.height())) / H_MINI;
+                        (Rect::from_min_size(rect.min + (base.min - morph.min) + ART_AT * s, vec2(ART * ta, ART) * s), ART_R * s)
+                    };
                     self.thumb(ui2, url.as_deref(), thumb, art_r);
                     self.phone_video(ui2, thumb, rad(art_r), false, egui::Color32::WHITE.gamma_multiply(art_o));
                 }
@@ -580,6 +588,7 @@ impl App {
                 } else {
                     crate::gfx::icon_scaled(ui, if self.pl.playing { icon!("pause") } else { icon!("play") }, pfx.rect.center(), 26., lerp(1.0..=22. / 26., dk) * pfx.scale, mt.tx);
                 }
+                crate::gfx::hold_hint(&hit, if self.pl.playing { icon!("pause") } else { icon!("play") });
                 if hit.clicked() {
                     self.pl.toggle(&ctx);
                 }
@@ -595,6 +604,7 @@ impl App {
                         ui.painter().circle_filled(dfx.rect.center(), lerp(21.0..=19., dk) * dfx.scale, hl);
                     }
                     crate::gfx::icon_scaled(ui, icon!("speaker"), dfx.rect.center(), 22., lerp(1.0..=20. / 22., dk) * dfx.scale, if on { mt.ax } else { mt.tx });
+                    crate::gfx::hold_hint(&hit, icon!("speaker"));
                     if hit.clicked() {
                         super::output_ui::open(&ctx);
                     }

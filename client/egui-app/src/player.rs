@@ -1967,6 +1967,7 @@ fn glass_circle_button(
         _ => ink,
     };
     icon_scaled(ui, uri, body.center(), glyph, gel.scale, ink);
+    crate::gfx::hold_hint(&resp, uri);
     resp
 }
 
@@ -2229,11 +2230,12 @@ fn disc_fill(light: f32) -> Color32 {
     Color32::from_black_alpha(140).lerp_to_gamma(Color32::from_white_alpha(191), light)
 }
 
-/// The flying cover's (height, size and x) progress at open fraction `e`. Height lags; size matches it on the way up and holds
-/// until late on the way down. With lyrics or the queue open (`va`) both follow the card exactly.
+/// The flying cover's (top edge, size and x) progress at open fraction `e`. Opening, all of it lags together. Closing is
+/// BitChord's arc: size and x run straight while the height goes as `e²`, so the cover drops first and then slides into the
+/// pill. With lyrics or the queue open (`va`) both follow the card exactly.
 pub(crate) fn flight_curves(e: f32, leaving: bool, va: f32) -> (f32, f32) {
     let rise = e * e;
-    let grow = if leaving { 1. - (1. - e).powi(4) } else { rise };
+    let grow = if leaving { e } else { rise };
     (lerp(rise..=e, va), lerp(grow..=e, va))
 }
 
@@ -2363,7 +2365,6 @@ impl App {
         // `va` morphs the art view (0) into the compact header (1) so the cover and title travel between them.
         // On a phone the controls are for thumbs: bigger and further apart, pinned to the bottom of the screen, with the info cards below the fold.
         let phone = ph.is_some();
-        let user = phone.then(|| self.profile_name()).flatten();
         let s = |d: f32, p: f32| if phone { p } else { d };
         // Phone controls keep fixed distances from the bottom edge, drawn together a little on short screens.
         let g = ((c.height() - pt - pb) / 840.).clamp(0.78, 1.);
@@ -2493,6 +2494,13 @@ impl App {
         let vtex = frame.clone().or(st.last.clone());
         let blurs: Vec<(Option<egui::TextureId>, f32)> = covers.iter().map(|(u, a)| (u.as_deref().and_then(|u| self.g.card_backdrop(&ctx, u, force)), *a)).collect();
         ctx.data_mut(|d| d.insert_temp(id, st.clone()));
+        // Queue and lyrics swap the blurred cover for its colour field, laid over it layer for layer.
+        let listy = matches!(view, PlayerView::Lyrics | PlayerView::Queue);
+        let mk = ease_in_out(ctx.calm_value(ui_id.with("pl-mesh"), listy as u8 as f32, if reduced_motion() { 0. } else { ART_FADE }));
+        let meshes: Vec<_> = covers.iter().map(|(u, a)| (u.as_deref().and_then(|u| self.g.card_mesh(u, force)), *a * mk)).filter(|_| mk > 0.).collect();
+        let grounds: Vec<_> = blurs.iter().copied().chain(meshes.iter().map(|(m, a)| (m.as_ref().map(|m| m.0), *a))).collect();
+        // What the lists' ends dissolve into.
+        let edge = if listy { url.as_deref().and_then(|u| self.g.card_mesh(u, force)).map(|m| m.0) } else { blur };
 
         // Ink follows the backdrop on screen (the shown cover, not one still loading). MilkDrop paints over it: light ink.
         let milk = view == PlayerView::Viz && self.opts.viz_style.max(1) == crate::viz::MILKDROP;
@@ -2518,7 +2526,7 @@ impl App {
         let bf = ph.map_or(1., |p| p.fade);
         let lit = top.as_deref().map_or(1., |u| crate::gfx::cover_shown(&ctx, u, square.size()));
         let plain = egui::TextureId::default();
-        let over_plain = blurs.iter().enumerate().map(|(i, &(tex, a))| (tex.unwrap_or(plain), if tex.is_none() { 0. } else if i + 1 == blurs.len() { a * lit } else { a }));
+        let over_plain = grounds.iter().enumerate().map(|(i, &(tex, a))| (tex.unwrap_or(plain), if tex.is_none() { 0. } else if i + 1 == blurs.len() { a * lit } else { a }));
         let layers = crate::gfx::stack(std::iter::once((plain, 1.)).chain(over_plain).collect::<Vec<_>>());
         // On glass it is a stain in the pane: thinner, but not where its ink is the opposite of what the page would call for.
         let veil = if !liquid_card { 1. } else if lt.dark == behind_dark { 0.55 } else { 0.85 };
@@ -2550,7 +2558,7 @@ impl App {
         let viz_style = self.opts.viz_style.max(1);
         let vz = crate::app::anim(ui.ctx(), "pl-viz", view == PlayerView::Viz && viz_style == crate::viz::MILKDROP);
         if phone && ph.is_some_and(|p| p.e > 0.05) {
-            crate::phone::player::set_backdrop(&ctx, Some(crate::phone::player::Backdrop { art: blurs.clone(), anchor: square, milk: vz, card: c }));
+            crate::phone::player::set_backdrop(&ctx, Some(crate::phone::player::Backdrop { art: grounds.clone(), anchor: square, milk: vz, card: c }));
         }
         if vz > 0.01 {
             crate::viz_pm::paint(ui, c, &crate::viz::pcm(&self.pl.engine), vz, if liquid_card { 20. } else { 18. });
@@ -2590,8 +2598,8 @@ impl App {
                 let dest = cr.translate(vec2(0., -p.shift));
                 let (rise, grow) = self.phone.anim.flight(p.e, p.leaving, va);
                 let (a, b) = (p.from, dest);
-                let center = pos2(lerp(a.center().x..=b.center().x, grow), lerp(a.center().y..=b.center().y, rise));
-                (Rect::from_center_size(center, vec2(lerp(a.width()..=b.width(), grow), lerp(a.height()..=b.height(), grow))), grow)
+                let min = pos2(lerp(a.min.x..=b.min.x, grow), lerp(a.min.y..=b.min.y, rise));
+                (Rect::from_min_size(min, vec2(lerp(a.width()..=b.width(), grow), lerp(a.height()..=b.height(), grow))), grow)
             }
             None => (cr, 1.),
         };
@@ -2601,7 +2609,9 @@ impl App {
             _ => cr,
         };
         let (r0, b0) = (lerp(rr.nw as f32..=12., fl), lerp(0.0..=12., fl));
-        let (top_r, bot_r) = (lerp(lerp(r0..=6., va)..=crate::phone::mini::ART_R, 1. - flight) as u8, lerp(lerp(b0..=6., va)..=crate::phone::mini::ART_R, 1. - flight) as u8);
+        // It lands on the pill's own radius, which shrinks with the pill when docked.
+        let pill_r = ph.map_or(crate::phone::mini::ART_R, |p| p.from.height() * crate::phone::mini::ART_R / crate::phone::mini::ART);
+        let (top_r, bot_r) = (lerp(lerp(r0..=6., va)..=pill_r, 1. - flight).round() as u8, lerp(lerp(b0..=6., va)..=pill_r, 1. - flight).round() as u8);
         let shown = if ph.is_some() { 1. } else { lerp(1.0..=open, va) };
         let cr_corners = CornerRadius { nw: top_r, ne: top_r, sw: bot_r, se: bot_r };
         let tint = Color32::WHITE.gamma_multiply(shown);
@@ -2615,9 +2625,13 @@ impl App {
         if flight < 1. {
             ui.set_clip_rect(ui.ctx().content_rect());
         }
-        if fl > 0. {
+        if fl > 0. && ph.is_none() {
             shadow(ui.painter(), cr, 12., 8, 28, (90. * fl * (1. - va)) as u8);
         }
+        // On the phone a cropped cover has no edge of its own. One hairline for them all, which comes in as the cover is framed
+        // or shrinks into the header or the mini pill, as an album's does on its way home.
+        let hairline = ph.map_or(1., |_| fl.max(va).max(1. - flight));
+        crate::gfx::no_glint(&ctx, true);
         if !in_queue {
             for (u, a) in &covers[..covers.len().saturating_sub(1)] {
                 if let Some(u) = u {
@@ -2636,7 +2650,10 @@ impl App {
         }
         if let Some((tex, a)) = vtex.filter(|_| vf > 0.) {
             egui::Image::new(sized(tex.id(), 1.)).fit_to_exact_size(cr.size()).uv(crop_uv(a, cr.width() / cr.height())).corner_radius(cr_corners).tint(tint.gamma_multiply(vf)).paint_at(ui, cr);
-            crate::gfx::glint(ui, cr, cr_corners, tint.gamma_multiply(vf));
+        }
+        crate::gfx::no_glint(&ctx, false);
+        if url.is_some() {
+            crate::gfx::glint(ui, cr, cr_corners, tint.gamma_multiply(hairline));
         }
         #[cfg(feature = "video")]
         if want.is_some() && self.video.as_ref().is_some_and(|v| v.waiting(self.pl.heard(), self.pl.dur())) {
@@ -2658,9 +2675,9 @@ impl App {
             // Solid backdrop from above the title row down: no text sits on the sharp cover.
             let solid = cr.max.y.min(art_bottom - 50.).max(cr.center().y + 1.);
             let fp = ui.painter().with_clip_rect(Rect::from_min_max(cr.min, pos2(cr.max.x, end)));
-            for (i, &(tex, a)) in blurs.iter().enumerate() {
+            for (i, &(tex, a)) in grounds.iter().enumerate() {
                 if let Some(tex) = tex {
-                    let over = 1. - blurs[i + 1..].iter().map(|b| 1. - b.1).product::<f32>();
+                    let over = 1. - grounds[i + 1..].iter().map(|b| 1. - b.1).product::<f32>();
                     fade_blur_under(&fp, tex, c, square, cr.center().y, solid, end, dis * a, over);
                 }
             }
@@ -2706,7 +2723,7 @@ impl App {
         // Local ColorDodge against the tiled/mirrored blurred backdrop (matching BitChord's vibrantChrome) without FBOs:
         // samples the exact backdrop pixel underneath each icon or bar segment.
         let buv = backdrop_uv(square, c);
-        let grids: Vec<_> = covers.iter().filter_map(|(u, a)| Some((self.g.card_samples(u.as_deref()?, force)?, *a))).collect();
+        let grids: Vec<_> = covers.iter().filter_map(|(u, a)| Some((self.g.card_samples(u.as_deref()?, force)?, *a))).chain(meshes.into_iter().filter_map(|(m, a)| Some((m?.1, a)))).collect();
         let sample_bg = |pos: egui::Pos2| -> Option<[f32; 3]> {
             if milk || c.width() <= 0. || c.height() <= 0. {
                 return None;
@@ -3013,7 +3030,7 @@ impl App {
                 scrub.min.y - 34.
             };
             crate::phone::sleep_ui::sleep_chip(ui, &self.sleep, pos2(x0, sleep_y), it.tx);
-            crate::phone::output_ui::caption(ui, &it, pos2((x0 + x1) / 2., modes_y + 46. * g), w, user.as_deref(), mirror.clone());
+            crate::phone::output_ui::caption(ui, &it, pos2((x0 + x1) / 2., modes_y + 46. * g), w, mirror.clone());
         }
 
         // Header: album name (compact views) + hide/expand/viz/devices controls.
@@ -3265,8 +3282,8 @@ impl App {
                     crate::viz::draw(&p, viz_style, area, &lv, it.tx.gamma_multiply(op));
                 }
             }
-            PlayerView::Lyrics => self.lyrics_view(ui, body, below, it, op, 1., false, blur.map(|b| (b, c, square))),
-            PlayerView::Queue => self.queue_view(ui, &QueueSlot { body, below, op, it, c, square, blur, va, ident_top, phone }, &mut pending_menu, &mut pending_save),
+            PlayerView::Lyrics => self.lyrics_view(ui, body, below, it, op, 1., false, edge.map(|b| (b, c, square))),
+            PlayerView::Queue => self.queue_view(ui, &QueueSlot { body, below, op, it, c, square, blur: edge, va, ident_top, phone }, &mut pending_menu, &mut pending_save),
         }
         if !empty {
             // The info cards take the app theme; over a bright backdrop they need the card's light one.
@@ -4200,9 +4217,9 @@ mod flight_tests {
             assert_eq!(f(0., leaving, va), (0., 0.));
             assert_eq!(f(1., leaving, va), (1., 1.));
         }
-        // Opening: size matches height. Closing: still nearly full size halfway. Lyrics/queue: matched both ways.
+        // Opening: size matches height. Closing: the arc, height ahead of size. Lyrics/queue: matched both ways.
         assert_eq!(f(0.5, false, 0.).0, f(0.5, false, 0.).1);
-        assert!(f(0.5, true, 0.).1 > 0.9);
+        assert_eq!(f(0.5, true, 0.), (0.25, 0.5));
         assert_eq!(f(0.3, true, 1.), (0.3, 0.3));
     }
 }

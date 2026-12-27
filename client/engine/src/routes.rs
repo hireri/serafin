@@ -249,7 +249,12 @@ impl Engine {
                 NONE
             }
 
-            ("GET", ["history", "plays"]) => out(self.plays.all()),
+            ("GET", ["history", "plays"]) => {
+                let known: Vec<_> = self.registry.configs()?.into_iter().map(|c| (c.id, c.kind)).collect();
+                let mut plays = self.plays.all();
+                plays.iter_mut().for_each(|p| ns::adopt(&mut p.track, &known));
+                out(plays)
+            }
             ("POST", ["history", "plays"]) => {
                 let mut track: Track = read(body)?;
                 if track.source == "youtube" {

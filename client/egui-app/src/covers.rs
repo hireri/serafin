@@ -134,7 +134,9 @@ impl BytesLoader for Loader {
     }
 
     fn load(&self, ctx: &egui::Context, uri: &str) -> BytesLoadResult {
-        if !uri.starts_with("https://") && !uri.starts_with("http://") {
+        // A phone's keyboard capitalises a typed server address, and the covers' addresses start with it.
+        let scheme = uri.split_once("://").map_or("", |(s, _)| s);
+        if !scheme.eq_ignore_ascii_case("https") && !scheme.eq_ignore_ascii_case("http") {
             return Err(LoadError::NotSupported);
         }
         let mut entries = self.0.entries.lock().unwrap();

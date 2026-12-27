@@ -99,8 +99,6 @@ pub struct Setup {
     /// The last button was pressed, waiting for Home.
     ending: Option<f64>,
     left: Option<f64>,
-    /// Phone: left by dragging the last page away, with Home already in sight.
-    swiped: bool,
     /// Asked for in Settings: the player stays as the user has it.
     again: bool,
     /// Desktop: the size the window goes to afterwards, and whether maximized; set once setup has made it small.
@@ -185,7 +183,6 @@ impl Setup {
             finger: None,
             ending: None,
             left: None,
-            swiped: false,
             again: false,
             win: None,
             grown: None,
@@ -288,22 +285,22 @@ fn landed(ms: f32, d: f32) -> f32 {
     ((ms - 90. - 110. * d) / (620. + 160. * d)).clamp(0., 1.)
 }
 
-/// Time since setup left in ms, the view, and whether the page's own things come in too.
-fn landing(ctx: &Context) -> Option<(f32, Rect, bool)> {
-    let (t0, view, items) = ctx.data(|d| d.get_temp::<(f64, Rect, bool)>(land_id()))?;
+/// Time since setup left in ms, and the view. While the phone's last page is being pulled away its height stands in for time.
+fn landing(ctx: &Context) -> Option<(f32, Rect)> {
+    let (t0, view) = ctx.data(|d| d.get_temp::<(f64, Rect)>(land_id()))?;
     let dt = ctx.input(|i| i.time) - t0;
     if dt > LAND {
-        ctx.data_mut(|d| d.remove::<(f64, Rect, bool)>(land_id()));
+        ctx.data_mut(|d| d.remove::<(f64, Rect)>(land_id()));
         return None;
     }
     ctx.request_repaint();
-    Some((dt as f32 * 1000., view, items))
+    Some((dt as f32 * 1000., view))
 }
 
 /// Right after setup, brings what was painted on `ui` since `from` (an element at `r`) in from further out and larger, as
 /// icons do when a phone is unlocked. Does nothing at any other time.
 pub fn settle(ui: &Ui, from: egui::layers::ShapeIdx, r: Rect) {
-    let Some((ms, view, true)) = landing(ui.ctx()) else { return };
+    let Some((ms, view)) = landing(ui.ctx()) else { return };
     let (c, v) = (r.center(), r.center() - view.center());
     let d = (vec2(v.x / (view.width() / 2.), v.y / (view.height() / 2.)).length() / 1.3).min(1.);
     let k = landed(ms, d);
@@ -328,7 +325,7 @@ pub fn settle(ui: &Ui, from: egui::layers::ShapeIdx, r: Rect) {
 
 /// How far what frames the page still is from its place, 1 being out of sight: the phone's dock, the desktop's sidebar and bars.
 pub fn aside(ctx: &Context) -> f32 {
-    landing(ctx).map_or(0., |(ms, ..)| 1. - bezier(0.17, 0.84, 0.24, 1., ((ms - 110.) / 620.).clamp(0., 1.)))
+    landing(ctx).map_or(0., |(ms, _)| 1. - bezier(0.17, 0.84, 0.24, 1., ((ms - 110.) / 620.).clamp(0., 1.)))
 }
 
 // ---- Drawing ----
@@ -638,8 +635,11 @@ impl App {
             // The desktop lands once its window has opened up.
             if !reduced_motion() {
                 let view = ctx.content_rect();
-                // Home that was pulled into sight would jump if it came in again; the dock still does.
-                ctx.data_mut(|d| d.insert_temp(land_id(), (now, view, !s.swiped)));
+                // Pulled into sight, Home is already part of the way in and carries on from there.
+                ctx.data_mut(|d| {
+                    let t0 = d.get_temp::<(f64, Rect)>(land_id()).map_or(now, |l| l.0);
+                    d.insert_temp(land_id(), (t0, view));
+                });
             }
         }
     }
@@ -1349,7 +1349,7 @@ impl App {
                 ctx.send_viewport_cmd(Cmd::MaxInnerSize(Vec2::INFINITY));
                 crate::settings::set_scale(&ctx, self.opts.ui_scale);
                 if !reduced_motion() {
-                    ctx.data_mut(|d| d.insert_temp(land_id(), (now, full, true)));
+                    ctx.data_mut(|d| d.insert_temp(land_id(), (now, full)));
                 }
                 return false;
             }
@@ -1528,7 +1528,6 @@ impl App {
                     let by = turn(f - at, -v / h);
                     if by > 0 && last {
                         // Past the last page is the app, there at once: the hand has already opened it.
-                        s.swiped = true;
                         self.setup_go(&ctx, &mut s, by);
                         self.setup_leave(&ctx, &mut s);
                         motion::kick(&ctx, up, -v);
@@ -1543,6 +1542,16 @@ impl App {
         // Pulled up past the last page, it slides off what is beneath.
         let pulled = s.finger.filter(|_| last).map(|f| (f - at).max(0.) * h);
         let lift = motion::drag(&ctx, up, pulled, if s.covers() { 0. } else { h * 1.1 }, motion::P).max(0.);
+        if s.covers() && !reduced_motion() {
+            // Home comes in as far as the page is pulled, and goes back out with it.
+            ctx.data_mut(|d| {
+                if lift > 0.5 {
+                    d.insert_temp(land_id(), (now - (0.6 * lift / h) as f64, full));
+                } else {
+                    d.remove::<(f64, Rect)>(land_id());
+                }
+            });
+        }
         s.pos = motion::drag(&ctx, Id::NULL.with("setup-pos"), s.finger.map(give), s.at() as f32, motion::PAGE);
 
         // The wall arrives in its own time, once its page is nearly there.

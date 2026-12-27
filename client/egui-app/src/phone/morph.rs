@@ -168,11 +168,16 @@ impl App {
         let k = x.clamp(0., 1.);
         let rect = Rect::from_min_max(to.min.lerp(from.min, k), to.max.lerp(from.max, k));
         let mix = |a: u8, b: u8| egui::lerp(a as f32..=b as f32, k).round() as u8;
-        let (a, b) = (hero.corners, card.corners);
+        let (mut a, b) = (hero.corners, card.corners);
+        // A full-width header's square top would cut across the sliding page's round corners; at rest the screen hides it.
+        if matches!(hero.into, Some((_, false))) {
+            (a.nw, a.ne) = (super::layout::corner(&ctx).round() as u8, super::layout::corner(&ctx).round() as u8);
+        }
         let corners = CornerRadius { nw: mix(a.nw, b.nw), ne: mix(a.ne, b.ne), sw: mix(a.sw, b.sw), se: mix(a.se, b.se) };
         let fly = App::region(ui, view);
         let start = next(ui);
-        crate::gfx::no_glint(&ctx, hero.into.is_some());
+        // One hairline for the whole flight, not one from each picture laid on another.
+        crate::gfx::no_glint(&ctx, true);
         if to.width() >= 64. {
             // Lifted midway; a framed cover comes to rest on the shadow it has there.
             let lifted = 80. * 4. * k * (1. - k);
@@ -196,6 +201,8 @@ impl App {
         if let Some(i) = hero.into {
             dissolve(fly.painter(), rect, i, (1. - k) * (1. - k));
         }
+        // A full-width header has no edge at rest, so it comes in as the card is neared instead of on arrival.
+        crate::gfx::glint(&fly, rect, corners, Color32::WHITE.gamma_multiply(if hero.into.is_some() { k } else { 1. }));
         // Into the header's own place in the page, so the title and buttons over the picture stay over it.
         if !hero.shapes.is_empty() {
             let end = next(ui);

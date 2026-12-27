@@ -341,8 +341,9 @@ impl App {
             if ui.memory(|m| m.has_focus(search_id)) {
                 p.rect_stroke(sr, rad(sr_rad), egui::Stroke::new(1.75, t.ax), egui::StrokeKind::Inside);
             }
-            ui.put(edit, egui::TextEdit::singleline(&mut self.lib_search).id(search_id).frame(egui::Frame::NONE).align(egui::Align2::LEFT_CENTER)
+            let te = ui.put(edit, egui::TextEdit::singleline(&mut self.lib_search).id(search_id).frame(egui::Frame::NONE).align(egui::Align2::LEFT_CENTER)
                 .font(font(12.5)).hint_text(egui::RichText::new("Search your library").color(t.tm)).desired_width(edit.width()));
+            crate::phone::ime::bind(ui.ctx(), &te, &mut self.lib_search);
         }
         icon(ui, icon!("search"), pos2(sr.min.x + 26., sr.center().y), 18., t.tm);
 

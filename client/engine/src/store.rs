@@ -104,6 +104,9 @@ pub struct SourceConfig {
     pub search: bool,
     #[serde(default = "yes")]
     pub shuffle: bool,
+    /// The server's own id for the user (Jellyfin), once a sign-in has told it; `id` is made from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
 }
 
 impl SourceConfig {
@@ -124,6 +127,7 @@ impl SourceConfig {
             home: true,
             search: true,
             shuffle: true,
+            account: None,
         }
     }
 }

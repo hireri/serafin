@@ -993,6 +993,7 @@ pub fn icon_button(
     );
     let ink = if tint.is_none() { bd.adapt_ink(t, ink) } else { ink };
     icon_scaled(ui, icon_uri, body.center(), icon_size, gel.scale, ink);
+    crate::gfx::hold_hint(&r, icon_uri);
     r
 }
 
@@ -2195,6 +2196,7 @@ pub fn button_group_icons(ui: &Ui, t: &Theme, id: impl Hash + Debug, rect: Rect,
         if enabled && res.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
+        crate::gfx::hold_hint(&res, items[i].0);
         if enabled && res.clicked() {
             clicked = Some(i);
         }

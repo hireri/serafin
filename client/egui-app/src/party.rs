@@ -2368,6 +2368,7 @@ impl App {
                         let edit = field.shrink2(vec2(12., 0.));
                         let te = ui.put(edit, egui::TextEdit::singleline(&mut self.party_code).id(fid).frame(egui::Frame::NONE).font(font(13.)).align(Align2::LEFT_CENTER)
                             .hint_text(egui::RichText::new("Paste an invite link").color(t.tm)).desired_width(edit.width()));
+                        crate::phone::ime::bind(ui.ctx(), &te, &mut self.party_code);
                         let enter = te.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                         if (btn(ui, &t, "join", Rect::from_min_size(pos2(field.max.x + 6., y), vec2(jw, 36.)), join_label, false) || enter) && !self.party_code.trim().is_empty() && !blocked {
                             let (n, code, c, av) = (name.clone(), self.party_code.clone(), ctx.clone(), party_pic.clone());

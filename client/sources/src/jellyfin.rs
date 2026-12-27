@@ -122,6 +122,11 @@ impl Jellyfin {
         format!("serafin-{}", self.config.id)
     }
 
+    /// The server's own id for this user: the same on every device and by any address.
+    pub fn user_id(&self) -> Result<String> {
+        Ok(self.session_within(QUICK, None)?.user)
+    }
+
     pub fn config_id(&self) -> &str {
         &self.config.id
     }

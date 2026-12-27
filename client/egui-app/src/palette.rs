@@ -572,7 +572,7 @@ impl App {
                 }
                 let te = ui.put(edit, egui::TextEdit::singleline(&mut st.query).id(input_id).frame(egui::Frame::NONE).font(font(if search { 13. } else { 15. })).align(Align2::LEFT_CENTER)
                     .hint_text(egui::RichText::new(if search { "Search" } else { "Type a command" }).color(t.tm)).desired_width(edit.width()));
-                if te.changed() {
+                if te.changed() | crate::phone::ime::bind(&ctx, &te, &mut st.query) {
                     (st.sel, st.typed, st.moved, st.base) = (0, now, false, st.query.clone());
                     ctx.request_repaint(); // the list below was built from the previous text
                 }

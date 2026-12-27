@@ -2,6 +2,7 @@
 
 #[macro_use]
 mod gfx;
+mod fonts;
 mod glass;
 pub mod liquid;
 mod about;
