@@ -1134,7 +1134,10 @@ impl App {
         self.me_menu = None;
         match i {
             0 | 1 | 2 => {
-                self.open_settings(ctx, [crate::settings::Tab::Me, crate::settings::Tab::Accounts, crate::settings::Tab::Keys][i]);
+                match i {
+                    2 => self.show_setting(ctx, crate::settings::Tab::Keys, "Keyboard shortcuts"),
+                    _ => self.open_settings(ctx, [crate::settings::Tab::Me, crate::settings::Tab::Accounts][i]),
+                }
             }
             _ => self.go(Route::Import),
         }

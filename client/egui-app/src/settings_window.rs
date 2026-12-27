@@ -22,16 +22,18 @@ impl App {
         let rect = Rect::from_min_size((scr.center() - size / 2. + vec2(0., 8. * (1. - k))).round(), size);
         let (route, float_id) = (self.route, Id::unique("settings-floats"));
 
-        egui::Area::new(Id::unique("settings-window")).order(egui::Order::Foreground).fixed_pos(scr.min).show(ctx, |ui| {
+        egui::Area::new(Id::unique("settings-window")).order(egui::Order::Middle).fixed_pos(scr.min).show(ctx, |ui| {
+            // Below the order of menus and dialogs, so a press here cannot raise the window over one still closing.
             // The scrim shares the window's layer: a press on one of its own would bring it to the front for good.
             ui.allocate_rect(scr, Sense::click_and_drag());
             ui.painter().rect_filled(scr, 0., Color32::from_black_alpha((110. * k) as u8));
             ui.set_opacity(k);
             ui.allocate_rect(rect, Sense::click_and_drag());
             let side = rect.with_max_x(rect.min.x + SIDE);
-            let corner = if liquid { 26. } else { 16. };
+            let corner = if liquid { 20. } else { 16. };
             shadow(&ui.painter().clone().with_clip_rect(scr), rect, corner, 24, 60, 130);
-            ui.painter().rect_filled(rect, rad(corner), t.s1);
+            let c = corner as u8;
+            ui.painter().rect_filled(if liquid { rect.with_min_x(side.max.x) } else { rect }, egui::CornerRadius { nw: if liquid { 0 } else { c }, sw: if liquid { 0 } else { c }, ne: c, se: c }, t.s1);
             if !liquid {
                 ui.painter().rect_filled(side, egui::CornerRadius { nw: 16, sw: 16, ne: 0, se: 0 }, t.s0);
                 ui.painter().vline(side.max.x, rect.y_range(), egui::Stroke::new(1., t.edge()));
@@ -40,8 +42,12 @@ impl App {
             self.settings_pane(ui, rect.with_min_x(side.max.x + 1.));
             // Glass is for what navigates; the settings themselves stay on solid ground.
             if liquid {
-                let side = side.shrink2(vec2(0., 8.)).with_min_x(side.min.x + 8.);
-                crate::liquid::popover_bg(ui.painter(), &t, side, 18., k);
+                // From edge to edge, as in macOS 27: the glass goes on under the page, so it has no rim there.
+                // Tinted first, so covers behind it stay a hint of colour under the list.
+                ui.painter().rect_filled(side, egui::CornerRadius { nw: corner as u8, sw: corner as u8, ne: 0, se: 0 }, t.s1.gamma_multiply(0.6));
+                let glass = ui.painter().with_clip_rect(side.with_min_x(side.min.x - 1.).expand2(vec2(0., 1.)));
+                crate::liquid::popover_bg(&glass, &t, side.with_max_x(side.max.x + 60.), corner, k);
+                ui.painter().vline(side.max.x, rect.y_range(), egui::Stroke::new(1., t.edge()));
                 let d = t.dark as u8 as f32;
                 let soft = crate::liquid::SurfaceColors::glass_fill(d);
                 (self.t.s1, self.t.s2, self.t.s3) = (soft, soft, crate::liquid::SurfaceColors::glass_strong_fill(d));
@@ -91,7 +97,7 @@ impl App {
         }
 
         let area = Rect::from_min_max(pos2(side.min.x, field.max.y + 8.), side.max - vec2(0., 8.));
-        let root = std::iter::successors(Some(self.settings_tab), |t| t.parent()).last().unwrap_or_default();
+        let root = self.settings_tab.page();
         let searching = !self.settings_q.trim().is_empty();
         let mut lui = App::region(ui, area);
         ScrollArea::vertical().id_salt("settings-list").auto_shrink(false).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(&mut lui, |ui| {
@@ -99,7 +105,7 @@ impl App {
             let liquid = crate::glass::liquid_on();
             // With glass, one capsule slides to the open page, as in rust-glass's `nav_list`.
             let (slot, top) = (ui.painter().add(egui::Shape::Noop), ui.cursor().min.y);
-            for (g, group) in Tab::ROOT.iter().enumerate() {
+            for (g, group) in Tab::SIDE.iter().enumerate() {
                 if g > 0 {
                     let (r, _) = ui.allocate_exact_size(vec2(area.width(), 13.), Sense::hover());
                     ui.painter().hline((r.min.x + 14.)..=(r.max.x - 14.), r.center().y.round(), egui::Stroke::new(1., t.edge()));
@@ -146,7 +152,7 @@ impl App {
     /// The open page under its title.
     fn settings_pane(&mut self, ui: &mut Ui, pane: Rect) {
         let t = self.t;
-        let (tab, q) = (self.settings_tab, self.settings_q.trim().to_string());
+        let (tab, q) = (self.settings_tab.page(), self.settings_q.trim().to_string());
         let close = Rect::from_center_size(pos2(pane.max.x - 32., pane.min.y + 30.), vec2(36., 36.));
         let hit = crate::settings::bar_button(ui, &t, "settings-window-close", close, icon!("x"), 15., t.s2);
         if hit.clicked() {
@@ -156,15 +162,7 @@ impl App {
             return self.picker(ui, pane, which);
         }
 
-        let mut x = pane.min.x + 26.;
-        if let (Some(_), true) = (tab.parent(), q.is_empty()) {
-            let b = Rect::from_center_size(pos2(pane.min.x + 34., pane.min.y + 30.), vec2(32., 32.));
-            let hit = crate::settings::bar_button(ui, &t, "settings-window-back", b, icon!("back"), 18., egui::Color32::TRANSPARENT);
-            if hit.clicked() {
-                self.settings_leave();
-            }
-            x = b.max.x + 8.;
-        }
+        let x = pane.min.x + 26.;
         let title = if !q.is_empty() { "Search".into() } else if tab == Tab::Me { "Overview".into() } else { self.settings_title(ui.ctx(), tab) };
         trunc(ui.painter(), pos2(x, pane.min.y + 30.), close.min.x - x - 12., &title, font_w(20., Weight::Bold), t.tx);
 
@@ -185,7 +183,8 @@ impl App {
             ui.multiply_opacity(0.2 + 0.8 * k);
             let top = ui.cursor().min.y;
             let used = self.settings_body(ui, (area.min.x + 24., area.max.x - 24.), top + 2., key, &q);
-            ui.allocate_space(vec2(area.width(), used + 26.));
+            // Not `allocate_space`: text fields have moved the cursor down the page by now.
+            ui.expand_to_include_rect(Rect::from_min_size(pos2(area.min.x, top), vec2(area.width(), used + 28.)));
         });
     }
 }

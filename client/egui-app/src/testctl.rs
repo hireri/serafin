@@ -130,6 +130,12 @@ pub fn poll(app: &mut App, ctx: &Context) {
                 }
                 "ok".into()
             }
+            // Points down the page when negative, at the last mouse position.
+            (Some("scroll"), Some(d)) => {
+                let delta = eframe::egui::vec2(0., d.parse().unwrap_or(0.));
+                EVENTS.lock().unwrap().push_back(eframe::egui::Event::MouseWheel { unit: eframe::egui::MouseWheelUnit::Point, delta, phase: eframe::egui::TouchPhase::Move, source: eframe::egui::MouseWheelSource::Wheel, modifiers: Default::default() });
+                "ok".into()
+            }
             (Some("link"), Some(url)) => {
                 app.volume = 0.;
                 app.push_volume();

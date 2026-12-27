@@ -349,6 +349,10 @@ pub enum Tab {
 impl Tab {
     /// The list, most to least often changed.
     pub const ROOT: [&'static [Tab]; 5] = [&[Tab::Me], &[Tab::Sound, Tab::Look, Tab::Playback, Tab::Lyrics, Tab::Library], &[Tab::Accounts, Tab::Devices, Tab::Party], &[Tab::Storage, Tab::General], &[Tab::About]];
+    /// The window's list: it has room for two more pages, so that none of its settings are a page further in.
+    pub const SIDE: [&'static [Tab]; 5] = [
+        &[Tab::Me], &[Tab::Sound, Tab::Look, Tab::Player, Tab::Playback, Tab::Lyrics, Tab::Library], &[Tab::Accounts, Tab::Discord, Tab::Devices, Tab::Party], &[Tab::Storage, Tab::General], &[Tab::About],
+    ];
     /// Every page a search looks through.
     pub const ALL: [Tab; 22] = [
         Tab::Me, Tab::Discord, Tab::LastFm, Tab::ListenBrainz, Tab::Sound, Tab::Look, Tab::Player, Tab::Visualizer, Tab::Lists, Tab::Playback, Tab::Sleep, Tab::Lyrics, Tab::Library, Tab::Search,
@@ -368,6 +372,7 @@ impl Tab {
             Tab::Storage => "Storage",
             Tab::General => "General",
             Tab::About => "About",
+            Tab::Discord if !phone() => "Sharing",
             Tab::Discord => "Discord",
             Tab::LastFm => "Last.fm",
             Tab::ListenBrainz => "ListenBrainz",
@@ -408,6 +413,8 @@ impl Tab {
         match self {
             Tab::Sound => (icon!("sliders"), c(0xf2, 0xc1, 0x4e)),
             Tab::Look => (icon!("star"), c(0x8b, 0x7b, 0xff)),
+            Tab::Player => (icon!("song"), c(0xff, 0x8a, 0x65)),
+            Tab::Discord => (icon!("group"), c(0x8b, 0x7b, 0xff)),
             Tab::Playback => (icon!("play"), c(0x5f, 0xd3, 0x8a)),
             Tab::Lyrics => (icon!("lyr"), c(0xff, 0x6f, 0xae)),
             Tab::Library => (icon!("lib"), c(0x48, 0xc7, 0xd6)),
@@ -417,6 +424,15 @@ impl Tab {
             Tab::Storage => (icon!("dir"), c(0xb9, 0xa6, 0x9c)),
             Tab::General => (icon!("gear"), c(0xc4, 0xa2, 0x7f)),
             _ => (icon!("qmark"), c(0xb9, 0xa6, 0x9c)),
+        }
+    }
+    /// The page of the window that shows this one's settings.
+    pub fn page(self) -> Tab {
+        match self {
+            Tab::LastFm | Tab::ListenBrainz => Tab::Discord,
+            Tab::Visualizer => Tab::Player,
+            Tab::Discord | Tab::Player => self,
+            _ => self.parent().unwrap_or(self),
         }
     }
     /// The page whose row opens this one; none for the list's own.
@@ -785,6 +801,10 @@ impl App {
     fn flash(&self, ui: &egui::Ui, title: &str, r: Rect) {
         let Some((row, t0)) = ui.data(|d| d.get_temp::<(&'static str, f64)>(flash_id())).filter(|f| f.0 == title) else { return };
         let k = 1. - ((ui.input(|i| i.time) - t0) as f32 / 1.6);
+        // The window's pages are long enough for the row to be further down.
+        if !phone() && k > 0.8 {
+            ui.scroll_to_rect(r, Some(egui::Align::Center));
+        }
         if k <= 0. {
             return ui.data_mut(|d| d.remove_temp::<(&'static str, f64)>(flash_id())).map_or((), |_| ());
         }
@@ -992,10 +1012,20 @@ impl App {
             let k = ui.ctx().calm_bool_ease(ui.scope_id().with(("settings-open-hot", title)), hit.hovered(), 0.12, ease_out);
             let ink = t.tm.lerp_to_gamma(t.tx, k);
             ui.painter().text(pos2(pg.right() - 18., cy), Align2::RIGHT_CENTER, value, font_w(13., Weight::Medium), ink);
-            chev(ui.painter(), pos2(pg.right() - 4., cy), ink);
+            let c = pos2(pg.right() - 4., cy);
+            if tab.page() == self.settings_tab.page() {
+                // Opens right here, under the row.
+                let (up, s) = (if self.settings_tab == tab { -2.5 } else { 2.5 }, egui::Stroke::new(1.8, ink));
+                ui.painter().line_segment([c + vec2(-5., -up), c + vec2(0., up)], s);
+                ui.painter().line_segment([c + vec2(0., up), c + vec2(5., -up)], s);
+            } else {
+                chev(ui.painter(), c, ink);
+            }
             hit.clicked()
         };
-        if hit {
+        if hit && !phone() && self.settings_tab == tab {
+            self.settings_leave();
+        } else if hit {
             self.settings_enter(tab);
         }
     }
@@ -2191,11 +2221,16 @@ impl App {
             }
             let left = crate::settings_sync::CATEGORIES.len() - crate::sync::settings_skipped().len();
             let what = if settings { format!("{left} of {}", crate::settings_sync::CATEGORIES.len()) } else { "Off".into() };
-            self.link_row(ui, pg, Tab::SyncWhat, "Settings", "", &what);
+            if pg.narrow {
+                self.link_row(ui, pg, Tab::SyncWhat, "Settings", "", &what);
+            }
             if let Some(cy) = self.row(ui, pg, "Playback across devices", "Play on your other devices and control them from here, listening parties included") {
                 if toggle(ui, &self.t, "sync-playback", right, cy, &mut playback) {
                     crate::sync::set_playback(playback);
                 }
+            }
+            if !pg.narrow && pg.q.is_empty() {
+                self.sync_what(ui, pg);
             }
             self.sec(ui, pg, "This device");
             if let Some(cy) = self.row(ui, pg, "Unlink this device", "Stops syncing; your history and settings stay here") {
@@ -2537,8 +2572,18 @@ impl App {
             };
             Rank { id: &s.id, title: &s.name, desc, icon: Some(icon), on: s.enabled, fixed: false }
         }).collect();
-        let act = self.ranked(ui, pg, "src", &items, |_, _, _, _| {});
-        if let Some(i) = act.clicked {
+        let shown = (!pg.narrow && self.settings_tab == Tab::Source).then(|| self.sources.open.clone()).flatten();
+        let act = self.ranked(ui, pg, "src", &items, |app, ui, pg, i| {
+            if shown.as_deref() == Some(list[i].id.as_str()) {
+                pg.pad += 34.;
+                app.source_details(ui, pg, &list[i]);
+                pg.pad -= 34.;
+            }
+        });
+        // Rows change places by their height, which an open one does not have.
+        if shown.is_some() && (act.dragging || act.clicked.is_some_and(|i| shown.as_deref() == Some(list[i].id.as_str()))) {
+            self.settings_leave();
+        } else if let Some(i) = act.clicked {
             let s = &list[i];
             self.sources.confirm = None;
             self.sources.open = Some(s.id.clone());
@@ -2554,6 +2599,9 @@ impl App {
         self.info(ui, pg, "A song that is on several plays from the highest one.");
         self.sec(ui, pg, "Your own server");
         self.link_row(ui, pg, Tab::AddSource, "Add a server", "Navidrome or Jellyfin", "");
+        if !pg.narrow && self.settings_tab == Tab::AddSource {
+            self.add_source(ui, pg);
+        }
         // The sign-in cards are laid out by `accounts_panel` with 16px of inset, so give it a rect 16px wider each side.
         if pg.q.is_empty() {
             self.close(ui, pg);
@@ -2893,11 +2941,13 @@ impl App {
 
     /// Desktop Accounts & sharing: who you are, what you sign in to, and who you listen with.
     fn tab_body(&mut self, ui: &mut egui::Ui, pg: &mut Page, tab: Tab) {
+        // The window has no pages behind pages: their settings follow the page's own. A search lists each by itself.
+        let flat = !pg.narrow && pg.q.is_empty();
         match tab {
             Tab::Me => {
                 self.profile_settings(ui, pg);
                 // Listed a second time, where there is room for it; a search finds them on their own pages.
-                if !pg.narrow && pg.q.is_empty() {
+                if flat {
                     self.sec(ui, pg, "Often changed");
                     self.sleep_row(ui, pg);
                     self.quality_row(ui, pg);
@@ -2905,6 +2955,9 @@ impl App {
                 }
                 self.privacy_history(ui, pg);
                 self.device_name(ui, pg);
+                if !pg.narrow {
+                    return;
+                }
                 self.sec(ui, pg, "Show what you play on");
                 let onoff = |b: bool| if b { "On" } else { "Off" };
                 // Signing in to Discord needs a web page of its own, which the iPhone app has none for yet.
@@ -2916,12 +2969,25 @@ impl App {
                 self.link_row(ui, pg, Tab::ListenBrainz, "ListenBrainz", "", onoff(lb));
             }
             Tab::Discord if cfg!(target_os = "ios") => {}
-            Tab::Discord => self.discord_settings(ui, pg),
+            Tab::Discord => {
+                self.discord_settings(ui, pg);
+                if flat {
+                    self.lastfm(ui, pg);
+                    self.listenbrainz(ui, pg);
+                }
+            }
             Tab::LastFm => self.lastfm(ui, pg),
             Tab::ListenBrainz => self.listenbrainz(ui, pg),
             Tab::Sound => self.playback_sound(ui, pg),
             Tab::Look => {
                 self.appearance_theme(ui, pg);
+                if !pg.narrow {
+                    if flat {
+                        self.appearance_density(ui, pg);
+                    }
+                    self.app_icon_section(ui, pg);
+                    return self.general_interface(ui, pg);
+                }
                 self.sec(ui, pg, "More");
                 self.link_row(ui, pg, Tab::Player, "Player", "Artwork, fullscreen, liquid glass", "");
                 self.link_row(ui, pg, Tab::Visualizer, "Visualizer", "", crate::viz::STYLES[(self.opts.viz_style as usize).min(crate::viz::STYLES.len() - 1)]);
@@ -2929,11 +2995,16 @@ impl App {
                 self.app_icon_section(ui, pg);
                 self.general_interface(ui, pg);
             }
-            Tab::Player => self.appearance_player(ui, pg),
+            Tab::Player => {
+                self.appearance_player(ui, pg);
+                if flat {
+                    self.appearance_visualizer(ui, pg);
+                }
+            }
             Tab::Visualizer => self.appearance_visualizer(ui, pg),
             Tab::Lists => self.appearance_density(ui, pg),
             Tab::Playback => {
-                if pg.q.is_empty() {
+                if pg.narrow && pg.q.is_empty() {
                     let left = self.sleep.describe();
                     self.link_row(ui, pg, Tab::Sleep, "Sleep timer", &left, "");
                 }
@@ -2941,6 +3012,10 @@ impl App {
                 self.playback_transitions(ui, pg);
                 self.playback_video(ui, pg);
                 self.playback_controls(ui, pg);
+                // Last, being the longest; the overview has the timer itself.
+                if flat {
+                    self.playback_sleep(ui, pg);
+                }
             }
             Tab::Sleep => self.playback_sleep(ui, pg),
             Tab::Lyrics => self.lyrics(ui, pg),
@@ -2948,6 +3023,13 @@ impl App {
                 self.lib_home(ui, pg);
                 self.lib_filters(ui, pg);
                 self.lib_sidebar(ui, pg);
+                if flat {
+                    self.lib_search(ui, pg);
+                    self.search_history(ui, pg);
+                    return self.lib_artist(ui, pg);
+                } else if !pg.narrow {
+                    return;
+                }
                 self.sec(ui, pg, "Pages");
                 self.link_row(ui, pg, Tab::Search, "Search page", "", "");
                 self.link_row(ui, pg, Tab::Artist, "Artist page", "", "");
@@ -2980,9 +3062,8 @@ impl App {
                 self.sec(ui, pg, "Backup & reset");
                 self.backup(ui, pg);
                 self.about_reset(ui, pg);
-                if !pg.narrow {
-                    self.sec(ui, pg, "Help");
-                    self.link_row(ui, pg, Tab::Keys, "Keyboard shortcuts", "", "");
+                if flat {
+                    self.help(ui, pg);
                 }
             }
             Tab::About => self.about(ui, pg),
@@ -3341,6 +3422,7 @@ impl App {
         let p = ui.painter().clone();
         let panel = Rect::from_min_size(pos2(pg.x0, pg.y), vec2(pg.x1 - pg.x0, per_col as f32 * 40. + 16.));
         p.rect_filled(panel, round(16., 26.), t.s2);
+        self.flash(ui, "Keyboard shortcuts", panel);
         let col_w = (panel.width() - 48. - 32. * (cols - 1) as f32) / cols as f32;
         for (i, (name, keys)) in SHORTCUTS.iter().enumerate() {
             let x = panel.min.x + 24. + (i / per_col) as f32 * (col_w + 32.);
