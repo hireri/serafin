@@ -628,7 +628,7 @@ impl App {
         app.theme_anim = (app.t, app.t, 0.);
         visuals(&cc.egui_ctx, &app.t);
         if let Some(saved) = saved {
-            app.party_rejoin(&cc.egui_ctx, saved);
+            app.party_rejoin_later(&cc.egui_ctx, saved);
         }
         app
     }

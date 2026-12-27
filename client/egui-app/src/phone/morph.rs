@@ -189,10 +189,8 @@ impl App {
             self.thumb_l(&fly, o.url.as_deref(), rect, corners.nw as f32, false, o.badge);
         } else {
             let pic_size = to.size().max(from.size());
-            self.thumb(&fly, None, rect, corners.nw as f32);
-            if let Some(u) = &o.url {
-                picture(&fly, u, rect, corners, pic_size, 1.);
-            }
+            // The card's own stand-in while its cover is still loading.
+            crate::gfx::paint_slot_at(&fly, o.url.as_deref(), rect, corners, false, pic_size);
             if let Some((u, alpha)) = &hero.over {
                 picture(&fly, u, rect, corners, pic_size, alpha * (1. - k));
             }

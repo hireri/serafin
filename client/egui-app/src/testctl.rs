@@ -95,7 +95,29 @@ pub fn poll(app: &mut App, ctx: &Context) {
                 "ok".into()
             }
             (Some("code"), _) => app.party.room.as_ref().map_or("none".into(), |r| r.code.clone()),
+            // The party as this device sees it: holder|via, host, members, connected, requests.
+            (Some("party"), _) => app.party.room.as_ref().map_or_else(|| "none".into(), |r| {
+                let how = if app.party.holds() { "holds".into() } else { format!("via={}", app.party.via.as_deref().unwrap_or("-")) };
+                format!("{how} host={} n={} on={} req={} lost={} turn={}", r.is_host(), r.members.len(), r.members.iter().filter(|m| m.connected).count(), r.requests.len(), app.party.reconnecting, app.party.turn)
+            }),
             (Some("dump"), _) => app.pl.dump(),
+            // Hands playback to a linked device, or back `here`.
+            (Some("on"), Some(dev)) => {
+                app.play_on(ctx, (dev != "here").then(|| dev.to_string()));
+                "ok".into()
+            }
+            (Some("resume"), _) => {
+                if !app.pl.playing {
+                    app.pl.toggle(ctx);
+                }
+                "ok".into()
+            }
+            // The song just loaded and is heard.
+            (Some("sound"), _) => {
+                app.pl.test_sound();
+                "ok".into()
+            }
+            (Some("pstate"), _) => format!("playing={} loading={} remote={} song={}", app.pl.playing, app.pl.buffering(), app.pl.remote.as_deref().unwrap_or("-"), app.pl.song().map_or("-", |s| s.id())),
             (Some("remote"), _) => format!("{:?}", app.pl.remote),
             // One pointer event a frame: `mouse down|move|up x y`.
             (Some("mouse"), Some(what)) => {

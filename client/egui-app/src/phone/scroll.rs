@@ -600,6 +600,14 @@ pub struct Pending {
     modal: bool,
 }
 
+/// Android's fling ends where the list does. One released from the give past the bottom keeps that give, to spring back.
+fn stop_at_ends(off: &mut f32, fling: &mut Spline, from: f32, max: f32) {
+    let to = off.clamp(from.min(0.), from.max(max.max(0.)));
+    if to != *off {
+        (*off, *fling) = (to, Spline::default());
+    }
+}
+
 /// Vertical page scrolling that follows the finger and flings: configure the area with `pre`, show it, then call `post` with its output.
 /// `modal`: a sheet's body, which gets touches even under a modal block. `freeze`: the drag is used elsewhere (a sheet being pulled down).
 pub fn pre(ui: &Ui, id: impl std::hash::Hash + std::fmt::Debug, area: ScrollArea, modal: bool, freeze: bool) -> (ScrollArea, Pending) {
@@ -654,7 +662,9 @@ pub fn pre(ui: &Ui, id: impl std::hash::Hash + std::fmt::Debug, area: ScrollArea
             st.off = band(band(st.off, st.max, true) - dy, st.max, false).max(0.);
         }
         if st.fling.v != 0. {
+            let from = st.off;
             st.off += st.fling.step(dt);
+            stop_at_ends(&mut st.off, &mut st.fling, from, st.max);
             ctx.request_repaint();
         }
         // Let go past the end: back to it.
@@ -806,6 +816,19 @@ mod tests {
             t += 1. / 120.;
         }
         assert!((far - 1309.).abs() < 5. && (t - 1.246f32).abs() < 0.02, "{far} in {t}");
+    }
+
+    #[test]
+    fn an_android_fling_stops_at_either_end() {
+        for (from, v, end) in [(100., -5000., 0.), (900., 5000., 1000.), (1040., 500., 1040.)] {
+            let (mut off, mut s) = (from, Spline::new(v));
+            while s.v != 0. {
+                let from = off;
+                off += s.step(1. / 120.);
+                stop_at_ends(&mut off, &mut s, from, 1000.);
+            }
+            assert_eq!(off, end);
+        }
     }
 
     #[test]

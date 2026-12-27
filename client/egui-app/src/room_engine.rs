@@ -35,9 +35,9 @@ const MAX_TRANSIT_MS: i64 = 30_000;
 const SYNC_INTERVAL_MS: i64 = 1_000;
 const MAX_DRIFT_SKEW_MS: i64 = 10_000;
 const MAX_IN_SYNC_MS: i64 = 2_500;
-const FEATURES: [&str; 14] = [
+const FEATURES: [&str; 15] = [
     "request_id", "origin_tag", "drift_report", "desync_canary", "server_restarting", "suggestion_ack", "replace_queue", "host_sequence",
-    "track_revision", "update_track", "start_gate", "modes", "reactions", "member_status",
+    "track_revision", "update_track", "start_gate", "modes", "reactions", "member_status", "batch",
 ];
 
 /// The full wire shapes (listentogether.proto); party.rs's `pb` only declares the fields the client reads.
@@ -247,6 +247,48 @@ mod w {
         #[prost(string, tag = "5")]
         pub reason: String,
     }
+}
+
+/// The room between two devices of its host: `state` plus what that leaves out.
+#[derive(Clone, PartialEq, Message)]
+struct Kept {
+    #[prost(message, optional, tag = "1")]
+    state: Option<pb::RoomState>,
+    #[prost(uint64, tag = "2")]
+    revision: u64,
+    #[prost(uint64, tag = "3")]
+    track_rev: u64,
+    #[prost(float, tag = "4")]
+    volume: f32,
+    #[prost(string, tag = "5")]
+    queue_title: String,
+    #[prost(message, repeated, tag = "6")]
+    members: Vec<KeptMember>,
+    #[prost(message, repeated, tag = "7")]
+    pending: Vec<pb::User>,
+    #[prost(string, tag = "8")]
+    owner: String,
+    /// Who a new song is held for, if it is.
+    #[prost(string, repeated, tag = "9")]
+    waiting: Vec<String>,
+    #[prost(bool, tag = "10")]
+    held: bool,
+    #[prost(int64, tag = "11")]
+    wait_until: i64,
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct KeptMember {
+    #[prost(string, tag = "1")]
+    id: String,
+    #[prost(uint64, tag = "2")]
+    seq: u64,
+    #[prost(string, repeated, tag = "3")]
+    features: Vec<String>,
+    #[prost(uint32, tag = "4")]
+    status: u32,
+    #[prost(string, tag = "5")]
+    reason: String,
 }
 
 struct Mem {
@@ -511,6 +553,45 @@ impl Engine {
             queue: self.queue.clone(),
             modes: self.modes,
         }
+    }
+
+    /// Everything a device needs to go on hosting this room in our place.
+    pub fn pack(&self) -> Vec<u8> {
+        let members = self.members.iter().map(|m| KeptMember { id: m.id.clone(), seq: m.seq, features: self.feats.get(&m.id).cloned().unwrap_or_default(), status: m.status, reason: m.status_reason.clone() }).collect();
+        Kept {
+            state: Some(self.state()),
+            revision: self.revision,
+            track_rev: self.track_rev,
+            volume: self.volume,
+            queue_title: self.queue_title.clone(),
+            members,
+            pending: self.pending.iter().map(|p| pb::User { user_id: p.id.clone(), username: p.name.clone(), avatar_url: p.avatar.clone() }).collect(),
+            owner: self.owner.clone(),
+            waiting: self.waiting.iter().flatten().cloned().collect(),
+            held: self.waiting.is_some(),
+            wait_until: self.wait_until,
+        }
+        .encode_to_vec()
+    }
+
+    /// The room another device of ours packed; `shift` puts that device's times on this one's clock.
+    pub fn unpack(host_id: &str, kept: &[u8], shift: i64, now_ms: i64) -> Option<Engine> {
+        let k = Kept::decode(kept).ok()?;
+        let mut st = k.state?;
+        st.last_update += shift;
+        let here: BTreeSet<String> = st.users.iter().filter(|u| u.is_connected).map(|u| u.user_id.clone()).collect();
+        let (mut e, _) = Engine::from_state(host_id, st, now_ms);
+        for m in &mut e.members {
+            m.connected |= here.contains(&m.id);
+            if let Some(x) = k.members.iter().find(|x| x.id == m.id) {
+                (m.seq, m.status, m.status_reason) = (x.seq, x.status, x.reason.clone());
+                e.feats.insert(m.id.clone(), x.features.clone());
+            }
+        }
+        e.pending = k.pending.into_iter().take(MAX_PENDING).map(|p| Pend { id: p.user_id, name: p.username, avatar: p.avatar_url }).collect();
+        (e.revision, e.track_rev, e.volume, e.queue_title, e.owner) = (k.revision, k.track_rev, k.volume, k.queue_title, k.owner);
+        (e.waiting, e.wait_until) = (k.held.then(|| k.waiting.into_iter().collect()), k.wait_until + shift);
+        Some(e)
     }
 
     pub fn ended(&self) -> bool {
@@ -1075,6 +1156,7 @@ impl Engine {
             }
             m.seq = p.host_sequence;
         }
+        let mut flows = false;
         match p.action.as_str() {
             "play" => {
                 if self.track.is_none() {
@@ -1126,12 +1208,15 @@ impl Engine {
                 if queue_bytes(&queue) > MAX_QUEUE_BYTES {
                     return self.err("queue_too_large", "Queue is too large");
                 }
+                // The announcer's player ran on into this song and is already at `position`.
+                flows = p.insert_next;
+                let into = if flows { clamp_pos(compensate(p.position, p.captured_at_server_time, now)) } else { 0 };
                 if let Some(t) = title {
                     self.queue_title = t;
                 }
                 self.queue = queue;
                 p.track_id = ti.id.clone();
-                (self.track, self.position, self.playing, self.last_update, p.position) = (Some(ti), 0, true, now, 0);
+                (self.track, self.position, self.playing, self.last_update, p.position) = (Some(ti), 0, true, now - into, 0);
             }
             "skip_next" => {
                 if self.queue.is_empty() {
@@ -1219,7 +1304,8 @@ impl Engine {
         if p.action == "change_track" {
             self.track_rev = p.revision;
         }
-        p.server_time = now;
+        // Clients take a new song as starting at `server_time`, which for one under way is in the past.
+        p.server_time = if flows { self.last_update } else { now };
         let (mut holding, mut released) = (None, false);
         match p.action.as_str() {
             "change_track" => {
@@ -1229,9 +1315,12 @@ impl Engine {
                         m.status_reason.clear();
                     }
                 }
-                self.waiting = None;
-                // An older client is already playing its own change, so there is nothing to hold for.
-                if self.has(&me, "start_gate") {
+                let waited = self.waiting.take().is_some();
+                // An older client is already playing its own change, so there is nothing to hold for. Nor when the song before
+                // it ran out: whoever still has to load this one joins where it is by then.
+                if flows {
+                    released = waited;
+                } else if self.has(&me, "start_gate") {
                     let held: BTreeSet<String> = self.members.iter().filter(|m| m.connected && (self.has(&m.id, "start_gate") || m.id != self.host)).map(|m| m.id.clone()).collect();
                     self.waiting = Some(held);
                     // A clock that starts in the future stays at zero until then.
@@ -1749,6 +1838,48 @@ mod tests {
         assert_eq!(acts.iter().map(|a| (a.action.as_str(), a.server_time, a.origin_user_id.as_str())).collect::<Vec<_>>(), [("seek", T0 + 2000, ""), ("play", T0 + 2000, "")]);
         assert_eq!(get::<pb::Id>(&e, &out, "g", "buffer_complete").id, "a");
         assert_eq!(e.state().last_update, T0 + 2000);
+    }
+
+    #[test]
+    fn a_room_goes_on_from_what_another_device_kept() {
+        let mut e = room(&["g"]);
+        caps(&mut e, "h", &["start_gate"]);
+        caps(&mut e, "g", &["start_gate"]);
+        e.handle("p", &frame("join_room", &pb::Join { username: "p".into(), ..Default::default() }), T0);
+        do_act(&mut e, "h", change("a"), T0);
+        let before = e.state();
+        // The other device's clock is a minute ahead.
+        let mut n = Engine::unpack("h", &e.pack(), 60_000, T0 + 60_100).unwrap();
+        assert_eq!((n.connected(), n.revision, n.track_rev), (e.connected(), e.revision, e.track_rev));
+        assert_eq!((n.state().current_track, n.state().queue), (before.current_track, before.queue));
+        // Still held for the guest, who can answer, and the applicant can still be let in.
+        assert_eq!((n.waiting.clone(), n.wait_until), (e.waiting.clone(), e.wait_until + 60_000));
+        assert!(n.has("g", "start_gate"));
+        let out = n.handle("h", &frame("approve_join", &pb::Id { id: "p".into(), reason: String::new() }), T0 + 60_200);
+        assert!(kinds(&n, &out, "p").contains(&"join_approved".to_string()));
+        assert!(Engine::unpack("h", b"junk", 0, T0).is_none());
+    }
+
+    #[test]
+    fn a_song_that_runs_on_is_not_held() {
+        let mut e = room(&["g"]);
+        caps(&mut e, "h", &["start_gate"]);
+        caps(&mut e, "g", &["start_gate"]);
+        do_act(&mut e, "h", change("a"), T0);
+        // Still held from the last change: that ends too. The host was 300 ms in, 40 ms ago.
+        let on = w::Action { insert_next: true, position: 300, captured_at_server_time: T0 + 960, ..change("b") };
+        let out = do_act(&mut e, "h", on, T0 + 1000);
+        assert_eq!(kinds(&e, &out, "g"), ["sync_playback", "buffer_complete"]);
+        let a: pb::PlaybackAction = get(&e, &out, "g", "sync_playback");
+        assert_eq!((a.action.as_str(), a.position, a.server_time), ("change_track", 0, T0 + 660));
+        assert!(e.tick(T0 + 7_000).is_empty(), "no go-ahead, which would send everyone back to the start");
+        // A guest who had to load it is told where the song is by then, and nobody else hears of it.
+        let out = e.handle("g", &frame("buffer_ready", &w::BufferReady { track_id: "b".into(), track_revision: 0 }), T0 + 3000);
+        let acts: Vec<_> = inbox(&e, &out, "g").into_iter().filter(|m| m.0 == "sync_playback").map(|m| pb::PlaybackAction::decode(m.1.as_slice()).unwrap()).collect();
+        assert_eq!(acts.iter().map(|a| (a.action.as_str(), a.position)).collect::<Vec<_>>(), [("seek", 2340), ("play", 2340)]);
+        assert!(!kinds(&e, &out, "h").contains(&"sync_playback".to_string()));
+        // The same change from a guest's player a moment later is still a duplicate.
+        assert!(do_act(&mut e, "g", change("b"), T0 + 3500).is_empty());
     }
 
     #[test]

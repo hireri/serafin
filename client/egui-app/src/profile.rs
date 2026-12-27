@@ -240,6 +240,11 @@ pub fn remember(png: Vec<u8>) {
     }
 }
 
+/// The picture registered under `uri`, to pass on to another device.
+pub fn picture(uri: &str) -> Option<Vec<u8>> {
+    current(|c| c.1.clone()).filter(|p| p.0 == uri).or_else(|| REMOTE.lock().unwrap().iter().find(|p| p.0 == uri).cloned()).map(|p| p.1.to_vec())
+}
+
 /// Once per frame: egui forgets bytes along with an evicted cover, so put our own picture and the party's back (cheap when they are there).
 pub fn keep(ctx: &egui::Context) {
     for (uri, png) in [current(|c| c.1.clone()), own(|o| o.clone())].into_iter().flatten() {

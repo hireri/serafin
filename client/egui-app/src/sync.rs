@@ -6,14 +6,14 @@ use crate::data::Track;
 use crate::{backend, history};
 use chacha20poly1305::aead::{Aead, KeyInit};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
+use polling::{Event, Events, Poller};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{Read, Write};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
-use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::Mutex;
-use std::time::{Duration, SystemTime};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime};
 use tungstenite::{stream::MaybeTlsStream, Message};
 
 /// Plays per frame, well under the relay's 16 MiB limit even for long track lists.
@@ -44,6 +44,9 @@ struct Cfg {
     /// Share settings with the other devices (`settings_sync`).
     #[serde(default = "yes")]
     settings: bool,
+    /// The `settings_sync::CATEGORIES` left out, by name.
+    #[serde(default)]
+    settings_skipped: Vec<String>,
     /// What the other devices call this one; empty is the default name.
     #[serde(default)]
     device_name: String,
@@ -51,7 +54,7 @@ struct Cfg {
 
 impl Default for Cfg {
     fn default() -> Self {
-        Cfg { secret: None, device: String::new(), history: true, playback: true, settings: true, device_name: String::new() }
+        Cfg { secret: None, device: String::new(), history: true, playback: true, settings: true, settings_skipped: Vec::new(), device_name: String::new() }
     }
 }
 
@@ -80,6 +83,12 @@ pub struct Who {
     /// Ids of the sources this device can play.
     #[serde(default)]
     pub sources: Vec<String>,
+    /// Id of the device whose playback this one mirrors; empty when it follows nobody.
+    #[serde(default)]
+    pub following: String,
+    /// A listening party can move to this device; older versions can't take one.
+    #[serde(default)]
+    pub party: bool,
 }
 
 /// A device's playback state. `queue` is the sender's whole queue (capped), or empty when `qkey` says it is unchanged; `cur_index` is
@@ -108,6 +117,25 @@ pub struct Now {
     /// device it moves to does not log the same play again.
     #[serde(default)]
     pub heard: Option<(f32, bool)>,
+    /// When the sender began playing (its epoch time), which settles who plays when two devices do; 0 from an older version.
+    #[serde(default)]
+    pub started_ms: i64,
+    /// Playback is wanted but no sound is out yet, so the playhead stands still.
+    #[serde(default)]
+    pub loading: bool,
+    /// When the frame left (sender's epoch time), set by the worker: it may have waited in the queue since `at_ms`.
+    #[serde(default)]
+    pub sent_ms: i64,
+    /// The invite of the listening party this playback belongs to; empty for none.
+    #[serde(default)]
+    pub party: String,
+}
+
+impl Now {
+    /// Whether the playhead moves.
+    pub fn running(&self) -> bool {
+        self.playing && !self.loading
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -135,16 +163,28 @@ pub(crate) enum Msg {
     Profile { name: String, #[serde(default)] avatar: Option<String>, at: i64 },
     Plays { plays: Vec<Play> },
     /// The 10 s keepalive: who is still here.
-    Ping { dev: String, who: Who },
+    Ping {
+        dev: String,
+        who: Who,
+        /// The sender's epoch time, for telling its clock from ours; 0 from an older version, and in one made from a hello.
+        #[serde(default)]
+        at: i64,
+    },
     Now { dev: String, now: Now },
     /// The sender is closing, so the others can stop counting it as online at once.
     Bye { dev: String },
     /// `op` is play, pause, toggle, next, prev, seek (`arg` seconds), volume (`arg` 0..1), jump (`arg` queue index),
-    /// shuffle, repeat or endless.
-    Cmd { to: String, op: String, #[serde(default)] arg: f64, #[serde(default)] id: u64 },
-    Transfer { to: String, now: Now },
+    /// shuffle, repeat or endless. `track` is the id of the song a `jump` means, for when the queue has moved on.
+    Cmd { to: String, op: String, #[serde(default)] arg: f64, #[serde(default)] id: u64, #[serde(default)] track: String },
+    Transfer { to: String, now: Now, #[serde(default)] from: String },
     /// Asks the playing device to `Transfer` its queue to `from`.
     Pull { to: String, from: String },
+    /// The listening party `dev` holds, for the others to show; none once it is over. With `to`, that device holds it from now on.
+    Party { dev: String, #[serde(default)] to: String, seat: Option<Box<crate::party::Seat>> },
+    /// A party envelope (hex): for the device that holds the party, or (without `to`) what its room just told it.
+    Ask { #[serde(default)] to: String, frame: String },
+    /// A party member's picture, as hex PNG.
+    Picture { png: String },
 }
 
 #[derive(Deserialize)]
@@ -152,30 +192,42 @@ struct Added {
     added: u32,
 }
 
-/// Bumped to stop the running worker (it notices within a read timeout); a worker only touches `STATUS` while its number is current.
+/// Bumped to stop the running worker (`stop` wakes it); a worker only touches `STATUS` while its number is current.
 static GEN: AtomicU64 = AtomicU64::new(0);
-/// Set by `goodbye`: stop idling, so the queued bye leaves on the next loop instead of at the end of a slow poll.
-static BYE: AtomicBool = AtomicBool::new(false);
 /// Set by the worker once the bye has left, so `goodbye` can stop waiting.
 static BYE_SENT: AtomicBool = AtomicBool::new(false);
-/// The connected socket. A read timeout is a socket option, so a clone lets `goodbye` cut a blocking read short.
-static SOCK: Mutex<Option<std::net::TcpStream>> = Mutex::new(None);
-/// Present while a worker runs.
-static POKE: Mutex<Option<Sender<()>>> = Mutex::new(None);
+/// Present while a worker runs; `notify` wakes it from whatever it waits for.
+static POKE: Mutex<Option<Arc<Poller>>> = Mutex::new(None);
+/// A `poke` is pending: the worker owes the others a hello.
+static POKED: AtomicBool = AtomicBool::new(false);
+/// The user did something since the last attempt to connect, so the next one shouldn't wait out its backoff.
+static HURRY: AtomicBool = AtomicBool::new(false);
 static STATUS: Mutex<Status> = Mutex::new(Status { linked: false, connected: false, last_sync: None, peers: 0, error: None });
 static PENDING: Mutex<Option<String>> = Mutex::new(None);
 static CFG: Mutex<Option<Cfg>> = Mutex::new(None);
 /// Frames for the UI thread (`take_inbox`) and from it (`send`).
 static INBOX: Mutex<Vec<Msg>> = Mutex::new(Vec::new());
-static OUTBOX: Mutex<Vec<Msg>> = Mutex::new(Vec::new());
+static OUTBOX: Mutex<Vec<(Instant, Msg)>> = Mutex::new(Vec::new());
 static SOURCES: Mutex<Vec<String>> = Mutex::new(Vec::new());
-/// The worker polls fast while something plays or was just sent, so a remote's taps feel immediate.
-static LIVE: AtomicBool = AtomicBool::new(false);
-static BURST: AtomicI64 = AtomicI64::new(0);
-const FAST: Duration = Duration::from_millis(150);
-const SLOW: Duration = Duration::from_secs(2);
+/// Whom this device mirrors.
+static ROLE: Mutex<String> = Mutex::new(String::new());
 /// The keepalive: a device that is silent for twice this is offline.
 const PING: Duration = Duration::from_secs(10);
+const IO_WAIT: Duration = Duration::from_secs(8);
+/// A playback frame that waited longer than this to leave is no longer what the user means.
+const STALE: Duration = Duration::from_secs(3);
+const MAX_BACKOFF: Duration = Duration::from_secs(15);
+
+/// When a quiet connection is asked for a sign of life, and when it is given up.
+#[derive(Clone, Copy)]
+struct Timing {
+    ping: Duration,
+    dead: Duration,
+}
+
+const TIMING: Timing = Timing { ping: Duration::from_secs(5), dead: Duration::from_secs(15) };
+
+type Ws = tungstenite::WebSocket<MaybeTlsStream<std::net::TcpStream>>;
 
 fn path() -> std::path::PathBuf {
     backend::data_dir().join("sync.json")
@@ -298,6 +350,20 @@ pub fn settings_on() -> bool {
     load().settings
 }
 
+pub fn settings_skipped() -> Vec<String> {
+    load().settings_skipped
+}
+
+pub fn set_category(name: &str, on: bool) {
+    let mut c = load();
+    c.settings_skipped.retain(|n| n != name);
+    if !on {
+        c.settings_skipped.push(name.into());
+    }
+    save(&c);
+    poke();
+}
+
 pub fn set_settings(on: bool) {
     let mut c = load();
     c.settings = on;
@@ -366,7 +432,17 @@ pub fn device_name() -> String {
 }
 
 pub fn who() -> Who {
-    Who { name: device_name(), kind: if crate::phone::is_phone() { "phone" } else { "pc" }.into(), playback: playback_on(), sources: SOURCES.lock().unwrap().clone() }
+    Who { name: device_name(), kind: if crate::phone::is_phone() { "phone" } else { "pc" }.into(), playback: playback_on(), sources: SOURCES.lock().unwrap().clone(), following: ROLE.lock().unwrap().clone(), party: true }
+}
+
+/// Whom this device mirrors (empty for nobody); the others hear of a change right away.
+pub fn set_role(following: &str) {
+    let mut g = ROLE.lock().unwrap();
+    if *g != following {
+        *g = following.into();
+        drop(g);
+        ping();
+    }
 }
 
 /// The sources this device can play; the others hear of a change right away.
@@ -381,7 +457,7 @@ pub fn set_sources(ids: Vec<String>) {
 
 /// Tells the other devices who this one is now (a new name, setting or source list).
 pub fn ping() {
-    send_msg(Msg::Ping { dev: device(), who: who() });
+    send_msg(Msg::Ping { dev: device(), who: who(), at: epoch_ms() });
 }
 
 pub fn epoch_ms() -> i64 {
@@ -397,11 +473,6 @@ fn profile_msg() -> Msg {
 pub fn goodbye() {
     if POKE.lock().unwrap().is_none() {
         return;
-    }
-    // The worker is asleep in a slow poll; a queued frame alone would wait for it to end. Cut the read short instead.
-    BYE.store(true, Ordering::Relaxed);
-    if let Some(s) = SOCK.lock().unwrap().as_ref() {
-        wake(s);
     }
     send_msg(Msg::Bye { dev: device() });
     for _ in 0..100 {
@@ -420,26 +491,48 @@ pub fn send_profile() {
 
 /// Queues a frame for the other devices.
 pub(crate) fn send_msg(m: Msg) {
-    if POKE.lock().unwrap().is_none() {
-        return;
-    }
+    let Some(poller) = POKE.lock().unwrap().clone() else { return };
+    let urgent = matches!(m, Msg::Cmd { .. } | Msg::Transfer { .. } | Msg::Pull { .. } | Msg::Ask { .. });
     let mut out = OUTBOX.lock().unwrap();
-    if out.len() >= 64 {
+    let now = Instant::now();
+    out.push((now, m));
+    prune(&mut out, now);
+    if out.len() > 64 {
         out.remove(0);
     }
-    out.push(m);
     drop(out);
-    BURST.store(epoch_ms() + 3000, Ordering::Relaxed);
+    if urgent {
+        HURRY.store(true, Ordering::Relaxed);
+    }
+    let _ = poller.notify();
+}
+
+/// Drops what is no longer worth sending: all but the newest settings, profile, ping and playback state, and playback frames
+/// that are older than `STALE`.
+fn prune(q: &mut Vec<(Instant, Msg)>, now: Instant) {
+    let mut i = 0;
+    while i < q.len() {
+        let kind = std::mem::discriminant(&q[i].1);
+        let latest_only = matches!(q[i].1, Msg::Settings { .. } | Msg::Profile { .. } | Msg::Ping { .. } | Msg::Now { .. }) || matches!(&q[i].1, Msg::Party { to, .. } if to.is_empty());
+        let Some(j) = (i + 1..q.len()).rev().find(|&j| latest_only && std::mem::discriminant(&q[j].1) == kind) else {
+            i += 1;
+            continue;
+        };
+        // A `Now` without a queue relies on an earlier one that carried it, so it takes that queue along.
+        let (head, tail) = q.split_at_mut(j);
+        if let (Msg::Now { now: old, .. }, Msg::Now { now: new, .. }) = (&mut head[i].1, &mut tail[0].1) {
+            if new.queue.is_empty() && new.qkey == old.qkey {
+                new.queue = std::mem::take(&mut old.queue);
+            }
+        }
+        q.remove(i);
+    }
+    q.retain(|(at, m)| !matches!(m, Msg::Now { .. } | Msg::Cmd { .. } | Msg::Transfer { .. } | Msg::Pull { .. } | Msg::Party { .. } | Msg::Ask { .. }) || now.duration_since(*at) <= STALE);
 }
 
 /// Frames that arrived for this device since the last call (pings, `Now`, and commands addressed to it).
 pub(crate) fn take_inbox() -> Vec<Msg> {
     std::mem::take(&mut *INBOX.lock().unwrap())
-}
-
-/// Whether something plays here or is mirrored, which makes the worker listen more often.
-pub fn set_live(on: bool) {
-    LIVE.store(on, Ordering::Relaxed);
 }
 
 /// The current secret, or a new one (which also starts syncing).
@@ -474,7 +567,10 @@ pub fn unlink() {
 
 fn stop() {
     GEN.fetch_add(1, Ordering::Relaxed);
-    *POKE.lock().unwrap() = None;
+    if let Some(p) = POKE.lock().unwrap().take() {
+        let _ = p.notify();
+    }
+    OUTBOX.lock().unwrap().clear();
     *STATUS.lock().unwrap() = Status::default();
 }
 
@@ -483,17 +579,22 @@ pub fn start() {
     let mut poke = POKE.lock().unwrap();
     let c = load();
     let (Some(secret), None) = (c.secret, &*poke) else { return };
-    let (tx, rx) = channel();
-    *poke = Some(tx);
+    let poller = match Poller::new() {
+        Ok(p) => Arc::new(p),
+        Err(e) => return STATUS.lock().unwrap().error = Some(e.to_string()),
+    };
+    *poke = Some(poller.clone());
     let gen = GEN.fetch_add(1, Ordering::Relaxed) + 1;
     STATUS.lock().unwrap().linked = true;
-    std::thread::spawn(move || worker(gen, secret, c.device, rx));
+    std::thread::spawn(move || worker(gen, secret, c.device, &poller));
 }
 
 /// A play was just logged here: tell the other devices.
 pub fn poke() {
-    if let Some(tx) = &*POKE.lock().unwrap() {
-        let _ = tx.send(());
+    if let Some(p) = &*POKE.lock().unwrap() {
+        POKED.store(true, Ordering::Relaxed);
+        HURRY.store(true, Ordering::Relaxed);
+        let _ = p.notify();
     }
 }
 
@@ -527,12 +628,12 @@ fn local_plays() -> Result<Vec<Play>, String> {
     backend::get("/history/plays")
 }
 
-fn send(ws: &mut tungstenite::WebSocket<MaybeTlsStream<std::net::TcpStream>>, key: &[u8; 32], m: &Msg) -> Result<(), String> {
+fn send(ws: &mut Ws, key: &[u8; 32], m: &Msg) -> Result<(), String> {
     let body = serde_json::to_vec(m).map_err(|e| e.to_string())?;
     ws.send(Message::Binary(seal(key, &body).into())).map_err(|e| e.to_string())
 }
 
-fn tcp(ws: &tungstenite::WebSocket<MaybeTlsStream<std::net::TcpStream>>) -> Option<&std::net::TcpStream> {
+fn tcp(ws: &Ws) -> Option<&std::net::TcpStream> {
     match ws.get_ref() {
         MaybeTlsStream::Plain(s) => Some(s),
         MaybeTlsStream::Rustls(s) => Some(s.get_ref()),
@@ -540,110 +641,210 @@ fn tcp(ws: &tungstenite::WebSocket<MaybeTlsStream<std::net::TcpStream>>) -> Opti
     }
 }
 
-fn read_timeout(ws: &tungstenite::WebSocket<MaybeTlsStream<std::net::TcpStream>>, d: Duration) {
-    tcp(ws).and_then(|s| s.set_read_timeout(Some(d)).ok());
+/// How far each device's clock is from ours. A frame's age when it arrives is that difference plus the time it travelled, so the
+/// smallest of the last few is the closest to the truth.
+#[derive(Default)]
+struct Clocks(HashMap<String, VecDeque<i64>>);
+
+impl Clocks {
+    /// Notes a frame `dev` stamped `at`, and returns what to add to its times to get ours.
+    fn offset(&mut self, dev: &str, at: i64, now: i64) -> i64 {
+        if dev.is_empty() || at <= 0 {
+            return 0;
+        }
+        let q = self.0.entry(dev.into()).or_default();
+        if q.len() >= 8 {
+            q.pop_front();
+        }
+        q.push_back(now - at);
+        q.iter().copied().min().unwrap_or(0)
+    }
+
+    /// Puts the times in a frame from `dev` on our clock.
+    fn localise(&mut self, dev: &str, n: &mut Now, now: i64) {
+        let by = self.offset(dev, if n.sent_ms > 0 { n.sent_ms } else { n.at_ms }, now);
+        n.at_ms += by;
+        if n.started_ms > 0 {
+            n.started_ms += by;
+        }
+    }
 }
 
-/// Cuts a blocking read short: the timeout is on the socket, so this wakes the worker even mid-read.
-fn wake(s: &std::net::TcpStream) {
-    let _ = s.set_read_timeout(Some(Duration::from_millis(1)));
+/// Connects to the relay. Unlike `tungstenite::connect` it gives up on a network that swallows everything, and no later write
+/// can block for longer than `IO_WAIT`. The read timeout is `IO_WAIT` too until the caller sets its own.
+pub(crate) fn dial(url: &str) -> Result<tungstenite::WebSocket<MaybeTlsStream<std::net::TcpStream>>, String> {
+    use std::net::ToSocketAddrs;
+    let uri: tungstenite::http::Uri = url.parse().map_err(|e| format!("bad address: {e}"))?;
+    let host = uri.host().ok_or("bad address")?;
+    let port = uri.port_u16().unwrap_or(if uri.scheme_str() == Some("wss") { 443 } else { 80 });
+    let mut last = "no address for the server".to_string();
+    for a in (host.trim_matches(['[', ']']), port).to_socket_addrs().map_err(|e| e.to_string())? {
+        match std::net::TcpStream::connect_timeout(&a, IO_WAIT) {
+            Ok(s) => {
+                let _ = (s.set_nodelay(true), s.set_read_timeout(Some(IO_WAIT)), s.set_write_timeout(Some(IO_WAIT)));
+                return tungstenite::client_tls(url, s).map(|(ws, _)| ws).map_err(|e| e.to_string());
+            }
+            Err(e) => last = e.to_string(),
+        }
+    }
+    Err(last)
 }
 
-fn hello(ws: &mut tungstenite::WebSocket<MaybeTlsStream<std::net::TcpStream>>, key: &[u8; 32], me: &str, reply: bool) -> Result<(), String> {
+fn hello(ws: &mut Ws, key: &[u8; 32], me: &str, reply: bool) -> Result<(), String> {
     let hist = history_on();
     let have = if hist { local_plays().map(|p| newest(&p, me)).unwrap_or_default() } else { HashMap::new() };
     send(ws, key, &Msg::Hello { dev: me.into(), have, reply, hist, who: who(), pat: crate::profile::stamp(), sets: settings_on() })
 }
 
-fn worker(gen: u64, secret: String, me: String, pokes: Receiver<()>) {
+fn worker(gen: u64, secret: String, me: String, poller: &Poller) {
     let key = derive("serafin-sync-key", &unhex(&secret).unwrap_or_default());
     let url = relay_url(&secret);
     let live = || GEN.load(Ordering::Relaxed) == gen;
     let mut attempt = 0u32;
     while live() {
-        let err = match tungstenite::connect(url.as_str()) {
-            Ok((mut ws, _)) => {
+        HURRY.store(false, Ordering::Relaxed);
+        let err = match dial(&url) {
+            Ok(mut ws) => {
                 attempt = 0;
-                read_timeout(&ws, SLOW);
-                *SOCK.lock().unwrap() = tcp(&ws).and_then(|s| s.try_clone().ok());
                 BYE_SENT.store(false, Ordering::Relaxed);
                 set(gen, |s| (s.connected, s.peers, s.error) = (true, 0, None));
-                let e = session(&mut ws, &key, &me, gen, &pokes);
-                *SOCK.lock().unwrap() = None;
+                let e = session(&mut ws, &key, &me, gen, poller);
                 let _ = ws.close(None);
                 e
             }
-            Err(e) => e.to_string(),
+            Err(e) => e,
         };
         if !live() {
             return;
         }
         set(gen, |s| (s.connected, s.error) = (false, Some(err)));
-        for _ in 0..(1u32 << attempt.min(6)).min(60) {
-            if !live() {
-                return;
-            }
-            std::thread::sleep(Duration::from_secs(1));
+        let (since, backoff) = (Instant::now(), Duration::from_secs(1 << attempt.min(4)).min(MAX_BACKOFF));
+        while live() {
+            // A second at the very least, however busy the user is.
+            let wait = if HURRY.load(Ordering::Relaxed) { Duration::from_secs(1) } else { backoff };
+            let Some(left) = wait.checked_sub(since.elapsed()).filter(|d| !d.is_zero()) else { break };
+            let _ = poller.wait(&mut Events::new(), Some(left));
         }
         attempt += 1;
     }
 }
 
 /// Runs one connection until it fails or the worker is stopped; returns why.
-fn session(ws: &mut tungstenite::WebSocket<MaybeTlsStream<std::net::TcpStream>>, key: &[u8; 32], me: &str, gen: u64, pokes: &Receiver<()>) -> String {
+fn session(ws: &mut Ws, key: &[u8; 32], me: &str, gen: u64, poller: &Poller) -> String {
     let mut heard = HashSet::new();
+    let mut clocks = Clocks::default();
+    POKED.store(false, Ordering::Relaxed);
     if let Err(e) = hello(ws, key, me, false) {
         return e;
     }
-    let mut slow = true;
-    let mut pinged = std::time::Instant::now();
-    while GEN.load(Ordering::Relaxed) == gen {
+    let mut pinged = Instant::now();
+    pump(ws, poller, TIMING, |ws, frame| {
+        if let Some(b) = frame {
+            if let Some(m) = open(key, &b).and_then(|p| serde_json::from_slice::<Msg>(&p).ok()) {
+                handle(ws, key, me, gen, &mut heard, &mut clocks, m)?;
+            }
+            return Ok(Some(Duration::ZERO));
+        }
+        if GEN.load(Ordering::Relaxed) != gen {
+            return Ok(None);
+        }
         if pinged.elapsed() >= PING {
-            pinged = std::time::Instant::now();
-            if let Err(e) = send(ws, key, &Msg::Ping { dev: me.into(), who: who() }) {
-                return e;
-            }
+            pinged = Instant::now();
+            send(ws, key, &Msg::Ping { dev: me.into(), who: who(), at: epoch_ms() })?;
         }
-        if pokes.try_iter().count() > 0 {
-            if let Err(e) = hello(ws, key, me, false) {
-                return e;
-            }
+        if POKED.swap(false, Ordering::Relaxed) {
+            hello(ws, key, me, false)?;
         }
-        let out = std::mem::take(&mut *OUTBOX.lock().unwrap());
-        for m in out {
+        let mut out = std::mem::take(&mut *OUTBOX.lock().unwrap());
+        prune(&mut out, Instant::now());
+        let mut out = out.into_iter();
+        while let Some((at, mut m)) = out.next() {
+            if let Msg::Now { now, .. } | Msg::Transfer { now, .. } = &mut m {
+                now.sent_ms = epoch_ms();
+            }
+            if let Msg::Party { seat: Some(s), .. } = &mut m {
+                s.at_ms = epoch_ms();
+            }
             if let Err(e) = send(ws, key, &m) {
-                return e;
+                // What didn't leave goes back in front of what was queued meanwhile, for the next connection.
+                let mut q = OUTBOX.lock().unwrap();
+                if GEN.load(Ordering::Relaxed) == gen {
+                    q.splice(0..0, std::iter::once((at, m)).chain(out));
+                }
+                return Err(e);
             }
             if matches!(m, Msg::Bye { .. }) {
                 BYE_SENT.store(true, Ordering::Relaxed);
             }
         }
-        let want_slow = !BYE.load(Ordering::Relaxed) && !LIVE.load(Ordering::Relaxed) && epoch_ms() > BURST.load(Ordering::Relaxed);
-        if want_slow != slow {
-            slow = want_slow;
-            read_timeout(ws, if slow { SLOW } else { FAST });
-        }
-        match ws.read() {
-            Ok(Message::Binary(b)) => {
-                let Some(m) = open(key, &b).and_then(|p| serde_json::from_slice::<Msg>(&p).ok()) else { continue };
-                if let Err(e) = handle(ws, key, me, gen, &mut heard, m) {
-                    return e;
-                }
-            }
-            Ok(Message::Close(_)) => return "the relay closed the connection".into(),
-            Ok(_) => {}
-            Err(tungstenite::Error::Io(e)) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
-            Err(e) => return e.to_string(),
-        }
-    }
-    String::new()
+        Ok(Some(PING.saturating_sub(pinged.elapsed())))
+    })
 }
 
-fn handle(ws: &mut tungstenite::WebSocket<MaybeTlsStream<std::net::TcpStream>>, key: &[u8; 32], me: &str, gen: u64, heard: &mut HashSet<String>, m: Msg) -> Result<(), String> {
+/// Drives a connection. `turn(ws, None)` sends what is due and returns how long it can wait to be called again, or `None` to
+/// stop; `turn(ws, Some(frame))` takes a frame that arrived. In between, this sleeps until the socket has something to read
+/// or `poller` is notified. Returns why the connection ended, empty when `turn` stopped it.
+fn pump(ws: &mut Ws, poller: &Poller, t: Timing, mut turn: impl FnMut(&mut Ws, Option<Vec<u8>>) -> Result<Option<Duration>, String>) -> String {
+    let text = |e: std::io::Error| e.to_string();
+    let sock = match tcp(ws).map(std::net::TcpStream::try_clone) {
+        Some(Ok(s)) => s,
+        Some(Err(e)) => return text(e),
+        None => return "unsupported connection".into(),
+    };
+    // SAFETY: the socket is taken out of the poller below, before it is dropped.
+    if let Err(e) = unsafe { poller.add(&sock, Event::readable(0)) } {
+        return text(e);
+    }
+    let mut run = || -> Result<(), String> {
+        let mut events = Events::new();
+        let (mut heard, mut pinged) = (Instant::now(), Instant::now());
+        loop {
+            let Some(next) = turn(ws, None)? else { return Ok(()) };
+            // Everything there is must be read before sleeping: TLS may hold data the socket no longer shows.
+            loop {
+                // Only reads are non-blocking; writes keep blocking for up to `IO_WAIT`.
+                sock.set_nonblocking(true).map_err(text)?;
+                let got = ws.read();
+                sock.set_nonblocking(false).map_err(text)?;
+                match got {
+                    Ok(Message::Close(_)) => return Err("the relay closed the connection".into()),
+                    Ok(m) => {
+                        if let Message::Binary(b) = m {
+                            turn(ws, Some(b.into()))?;
+                        }
+                        heard = Instant::now();
+                    }
+                    Err(tungstenite::Error::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                    Err(e) => return Err(e.to_string()),
+                }
+            }
+            if heard.elapsed() >= t.dead {
+                return Err("the connection went silent".into());
+            }
+            if heard.max(pinged).elapsed() >= t.ping {
+                ws.send(Message::Ping(Default::default())).map_err(|e| e.to_string())?;
+                pinged = Instant::now();
+            }
+            let wait = next.min(t.ping.saturating_sub(heard.max(pinged).elapsed())).min(t.dead.saturating_sub(heard.elapsed()));
+            events.clear();
+            poller.modify(&sock, Event::readable(0)).map_err(text)?;
+            poller.wait(&mut events, Some(wait)).map_err(text)?;
+            // Part of a large frame is a sign of life too.
+            if !events.is_empty() {
+                heard = Instant::now();
+            }
+        }
+    };
+    let end = run().err().unwrap_or_default();
+    let _ = poller.delete(&sock);
+    end
+}
+
+fn handle(ws: &mut Ws, key: &[u8; 32], me: &str, gen: u64, heard: &mut HashSet<String>, clocks: &mut Clocks, m: Msg) -> Result<(), String> {
     match m {
         Msg::Hello { dev, have, reply, hist, who, pat, sets } => {
             heard.insert(dev.clone());
-            inbox(Msg::Ping { dev, who });
+            inbox(Msg::Ping { dev, who, at: 0 });
             // Plays only follow when something is missing, so a hello is also the "in sync" moment.
             set(gen, |s| (s.peers, s.last_sync) = (heard.len() as u32, Some(SystemTime::now())));
             if hist && history_on() {
@@ -670,13 +871,35 @@ fn handle(ws: &mut tungstenite::WebSocket<MaybeTlsStream<std::net::TcpStream>>, 
         }
         Msg::Settings { set } if settings_on() => crate::settings_sync::receive(set),
         Msg::Settings { .. } => {}
-        Msg::Ping { dev, who } => inbox(Msg::Ping { dev, who }),
+        Msg::Ping { dev, who, at } => {
+            clocks.offset(&dev, at, epoch_ms());
+            inbox(Msg::Ping { dev, who, at });
+        }
         Msg::Bye { dev } => inbox(Msg::Bye { dev }),
-        Msg::Now { dev, now } if playback_on() => inbox(Msg::Now { dev, now }),
-        Msg::Cmd { to, op, arg, id } if playback_on() && to == me => inbox(Msg::Cmd { to, op, arg, id }),
-        Msg::Transfer { to, now } if playback_on() && to == me => inbox(Msg::Transfer { to, now }),
+        Msg::Now { dev, mut now } if playback_on() => {
+            clocks.localise(&dev, &mut now, epoch_ms());
+            inbox(Msg::Now { dev, now });
+        }
+        Msg::Cmd { to, op, arg, id, track } if playback_on() && to == me => inbox(Msg::Cmd { to, op, arg, id, track }),
+        Msg::Transfer { to, mut now, from } if playback_on() && to == me => {
+            clocks.localise(&from, &mut now, epoch_ms());
+            inbox(Msg::Transfer { to, now, from });
+        }
         Msg::Pull { to, from } if playback_on() && to == me => inbox(Msg::Pull { to, from }),
-        Msg::Now { .. } | Msg::Cmd { .. } | Msg::Transfer { .. } | Msg::Pull { .. } => {}
+        Msg::Party { dev, to, mut seat } if playback_on() => {
+            if let Some(s) = &mut seat {
+                s.shift = clocks.offset(&dev, s.at_ms, epoch_ms());
+            }
+            inbox(Msg::Party { dev, to, seat });
+        }
+        Msg::Ask { to, frame } if playback_on() && (to.is_empty() || to == me) => inbox(Msg::Ask { to, frame }),
+        Msg::Picture { png } if playback_on() => {
+            if let Some(png) = unhex(&png).filter(|p| crate::party_net::valid_avatar_png(p)) {
+                crate::profile::remember(png);
+                crate::tray::wake();
+            }
+        }
+        Msg::Now { .. } | Msg::Cmd { .. } | Msg::Transfer { .. } | Msg::Pull { .. } | Msg::Party { .. } | Msg::Ask { .. } | Msg::Picture { .. } => {}
         Msg::Plays { .. } if !history_on() => {}
         Msg::Plays { plays } => {
             let plays: Vec<Play> = plays.into_iter().filter(|p| p.dev.is_some()).collect();
@@ -714,6 +937,25 @@ mod tests {
     }
 
     #[test]
+    fn times_from_a_wrong_clock_come_out_on_ours() {
+        // The other clock is an hour ahead, and the first frame took a second to get here.
+        let (h, mut c) = (3_600_000, Clocks::default());
+        let at = |t: i64| Now { at_ms: t + h, started_ms: 500 + h, ..Default::default() };
+        c.localise("b", &mut at(1_000), 2_000);
+        let mut n = at(5_000);
+        c.localise("b", &mut n, 5_040);
+        assert_eq!((n.at_ms, n.started_ms), (5_040, 540));
+        // A slow frame leans on the quick one before it.
+        let mut late = at(9_000);
+        c.localise("b", &mut late, 11_000);
+        assert_eq!(late.at_ms, 9_040);
+        // One that waited two seconds to leave is old, not from another clock.
+        let mut held = Now { sent_ms: 3_000 + h, ..at(1_000) };
+        Clocks::default().localise("b", &mut held, 3_000);
+        assert_eq!((held.at_ms, held.started_ms), (1_000, 500));
+    }
+
+    #[test]
     fn hello_gets_only_what_the_peer_lacks() {
         let plays = [play(1, None), play(5, None), play(2, Some("b")), play(9, Some("b")), play(3, Some("c"))];
         let have = HashMap::from([("me".to_string(), 1), ("b".to_string(), 9)]);
@@ -722,25 +964,94 @@ mod tests {
         assert_eq!(newest(&plays, "me"), HashMap::from([("me".to_string(), 5), ("b".to_string(), 9), ("c".to_string(), 3)]));
     }
 
-    #[test]
-    fn a_cut_timeout_wakes_a_read_blocked_on_the_socket() {
-        // Without this the exit path waits a whole slow poll (seconds) before the bye leaves, or gives up first.
+    /// A relay on localhost. When `reads`, it passes on what arrives (and so answers pings), else it stays mute but open.
+    fn peer(reads: bool) -> (Ws, std::sync::mpsc::Receiver<Vec<u8>>) {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = l.local_addr().unwrap();
-        let holder = std::thread::spawn(move || l.accept().map(|_| ()));
-        let s = std::net::TcpStream::connect(addr).unwrap();
-        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        holder.join().unwrap().unwrap();
-        let reader = s.try_clone().unwrap();
-        let t0 = std::time::Instant::now();
-        let blocked = std::thread::spawn(move || {
-            let mut b = [0u8; 1];
-            let _ = (&reader).read(&mut b).map_err(|e| e.kind());
+        let url = format!("ws://{}", l.local_addr().unwrap());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut ws = tungstenite::accept(l.accept().unwrap().0).unwrap();
+            while reads {
+                match ws.read() {
+                    Ok(Message::Binary(b)) => drop(tx.send(b.to_vec())),
+                    Ok(_) => {}
+                    Err(_) => return,
+                }
+            }
+            std::thread::sleep(Duration::from_secs(10));
         });
-        std::thread::sleep(Duration::from_millis(50));
-        wake(&s);
-        blocked.join().unwrap();
-        assert!(t0.elapsed() < Duration::from_secs(2), "still blocked after {:?}", t0.elapsed());
+        (dial(&url).unwrap(), rx)
+    }
+
+    #[test]
+    fn a_queued_frame_leaves_an_idle_connection_at_once() {
+        let (mut ws, got) = peer(true);
+        let poller = Arc::new(Poller::new().unwrap());
+        let queue = Arc::new(Mutex::new(None::<&str>));
+        let (p, q) = (poller.clone(), queue.clone());
+        let worker = std::thread::spawn(move || {
+            pump(&mut ws, &p, TIMING, |ws, _| match q.lock().unwrap().take() {
+                Some("stop") => Ok(None),
+                m => {
+                    if let Some(m) = m {
+                        ws.send(Message::Binary(m.as_bytes().to_vec().into())).map_err(|e| e.to_string())?;
+                    }
+                    Ok(Some(PING))
+                }
+            })
+        });
+        for m in ["one", "two"] {
+            std::thread::sleep(Duration::from_millis(100));
+            let t0 = Instant::now();
+            *queue.lock().unwrap() = Some(m);
+            poller.notify().unwrap();
+            assert_eq!(got.recv_timeout(Duration::from_secs(1)).unwrap(), m.as_bytes());
+            assert!(t0.elapsed() < Duration::from_millis(500), "took {:?}", t0.elapsed());
+        }
+        *queue.lock().unwrap() = Some("stop");
+        poller.notify().unwrap();
+        assert_eq!(worker.join().unwrap(), "");
+    }
+
+    #[test]
+    fn silence_ends_a_connection_and_pongs_keep_it() {
+        let t = Timing { ping: Duration::from_millis(100), dead: Duration::from_millis(400) };
+        let poller = Poller::new().unwrap();
+        for (reads, end) in [(false, "the connection went silent"), (true, "")] {
+            let (mut ws, _got) = peer(reads);
+            let (t0, mut turns) = (Instant::now(), 0);
+            let why = pump(&mut ws, &poller, t, |_, _| {
+                turns += 1;
+                Ok((t0.elapsed() < t.dead * 2).then_some(t.dead))
+            });
+            assert_eq!(why, end);
+            assert!(t0.elapsed() >= t.dead && t0.elapsed() < Duration::from_millis(1500), "{:?}", t0.elapsed());
+            // It sleeps between pings instead of spinning.
+            assert!(turns < 30, "{turns} turns");
+        }
+    }
+
+    #[test]
+    fn a_queue_keeps_only_what_is_still_worth_sending() {
+        let t0 = Instant::now();
+        let now = t0 + STALE * 2;
+        let state = |qkey, songs: usize, pos_ms| Msg::Now { dev: "a".into(), now: Now { qkey, pos_ms, queue: vec![Track::default(); songs], ..Default::default() } };
+        let cmd = |op: &str| Msg::Cmd { to: "b".into(), op: op.into(), arg: 0., id: 0, track: String::new() };
+        let profile = |name: &str| Msg::Profile { name: name.into(), avatar: None, at: 0 };
+        let kept = |mut q: Vec<(Instant, Msg)>| {
+            prune(&mut q, now);
+            q.iter().map(|(_, m)| serde_json::to_string(m).unwrap()).collect::<Vec<_>>()
+        };
+        let want = |m: &[Msg]| m.iter().map(|m| serde_json::to_string(m).unwrap()).collect::<Vec<_>>();
+
+        // Old playback frames go; the latest profile stays however old it is.
+        let q = vec![(t0, profile("x")), (t0, cmd("next")), (t0, profile("y")), (t0, state(1, 1, 0)), (now, cmd("play")), (now, cmd("play"))];
+        assert_eq!(kept(q), want(&[profile("y"), cmd("play"), cmd("play")]));
+        // The newest state takes over the queue it relies on, even from a frame that is itself too old.
+        assert_eq!(kept(vec![(t0, state(1, 2, 0)), (now, state(1, 0, 5))]), want(&[state(1, 2, 5)]));
+        // Another queue's songs are not its own.
+        assert_eq!(kept(vec![(now, state(1, 2, 0)), (now, state(2, 0, 5))]), want(&[state(2, 0, 5)]));
+        assert_eq!(kept(vec![(now, state(1, 2, 0)), (now, state(1, 0, 5)), (now, state(1, 0, 9))]), want(&[state(1, 2, 9)]));
     }
 
     #[test]

@@ -244,15 +244,10 @@ jobs:
             plutil -replace CFBundleVersion -string "${{ github.run_number }}" $app/Info.plist
           fi
           zip -qr "Serafin-$GITHUB_REF_NAME.ipa" Payload
-      - name: AltStore source
-        if: startsWith(github.ref, 'refs/tags/')
-        run: python3 scripts/altstore.py "Serafin-$GITHUB_REF_NAME.ipa" --tag "$GITHUB_REF_NAME" --out altstore.json
       - uses: actions/upload-artifact@v4
         with:
           name: ios
-          path: |
-            Serafin-*.ipa
-            altstore.json
+          path: Serafin-*.ipa
 
   release:
     needs: [build, android, ios]
@@ -266,3 +261,19 @@ jobs:
           files: out/*
           generate_release_notes: true
           prerelease: ${{ contains(github.ref_name, '-') }} # v1.2.3-anything is a prerelease
+      - uses: actions/checkout@v4
+        with: { path: repo }
+      # After the release, so the address it lists already works.
+      - name: AltStore source
+        working-directory: repo
+        run: |
+          if git fetch --depth 1 origin altstore; then
+            git worktree add ../source -B altstore FETCH_HEAD
+          else
+            git worktree add --orphan -b altstore ../source
+          fi
+          python3 scripts/altstore.py "../out/Serafin-$GITHUB_REF_NAME.ipa" --tag "$GITHUB_REF_NAME" --out ../source/altstore.json
+          cd ../source
+          git add altstore.json
+          git -c user.name=github-actions[bot] -c user.email=41898282+github-actions[bot]@users.noreply.github.com commit -m "chore(altstore): $GITHUB_REF_NAME"
+          git push origin altstore

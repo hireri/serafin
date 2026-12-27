@@ -2083,12 +2083,22 @@ impl App {
                     crate::sync::set_history(history);
                 }
             }
-            if let Some(cy) = self.row(ui, pg, "Sync settings", "Theme, lyrics, Home, queue and sleep timer. Off keeps this device's settings its own") {
+            if let Some(cy) = self.row(ui, pg, "Sync settings", "Share settings between your devices. Off keeps this device's settings its own") {
                 if toggle(ui, &self.t, "sync-settings", right, cy, &mut settings) {
                     crate::sync::set_settings(settings);
                 }
             }
-            if let Some(cy) = self.row(ui, pg, "Playback across devices", "Play on your other devices and control them from here; off while in a party") {
+            let skipped = crate::sync::settings_skipped();
+            for (name, covers, _) in crate::settings_sync::CATEGORIES {
+                if let Some(cy) = self.row(ui, pg, &format!("Sync {}", name.to_lowercase()), covers) {
+                    let mut on = !skipped.iter().any(|s| s == name);
+                    if toggle(ui, &self.t, name, right, cy, &mut on) {
+                        crate::sync::set_category(name, on);
+                    }
+                    self.gate(ui, pg, cy, name, (!settings).then_some("Needs Sync settings"));
+                }
+            }
+            if let Some(cy) = self.row(ui, pg, "Playback across devices", "Play on your other devices and control them from here, listening parties included") {
                 if toggle(ui, &self.t, "sync-playback", right, cy, &mut playback) {
                     crate::sync::set_playback(playback);
                 }

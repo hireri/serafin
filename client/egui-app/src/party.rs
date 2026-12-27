@@ -479,10 +479,12 @@ impl Clock {
     }
 
     /// Where a room position taken at server time `at` has got to by now.
-    fn position_at(&self, pos: i64, at: i64, playing: bool) -> i64 {
-        match (playing && at > 0, self.now()) {
-            (true, Some(now)) => pos + (now - at).max(0),
-            _ => pos,
+    /// None while that can't be told: it is moving and the room's clock is not known (yet).
+    fn position_at(&self, pos: i64, at: i64, playing: bool) -> Option<i64> {
+        if playing && at > 0 {
+            self.now().map(|now| pos + (now - at).max(0))
+        } else {
+            Some(pos)
         }
     }
 }
@@ -539,6 +541,7 @@ pub struct ActiveReaction {
     pub seed: f32,
 }
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Member {
     pub id: String,
     pub name: String,
@@ -619,6 +622,28 @@ fn natural_end(last: &Sent, now: &Sent, held: Option<(&Sent, Duration)>) -> End 
     }
 }
 
+/// How the room takes up a new song of ours.
+#[derive(Debug, PartialEq)]
+enum Start {
+    /// Held until everyone has loaded it.
+    Together,
+    /// The song before it ran out, so it plays on: most players got there by themselves, and the rest join when loaded.
+    Flow,
+    /// Under way already: the room seeks to where we are.
+    Late,
+}
+
+/// `late` is when the song was under way before we could tell the room; `others` is whether anyone else is connected.
+fn new_song(last: &Sent, now: &Sent, host: bool, late: bool, buffering: bool, others: bool) -> Start {
+    let ran_on = host && now.playing && now.ends != last.ends;
+    match () {
+        // A song that still has to load here is not playing on.
+        _ if now.playing && !late && (buffering || (others && !ran_on)) => Start::Together,
+        _ if ran_on => Start::Flow,
+        _ => Start::Late,
+    }
+}
+
 /// Why there is no party: what the panel says after one ends, is refused or cannot start.
 #[derive(Clone, PartialEq)]
 pub enum Closed {
@@ -632,8 +657,79 @@ pub enum Closed {
     Other(String),
 }
 
+/// The party as our devices share it over Connect. The one that plays holds it; the rest show this copy, and go on from it
+/// when the sound moves to them.
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Seat {
+    /// Grows with every move, so of two devices that both think they hold the party the later one is right.
+    pub turn: u64,
+    /// When it was sent (the sender's epoch time), and what to add to that device's times to get ours.
+    pub at_ms: i64,
+    #[serde(skip)]
+    pub shift: i64,
+    pub invite: String,
+    secret: String,
+    /// A host's room (`party_net::Kept`), in hex; empty for a guest.
+    engine: String,
+    peers: Vec<(String, String)>,
+    /// What the room last heard from our player: song, playing, queue.
+    sent: Option<(String, bool, Vec<String>)>,
+    matches: std::collections::BTreeMap<String, Option<Track>>,
+    /// Let in, so there is a room to show.
+    inside: bool,
+    me: String,
+    host_id: String,
+    members: Vec<Member>,
+    requests: Vec<(String, String, String)>,
+    waiting: Vec<String>,
+    drifting: Vec<(String, i64)>,
+    status: std::collections::BTreeMap<String, (u32, String)>,
+    pending: Option<(String, u32, String)>,
+    busy: Option<bool>,
+    reconnecting: bool,
+}
+
+impl Seat {
+    fn room(&self) -> Option<Room> {
+        self.inside.then(|| Room {
+            code: self.invite.clone(),
+            me: self.me.clone(),
+            host_id: self.host_id.clone(),
+            members: self.members.clone(),
+            requests: self.requests.clone(),
+            waiting: self.waiting.clone(),
+            drifting: self.drifting.clone(),
+            member_status: self.status.iter().map(|(id, (s, why))| (id.clone(), (MemberStatus::from_u32(*s), why.clone()))).collect(),
+        })
+    }
+
+    pub fn same_party(&self, other: &Seat) -> bool {
+        (&self.invite, &self.secret) == (&other.invite, &other.secret)
+    }
+
+    pub fn pictures(&self) -> impl Iterator<Item = &String> {
+        self.members.iter().map(|m| &m.avatar).chain(self.requests.iter().map(|r| &r.2)).filter(|u| !u.is_empty())
+    }
+}
+
 #[derive(Default)]
 pub struct Party {
+    /// The device of ours that holds this party, when it isn't this one: what is here is its copy.
+    pub via: Option<String>,
+    pub copy: Option<Seat>,
+    /// The device whose playback this one mirrors: a party started or joined here is started or joined there.
+    pub speaker: Option<String>,
+    /// Envelopes for that device, taken by `remote_tick`.
+    pub asks: Arc<Mutex<Vec<Vec<u8>>>>,
+    pub turn: u64,
+    /// Something in `Seat` may have changed since it was last shared.
+    pub dirty: bool,
+    keep: Arc<Mutex<crate::party_net::Kept>>,
+    /// After a move: what the room last heard, so that what changed on the way is announced rather than undone.
+    carry: Option<Sent>,
+    /// The party of the last run, taken up again unless another device turns out to hold it.
+    later: Option<(Instant, (String, String))>,
     /// The name and picture the room last got from us.
     profile: Option<(String, String)>,
     out: Option<Sender<Vec<u8>>>,
@@ -695,6 +791,8 @@ pub struct Party {
     react_seq: u32,
 }
 
+/// After a start, how long to wait for another device of ours to say that it holds the party.
+const OTHERS_FIRST: Duration = Duration::from_secs(3);
 /// How far ahead other sources' songs are matched; the shared queue stops at the first one still unmatched.
 const MATCH_AHEAD: usize = 10;
 /// A match further off than this is another edit, which would put guests out of step.
@@ -719,6 +817,65 @@ impl Party {
         self.room.is_some()
     }
 
+    /// The connection to the party is this device's.
+    pub fn holds(&self) -> bool {
+        self.out.is_some()
+    }
+
+    /// The invite of the party we are in or on the way into, on whichever device; empty for none.
+    pub fn known(&self) -> &str {
+        if self.idle() { "" } else { &self.invite }
+    }
+
+    /// Shows the party as `dev` has it.
+    pub fn show(&mut self, dev: &str, s: Seat) {
+        // Dropping these ends a worker of our own without leaving the party.
+        self.keep.lock().unwrap().gone = true;
+        (self.out, self.inbox, self.rejoining, self.later, self.closed) = (None, None, None, None, None);
+        (self.room, self.pending, self.busy, self.reconnecting) = (s.room(), s.pending.clone(), s.busy, s.reconnecting);
+        (self.invite, self.turn, self.via) = (s.invite.clone(), s.turn, Some(dev.into()));
+        self.copy = Some(s);
+    }
+
+    /// Forgets the party without leaving it: another device of ours has it, or it is over.
+    pub fn forget(&mut self) {
+        self.keep.lock().unwrap().gone = true;
+        (self.via, self.room, self.out) = (None, None, None);
+        self.leave();
+    }
+
+    /// Goes on with the party here, as the same member (or host), where another device of ours was.
+    fn resume(&mut self, ctx: &Context, s: Seat, name: &str, avatar: &str) {
+        self.forget();
+        let secret = crate::sync::unhex(&s.secret).and_then(|b| b.try_into().ok());
+        let engine = crate::sync::unhex(&s.engine).unwrap_or_default();
+        let host = !engine.is_empty();
+        self.enter_with(ctx, s.invite.clone(), secret, host, name, avatar, host.then(|| crate::party_net::Kept { engine, peers: s.peers.clone(), shift: s.shift, gone: false }));
+        (self.room, self.pending, self.busy) = (s.room(), s.pending.clone(), None);
+        self.carry = s.sent.map(|(vid, playing, queue)| Sent { vid, playing, queue, ..Default::default() });
+        self.matches = s.matches.into_iter().collect();
+        (self.turn, self.dirty) = (s.turn + 1, true);
+    }
+
+    /// What another device of ours asks of the party this one holds.
+    pub fn asked(&mut self, frame: &[u8]) {
+        let Ok(e) = pb::Envelope::decode(frame) else { return };
+        let id = || pb::Id::decode(&e.payload[..]).unwrap_or_default().id;
+        match e.r#type.as_str() {
+            "approve_join" => self.answer_join(&id(), true),
+            "reject_join" => self.answer_join(&id(), false),
+            "request_sync" => self.resync(),
+            "leave_room" => self.leave(),
+            "react" | "kick_user" => {
+                if let Some(out) = &self.out {
+                    let _ = out.send(frame.into());
+                }
+            }
+            _ => {}
+        }
+        self.dirty = true;
+    }
+
     pub fn react(&mut self, emoji: &str) {
         if self.room.is_none() || !REACTIONS.contains(&emoji) {
             return;
@@ -741,6 +898,12 @@ impl Party {
 
     /// What to keep between runs: the party's invite and our key in it, so a restart is the same member.
     pub fn saved(&self) -> Option<(String, String)> {
+        if let Some((_, saved)) = &self.later {
+            return Some(saved.clone());
+        }
+        if self.via.is_some() {
+            return None;
+        }
         let invite = self.room.as_ref().map(|_| self.invite.clone()).or_else(|| self.rejoining.clone()).filter(|i| !i.is_empty())?;
         Some((invite, crate::sync::hex(&self.secret)))
     }
@@ -753,6 +916,11 @@ impl Party {
     }
 
     fn enter(&mut self, ctx: &Context, invite: String, secret: Option<[u8; 32]>, host: bool, name: &str, avatar: &str) {
+        self.enter_with(ctx, invite, secret, host, name, avatar, None);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn enter_with(&mut self, ctx: &Context, invite: String, secret: Option<[u8; 32]>, host: bool, name: &str, avatar: &str, kept: Option<crate::party_net::Kept>) {
         self.leave();
         let (out_tx, out_rx) = channel();
         let (in_tx, in_rx) = channel();
@@ -762,11 +930,20 @@ impl Party {
         }
         (self.clock, self.report) = Default::default();
         (self.invite, self.secret) = (invite.clone(), secret.unwrap_or_else(crate::sync::random::<32>));
-        let cfg = crate::party_net::Cfg { server: server(), invite, secret: self.secret, name: name.into(), avatar: avatar.into(), png: crate::profile::load().avatar, host };
+        let cfg = crate::party_net::Cfg { server: server(), invite, secret: self.secret, name: name.into(), avatar: avatar.into(), png: crate::profile::load().avatar, host, times: Default::default(), kept, keep: self.keep.clone() };
         let (ctx, clock, report) = (ctx.clone(), self.clock.clone(), self.report.clone());
         std::thread::spawn(move || crate::party_net::run(ctx, cfg, out_rx, in_tx, clock, report));
         (self.out, self.inbox, self.busy) = (Some(out_tx), Some(in_rx), Some(!host));
-        self.t0 = Some(Instant::now());
+        (self.t0, self.dirty) = (Some(Instant::now()), true);
+    }
+
+    /// Has the device that plays do it, if that is another one.
+    fn elsewhere(&mut self, kind: &str, id: &str) -> bool {
+        if self.speaker.is_some() {
+            self.closed = None;
+            self.asks.lock().unwrap().push(encode(kind, Some(&pb::Id { id: id.into(), reason: String::new() })));
+        }
+        self.speaker.is_some()
     }
 
     fn lap(&self, what: &str) {
@@ -776,12 +953,16 @@ impl Party {
     }
 
     pub fn create(&mut self, ctx: &Context, name: &str, avatar: &str) {
+        if self.elsewhere("create_room", "") {
+            return;
+        }
         self.enter(ctx, encode_invite(&crate::sync::random::<16>()), None, true, name, avatar);
     }
 
     /// Takes a bare invite, a pasted invite link or a `serafin://join/` uri.
     pub fn join(&mut self, ctx: &Context, code: &str, name: &str, avatar: &str) {
         match parse_invite(code) {
+            Some(invite) if self.elsewhere("join_room", &invite) => {}
             Some(invite) => self.enter(ctx, invite, None, false, name, avatar),
             None => crate::toast::error("That is not a party invite"),
         }
@@ -793,13 +974,13 @@ impl Party {
     }
 
     pub fn leave(&mut self) {
-        if self.room.is_some() {
+        if self.room.is_some() || self.via.is_some() {
             self.send("leave_room", None);
         }
         // Dropping the sender ends the worker once it has flushed what is queued.
         // The titlebar's bubbles are kept, so they can shrink away.
         let (faces, serial) = (std::mem::take(&mut self.faces), self.serial);
-        *self = Party { faces, serial, ..Default::default() };
+        *self = Party { faces, serial, speaker: self.speaker.take(), asks: self.asks.clone(), ..Default::default() };
     }
 
     /// Leaves, and the panel says why there is no party.
@@ -809,6 +990,9 @@ impl Party {
     }
 
     fn send(&self, kind: &str, payload: Option<&dyn MessageBytes>) {
+        if self.via.is_some() {
+            return self.asks.lock().unwrap().push(encode(kind, payload));
+        }
         if let Some(out) = &self.out {
             let _ = out.send(encode(kind, payload));
         }
@@ -820,6 +1004,7 @@ impl Party {
 
     pub fn answer_join(&mut self, user: &str, yes: bool) {
         self.id(if yes { "approve_join" } else { "reject_join" }, user);
+        self.dirty = true;
         if let Some(r) = &mut self.room {
             if let Some(i) = r.requests.iter().position(|q| q.0 == user) {
                 let q = r.requests.remove(i);
@@ -856,13 +1041,17 @@ impl Party {
 
     /// "correct" is a seek that only moves the room's clock to where the host really is (after a stall), not one anybody
     /// asked for. It goes out as a seek with `insert_next` set: the server passes that through, and only queue adds read it.
+    /// "advance" is likewise a change_track to a song the player ran on into, which the room does not hold for anyone.
     fn action(&self, action: &str, vid: &str, pos_s: f32, info: Option<pb::TrackInfo>, queue: Vec<pb::TrackInfo>) {
-        let correction = action == "correct";
-        let action = if correction { "seek" } else { action };
+        let (action, mark) = match action {
+            "correct" => ("seek", true),
+            "advance" => ("change_track", true),
+            _ => (action, false),
+        };
         let pos = (pos_s.max(0.) * 1000.) as i64;
-        let captured = if matches!(action, "play" | "pause" | "seek") { self.clock.lock().unwrap().now().unwrap_or(0) } else { 0 };
+        let captured = if mark || matches!(action, "play" | "pause" | "seek") { self.clock.lock().unwrap().now().unwrap_or(0) } else { 0 };
         let replace_queue = action == "change_track";
-        self.send("playback_action", Some(&pb::PlaybackAction { action: action.into(), track_id: vid.into(), position: pos, track_info: info, queue, volume: 1., captured_at_server_time: captured, replace_queue, insert_next: correction, ..Default::default() }));
+        self.send("playback_action", Some(&pb::PlaybackAction { action: action.into(), track_id: vid.into(), position: pos, track_info: info, queue, volume: 1., captured_at_server_time: captured, replace_queue, insert_next: mark, ..Default::default() }));
     }
 }
 
@@ -873,6 +1062,11 @@ impl App {
         self.pl.in_party = self.party.in_room();
         // Endless is shared, but only the host fetches the radio: its songs reach the others through the queue.
         self.pl.radio_off = self.party.room.as_ref().is_some_and(|r| !r.is_host());
+        if self.party.later.as_ref().is_some_and(|l| l.0.elapsed() >= OTHERS_FIRST) {
+            let (_, (invite, secret)) = self.party.later.take().unwrap();
+            let (name, avatar) = (self.party_name(), self.party_avatar());
+            self.party.rejoin(ctx, (invite, secret), &name, &avatar);
+        }
         let link = PENDING.lock().unwrap().take();
         if let Some(code) = self.discord.take_join().or(link).filter(|_| self.party.idle()) {
             let (name, avatar) = (self.party_name(), self.party_avatar());
@@ -880,6 +1074,10 @@ impl App {
             self.party_open = Some(ctx.input(|i| i.time));
             #[cfg(any(target_os = "android", target_os = "ios"))]
             crate::phone::party_ui::open_room_sheet(self);
+        }
+        if self.party.via.is_some() {
+            self.party.reactions.retain(|r| r.started.elapsed().as_secs_f32() < REACTION_LIFETIME);
+            return;
         }
         if self.party.room.is_some() {
             #[cfg(target_os = "ios")]
@@ -904,15 +1102,26 @@ impl App {
                 }
             }
         }
+        self.party.dirty |= !msgs.is_empty();
         for m in msgs {
             match m {
-                In::Msg(kind, payload) => self.party_msg(ctx, &kind, &payload),
+                In::Msg(kind, payload) => {
+                    if kind == "reaction" {
+                        // For our other devices, which show the party too.
+                        let frame = pb::Envelope { r#type: kind.clone(), payload: payload.clone(), compressed: false }.encode_to_vec();
+                        self.party.asks.lock().unwrap().push(frame);
+                    }
+                    self.party_msg(ctx, &kind, &payload)
+                }
                 // What we sent last may not have made it out, so the profile goes again.
                 In::Lost if self.party.room.is_some() => (self.party.reconnecting, self.party.profile) = (true, None),
                 In::Lost => {}
                 In::Back => self.party.reconnecting = false,
                 In::Failed(_) if self.party.rejoining.is_some() => self.party.leave(),
                 In::Failed(e) => {
+                    if self.party.room.is_some() {
+                        self.party_alert(ctx, self.opts.notify_ended, "Listening party", &e);
+                    }
                     crate::toast::error(e.clone());
                     self.party.close(if e.contains("can't reach") { Closed::Unreachable } else { Closed::Other(e) });
                 }
@@ -954,6 +1163,74 @@ impl App {
     }
 
     /// Back into the party the app was in when it last closed.
+    /// Another device of ours may have taken it over meanwhile, so that is waited for.
+    pub(crate) fn party_rejoin_later(&mut self, ctx: &Context, saved: (String, String)) {
+        if crate::sync::linked() && crate::sync::playback_on() {
+            self.party.later = Some((Instant::now(), saved));
+            ctx.request_repaint_after(OTHERS_FIRST);
+        } else {
+            self.party_rejoin(ctx, saved);
+        }
+    }
+
+    /// The party as our other devices are told of it; None while this one doesn't hold it.
+    pub(crate) fn party_seat(&self) -> Option<Seat> {
+        let p = &self.party;
+        if !p.holds() || (p.idle() && p.rejoining.is_none()) {
+            return None;
+        }
+        let soon: Vec<String> = (0..=MATCH_AHEAD).map_while(|i| self.pl.upcoming(i)).map(|t| t.id).collect();
+        let keep = p.keep.lock().unwrap();
+        let mut s = Seat {
+            turn: p.turn,
+            invite: p.invite.clone(),
+            secret: crate::sync::hex(&p.secret),
+            engine: crate::sync::hex(&keep.engine),
+            peers: keep.peers.clone(),
+            sent: p.sent.as_ref().map(|s| (s.vid.clone(), s.playing, s.queue.clone())),
+            matches: p.matches.iter().filter(|(id, _)| soon.contains(id)).map(|(id, t)| (id.clone(), t.clone())).collect(),
+            pending: p.pending.clone(),
+            busy: p.busy,
+            reconnecting: p.reconnecting,
+            ..Default::default()
+        };
+        if let Some(r) = &p.room {
+            (s.inside, s.me, s.host_id, s.members) = (true, r.me.clone(), r.host_id.clone(), r.members.clone());
+            (s.requests, s.waiting, s.drifting) = (r.requests.clone(), r.waiting.clone(), r.drifting.clone());
+            s.status = r.member_status.iter().map(|(id, (st, why))| (id.clone(), (*st as u32, why.clone()))).collect();
+        }
+        Some(s)
+    }
+
+    /// Gives the party up to `dev`, which plays now: returns what it needs to go on.
+    pub(crate) fn party_hand_over(&mut self, dev: &str) -> Option<Seat> {
+        // Nothing may change the room between this copy and the end of our worker.
+        let keep = self.party.keep.clone();
+        keep.lock().unwrap().gone = true;
+        let s = self.party_seat()?;
+        self.party.show(dev, s.clone());
+        Some(s)
+    }
+
+    pub(crate) fn party_resume(&mut self, ctx: &Context, s: Seat) {
+        let (name, avatar) = (self.party_name(), self.party_avatar());
+        self.party.resume(ctx, s, &name, &avatar);
+    }
+
+    /// Something another device of ours wants of the party, or tells about it.
+    pub(crate) fn party_asked(&mut self, ctx: &Context, frame: &[u8]) {
+        let Ok(e) = pb::Envelope::decode(frame) else { return };
+        let (name, avatar) = (self.party_name(), self.party_avatar());
+        match e.r#type.as_str() {
+            "reaction" if self.party.via.is_some() => self.party_msg(ctx, "reaction", &e.payload),
+            // Only where the music is; `speaker` is set where it isn't.
+            "create_room" if self.party.speaker.is_none() => self.party.create(ctx, &name, &avatar),
+            "join_room" if self.party.speaker.is_none() => self.party.join(ctx, &pb::Id::decode(&e.payload[..]).unwrap_or_default().id, &name, &avatar),
+            _ if self.party.holds() => self.party.asked(frame),
+            _ => {}
+        }
+    }
+
     pub(crate) fn party_rejoin(&mut self, ctx: &Context, saved: (String, String)) {
         let (name, avatar) = (self.party_name(), self.party_avatar());
         self.party.rejoin(ctx, saved, &name, &avatar);
@@ -1195,15 +1472,19 @@ impl App {
                 for m in &mut room.members {
                     m.host = m.id == u.user_id;
                 }
-                if room.is_host() {
+                let host = room.is_host();
+                // Timed by the old host's clock; the new host tells us afresh.
+                self.party.target = None;
+                if host {
                     // Take the room's playback first, so a drifted new host does not drag everyone to where it is.
-                    self.party.target = None;
                     self.party.resync();
                     crate::toast::info("You are now the party host");
                 }
             }
             "join_pending" => {
                 let p = pb::JoinPending::decode(b).unwrap_or_default();
+                // After a move the host may have forgotten us.
+                self.party.room = None;
                 let host = if p.host_name.is_empty() { "the host".to_string() } else { p.host_name };
                 (self.party.pending, self.party.busy) = (Some((host, p.position, crate::room_engine::avatar(&p.host_avatar_url))), None);
             }
@@ -1278,7 +1559,7 @@ impl App {
                 if expired || (e.code == "not_in_room" && self.party.room.is_some()) {
                     self.party.close(Closed::Ended);
                     self.party_alert(ctx, self.opts.notify_ended, "Listening party", "The party has ended");
-                } else if matches!(e.code.as_str(), "stale_track" | "stale_action" | "rate_limited" | "unknown_message_type") {
+                } else if matches!(e.code.as_str(), "stale_track" | "stale_action" | "already_pending" | "rate_limited" | "unknown_message_type") {
                     // Someone changed the song a moment before us, a reaction was throttled, or the host runs an older build.
                 } else {
                     let msg = if e.message.is_empty() { e.code.clone() } else { e.message };
@@ -1297,6 +1578,13 @@ impl App {
         if let Some(st) = &st {
             self.party.hear(st.current_track.as_ref(), &st.queue);
             self.party_modes(st.modes);
+        }
+        // The sound came here from another device of ours, and something was changed on the way: that goes to the room.
+        if let Some(was) = self.party.carry.take() {
+            let now = self.local_sent();
+            if !now.vid.is_empty() && !was.vid.is_empty() && (&now.vid, now.playing, &now.queue) != (&was.vid, was.playing, &was.queue) {
+                return self.party.sent = Some(Sent { seeks: now.seeks, ends: now.ends, ..was });
+            }
         }
         match st.filter(|s| s.current_track.is_some()) {
             Some(st) => self.party_follow(ctx, st.current_track, st.queue, st.is_playing, st.position, st.last_update),
@@ -1358,7 +1646,13 @@ impl App {
                 self.party_set_queue(&next);
                 self.party_note(a.track_id, true, 0, at);
             }
-            "change_track" => self.party_follow(ctx, a.track_info, a.queue, true, 0, at),
+            "change_track" => {
+                self.party_follow(ctx, a.track_info, a.queue, true, 0, at);
+                if a.insert_next {
+                    // Nobody is held for this one, so no go-ahead comes: join in as soon as it is loaded.
+                    self.party.starting = None;
+                }
+            }
             // They are acting on a song we have moved on from, to one they cannot hear.
             "play" | "pause" | "seek" if self.off_air() => {}
             "play" | "pause" | "seek" => {
@@ -1370,9 +1664,9 @@ impl App {
                 };
                 let id = if a.track_id.is_empty() { cur.clone() } else { a.track_id.clone() };
                 if id != cur {
-                    // One song apart around a boundary: pausing or resuming needn't move us to the other one.
+                    // One song apart around a boundary: pausing, resuming or a correction needn't move us to the other one.
                     let beside = self.about_to_reach(&id) || self.party.heard.as_ref().is_some_and(|h| h.0 == id && h.1.first() == Some(&cur));
-                    if !host && beside && a.action != "seek" {
+                    if !host && beside && (a.action != "seek" || a.insert_next) {
                         if playing != self.pl.playing {
                             self.pl.toggle(ctx);
                         }
@@ -1394,8 +1688,8 @@ impl App {
                 // A seek someone made is followed exactly; the host's corrections and tiny moves get the usual slack.
                 if a.action == "seek" && !a.insert_next {
                     let clock = self.party.clock.lock().unwrap();
-                    let was = self.party.target.as_ref().filter(|t| t.id == id).map(|t| clock.position_at(t.pos, t.at, t.playing));
-                    let jumped = was.is_none_or(|was| (clock.position_at(a.position, at, playing) - was).abs() >= HARD_SYNC_MS);
+                    let was = self.party.target.as_ref().filter(|t| t.id == id).and_then(|t| clock.position_at(t.pos, t.at, t.playing));
+                    let jumped = was.zip(clock.position_at(a.position, at, playing)).is_none_or(|(was, is)| (is - was).abs() >= HARD_SYNC_MS);
                     drop(clock);
                     self.party.exact |= jumped;
                 }
@@ -1597,10 +1891,13 @@ impl App {
         if !(party.fresh || (check && steady && party.checked.is_none_or(|c| c.elapsed() >= if host { DRIFT_CHECK } else { GUEST_CHECK }))) {
             return;
         }
+        // Without the room's clock the position would be a stale one; the first pong brings it.
+        let Some(want) = party.clock.lock().unwrap().position_at(t.pos, t.at, t.playing) else {
+            return ctx.request_repaint_after(Duration::from_millis(50));
+        };
         let fresh = party.fresh;
         let exact = std::mem::take(&mut party.exact);
         (party.fresh, party.checked) = (false, Some(Instant::now()));
-        let want = party.clock.lock().unwrap().position_at(t.pos, t.at, t.playing);
         // What is audible: while scrubbing, `pos` follows the pointer.
         let have = (self.pl.heard() * 1000.) as i64;
         if host && !fresh {
@@ -1631,6 +1928,8 @@ impl App {
             (self.party.target, self.party.held, self.party.starting) = (None, None, None);
             if let Some(s) = &mut self.party.sent {
                 s.vid.clear();
+                // A song end out here is not what brings us back.
+                s.ends = self.pl.ends;
             }
             return;
         }
@@ -1665,9 +1964,9 @@ impl App {
         }
         // The song can be well under way by the time we tell the room: after a hold, or a stand-in that arrived late.
         let late = self.party.held.take().is_some() || (self.pl.song().is_some_and(|s| needs_stand_in(s.source())) && self.pl.pos > 1.);
-        // A new song starts together with `start_gate` whenever the player is buffering OR >= 2 members are connected.
         let connected_n = self.party.room.as_ref().map_or(0, |r| r.members.iter().filter(|m| m.connected).count());
-        let waits = now.vid != last.vid && now.playing && !late && (self.pl.buffering() || connected_n >= 2);
+        let start = new_song(&last, &now, !guest, late, self.pl.buffering(), connected_n >= 2);
+        let waits = now.vid != last.vid && start == Start::Together;
         let (vid, pos) = (now.vid.clone(), self.pl.pos);
         if now.vid != last.vid {
             self.party.sitting_out = None;
@@ -1681,12 +1980,11 @@ impl App {
         if now.vid != last.vid {
             let info = pb::track(&song, &vid);
             let queue = self.shared_upcoming().iter().map(|t| pb::track(t, &t.id)).collect();
-            party.action("change_track", &vid, 0., Some(info), queue);
+            party.action(if start == Start::Flow { "advance" } else { "change_track" }, &vid, if start == Start::Flow { pos } else { 0. }, Some(info), queue);
             // The server starts a new song playing.
             if !now.playing {
                 party.action("pause", &vid, pos, None, vec![]);
-            }
-            else if !waits {
+            } else if start == Start::Late {
                 party.action("seek", &vid, pos, None, vec![]);
             }
         } else {
@@ -1716,7 +2014,7 @@ impl App {
             self.party.starting = Some((vid, Instant::now()));
             self.party.ready_sent.clear();
         }
-        self.party.sent = Some(now);
+        (self.party.sent, self.party.dirty) = (Some(now), true);
     }
 }
 
@@ -2491,12 +2789,27 @@ mod tests {
     }
 
     #[test]
+    fn a_song_that_runs_on_is_not_held() {
+        let sent = |vid: &str, playing, ends| Sent { vid: vid.into(), playing, ends, ..Default::default() };
+        let last = sent("a", true, 3);
+        let (ran_on, picked) = (sent("b", true, 4), sent("b", true, 3));
+        assert_eq!(new_song(&last, &ran_on, true, false, false, true), Start::Flow);
+        assert_eq!(new_song(&last, &ran_on, true, true, false, true), Start::Flow, "a stand-in that is already under way");
+        assert_eq!(new_song(&last, &picked, true, false, false, true), Start::Together, "picked or skipped to");
+        assert_eq!(new_song(&last, &ran_on, true, false, true, true), Start::Together, "not loaded here yet, so nothing plays on");
+        assert_eq!(new_song(&last, &ran_on, false, true, false, true), Start::Late, "a guest telling the room in the host's place");
+        assert_eq!(new_song(&last, &sent("b", false, 4), true, false, false, true), Start::Late, "paused");
+        assert_eq!(new_song(&last, &picked, true, false, false, false), Start::Late, "alone in the room");
+    }
+
+    #[test]
     fn clock_extrapolates_only_while_playing() {
         let mut c = Clock::default();
-        assert_eq!(c.position_at(1000, 5, true), 1000, "no offset yet");
+        assert_eq!(c.position_at(1000, 5, true), None, "no offset yet: neither the old position nor a guess");
+        assert_eq!(c.position_at(1000, 5, false), Some(1000));
         c.offset = Some(10_000.);
         let at = c.now().unwrap() - 500;
-        assert!((1500..1600).contains(&c.position_at(1000, at, true)));
-        assert_eq!(c.position_at(1000, at, false), 1000);
+        assert!((1500..1600).contains(&c.position_at(1000, at, true).unwrap()));
+        assert_eq!(c.position_at(1000, at, false), Some(1000));
     }
 }

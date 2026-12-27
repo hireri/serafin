@@ -1,9 +1,11 @@
 //! Playback across the user's linked devices. One device is the speaker; the others mirror its queue and playhead and send
-//! it commands (wire format in `sync.rs`, the mirror itself is `Player::mirror`). Off while in a party.
+//! it commands (wire format in `sync.rs`, the mirror itself is `Player::mirror`). A listening party belongs to the user, not to a device: the
+//! speaker holds the connection to it and the others show its copy, so whoever takes over the sound takes over the party.
 
 use crate::app::App;
 use crate::data::Track;
 use crate::gfx::*;
+use crate::party::Seat;
 use crate::sync::{self, Msg, Now, Who};
 use crate::tip::Tip;
 use eframe::egui::{self, pos2, vec2, Context, Id, Rect};
@@ -15,16 +17,25 @@ const ONLINE: Duration = Duration::from_secs(20);
 /// Gap between `Now` frames while playing, and the shortest gap while a slider is dragged.
 const HEARTBEAT: Duration = Duration::from_secs(5);
 const GAP: Duration = Duration::from_millis(250);
-/// How long a move may take before it counts as failed.
+/// How long a move may take before it counts as failed, and how long once the other device says it is loading the song.
 const MOVE_WAIT: Duration = Duration::from_secs(5);
+const LOAD_WAIT: Duration = Duration::from_secs(20);
 /// How long a speaker has to answer a request to hand playback back here before this device takes over on its own.
-const PULL_WAIT: Duration = Duration::from_millis(2000);
+const PULL_WAIT: Duration = Duration::from_millis(3000);
+/// After taking over like that, how long a late answer is ignored for.
+const LATE: Duration = Duration::from_secs(10);
+/// How long two devices may each follow the other before one of them plays.
+const MUTUAL: Duration = Duration::from_millis(1500);
 /// How long to wait before asking a speaker for its queue again.
 const RESYNC: Duration = Duration::from_secs(2);
 /// How long a local volume change wins over the speaker's frames, so a drag is not snapped back while it is in flight.
 const VOL_HOLD: Duration = Duration::from_secs(2);
 /// Starts closer than this are a race, settled by device id.
 const TIE_MS: i64 = 500;
+/// How long a device that was given the party has to show that it holds it, before it is taken back.
+const HAND_WAIT: Duration = Duration::from_secs(6);
+/// How long the copy of a party is kept once the device that holds it has gone: by then the room has forgotten us.
+const COPY_KEPT: Duration = Duration::from_secs(90);
 const POP_W: f32 = 300.;
 
 pub struct Peer {
@@ -42,8 +53,23 @@ impl Peer {
 
 struct Moving {
     dev: String,
-    at: Instant,
+    until: Instant,
     ms: i64,
+    /// The id the transfer went out with, told back in `Now::ack`; 0 when another device sends it.
+    id: u64,
+    /// The song was playing here, and does until the other device has sound.
+    playing: bool,
+}
+
+impl Moving {
+    fn new(dev: String, wait: Duration, id: u64, playing: bool) -> Moving {
+        Moving { dev, until: Instant::now() + wait, ms: sync::epoch_ms(), id, playing }
+    }
+
+    /// Whether `now` was sent after its device got the music.
+    fn answered(&self, now: &Now) -> bool {
+        if self.id > 0 { now.ack >= self.id } else { now.at_ms + 1000 >= self.ms }
+    }
 }
 
 #[derive(Default)]
@@ -62,6 +88,18 @@ pub struct Devices {
     qsent: u64,
     acked: u64,
     resync_at: Option<Instant>,
+    /// When this device last took over because the speaker did not answer.
+    took_over: Option<Instant>,
+    /// Since when the speaker has been following this device in turn.
+    mutual: Option<Instant>,
+    /// The party this device's playback was started in, while we are in it (`Now::party`).
+    started_party: String,
+    /// When the party's state last went out, the members' pictures that did, and whether the others were told of any party.
+    party_at: Option<Instant>,
+    pictures: Vec<String>,
+    party_told: bool,
+    /// When the party was given to another device that has not shown it holds it yet.
+    given: Option<Instant>,
     /// The volume to give back when mirroring ends; while it is set `App::volume` is the speaker's.
     pub saved_volume: Option<f32>,
     vol_seen: f32,
@@ -85,10 +123,25 @@ pub fn extrapolate(pos: f32, at_ms: i64, now_ms: i64, playing: bool) -> f32 {
     if playing { pos + (now_ms - at_ms).max(0) as f32 / 1000. } else { pos }
 }
 
-/// Whether this device, playing since `started_ms`, must pause for `other`'s announcement at `at_ms`: only a newer start
-/// wins, and a tie goes to the lower device id.
-pub fn yields(me: &str, started_ms: i64, other: &str, at_ms: i64) -> bool {
-    if (at_ms - started_ms).abs() < TIE_MS { me > other } else { at_ms > started_ms }
+/// Whether `me`, playing since `started_ms`, gives way to `other`, playing since `other_ms`: only a newer start wins, and a tie
+/// goes to the lower device id.
+pub fn yields(me: &str, started_ms: i64, other: &str, other_ms: i64) -> bool {
+    if (other_ms - started_ms).abs() < TIE_MS { me > other } else { other_ms > started_ms }
+}
+
+/// `yields`, but what plays in a party wins over a device that knew nothing of the party when it began: someone's own music must not
+/// end up in the room by accident.
+fn gives_way(me: &str, mine: (i64, &str), other: &str, theirs: (i64, &str)) -> bool {
+    match (mine.1.is_empty(), theirs.1.is_empty()) {
+        (false, true) => false,
+        (true, false) => true,
+        _ => yields(me, mine.0, other, theirs.0),
+    }
+}
+
+/// When the sender began playing. An older version does not say, so its frame's own time stands in.
+fn began(n: &Now) -> i64 {
+    if n.started_ms > 0 { n.started_ms } else { n.at_ms }
 }
 
 fn line(t: &Track) -> String {
@@ -118,7 +171,17 @@ impl Card {
 impl App {
     /// Whether this device takes part right now.
     pub fn remote_on(&self) -> bool {
-        sync::linked() && sync::playback_on() && self.party.room.is_none()
+        sync::linked() && sync::playback_on()
+    }
+
+    /// The party our playback belongs to.
+    fn my_party(&self) -> &str {
+        if self.party.holds() { self.party.known() } else { &self.devs.started_party }
+    }
+
+    /// The party can't come along to that device: its version is too old.
+    fn strands_party(&self, dev: &str) -> bool {
+        self.party.room.is_some() && !self.devs.peers.iter().any(|p| p.dev == dev && p.who.party)
     }
 
     /// The other devices that can be played on.
@@ -139,11 +202,12 @@ impl App {
                 let live = p.now.as_ref().filter(|n| n.playing);
                 let sub = match (missing, moving, live.and_then(|n| n.track.as_ref())) {
                     (Some(s), ..) => format!("Can't play {} songs", self.sources.name(s)),
+                    _ if self.strands_party(&p.dev) => "Update Serafin there to move the party".into(),
                     (_, true, _) => "Moving…".into(),
                     (_, _, Some(t)) => line(t),
                     _ => "Idle".into(),
                 };
-                Card { dev: p.dev.clone(), pc: p.who.kind != "phone", name: p.who.name.clone(), sub, playing: live.is_some(), off: missing.is_some() || moving, moving }
+                Card { dev: p.dev.clone(), pc: p.who.kind != "phone", name: p.who.name.clone(), sub, playing: live.is_some(), off: missing.is_some() || moving || self.strands_party(&p.dev), moving }
             })
             .collect();
         out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -166,6 +230,9 @@ impl App {
     pub fn play_on(&mut self, ctx: &Context, target: Option<String>) {
         let me = sync::device();
         let to = target.unwrap_or_else(|| me.clone());
+        if to != me && self.strands_party(&to) {
+            return crate::toast::info(format!("Update Serafin on {} to move the party there", self.peer_name(&to)));
+        }
         match self.pl.remote.clone() {
             Some(speaker) if speaker == to => {}
             Some(speaker) if to == me && !self.devs.peers.iter().any(|p| p.dev == speaker && p.online()) => {
@@ -174,13 +241,15 @@ impl App {
             }
             Some(speaker) => {
                 sync::send_msg(Msg::Pull { to: speaker, from: to.clone() });
-                self.devs.moving = Some(Moving { dev: to, at: Instant::now(), ms: sync::epoch_ms() });
+                let wait = if to == me { PULL_WAIT } else { MOVE_WAIT };
+                self.devs.moving = Some(Moving::new(to, wait, 0, false));
             }
             None if to != me => {
                 let mut now = self.snapshot(true);
                 now.heard = self.pl.song().and_then(|s| self.history.heard(s));
-                sync::send_msg(Msg::Transfer { to: to.clone(), now });
-                self.devs.moving = Some(Moving { dev: to, at: Instant::now(), ms: sync::epoch_ms() });
+                now.ack = crate::player::cmd_id();
+                self.devs.moving = Some(Moving::new(to.clone(), MOVE_WAIT, now.ack, now.playing));
+                sync::send_msg(Msg::Transfer { to, now, from: me });
             }
             None => {}
         }
@@ -203,6 +272,10 @@ impl App {
             repeat: self.pl.repeat,
             endless: self.pl.endless,
             heard: None,
+            started_ms: self.devs.started_ms,
+            loading: self.pl.buffering(),
+            sent_ms: 0,
+            party: self.my_party().into(),
         }
     }
 
@@ -219,7 +292,7 @@ impl App {
         if !self.pl.mirror(ctx, dev, now) {
             // Not the queue held here: ask for it rather than show the wrong one.
             if self.devs.resync_at.is_none_or(|t| t.elapsed() >= RESYNC) {
-                sync::send_msg(Msg::Cmd { to: dev.into(), op: "resync".into(), arg: 0., id: 0 });
+                sync::send_msg(Msg::Cmd { to: dev.into(), op: "resync".into(), arg: 0., id: 0, track: String::new() });
                 self.devs.resync_at = Some(Instant::now());
             }
             return false;
@@ -240,6 +313,12 @@ impl App {
         true
     }
 
+    /// Another device may know nothing of what plays here, nor of the party.
+    fn tell_all(&mut self) {
+        (self.devs.announce, self.devs.full, self.party.dirty) = (true, true, true);
+        self.devs.pictures.clear();
+    }
+
     fn upsert(&mut self, dev: &str, who: Option<Who>) -> &mut Peer {
         let i = match self.devs.peers.iter().position(|p| p.dev == dev) {
             Some(i) => i,
@@ -248,10 +327,10 @@ impl App {
                 self.devs.peers.len() - 1
             }
         };
-        let p = &mut self.devs.peers[i];
-        if !p.online() {
-            (self.devs.announce, self.devs.full) = (true, true);
+        if !self.devs.peers[i].online() {
+            self.tell_all();
         }
+        let p = &mut self.devs.peers[i];
         p.seen = Instant::now();
         if let Some(w) = who {
             p.who = w;
@@ -260,23 +339,42 @@ impl App {
     }
 
     fn on_now(&mut self, ctx: &Context, dev: &str, now: Now) {
-        let moved = self.devs.moving.as_ref().is_some_and(|m| m.dev == dev && now.at_ms + 1000 >= m.ms);
-        let take = if self.pl.remote.as_deref() == Some(dev) || moved {
-            true
-        } else if now.playing {
-            self.pl.remote.is_some() || !self.pl.playing || yields(&sync::device(), self.devs.started_ms, dev, now.at_ms)
-        } else {
-            false
-        };
-        if take {
-            if self.mirror_to(ctx, dev, &now) && moved {
-                self.devs.moving = None;
+        let mut moved = false;
+        if let Some(m) = self.devs.moving.as_mut().filter(|m| m.dev == dev && m.answered(&now)) {
+            if now.playing && now.loading {
+                // It has the music but no sound yet: whoever plays now goes on until it does.
+                m.until = m.until.max(Instant::now() + LOAD_WAIT);
+                return;
             }
+            if m.playing && !now.playing {
+                let name = self.peer_name(dev);
+                self.devs.moving = None;
+                self.devs.announce = true;
+                return crate::toast::info(format!("{name} couldn’t play this song"));
+            }
+            moved = true;
+        }
+        let take = match self.pl.remote.as_deref() {
+            Some(d) if d == dev => true,
+            _ if moved => true,
+            _ if !now.playing => false,
+            // Its own music, begun without knowing of the party that is held here.
+            None if self.party.holds() && now.party.is_empty() => false,
+            // Following another device already: only one that took over from it counts, not a frame it sent before giving way.
+            Some(d) => self.devs.peers.iter().find(|p| p.dev == d).and_then(|p| p.now.as_ref()).is_none_or(|n| !n.playing || gives_way(d, (began(n), &n.party), dev, (began(&now), &now.party))),
+            None => !self.pl.playing || gives_way(&sync::device(), (self.devs.started_ms, self.my_party()), dev, (began(&now), &now.party)),
+        };
+        if take && self.mirror_to(ctx, dev, &now) && self.devs.moving.as_ref().is_some_and(|m| m.dev == dev) {
+            self.devs.moving = None;
         }
     }
 
+    fn peer_name(&self, dev: &str) -> String {
+        self.devs.peers.iter().find(|p| p.dev == dev).map_or_else(|| "the device".into(), |p| p.who.name.clone())
+    }
+
     /// A command from another device, applied as if it were done here. `id` is told back in the next `Now`.
-    fn on_cmd(&mut self, ctx: &Context, op: &str, arg: f64, id: u64) {
+    fn on_cmd(&mut self, ctx: &Context, op: &str, arg: f64, id: u64, track: &str) {
         if self.pl.remote.is_some() {
             return;
         }
@@ -293,7 +391,7 @@ impl App {
                 self.volume = (arg as f32).clamp(0., 1.);
                 self.push_volume();
             }
-            "jump" => self.pl.play_index(ctx, arg as usize),
+            "jump" => self.pl.jump_shared(ctx, arg as usize, track),
             "shuffle" => self.pl.toggle_shuffle(),
             "repeat" => self.pl.toggle_repeat(),
             "endless" => self.pl.toggle_endless(),
@@ -302,18 +400,30 @@ impl App {
     }
 
     fn on_transfer(&mut self, ctx: &Context, now: Now) {
+        // This device gave up waiting for it and already plays the song.
+        let same = self.pl.song().is_some_and(|s| now.track.as_ref().is_some_and(|t| t.id == s.id()));
+        if same && self.pl.playing && self.pl.remote.is_none() && self.devs.took_over.is_some_and(|t| t.elapsed() < LATE) {
+            return;
+        }
+        self.devs.acked = self.devs.acked.max(now.ack);
         if self.pl.remote.is_some() {
             self.pl.leave_remote();
             self.mirror_ends();
         }
         self.devs.moving = None;
-        let at = extrapolate(now.pos_ms as f32 / 1000., now.at_ms, sync::epoch_ms(), now.playing);
+        let pos = now.pos_ms as f32 / 1000.;
+        let at = extrapolate(pos, now.at_ms, sync::epoch_ms(), now.running());
         self.pl.play_from(ctx, &now.queue, now.cur_index, at, !now.playing);
+        if now.running() {
+            self.pl.catch_up(pos, now.at_ms);
+        }
         if let (Some(s), Some(h)) = (self.pl.song(), now.heard) {
             self.history.resume(s, h);
         }
         (self.pl.shuffle, self.pl.repeat, self.pl.endless) = (now.shuffle, now.repeat.min(2), now.endless);
-        self.devs.started_ms = sync::epoch_ms();
+        // Clear of a tie, or a song handed on right after it started would go straight back.
+        self.devs.started_ms = sync::epoch_ms().max(now.started_ms + TIE_MS);
+        self.devs.started_party = if now.party.is_empty() { self.party.known().into() } else { now.party };
         self.devs.announce = true;
     }
 
@@ -326,14 +436,24 @@ impl App {
                 self.mirror_ends();
             }
             self.devs.moving = None;
-            sync::set_live(false);
+            if self.party.via.is_some() {
+                self.party.forget();
+            }
+            self.party.speaker = None;
+            self.party.asks.lock().unwrap().clear();
+            sync::set_role("");
+            self.tell_all();
             return;
         }
         let ids = self.sources.enabled_ids();
         sync::set_sources(ids);
         for m in msgs {
             match m {
-                Msg::Ping { dev, who } => {
+                Msg::Ping { dev, who, at } => {
+                    if at == 0 {
+                        // A hello: one of the two just connected, and may have missed what happened here meanwhile.
+                        self.tell_all();
+                    }
                     self.upsert(&dev, Some(who));
                 }
                 Msg::Bye { dev } => {
@@ -345,15 +465,32 @@ impl App {
                     self.upsert(&dev, None).now = Some(now.clone());
                     self.on_now(ctx, &dev, now);
                 }
-                Msg::Cmd { op, arg, id, .. } => self.on_cmd(ctx, &op, arg, id),
+                Msg::Cmd { op, arg, id, track, .. } => self.on_cmd(ctx, &op, arg, id, &track),
                 Msg::Transfer { now, .. } => self.on_transfer(ctx, now),
                 Msg::Pull { from, .. } if self.pl.remote.is_none() && self.pl.song().is_some() => self.play_on(ctx, Some(from)),
+                Msg::Party { dev, to, seat } => self.on_party(ctx, &dev, &to, seat.map(|s| *s)),
+                Msg::Ask { frame, .. } => {
+                    if let Some(f) = sync::unhex(&frame) {
+                        self.party_asked(ctx, &f);
+                    }
+                }
                 _ => {}
             }
         }
         if let Some(dev) = self.pl.remote.clone() {
-            if !self.devs.peers.iter().any(|p| p.dev == dev && p.online()) {
+            let speaker = self.devs.peers.iter().find(|p| p.dev == dev && p.online() && p.who.playback);
+            let mutual = speaker.is_some_and(|p| p.who.following == sync::device());
+            if speaker.is_none() {
                 self.pl.leave_remote();
+                self.mirror_ends();
+            } else if !mutual {
+                self.devs.mutual = None;
+            } else if self.devs.mutual.get_or_insert_with(Instant::now).elapsed() < MUTUAL {
+                ctx.request_repaint_after(MUTUAL);
+            } else if sync::device() < dev {
+                // Each follows the other, so nobody plays: one of the two has to.
+                self.devs.mutual = None;
+                self.pl.resume_here(ctx);
                 self.mirror_ends();
             }
         }
@@ -361,44 +498,57 @@ impl App {
         if handed_back(self.pl.remote.as_deref(), self.devs.saved_volume).is_some() {
             self.mirror_ends();
         }
+        if let Some(m) = self.devs.moving.as_mut().filter(|m| m.playing && !self.pl.playing && self.pl.remote.is_none()) {
+            // Paused while the other device was still loading: it must not start after all.
+            m.playing = false;
+            sync::send_msg(Msg::Cmd { to: m.dev.clone(), op: "pause".into(), arg: 0., id: 0, track: String::new() });
+        }
         if let Some(m) = &self.devs.moving {
             let back = m.dev == sync::device() && self.pl.remote.is_some();
-            match (if back { PULL_WAIT } else { MOVE_WAIT }).checked_sub(m.at.elapsed()) {
+            match m.until.checked_duration_since(Instant::now()) {
                 Some(left) => ctx.request_repaint_after(left),
                 // The speaker went away without saying so. This device holds its queue, so it carries on from there.
                 None if back => {
                     self.pl.resume_here(ctx);
                     self.mirror_ends();
                     self.devs.moving = None;
+                    self.devs.took_over = Some(Instant::now());
                     crate::toast::info("The other device didn’t answer, so it plays here");
                 }
                 None => {
-                    let name = self.devs.peers.iter().find(|p| p.dev == m.dev).map_or_else(|| "the device".into(), |p| p.who.name.clone());
+                    let name = self.peer_name(&m.dev);
                     crate::toast::info(format!("Couldn’t reach {name}"));
                     self.devs.moving = None;
                 }
             }
         }
+        // Before the frame below, so that nobody sees this device play and follow at once.
+        sync::set_role(self.pl.remote.as_deref().unwrap_or_default());
         let mirror = self.pl.remote.is_some();
         let local = !mirror && self.pl.playing;
         if local && !self.devs.was_playing {
-            self.devs.started_ms = sync::epoch_ms();
+            self.devs.started_ms = self.devs.started_ms.max(sync::epoch_ms());
+            self.devs.started_party = self.party.known().into();
         }
         self.devs.was_playing = local;
-        sync::set_live(mirror || local);
+        self.share_party(ctx, local);
         if mirror {
             return self.mirror_volume(ctx);
         }
         if self.pl.song().is_none() {
             return;
         }
-        let qkey = self.pl.queue_key();
+        let (qkey, loading) = (self.pl.queue_key(), self.pl.buffering());
+        if loading {
+            // The others hold still, and may be playing on, until this device says it has sound.
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
         let mut h = DefaultHasher::new();
-        (self.pl.playing, self.pl.seeks, (self.volume * 255.) as u8, self.pl.shuffle, self.pl.repeat, self.pl.endless, self.pl.shared_index(), qkey, self.devs.acked).hash(&mut h);
+        (self.pl.playing, loading, self.pl.seeks, (self.volume * 255.) as u8, self.pl.shuffle, self.pl.repeat, self.pl.endless, self.pl.shared_index(), qkey, self.devs.acked).hash(&mut h);
         let key = h.finish().max(1);
         let since = self.devs.sent_at.map(|t| t.elapsed());
         let beat = self.pl.playing && since.is_none_or(|s| s >= HEARTBEAT);
-        if key == self.devs.key && !beat && !self.devs.announce {
+        if key == self.devs.key && !beat && !self.devs.announce && !self.devs.full {
             return;
         }
         if let Some(left) = since.and_then(|s| GAP.checked_sub(s)) {
@@ -414,6 +564,114 @@ impl App {
         }
     }
 
+    /// What another device says about the party.
+    fn on_party(&mut self, ctx: &Context, dev: &str, to: &str, seat: Option<Seat>) {
+        let from_holder = self.party.via.as_deref() == Some(dev);
+        let Some(s) = seat else {
+            if from_holder {
+                self.party.forget();
+                self.devs.given = None;
+            }
+            return;
+        };
+        let same = self.party.copy.as_ref().is_some_and(|c| c.same_party(&s));
+        if to == sync::device() {
+            if self.party.holds() && !self.party_seat().is_some_and(|m| m.same_party(&s)) {
+                self.party.leave();
+            }
+            self.devs.given = None;
+            return self.party_resume(ctx, s);
+        }
+        if !to.is_empty() {
+            return;
+        }
+        if let Some(mine) = self.party_seat() {
+            let follows = self.pl.remote.as_deref() == Some(dev);
+            if mine.same_party(&s) {
+                if (s.turn, dev) < (mine.turn, &sync::device()) {
+                    // It has been away and doesn't know yet.
+                    return self.party.dirty = true;
+                }
+            } else if follows {
+                // One party at a time: the one that plays.
+                self.party.leave();
+            } else {
+                return;
+            }
+        } else if !from_holder && same && s.turn <= self.party.turn {
+            return;
+        }
+        self.devs.given = None;
+        self.party.show(dev, s);
+        ctx.request_repaint();
+    }
+
+    /// Keeps the party with the device that plays, and the others informed of it. `local`: this one plays.
+    fn share_party(&mut self, ctx: &Context, local: bool) {
+        if self.party.known().is_empty() {
+            self.devs.started_party.clear();
+        }
+        let takes = |s: &App, dev: &str| s.devs.peers.iter().any(|p| p.dev == dev && p.who.party);
+        if let Some(dev) = self.pl.remote.clone().filter(|_| self.party.holds()) {
+            if takes(self, &dev) {
+                if let Some(s) = self.party_hand_over(&dev) {
+                    sync::send_msg(Msg::Party { dev: sync::device(), to: dev, seat: Some(Box::new(s)) });
+                    self.devs.given = Some(Instant::now());
+                }
+            } else {
+                // Too old to take it, so the party stays here and so does the sound.
+                self.pl.leave_remote();
+                self.mirror_ends();
+            }
+        }
+        self.party.speaker = self.pl.remote.clone().filter(|d| takes(self, d));
+        if let Some(dev) = self.party.via.clone() {
+            let away = self.devs.peers.iter().find(|p| p.dev == dev).map_or(COPY_KEPT, |p| p.seen.elapsed());
+            let unanswered = self.devs.given.is_some_and(|t| t.elapsed() >= HAND_WAIT);
+            if unanswered || (local && !online(away)) {
+                self.devs.given = None;
+                if let Some(mut s) = self.party.copy.clone() {
+                    // Past the turn it would have there, should it get the party after all.
+                    s.turn += 1;
+                    self.party_resume(ctx, s);
+                }
+            } else if away >= COPY_KEPT {
+                self.party.forget();
+            } else {
+                self.party.reconnecting |= !online(away);
+            }
+        }
+        let asks = std::mem::take(&mut *self.party.asks.lock().unwrap());
+        let to = if self.party.holds() { String::new() } else { self.party.via.clone().or_else(|| self.party.speaker.clone()).unwrap_or_default() };
+        for f in asks.iter().filter(|_| self.party.holds() || !to.is_empty()) {
+            sync::send_msg(Msg::Ask { to: to.clone(), frame: sync::hex(f) });
+        }
+        if self.party.via.is_some() || !self.devs.peers.iter().any(|p| p.online() && p.who.party) {
+            return self.devs.party_told &= self.party.via.is_none();
+        }
+        // Due when something changed, or once to say that the party is over.
+        if !(if self.party.holds() { self.party.dirty } else { self.devs.party_told }) {
+            return;
+        }
+        if let Some(left) = self.devs.party_at.and_then(|t| GAP.checked_sub(t.elapsed())) {
+            return ctx.request_repaint_after(left);
+        }
+        let seat = self.party_seat();
+        if seat.is_some() || self.devs.party_told {
+            for uri in seat.iter().flat_map(Seat::pictures) {
+                if !self.devs.pictures.contains(uri) {
+                    if let Some(png) = crate::profile::picture(uri) {
+                        sync::send_msg(Msg::Picture { png: sync::hex(&png) });
+                        self.devs.pictures.push(uri.clone());
+                    }
+                }
+            }
+            self.devs.party_told = seat.is_some();
+            sync::send_msg(Msg::Party { dev: sync::device(), to: String::new(), seat: seat.map(Box::new) });
+        }
+        (self.party.dirty, self.devs.party_at) = (false, Some(Instant::now()));
+    }
+
     /// The volume slider drives the speaker while mirroring.
     fn mirror_volume(&mut self, ctx: &Context) {
         if (self.volume - self.devs.vol_local).abs() > 0.004 {
@@ -427,7 +685,7 @@ impl App {
             return ctx.request_repaint_after(left);
         }
         if let Some(to) = self.pl.remote.clone() {
-            sync::send_msg(Msg::Cmd { to, op: "volume".into(), arg: self.volume as f64, id: 0 });
+            sync::send_msg(Msg::Cmd { to, op: "volume".into(), arg: self.volume as f64, id: 0, track: String::new() });
         }
         (self.devs.vol_seen, self.devs.vol_at) = (self.volume, Some(Instant::now()));
     }
@@ -626,17 +884,28 @@ mod tests {
     use crate::sync::epoch_ms;
 
     fn now() -> Now {
-        Now { track: Some(Track { id: "a".into(), title: "T".into(), artists: vec!["X".into(), "Y".into()], ..Default::default() }), queue: vec![Track { id: "a".into(), ..Default::default() }], cur_index: 4, playing: true, pos_ms: 12_500, at_ms: 99, volume: 0.5, shuffle: true, repeat: 2, endless: true, qkey: 7, ack: 3, heard: Some((31., true)) }
+        Now { track: Some(Track { id: "a".into(), title: "T".into(), artists: vec!["X".into(), "Y".into()], ..Default::default() }), queue: vec![Track { id: "a".into(), ..Default::default() }], cur_index: 4, playing: true, pos_ms: 12_500, at_ms: 99, volume: 0.5, shuffle: true, repeat: 2, endless: true, qkey: 7, ack: 3, heard: Some((31., true)), started_ms: 50, loading: true, sent_ms: 0, party: "p".into() }
+    }
+
+    #[test]
+    fn a_party_wins_over_music_that_knew_nothing_of_it() {
+        // The party's device began first, so only the party decides.
+        assert!(!gives_way("a", (1_000, "X"), "b", (9_000, "")));
+        assert!(gives_way("b", (9_000, ""), "a", (1_000, "X")));
+        // A song started where the party was showing takes the sound (and the party) over.
+        assert!(gives_way("a", (1_000, "X"), "b", (9_000, "X")));
+        assert!(!gives_way("b", (9_000, "X"), "a", (1_000, "X")));
+        assert!(gives_way("a", (1_000, ""), "b", (9_000, "")));
     }
 
     #[test]
     fn frames_round_trip() {
         let msgs = [
             Msg::Now { dev: "d".into(), now: now() },
-            Msg::Cmd { to: "d".into(), op: "seek".into(), arg: 31.5, id: 9 },
-            Msg::Transfer { to: "d".into(), now: now() },
+            Msg::Cmd { to: "d".into(), op: "seek".into(), arg: 31.5, id: 9, track: "a".into() },
+            Msg::Transfer { to: "d".into(), now: now(), from: "e".into() },
             Msg::Pull { to: "d".into(), from: "e".into() },
-            Msg::Ping { dev: "d".into(), who: Who { name: "A".into(), kind: "pc".into(), playback: true, sources: vec!["yt".into()] } },
+            Msg::Ping { dev: "d".into(), who: Who { name: "A".into(), kind: "pc".into(), playback: true, sources: vec!["yt".into()], following: "e".into(), party: true }, at: 5 },
         ];
         for m in msgs {
             let a = serde_json::to_value(&m).unwrap();
@@ -679,9 +948,20 @@ mod tests {
     fn newer_start_wins_and_ties_go_by_id() {
         // The other began after this device did: this one pauses.
         assert!(yields("a", 1_000, "b", 5_000));
-        // The other's last heartbeat is older than this device's start: it keeps playing.
+        // This device began later: it keeps playing.
         assert!(!yields("a", 5_000, "b", 1_000));
         // A race: exactly one of the two gives way.
         assert_ne!(yields("a", 1_000, "b", 1_200), yields("b", 1_200, "a", 1_000));
+        // Both long at it when they meet, each frame newer than either start: still exactly one.
+        let playing = |started_ms| Now { playing: true, started_ms, at_ms: 900_000, ..Default::default() };
+        let (a, b) = (playing(1_000), playing(100_000));
+        assert_ne!(yields("a", began(&a), "b", began(&b)), yields("b", began(&b), "a", began(&a)));
+    }
+
+    #[test]
+    fn a_move_is_answered_by_its_ack_not_by_an_older_frame() {
+        let m = Moving::new("d".into(), MOVE_WAIT, 9, true);
+        assert!(!m.answered(&Now { ack: 8, at_ms: i64::MAX - 1000, ..Default::default() }));
+        assert!(m.answered(&Now { ack: 9, ..Default::default() }));
     }
 }

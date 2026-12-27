@@ -10,17 +10,31 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-/// The `Opts` that follow the user. What belongs to one device stays out: its screen, window, sound output, storage,
-/// folders and notifications, and `logo`, whose change restarts the Android app.
-const SHARED: &[&str] = &[
-    "hide_off", "home_layout", "tint", "mode", "colours", "accent", "crossfade", "gapless", "endless", "hide_explicit", "hide_video",
-    "show_bio", "show_subs", "show_monthly", "stripes", "artist_banner", "pure_black", "normalize", "target_lufs", "romaji", "lyrics_best",
-    "lyrics_center", "lyrics_follow", "lyrics_tap_seek", "seek_step", "vol_step", "no_dupes", "add_top", "eq_presets", "remember_modes",
-    "sleep_fade", "sleep_extend", "sleep_auto", "sleep_at", "sleep_wk", "sleep_at_wk", "progressive_seek", "hide_recents", "hide_moods",
-    "hide_top_picks", "hide_shorts", "music_only", "search_chips", "search_recents", "search_browse", "search_top_played", "auto_playlists",
-    "restore_queue", "skip_on_error", "viz_style", "viz_wave", "cover_style", "immersive_style", "sync_player_theme", "crop_videos",
-    "party_auto_sync", "party_fallback",
+/// The `Opts` that follow the user, by the category each device can leave out, with its name and what it covers. What
+/// belongs to one device stays out: its screen, window, sound output, storage, folders and notifications, and `logo`, whose
+/// change restarts the Android app.
+pub(crate) const CATEGORIES: [(&str, &str, &[&str]); 5] = [
+    ("Appearance", "Theme, player style and visualizer", &[
+        "tint", "mode", "colours", "accent", "pure_black", "stripes", "artist_banner", "viz_style", "viz_wave", "cover_style",
+        "immersive_style", "sync_player_theme", "crop_videos",
+    ]),
+    ("Playback", "Transitions, volume, queue, equalizer presets and parties", &[
+        "crossfade", "gapless", "endless", "normalize", "target_lufs", "seek_step", "vol_step", "progressive_seek", "restore_queue",
+        "skip_on_error", "no_dupes", "add_top", "eq_presets", "remember_modes", "party_auto_sync", "party_fallback",
+    ]),
+    ("Lyrics", "Layout, following, tap to seek and romanization", &["romaji", "lyrics_best", "lyrics_center", "lyrics_follow", "lyrics_tap_seek"]),
+    ("Browsing", "Sections, filters and what artist pages show", &[
+        "hide_off", "home_layout", "hide_explicit", "hide_video", "show_bio", "show_subs", "show_monthly", "hide_recents",
+        "hide_moods", "hide_top_picks", "hide_shorts", "music_only", "search_chips", "search_recents", "search_browse",
+        "search_top_played", "auto_playlists",
+    ]),
+    ("Sleep timer", "Fade out, extending and the automatic schedule", &["sleep_fade", "sleep_extend", "sleep_auto", "sleep_at", "sleep_wk", "sleep_at_wk"]),
 ];
+
+/// Whether `key` is shared by a device that leaves out the categories in `off`.
+fn shared(key: &str, off: &[String]) -> bool {
+    CATEGORIES.iter().any(|(name, _, keys)| keys.contains(&key) && !off.iter().any(|o| o == name))
+}
 /// The shared settings that decide what Home loads.
 const HOME: &[&str] = &["home_layout", "hide_recents", "hide_moods", "hide_top_picks", "hide_shorts", "music_only"];
 /// A change is sent once the settings have been still for this long, so a dragged slider is one change.
@@ -35,6 +49,9 @@ struct Shared {
     /// Taking part. While it is not, edits here are this device's own and are not stamped.
     joined: bool,
     fields: Fields,
+    /// The categories this device leaves out.
+    #[serde(skip)]
+    off: Vec<String>,
 }
 
 struct St {
@@ -88,7 +105,7 @@ impl Shared {
     /// to any other, and a computer's beats a phone's.
     fn note(&mut self, cur: &Map<String, Value>, def: &Map<String, Value>, now: i64, phone: bool) -> bool {
         let mut changed = !self.joined;
-        for &k in SHARED {
+        for &k in CATEGORIES.iter().flat_map(|c| c.2).filter(|k| shared(k, &self.off)) {
             let Some(v) = cur.get(k) else { continue };
             let old = self.fields.get(k);
             if old.is_some_and(|o| o.0 == *v) {
@@ -113,7 +130,7 @@ impl Shared {
         let mut out = Vec::new();
         for (k, (v, at)) in theirs {
             // A custom theme is a file on the device that made it.
-            if at <= 0 || !SHARED.contains(&k.as_str()) || (k == "colours" && v == "Custom") {
+            if at <= 0 || !shared(&k, &self.off) || (k == "colours" && v == "Custom") {
                 continue;
             }
             let mine = self.fields.get(&k);
@@ -157,6 +174,14 @@ impl App {
                 return Vec::new();
             }
             let now = Instant::now();
+            let off = sync::settings_skipped();
+            if s.shared.off != off {
+                // Forgotten, so a category taken up again gives way to the others' as on joining.
+                s.shared.off = off;
+                s.shared.fields.retain(|k, _| shared(k, &s.shared.off));
+                s.seen = None;
+                save(&s.shared);
+            }
             if s.seen.as_ref() != Some(&self.opts) {
                 s.due = Some(if s.seen.is_none() { now } else { now + SETTLE });
                 s.seen = Some(self.opts.clone());
@@ -220,7 +245,7 @@ mod tests {
     #[test]
     fn every_shared_setting_exists() {
         let m = json(&Opts::default());
-        assert_eq!(SHARED.iter().filter(|k| !m.contains_key(**k)).collect::<Vec<_>>(), Vec::<&&str>::new());
+        assert_eq!(CATEGORIES.iter().flat_map(|c| c.2).filter(|k| !m.contains_key(**k)).collect::<Vec<_>>(), Vec::<&&str>::new());
     }
 
     #[test]
@@ -250,6 +275,14 @@ mod tests {
         edit(&mut a, &opts(|o| { o.mode = 2; }), 9000);
         assert!(b.merge(a.fields.clone()).is_empty());
         assert_eq!(a.merge(b.fields.clone()), [("mode".to_string(), Value::from(1))]);
+    }
+
+    #[test]
+    fn a_category_left_out_is_neither_sent_nor_taken() {
+        let mut a = Shared { off: vec!["Lyrics".into()], ..Default::default() };
+        edit(&mut a, &opts(|o| { o.romaji = true; o.mode = 1; }), 2000);
+        assert!(a.fields.contains_key("mode") && !a.fields.contains_key("romaji"));
+        assert!(a.merge(Fields::from([("romaji".to_string(), (false.into(), 5000))])).is_empty());
     }
 
     #[test]

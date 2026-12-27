@@ -33,6 +33,8 @@ symphonia = { version = "0.6", features = ["mkv", "isomp4", "aac", "mp3", "alac"
 opus = "0.4"
 raw-window-handle = "0.6"
 tungstenite = { version = "0.30", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }
+# Lets the sync worker sleep on its socket and still be woken to send; already in the tree via async-io.
+polling = "3"
 prost = "0.14"
 flate2 = "1"
 # Checks the update installer against the digest GitHub publishes for the asset.

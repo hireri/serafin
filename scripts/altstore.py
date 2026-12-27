@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Write an AltStore Classic source describing one release's ipa."""
+"""Add one release's ipa to the AltStore Classic source at --out, which is made if missing.
+
+The source lives on the `altstore` branch, so its address never changes:
+https://raw.githubusercontent.com/hireri/serafin/altstore/altstore.json
+"""
 import argparse, datetime, json, os, plistlib, sys, zipfile
 
 p = argparse.ArgumentParser(description=__doc__)
@@ -50,6 +54,11 @@ app = {
         "localizedDescription": f"Release notes: {web}/releases/tag/{a.tag}",
     }],
 }
+# Earlier releases stay listed, newest first; running a release again replaces its own entry.
+if os.path.exists(a.out):
+    with open(a.out) as f:
+        old = json.load(f)["apps"][0]["versions"]
+    app["versions"] += [v for v in old if v["downloadURL"] != app["versions"][0]["downloadURL"]]
 source = {"name": name, "iconURL": icon, "website": web, "tintColor": tint, "apps": [app]}
 with open(a.out, "w") as f:
     json.dump(source, f, indent=2)

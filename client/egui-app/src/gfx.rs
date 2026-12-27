@@ -1451,17 +1451,22 @@ fn blob_texture(ctx: &Context, fill: Color32, variant: u64) -> egui::TextureHand
 
 /// A slot for the cover at `url`, in greyscale when `gray`. Blobs until it has one, or if there is none to come.
 pub fn paint_slot(ui: &Ui, url: Option<&str>, rect: Rect, corners: CornerRadius, gray: bool) {
+    paint_slot_at(ui, url, rect, corners, gray, rect.size());
+}
+
+/// [`paint_slot`] asking for the copy that fits `size`, for a slot whose size changes every frame.
+pub fn paint_slot_at(ui: &Ui, url: Option<&str>, rect: Rect, corners: CornerRadius, gray: bool, size: egui::Vec2) {
     let ctx = ui.ctx();
     let (cover, up) = match url {
-        Some(u) => match cover_layers(ctx, u, rect.size()) {
-            (None, _) if cover_broken(ctx, u, rect.size()) => (None, 1.),
+        Some(u) => match cover_layers(ctx, u, size) {
+            (None, _) if cover_broken(ctx, u, size) => (None, 1.),
             c => c,
         },
         None => (None, 1.),
     };
     let (aspect, mut layers) = cover.unwrap_or((1., vec![]));
     if let (true, Some(u), false) = (gray, url, layers.is_empty()) {
-        let (cover, k, _) = progress(ctx, u, rect.size());
+        let (cover, k, _) = progress(ctx, u, size);
         layers = cover.map(|(color, uri)| (gray_texture(ctx, &uri).map_or(color.id, |h| h.id()), smooth(k))).into_iter().collect();
     }
     let (fill, blobs) = (TextureId::default(), blobs(ui, blob_variant(ctx, url)).id());
