@@ -8,7 +8,7 @@ use egui_glow::glow::{self, HasContext as _};
 use objc2::{class, encode::{Encode, Encoding}, msg_send, rc::Retained, runtime::{AnyObject, Bool}};
 use objc2_core_foundation::{CGFloat, CGPoint, CGRect, CGSize};
 use objc2_foundation::NSString;
-use std::{ffi::{c_char, c_void, CStr}, rc::Rc, sync::{atomic::{AtomicBool, AtomicU32, Ordering::Relaxed}, Arc, Mutex, OnceLock}, time::{Duration, Instant}};
+use std::{ffi::{c_char, c_void, CStr}, rc::Rc, sync::{atomic::{AtomicU32, Ordering::Relaxed}, Arc, Mutex, OnceLock}, time::{Duration, Instant}};
 use winit::{application::ApplicationHandler, event::WindowEvent, event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy}, raw_window_handle::{HasWindowHandle, RawWindowHandle}, window::{Window, WindowId}};
 
 mod batch;

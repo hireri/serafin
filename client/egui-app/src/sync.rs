@@ -331,7 +331,7 @@ pub fn set_device_name(name: &str) {
     ping();
 }
 
-/// The machine's own name (a computer's hostname, a phone's model), empty when it can't be read.
+/// The machine's own name (a computer's hostname, a phone's name in its system settings, else its model), empty when it can't be read.
 fn hostname() -> &'static str {
     static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     NAME.get_or_init(|| {
@@ -339,10 +339,11 @@ fn hostname() -> &'static str {
         let cmd = |prog: &str, args: &[&str]| std::process::Command::new(prog).args(args).output().ok().and_then(|o| String::from_utf8(o.stdout).ok());
         #[cfg(target_os = "ios")]
         return crate::ios::device();
+        #[cfg(target_os = "android")]
+        let raw = crate::android::device_name().or_else(|| cmd("getprop", &["ro.product.model"]));
+        #[cfg(not(target_os = "android"))]
         #[allow(unreachable_code)]
-        let raw = if cfg!(target_os = "android") {
-            cmd("getprop", &["ro.product.model"])
-        } else if cfg!(windows) {
+        let raw = if cfg!(windows) {
             std::env::var("COMPUTERNAME").ok()
         } else {
             std::fs::read_to_string("/proc/sys/kernel/hostname").ok().or_else(|| cmd("hostname", &[]))

@@ -102,7 +102,7 @@ fn icon_for(d: &OutputDevice) -> &'static str {
     }
 }
 
-fn label_for(d: &OutputDevice, user: Option<&str>) -> String {
+fn label_for(d: &OutputDevice) -> String {
     if !d.name.trim().is_empty() {
         return d.name.clone();
     }
@@ -110,17 +110,17 @@ fn label_for(d: &OutputDevice, user: Option<&str>) -> String {
         OutputKind::Wired => "Wired headphones".into(),
         OutputKind::Usb => "USB audio".into(),
         OutputKind::Hdmi => "HDMI".into(),
-        _ => user.and_then(|u| u.split_whitespace().next()).map_or_else(|| "This phone".into(), |u| format!("{u}’s Phone")),
+        _ => crate::sync::device_name(),
     }
 }
 
 /// Name and icon of the active output, derived from the same device list the sheet shows.
-fn current(user: Option<&str>) -> (String, &'static str) {
+fn current() -> (String, &'static str) {
     let devs = outputs();
     let active = devs.iter().find(|d| d.active).or(devs.first());
     match active {
-        Some(d) => (label_for(d, user), icon_for(d)),
-        None => (label_for(&phone_fallback(), user), icon!("phone")),
+        Some(d) => (label_for(d), icon_for(d)),
+        None => (label_for(&phone_fallback()), icon!("phone")),
     }
 }
 
@@ -137,12 +137,12 @@ struct CaptionSwap {
 
 /// Icon and name, centred on `at`; crossfades cleanly when the active output changes. A tap opens the sheet.
 /// `mirror`: the device being played on (name, is a computer), which replaces the local output.
-pub fn caption(ui: &mut Ui, t: &Theme, at: Pos2, max_w: f32, user: Option<&str>, mirror: Option<(String, bool)>) {
+pub fn caption(ui: &mut Ui, t: &Theme, at: Pos2, max_w: f32, mirror: Option<(String, bool)>) {
     let ctx = ui.ctx().clone();
     let now = match mirror {
         Some((name, pc)) => (name, if pc { icon!("desktop") } else { icon!("phone") }, true),
         None => {
-            let (n, i) = current(user);
+            let (n, i) = current();
             (n, i, false)
         }
     };
@@ -308,7 +308,7 @@ fn sync_device_list(ctx: &Context, open: bool, devs: &[OutputDevice]) -> Vec<Tra
 
 /// One 64 pt output device card with a crisp ease-out colour/opacity transition when active changes,
 /// and smooth expand/collapse + fade when added or removed.
-fn device_card(ui: &mut Ui, t: &Theme, id: Id, entry: &TrackedDevice, user: Option<&str>, moving: bool) -> bool {
+fn device_card(ui: &mut Ui, t: &Theme, id: Id, entry: &TrackedDevice, moving: bool) -> bool {
     let vis = entry.vis.clamp(0.0, 1.0);
     if vis <= 0.005 {
         return false;
@@ -355,7 +355,7 @@ fn device_card(ui: &mut Ui, t: &Theme, id: Id, entry: &TrackedDevice, user: Opti
         p.circle_filled(c, 20. * sc, t.tx.gamma_multiply((0.08 + 0.08 * a) * content_a));
         icon_scaled(ui, icon_for(d), c, 19., sc, t.tx.gamma_multiply((0.70 + 0.30 * a) * content_a));
 
-        let title = label_for(d, user);
+        let title = label_for(d);
         let (x, w) = (r.min.x + 68. * sc, r.width() - (68. + 44.) * sc);
         let title_y = r.center().y - 9. * a * sc;
         let title_font = if a > 0.5 { font_w(15. * sc, Weight::Semi) } else { font(15. * sc) };
@@ -423,7 +423,6 @@ pub fn show(ctx: &Context, t: &Theme, app: &mut App) {
         return;
     }
     let sheet_open = open;
-    let user = app.profile_name();
     let quality = app.pl.quality_label().map(|q| q.1);
     let eq_sub = super::eq_ui::summary(&app.opts.eq, &app.opts.eq_presets);
     let (mut volume, mut picked, mut cast, mut eq_open) = (None, None, false, false);
@@ -444,7 +443,7 @@ pub fn show(ctx: &Context, t: &Theme, app: &mut App) {
         sheet::title(ui, t, "Audio output");
 
         for entry in &tracked {
-            if device_card(ui, t, id, entry, user.as_deref(), moving_here && here == Some(entry.dev.id)) {
+            if device_card(ui, t, id, entry, moving_here && here == Some(entry.dev.id)) {
                 picked = Some(entry.dev.id);
             }
         }

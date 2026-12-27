@@ -2367,7 +2367,6 @@ impl App {
         // `va` morphs the art view (0) into the compact header (1) so the cover and title travel between them.
         // On a phone the controls are for thumbs: bigger and further apart, pinned to the bottom of the screen, with the info cards below the fold.
         let phone = ph.is_some();
-        let user = phone.then(|| self.profile_name()).flatten();
         let s = |d: f32, p: f32| if phone { p } else { d };
         // Phone controls keep fixed distances from the bottom edge, drawn together a little on short screens.
         let g = ((c.height() - pt - pb) / 840.).clamp(0.78, 1.);
@@ -3033,7 +3032,7 @@ impl App {
                 scrub.min.y - 34.
             };
             crate::phone::sleep_ui::sleep_chip(ui, &self.sleep, pos2(x0, sleep_y), it.tx);
-            crate::phone::output_ui::caption(ui, &it, pos2((x0 + x1) / 2., modes_y + 46. * g), w, user.as_deref(), mirror.clone());
+            crate::phone::output_ui::caption(ui, &it, pos2((x0 + x1) / 2., modes_y + 46. * g), w, mirror.clone());
         }
 
         // Header: album name (compact views) + hide/expand/viz/devices controls.
