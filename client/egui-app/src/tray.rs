@@ -187,7 +187,7 @@ pub fn hide(ctx: &Context) {
     ctx.send_viewport_cmd(ViewportCommand::Visible(false));
 }
 
-fn show() {
+pub(crate) fn show() {
     let ctx = CTX.lock().unwrap().clone();
     let Some(ctx) = ctx.filter(|_| !MINI.load(Ordering::Relaxed)) else {
         WANT_SHOW.store(true, Ordering::Relaxed);

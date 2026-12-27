@@ -1662,6 +1662,7 @@ impl App {
     /// Reattaches to a freshly created window after the previous one was destroyed (hidden to the tray on Wayland):
     /// everything tied to the old egui context is rebuilt, the player and library state carry over.
     pub fn rebind(&mut self, cc: &eframe::CreationContext<'_>) {
+        crate::CLOCK.lock().unwrap().window();
         install(&cc.egui_ctx);
         visuals(&cc.egui_ctx, &self.t);
         crate::settings::set_scale(&cc.egui_ctx, self.opts.ui_scale);
@@ -1673,7 +1674,8 @@ impl App {
         }
         self.started = false;
         self.im.on = false;
-        // Open popups carry times from the old window's clock, so they would be "open" yet never drawn.
+        // A new window opens on the page, not on what was open over it before.
+        (self.settings_at, self.devs.open, self.link) = (None, None, None);
         (self.me_menu, self.party_open, self.ctx_menu, self.palette, self.lib_menu, self.vol_open, self.eq_open) = (None, None, None, None, false, false, None);
         self.viewer = None;
         self.pl.reset_clock();

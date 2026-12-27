@@ -175,6 +175,20 @@ pub fn poll(app: &mut App, ctx: &Context) {
                 crate::glass::set_liquid(v == "on");
                 "ok".into()
             }
+            // Closes to the tray as on Wayland, where the window is destroyed, and shows it again a second later.
+            (Some("tray"), _) => {
+                crate::tray::destroy(ctx);
+                std::thread::spawn(|| {
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                    crate::tray::show();
+                });
+                "ok".into()
+            }
+            (Some("palette"), _) => {
+                app.setup = None;
+                app.open_palette(ctx, crate::palette::Mode::Command);
+                "ok".into()
+            }
             (Some("png"), Some(path)) => {
                 let path = path.to_string();
                 ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Screenshot(eframe::egui::ScreenshotCallback::new(move |img| {

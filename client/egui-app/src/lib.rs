@@ -116,6 +116,37 @@ impl AtlasReset {
     }
 }
 
+/// The clock the app sees, in seconds: egui starts one at zero with every window, but `App` outlives them and keeps times. An open
+/// popup from the last window's time would never fade in, and hold the screen unseen.
+#[derive(Default)]
+struct Clock {
+    base: f64,
+    last: f64,
+}
+
+impl Clock {
+    /// A new window opened: go on from where the last one stopped.
+    fn window(&mut self) {
+        self.base = self.last;
+    }
+
+    fn at(&mut self, window: f64) -> f64 {
+        self.last = self.base + window;
+        self.last
+    }
+}
+
+static CLOCK: std::sync::Mutex<Clock> = std::sync::Mutex::new(Clock { base: 0., last: 0. });
+
+#[cfg(test)]
+#[test]
+fn a_new_window_does_not_turn_the_clock_back() {
+    let mut c = Clock::default();
+    assert_eq!((c.at(3.), c.at(500.)), (3., 500.));
+    c.window();
+    assert_eq!((c.at(0.), c.at(2.)), (500., 502.));
+}
+
 /// Lends the one long-lived `App` to each window eframe creates; eframe drops what it is given when a window closes.
 struct Carry(Shared);
 
@@ -139,6 +170,7 @@ impl eframe::App for Carry {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         #[cfg(feature = "testctl")]
         testctl::input(raw);
+        raw.time = raw.time.map(|t| CLOCK.lock().unwrap().at(t));
         // egui makes the font atlas this wide, and uploads and copies it by whole rows: at a phone GPU's 16384 that is 16 MB
         // for 256 rows of glyphs.
         let rows = if ctx.cumulative_pass_nr() > 0 { ctx.fonts(|f| f.font_image_size()[1]) } else { 0 };
