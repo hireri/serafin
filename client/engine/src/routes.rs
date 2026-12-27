@@ -5,8 +5,8 @@ use crate::matching::{self, normalized, Wanted};
 use crate::registry::{Change, Live};
 use crate::scrobble::Play as Scrobble;
 use crate::store::now_ms;
-use crate::{fan, kind_of, lyrics, namespace as ns, radio, say, settings, within, Engine, Result};
-use serafin_sources::{Error, Item, ItemKind, Page, Play, Playback, Playlists, Track};
+use crate::{guard, fan, kind_of, lyrics, namespace as ns, radio, say, settings, within, Engine, Result};
+use serafin_sources::{Error, Held, Item, ItemKind, Page, Play, Playback, Playlists, Track};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -54,6 +54,10 @@ pub struct Song {
 
 impl Engine {
     pub fn call(self: &Arc<Self>, method: &str, path: &str, body: &Value) -> Result<Value> {
+        guard(|| self.route(method, path, body))
+    }
+
+    fn route(self: &Arc<Self>, method: &str, path: &str, body: &Value) -> Result<Value> {
         let (path, query) = path.split_once('?').unwrap_or((path, ""));
         let query: HashMap<&str, String> = query.split('&').filter_map(|p| p.split_once('=')).map(|(k, v)| (k, decode(v))).collect();
         let q = |k: &str| query.get(k).map_or("", String::as_str);
@@ -69,7 +73,7 @@ impl Engine {
                 Ok(settings::get(&self.store.prefs()))
             }
 
-            ("GET", ["lastfm"]) => self.lastfm(),
+            ("GET", ["lastfm"]) => self.lastfm.get(),
             ("PUT", ["lastfm", "key"]) => self.lastfm.set_key(body),
             ("PUT", ["lastfm"]) => self.lastfm.update(body),
             ("POST", ["lastfm", "auth", "start"]) => self.lastfm.start(),
@@ -181,8 +185,9 @@ impl Engine {
                 let source = body["source"].as_str().unwrap_or_default();
                 let live = self.registry.get(source)?;
                 let tracks = self.on_source(&live, &body["trackIds"])?;
-                let (id, _) = create(writable(&live)?, title(body)?, &tracks)?;
-                Ok(json!({ "id": ns::id(id, source) }))
+                let description = body["description"].as_str().unwrap_or_default();
+                let (id, added) = create(writable(&live)?, title(body)?, description, &tracks)?;
+                Ok(json!({ "id": ns::id(id, source), "added": added }))
             }
             ("PUT", ["music", "playlist", id]) => {
                 let (live, id) = self.registry.of(id)?;
@@ -223,17 +228,17 @@ impl Engine {
                 let (live, id) = self.registry.of(id)?;
                 out(self.page(live.source.page(kind_of(kind)?, &id).map_err(say)?, &live.id))
             }
-            ("POST", ["music", "like", id]) => self.favorite(ItemKind::Song, id, on, path),
-            ("POST", ["music", "subscribe", id]) => self.favorite(ItemKind::Artist, id, on, path),
-            ("POST", ["music", "save", kind, id]) => self.favorite(kind_of(kind)?, id, on, path),
+            ("POST", ["music", "like", id]) => self.favorite(ItemKind::Song, id, on),
+            ("POST", ["music", "subscribe", id]) => self.favorite(ItemKind::Artist, id, on),
+            ("POST", ["music", "save", kind, id]) => self.favorite(kind_of(kind)?, id, on),
             ("POST", ["music", "played", id]) => {
                 let (live, id) = self.registry.of(id)?;
                 let pos = q("pos").parse().unwrap_or(0.);
                 let event = match q("state") {
                     "start" => Play::Start { pos },
                     "progress" => Play::Progress { pos, paused: q("paused") == "true" },
-                    "finish" => Play::Finish { at: q("at").parse().unwrap_or_else(|_| now_ms()) },
-                    "" if q("finished") == "true" => Play::Finish { at: now_ms() },
+                    "finish" => Play::Finish { at: q("at").parse().unwrap_or_else(|_| now_ms()), pos, len: q("len").parse().unwrap_or(pos) },
+                    "" if q("finished") == "true" => Play::Finish { at: now_ms(), pos, len: pos },
                     _ => Play::Stop { pos },
                 };
                 // The setting is about YouTube's own history; a server's play counts are always kept.
@@ -258,7 +263,7 @@ impl Engine {
             ("POST", ["history", "import"]) => Ok(json!({ "added": self.plays.import(read(body)?)? })),
 
             ("GET", ["youtube", "match"]) => {
-                let want = Wanted { title: q("title"), artist: q("artist"), seconds: q("duration").parse().ok(), album: Some(q("album")).filter(|a| !a.is_empty()) };
+                let want = Wanted { title: q("title"), artist: q("artist"), seconds: q("duration").parse().ok(), album: Some(q("album")).filter(|a| !a.is_empty()), no: q("no").parse().ok() };
                 let found = self.find_on_youtube(q("id"), &want)?;
                 Ok(json!({ "track": found.as_ref().ok(), "retry": found.is_err() }))
             }
@@ -267,7 +272,7 @@ impl Engine {
                 let mut ids: Vec<String> = read(&body["videoIds"])?;
                 let mut seen = std::collections::HashSet::new();
                 ids.retain(|id| seen.insert(id.clone()));
-                let (id, added) = create(writable(&live)?, title(body)?, &ids)?;
+                let (id, added) = create(writable(&live)?, title(body)?, "", &ids)?;
                 Ok(json!({ "id": id, "added": added, "total": ids.len() }))
             }
             ("GET", ["youtube", "explore"]) => {
@@ -289,10 +294,7 @@ impl Engine {
 
             ("POST", ["romanize"]) => {
                 let lines: Vec<String> = read(body)?;
-                if lines.iter().any(|l| lyrics::is_japanese(l) && !lyrics::is_chinese(l)) {
-                    return (self.java.call)("POST", "/romanize", Some(body));
-                }
-                out(vec![""; lines.len()])
+                out(lines.iter().map(|l| if lyrics::is_japanese(l) && !lyrics::is_chinese(l) { lyrics::romanize(l) } else { String::new() }).collect::<Vec<_>>())
             }
             _ => Err(format!("No such call: {method} {path}")),
         }
@@ -300,6 +302,10 @@ impl Engine {
 
     /// `kind` is album, artist or playlist; the bytes are a JPEG, PNG or WebP.
     pub fn set_image(&self, kind: &str, id: &str, mime: &str, bytes: &[u8]) -> Result<()> {
+        guard(|| self.upload(kind, id, mime, bytes))
+    }
+
+    fn upload(&self, kind: &str, id: &str, mime: &str, bytes: &[u8]) -> Result<()> {
         if !["image/jpeg", "image/png", "image/webp"].contains(&mime) {
             return Err("Use a JPEG, PNG or WebP image".into());
         }
@@ -331,7 +337,7 @@ impl Engine {
     /// Marks the Spotify songs whose YouTube Music match is known.
     fn matched(&self, mut tracks: Vec<Track>) -> Vec<Track> {
         for t in tracks.iter_mut().filter(|t| t.source == "spotify") {
-            let want = Wanted { title: "", artist: "", seconds: None, album: None };
+            let want = Wanted { title: "", artist: "", seconds: None, album: None, no: None };
             t.matched = matches!(self.matches.get(&matching::Matches::key(&t.id, &want)), Some(Some(_)));
         }
         tracks
@@ -348,22 +354,10 @@ impl Engine {
             .collect()
     }
 
-    fn favorite(&self, kind: ItemKind, id: &str, on: bool, path: &str) -> Result<Value> {
+    fn favorite(&self, kind: ItemKind, id: &str, on: bool) -> Result<Value> {
         let (live, raw) = self.registry.of(id)?;
-        if self.java.has_browser && live.id.starts_with("soundcloud") {
-            return (self.java.call)("POST", &format!("{path}?on={on}"), None);
-        }
         live.source.favorites().ok_or_else(unsupported)?.set(kind, &raw, on).map_err(say)?;
         NONE
-    }
-
-    /// The profile picture can only be read in a browser, which on Android the daemon has.
-    fn lastfm(&self) -> Result<Value> {
-        let v = self.lastfm.get()?;
-        if self.java.has_browser && v["loggedIn"] == true && v["avatarUrl"].is_null() {
-            self.java.tell("GET", "/lastfm", None);
-        }
-        Ok(v)
     }
 
     fn stream(self: &Arc<Self>, live: &Live, id: &str) -> Result<Value> {
@@ -408,6 +402,7 @@ impl Engine {
         }
     }
 
+    /// Answers without asking the service who it is: the sign-in window waits for this, and the app asks for the status anyway.
     fn auth(&self, sign_in: bool, service: &str, body: &Value) -> Result<Value> {
         match service {
             "youtube" => {
@@ -417,7 +412,7 @@ impl Engine {
                 self.store.update(|c| c.youtube = sign_in.then(|| body.clone()))?;
                 self.registry.drop("yt");
                 self.java.tell(if sign_in { "POST" } else { "DELETE" }, "/auth/youtube", sign_in.then_some(body));
-                Ok(self.account("yt"))
+                NONE
             }
             "spotify" => {
                 if sign_in && !body["login"].is_object() {
@@ -428,7 +423,7 @@ impl Engine {
                 if sign_in {
                     self.registry.change("spotify", Change { enabled: Some(true), ..Default::default() })?;
                 }
-                Ok(self.account("spotify"))
+                NONE
             }
             "soundcloud" => {
                 let c = self.registry.configs()?.into_iter().find(|c| c.kind == "soundcloud").ok_or("There is no SoundCloud source")?;
@@ -455,27 +450,80 @@ impl Engine {
         if let Some(known) = self.matches.get(&key) {
             return Ok(Ok(known));
         }
+        let found = self.look_on_youtube(&live, want);
+        if let Ok(track) = &found {
+            self.matches.put(key, track.clone());
+        }
+        Ok(found)
+    }
+
+    fn look_on_youtube(&self, live: &Live, want: &Wanted) -> std::result::Result<Option<Track>, ()> {
         let lead = want.artist.split(',').next().unwrap_or_default().trim();
-        let mut queries = vec![format!("{} {lead}", want.title).trim().to_string(), want.title.trim().to_string()];
-        queries.dedup();
-        for query in queries.into_iter().filter(|q| !q.is_empty()) {
-            let Ok(hits) = self.match_gate.run(|| live.source.search(&query, ItemKind::Song, 0)) else { return Ok(Err(())) };
-            let hits = hits.into_iter().map(|i| ns::track_of(ns::item(i, "yt"))).collect();
-            if let Some(track) = matching::best(hits, want) {
-                self.matches.put(key, Some(track.clone()));
-                return Ok(Ok(Some(track)));
+        let search = |query: &str, kind| -> std::result::Result<Vec<Track>, ()> {
+            let hits = self.match_gate.run(|| live.source.search(query, kind, 0)).map_err(drop)?;
+            Ok(hits.into_iter().map(|i| ns::track_of(ns::item(i, "yt"))).collect())
+        };
+        // A second song of an album means the rest will follow, so from then on they are read off the album's own page.
+        let album = want.album.map(|a| normalized(&format!("{a} {lead}"))).unwrap_or_default();
+        let again = !album.is_empty() && {
+            let mut albums = self.match_albums.held();
+            if albums.len() > 200 {
+                albums.clear();
+            }
+            let known = albums.contains_key(&album);
+            albums.entry(album.clone()).or_default();
+            known
+        };
+        if again {
+            if let Ok(Some(track)) = self.find_on_album(live, &album, want) {
+                return Ok(Some(track));
             }
         }
-        self.matches.put(key, None);
-        Ok(Ok(None))
+        let by_name = format!("{} {lead}", want.title).trim().to_string();
+        let mut queries = vec![by_name.clone(), want.title.trim().to_string()];
+        queries.dedup();
+        for query in queries.iter().filter(|q| !q.is_empty()) {
+            if let Some(track) = matching::best(search(query, ItemKind::Song)?, want) {
+                return Ok(Some(track));
+            }
+        }
+        if !again && !album.is_empty() {
+            if let Some(track) = self.find_on_album(live, &album, want)? {
+                return Ok(Some(track));
+            }
+        }
+        Ok(matching::upload(search(&by_name, ItemKind::Video)?, want))
+    }
+
+    /// `key` is the album's place in `match_albums`, which stays locked meanwhile: the album's other songs want the same answer.
+    fn find_on_album(&self, live: &Live, key: &str, want: &Wanted) -> std::result::Result<Option<Track>, ()> {
+        let mut albums = self.match_albums.held();
+        let tracks = match albums.get(key) {
+            Some(Some(tracks)) => tracks.clone(),
+            _ => {
+                let hits = self.match_gate.run(|| live.source.search(key, ItemKind::Album, 0)).map_err(drop)?;
+                let album = hits.iter().find(|i| matching::same_album(&i.title, i.subtitle.as_deref().unwrap_or_default(), want));
+                let tracks = match album {
+                    Some(a) => self.match_gate.run(|| live.source.page(ItemKind::Album, &a.id)).map_err(drop)?.tracks,
+                    None => vec![],
+                };
+                let tracks: Vec<Track> = tracks.into_iter().map(|t| ns::track(t, "yt")).collect();
+                albums.insert(key.into(), Some(tracks.clone()));
+                tracks
+            }
+        };
+        Ok(matching::on_album(tracks, want))
     }
 
     /// What a pasted link points at. Spotify and Apple links need no account: a public page names the song, which is
     /// then looked for in the enabled sources. When it isn't there, the answer is a query for the app to search.
     fn link(&self, text: &str) -> Result<Value> {
-        let l = links::parse(text).ok_or("Not a YouTube, Spotify or Apple Music link")?;
+        let mut l = links::parse(text).ok_or("Not a YouTube, Spotify or Apple Music link")?;
         if l.service == Service::YouTube {
             let live = self.registry.get("yt")?;
+            if l.id.starts_with('@') || l.id.contains('/') {
+                l.id = live.youtube.as_ref().ok_or_else(unsupported)?.channel(&l.id).ok_or("YouTube has no such channel")?;
+            }
             let item = if l.kind == ItemKind::Song {
                 ns::item_of(live.youtube.as_ref().ok_or_else(unsupported)?.song(&l.id).map_err(say)?)
             } else {
@@ -505,7 +553,11 @@ impl Engine {
 
     /// Asks every provider at once and hands `on` each answer as it arrives: its place in the user's order (the song's
     /// own server is 0), the provider and the text. `on` returning false ends it.
-    pub fn lyrics(&self, song: &Song, mut on: impl FnMut(usize, &str, String) -> bool) -> Result<()> {
+    pub fn lyrics(&self, song: &Song, on: impl FnMut(usize, &str, String) -> bool) -> Result<()> {
+        guard(|| self.each_lyrics(song, on))
+    }
+
+    fn each_lyrics(&self, song: &Song, mut on: impl FnMut(usize, &str, String) -> bool) -> Result<()> {
         let (source, raw) = self.split(&song.id)?;
         let prefs = self.store.prefs();
         // YouTube looks songs up by video, and must not be sent another source's id.
@@ -570,12 +622,12 @@ fn title(body: &Value) -> Result<&str> {
 
 /// The new playlist's id and how many songs it got. One song the service refuses fails the whole request, so then they are
 /// added one by one, leaving that one out.
-fn create(on: &dyn Playlists, title: &str, songs: &[String]) -> Result<(String, usize)> {
-    match on.create(title, songs) {
+fn create(on: &dyn Playlists, title: &str, description: &str, songs: &[String]) -> Result<(String, usize)> {
+    match on.create(title, description, songs) {
         Ok(id) => Ok((id, songs.len())),
         Err(e) if songs.is_empty() => Err(say(e)),
         Err(_) => {
-            let id = on.create(title, &[]).map_err(say)?;
+            let id = on.create(title, description, &[]).map_err(say)?;
             let added = songs.iter().filter(|s| on.add(&id, std::slice::from_ref(*s), false).is_ok()).count();
             Ok((id, added))
         }
@@ -594,20 +646,21 @@ fn writable(live: &Live) -> Result<&dyn Playlists> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serafin_sources::Held;
     use std::sync::Mutex;
 
     /// Refuses any request with the song "dead" in it.
     struct Picky(Mutex<Vec<String>>);
 
     impl Playlists for Picky {
-        fn create(&self, _: &str, songs: &[String]) -> serafin_sources::Result<String> {
+        fn create(&self, _: &str, _: &str, songs: &[String]) -> serafin_sources::Result<String> {
             self.add("new", songs, false).map(|_| "new".into())
         }
         fn add(&self, _: &str, songs: &[String], _: bool) -> serafin_sources::Result<()> {
             if songs.iter().any(|s| s == "dead") {
                 return Err(Error::Server("no such video".into()));
             }
-            self.0.lock().unwrap().extend_from_slice(songs);
+            self.0.held().extend_from_slice(songs);
             Ok(())
         }
         fn rename(&self, _: &str, _: &str) -> serafin_sources::Result<()> {
@@ -624,7 +677,7 @@ mod tests {
     #[test]
     fn a_dead_song_does_not_lose_the_playlist() {
         let p = Picky(Mutex::default());
-        assert_eq!(create(&p, "Mix", &["a".into(), "dead".into(), "b".into()]), Ok(("new".into(), 2)));
-        assert_eq!(*p.0.lock().unwrap(), ["a", "b"]);
+        assert_eq!(create(&p, "Mix", "", &["a".into(), "dead".into(), "b".into()]), Ok(("new".into(), 2)));
+        assert_eq!(*p.0.held(), ["a", "b"]);
     }
 }

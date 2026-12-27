@@ -8,6 +8,7 @@ use crate::app::{App, Route};
 use crate::data::{Detail, Item, Section, State, Track};
 use crate::gfx::*;
 use crate::menu::Target;
+use crate::page::{disc_breaks, DISC_H};
 use crate::theme::{oklch, Theme};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, Rect, Response, ScrollArea, Sense, Ui};
 
@@ -199,11 +200,14 @@ impl App {
             });
         }
         let peek = self.peek.clone();
-        let known = peek.as_ref().and_then(|i| i.thumbnail.clone());
+        let known = peek.as_ref().and_then(|i| i.thumbnail.clone()).or_else(|| self.data.radio_cover(id));
         let cover = match &loaded {
             Some((p, ..)) => p.item.thumbnail.clone(),
             None => known.clone(),
         };
+        if crate::data::is_radio(id) {
+            self.radio_hand_over(ui.ctx(), cover.as_deref());
+        }
         let (app_t, had_menu) = (self.t, self.ctx_menu.is_some());
         // From the picture that was tapped, while there is one: the page's own is the same at another address, and going over to
         // it would drop the colours until that has loaded too.
@@ -226,13 +230,13 @@ impl App {
                 let line = if h.round { h.sub.clone() } else { meta_line(&h.head, &h.sub) };
                 s.detail_hero(ui, left.with_min_y(rect.min.y), status_h, h.round, two, &p.item.title, cover.as_deref(), banner, &line, by, p.item.author_avatar.as_deref(), one, false);
                 let save = h.save.as_ref().map(|(k, sid, on)| (*k, sid.as_str(), *on));
-                s.detail_actions(ui, left, own.as_deref().map_or(&p.tracks[..], Vec::as_slice), save, (kind == "artists").then_some(id));
+                s.detail_actions(ui, left, own.as_deref().map_or(&p.tracks[..], Vec::as_slice), save, (kind == "artists").then_some(id), crate::data::is_radio(id).then_some(id));
             }
             None => {
                 let title = peek.as_ref().map_or("", |i| i.title.as_str());
                 let (by, line) = peek.as_ref().map_or((None, String::new()), |i| peek_lines(kind, i));
                 let one = if matches!(kind, "playlists" | "spotify") { id } else { "" };
-                s.detail_hero(ui, left.with_min_y(rect.min.y), status_h, kind == "artists", two, title, cover.as_deref(), None, &line, by.as_deref().map(|b| (b, None)), None, one, title.is_empty());
+                s.detail_hero(ui, left.with_min_y(rect.min.y), status_h, kind == "artists", two, title, cover.as_deref(), None, &line, by.as_deref().map(|b| (b, None)), peek.as_ref().and_then(|i| i.author_avatar.as_deref()), one, title.is_empty());
             }
         };
         if two {
@@ -351,7 +355,7 @@ impl App {
                 self.detail_hero(ui, rect, status_h, false, false, &track.title, track.thumbnail.as_deref(), None, "", None, None, "", true);
             } else {
                 self.detail_hero(ui, rect, status_h, false, false, &track.title, track.thumbnail.as_deref(), None, &meta_line("Single", &sub), by, None, "", false);
-                self.detail_actions(ui, rect, one, None, None);
+                self.detail_actions(ui, rect, one, None, None, None);
                 self.track_block(ui, rect, vp, one, "tracks", Some(by.map_or("", |b| b.0)));
             }
             ui.add_space(BOTTOM);
@@ -736,8 +740,8 @@ impl App {
     }
 
     /// The page's actions in one tray, shaped like the dock: Play fills what the other two leave. They are Shuffle and
-    /// Favourite (an artist's Discography). While one of the page's own songs is up, Play is its play and pause.
-    fn detail_actions(&mut self, ui: &mut Ui, rect: Rect, playable: &[Track], save: Option<(&'static str, &str, bool)>, discography: Option<&str>) {
+    /// Favourite (an artist's Discography; a radio has Save and Refresh). While one of the page's own songs is up, Play is its play and pause.
+    fn detail_actions(&mut self, ui: &mut Ui, rect: Rect, playable: &[Track], save: Option<(&'static str, &str, bool)>, discography: Option<&str>, radio: Option<&str>) {
         const H: f32 = 56.;
         const IN: f32 = 5.;
         let t = self.t;
@@ -748,15 +752,28 @@ impl App {
         let ours = !playable.is_empty() && self.pl.song().is_some() && playable.iter().any(|x| self.pl.is_current(x));
         let on = ours && self.pl.playing;
         let side = H - 2. * IN;
+        let can_keep = radio.is_some() && self.radio_target(playable).is_some();
+        let refreshing = radio.is_some_and(|id| self.data.refreshing_radio(id));
+        let saving = radio.is_some_and(|id| self.data.saving_radio(id));
         let mut x = tray.max.x - IN - side / 2.;
         let mut button = |key: &str, ic: &'static str, ink: Color32| {
             let c = pos2(x, tray.center().y);
             x -= side + 4.;
             let (hit, gel) = liquid::plain_press_button(ui, &t, ("detail-btn", key), Rect::from_center_size(c, vec2(side, side)), side / 2., Color32::TRANSPARENT, false);
-            icon_scaled(ui, ic, gel.rect.center(), 22., gel.scale, ink);
+            let c = gel.rect.center();
+            match key {
+                "refresh" => crate::page::turning_icon(ui, radio.unwrap_or(""), ic, c, 22., gel.scale, ink, refreshing),
+                "keep" if saving => crate::page::spinner(ui.painter(), c, 10., ui.input(|i| i.time) as f32, ink),
+                _ => icon_scaled(ui, ic, c, 22., gel.scale, ink),
+            }
             hit.clicked()
         };
         let (mut toggle_save, mut open_disc) = (false, false);
+        let (mut keep, mut refresh) = (false, false);
+        if radio.is_some() {
+            refresh = button("refresh", icon!("refresh"), t.tx);
+            keep = button("keep", icon!("msave"), if can_keep { t.tx } else { t.tf });
+        }
         if let Some((_, _, saved)) = save {
             toggle_save = button("save", if saved { icon!("starf") } else { icon!("star") }, if saved { t.ax } else { t.tx });
         } else if discography.is_some() {
@@ -787,6 +804,16 @@ impl App {
         }
         if let (true, Some((k, sid, saved))) = (toggle_save, save) {
             self.data.save(ui.ctx(), k, sid, !saved);
+        }
+        if let Some(id) = radio {
+            if refresh {
+                self.data.refresh_radio(ui.ctx(), id);
+            }
+            if keep && can_keep && !saving {
+                self.save_radio(ui.ctx(), id);
+            } else if keep && !can_keep {
+                crate::toast::info("Sign in to a service that can keep playlists");
+            }
         }
         if let (true, Some(id)) = (open_disc, discography) {
             self.open(Route::Discography, Some(("discography", id.to_string())));
@@ -905,10 +932,20 @@ impl App {
     /// `tracks` as swipe rows, only the visible ones drawn; a tap plays the list from there.
     pub(crate) fn track_block(&mut self, ui: &mut Ui, rect: Rect, vp: Rect, tracks: &[Track], key: &str, album: Option<&str>) {
         let (rh, _) = self.row_metrics();
-        let (_, body) = ui.allocate_space(vec2(rect.width(), tracks.len() as f32 * rh));
+        // Only an album is split by disc.
+        let breaks = album.map_or_else(Vec::new, |_| disc_breaks(tracks));
+        let extra = breaks.len() as f32 * DISC_H;
+        let (_, body) = ui.allocate_space(vec2(rect.width(), tracks.len() as f32 * rh + extra));
         let mut play = None;
-        for n in visible_rows(ui, vp, body, rh, tracks.len()) {
-            let row = Rect::from_min_size(pos2(rect.min.x + PAD, body.min.y + n as f32 * rh), vec2(rect.width() - 2. * PAD, rh));
+        let seen = visible_rows(ui, vp, body, rh, tracks.len());
+        // Dividers push rows down, so earlier ones than the range says can be on screen.
+        for n in seen.start.saturating_sub((extra / rh).ceil() as usize)..seen.end {
+            let above = breaks.partition_point(|&b| b <= n) as f32 * DISC_H;
+            let row = Rect::from_min_size(pos2(rect.min.x + PAD, body.min.y + n as f32 * rh + above), vec2(rect.width() - 2. * PAD, rh));
+            if breaks.binary_search(&n).is_ok() {
+                let head = Rect::from_min_size(row.min - vec2(0., DISC_H), vec2(row.width(), DISC_H));
+                self.disc_divider(&mut App::region(ui, head), tracks[n].disc.unwrap_or(0), (head.min.x, head.max.x));
+            }
             let tr = &tracks[n];
             let lead = album.map(|_| tr.track_no.unwrap_or(n as u32 + 1));
             // The album's own artist is on the page already, so a row names one only when it is somebody else.

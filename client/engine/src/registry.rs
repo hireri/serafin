@@ -1,5 +1,7 @@
 //! The configured sources: their order (also which copy of a duplicate wins), and turning configs into live ones.
 
+use serafin_sources::Held;
+use crate::resolver::Resolver;
 use crate::store::{Creds, SourceConfig, Store};
 use crate::syncplay::SyncPlay;
 use crate::{say, Java, Result};
@@ -122,13 +124,15 @@ pub struct Registry {
     http: ureq::Agent,
     java: Arc<Java>,
     helper: PathBuf,
+    resolver: Option<Arc<Resolver>>,
     live: Mutex<HashMap<String, Arc<Live>>>,
     tested: Mutex<HashMap<String, Tested>>,
 }
 
 impl Registry {
     pub fn new(store: Arc<Store>, http: ureq::Agent, java: Arc<Java>, helper: PathBuf) -> Self {
-        Self { store, http, java, helper, live: Default::default(), tested: Default::default() }
+        let resolver = Resolver::find(&helper).map(Arc::new);
+        Self { store, http, java, resolver, helper, live: Default::default(), tested: Default::default() }
     }
 
     /// Every source in order; YouTube Music is always among them.
@@ -167,12 +171,12 @@ impl Registry {
 
     /// Also for a source that is off, which only the settings and sign-in pages may ask for.
     pub fn live(&self, c: &SourceConfig) -> Result<Arc<Live>> {
-        if let Some(l) = self.live.lock().unwrap().get(&c.id) {
+        if let Some(l) = self.live.held().get(&c.id) {
             return Ok(l.clone());
         }
         let l = Arc::new(self.build(c)?);
         // Another thread may have built it meanwhile; everyone must share one, as it holds the session.
-        Ok(self.live.lock().unwrap().entry(c.id.clone()).or_insert(l).clone())
+        Ok(self.live.held().entry(c.id.clone()).or_insert(l).clone())
     }
 
     /// The proxy is for YouTube only: a server at home must stay reachable.
@@ -192,8 +196,15 @@ impl Registry {
                 config.secret = self.store.creds()?.youtube.map(|y| y.to_string());
                 let (language, country) = crate::settings::locale(&self.store.prefs());
                 let java = self.java.clone();
+                let resolver = self.resolver.clone();
+                let (store, via) = (self.store.clone(), self.youtube_http()?);
+                let proxy = crate::settings::proxy(&self.store.prefs());
                 let resolve = Box::new(move |id: &str| {
-                    let s = (java.call)("GET", &format!("/stream/{}", crate::enc(id)), None).map_err(Error::Server)?;
+                    let s = match &resolver {
+                        Some(r) => r.resolve(stream_request(&store, id, proxy.as_deref()).map_err(Error::Server)?, &via),
+                        None => (java.call)("GET", &format!("/stream/{}", crate::enc(id)), None),
+                    }
+                    .map_err(Error::Server)?;
                     Ok(Playback::Http(http_stream(&s)))
                 });
                 let yt = Arc::new(YouTube::new(config, self.youtube_http()?, resolve, Options { language, country, ..Default::default() }));
@@ -221,7 +232,11 @@ impl Registry {
             "bandcamp" => Arc::new(Bandcamp::new(config, http)),
             "soundcloud" => {
                 let sc = SoundCloud::new(config, http);
-                Arc::new(if self.helper.is_file() { sc.with_browser(self.helper.clone()) } else { sc })
+                Arc::new(match &self.java.web {
+                    Some(web) => sc.with_web(web.clone()),
+                    None if self.helper.is_file() => sc.with_browser(self.helper.clone()),
+                    None => sc,
+                })
             }
             _ => return Err("Unknown kind of source".into()),
         };
@@ -230,14 +245,14 @@ impl Registry {
 
     /// Forgets the live source, to be built again from its config.
     pub fn drop(&self, id: &str) {
-        let old = self.live.lock().unwrap().remove(id);
-        self.tested.lock().unwrap().remove(id);
+        let old = self.live.held().remove(id);
+        self.tested.held().remove(id);
         drop(old);
     }
 
     pub fn status(&self, c: &SourceConfig) -> Value {
         let live = self.live(c).ok();
-        let tested = self.tested.lock().unwrap().get(&c.id).cloned();
+        let tested = self.tested.held().get(&c.id).cloned();
         let status = tested.as_ref().map_or("unchecked", |t| if t.ok { "ok" } else { "error" });
         let t = tested.unwrap_or_default();
         json!({
@@ -258,7 +273,7 @@ impl Registry {
     pub fn test(&self, id: &str) -> Result<Value> {
         let live = self.live(&self.config(id)?)?;
         let t = test(&*live.source);
-        self.tested.lock().unwrap().insert(id.into(), t.clone());
+        self.tested.held().insert(id.into(), t.clone());
         Ok(t.json())
     }
 
@@ -377,6 +392,19 @@ pub fn agent() -> ureq::AgentBuilder {
 }
 
 /// The daemon's answer to `/stream`.
+/// What `serafin-resolver` needs for one song, read now so a sign-in or setting change applies to the next one.
+fn stream_request(store: &Store, id: &str, proxy: Option<&str>) -> crate::Result<Value> {
+    let prefs = store.prefs();
+    let (language, country) = crate::settings::locale(&prefs);
+    let mut r = store.creds()?.youtube.filter(Value::is_object).unwrap_or_else(|| serde_json::json!({}));
+    r["videoId"] = id.into();
+    r["quality"] = prefs.str("audioQuality").unwrap_or("AUTO").into();
+    r["language"] = language.into();
+    r["country"] = country.into();
+    r["proxy"] = proxy.into();
+    Ok(r)
+}
+
 fn http_stream(s: &Value) -> HttpStream {
     let num = |k: &str| s[k].as_u64().and_then(|n| u32::try_from(n).ok());
     HttpStream {

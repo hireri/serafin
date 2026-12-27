@@ -110,31 +110,31 @@ impl App {
     /// [`thumb_g`](Self::thumb_g); `badge` marks a playlist with a cover of its own (see [`list_badge`]): a gradient with that icon.
     pub fn thumb_l(&self, ui: &egui::Ui, url: Option<&str>, rect: Rect, r: f32, gray: bool, badge: Option<&'static str>) {
         let side = rect.width().min(rect.height());
+        // A radio's cover has a plainer drawing for list rows.
+        let small = url.filter(|u| side <= 64. && u.starts_with("file://")).and_then(crate::radio_cover::small_of);
+        let url = small.as_deref().or(url);
         if let Some(cover) = badge {
             let (from, to, at) = self.theme_anim;
             let k = ((ui.ctx().input(|i| i.time) - at) / 0.5).clamp(0., 1.) as f32;
-            let img = |uri| Image::new(uri).fit_to_exact_size(rect.size()).corner_radius(rad(r));
-            // Fades from the colours it left to the ones it is going to, in step with the rest of the theme blend.
-            if k < 1. && from.ax != to.ax {
-                img(list_cover(ui.ctx(), &from, 0, cover)).paint_at(ui, rect);
-                img(list_cover(ui.ctx(), &to, 1, cover)).tint(Color32::WHITE.gamma_multiply(k * k * (3. - 2. * k))).paint_at(ui, rect);
-            } else {
-                img(list_cover(ui.ctx(), &to, 1, cover)).paint_at(ui, rect);
-            }
+            // Blends from the colours it left to the ones it is going to, in step with the rest of the theme blend.
+            crate::gfx::paint_list_cover(ui, &from, &to, k * k * (3. - 2. * k), cover, rect, rad(r));
             crate::gfx::glint(ui, rect, rad(r), Color32::WHITE);
             let fg = self.t.on_ax;
             let s = side / 256.;
+            // One rendering for every size: the cover grows and shrinks on its way in and out of its page.
+            let base = 200. / ui.ctx().pixels_per_point();
+            let icon = |uri, at, size: f32| icon_scaled(ui, uri, at, base, size / base, fg);
             if cover == LIKED_COVER {
-                icon(ui, icon!("starf"), rect.center(), side * 0.5, fg);
+                icon(icon!("starf"), rect.center(), side * 0.5);
             } else if side >= 96. {
                 // The title only where it can be read; small slots keep just the broken link.
                 let o = rect.min;
-                icon(ui, icon!("linkbrk"), o + vec2(45., 58.) * s, 50. * s, fg);
+                icon(icon!("linkbrk"), o + vec2(45., 58.) * s, 50. * s);
                 for (y, line) in [(39., "Offline"), (77., "Music")] {
                     ui.painter().text(o + vec2(80., y) * s, Align2::LEFT_CENTER, line, font_w(34. * s, Weight::Bold), fg);
                 }
             } else {
-                icon(ui, icon!("linkbrk"), rect.min + vec2(0.27, 0.28) * side, side * 0.36, fg);
+                icon(icon!("linkbrk"), rect.min + vec2(0.27, 0.28) * side, side * 0.36);
             }
         } else {
             return crate::gfx::paint_slot(ui, url, rect, rad(r), gray);
@@ -148,9 +148,17 @@ impl App {
     pub fn avatar(&self, ui: &egui::Ui, url: Option<&str>, c: egui::Pos2, r: f32, name: Option<&str>) {
         let p = ui.painter();
         p.circle_filled(c, r, self.t.axc);
-        p.text(c, Align2::CENTER_CENTER, name.and_then(|n| n.chars().next()).unwrap_or('?').to_uppercase().to_string(), font_w(r * 0.75, Weight::Semi), self.t.tx);
+        // Serafin itself, as the author of its radios.
+        if url == Some(icon!("serafin")) {
+            return icon(ui, icon!("serafin"), c, r * 1.5, self.t.ax);
+        }
+        let size = vec2(r * 2., r * 2.);
+        // Not under a picture that is there: it would show through one that is fading.
+        if url.is_none_or(|u| cover_shown(ui.ctx(), u, size) < 1.) {
+            p.text(c, Align2::CENTER_CENTER, name.and_then(|n| n.chars().next()).unwrap_or('?').to_uppercase().to_string(), font_w(r * 0.75, Weight::Semi), self.t.tx);
+        }
         if let Some(u) = url {
-            paint_cover(ui, u, Rect::from_center_size(c, vec2(r * 2., r * 2.)), rad(r), Color32::WHITE);
+            paint_cover(ui, u, Rect::from_center_size(c, size), rad(r), Color32::WHITE);
         }
     }
 
@@ -438,8 +446,8 @@ impl App {
             return self.wall(ui, card, top, &items, "shelf");
         }
         let d = self.data.clone();
-        let g = d.home.lock();
-        let State::Ready(secs) = &*g else { return self.wall_skeleton(ui, card, top) };
+        let g = d.home.lock().clone();
+        let State::Ready(secs) = &g else { return self.wall_skeleton(ui, card, top) };
         let kind = CHIPS[self.home_chip].1;
         let items: Vec<&Item> = secs.iter().filter(|s| s.title == title).flat_map(|s| &s.items).filter(|i| kind.is_empty() || i.r#type == kind).collect();
         self.wall(ui, card, top, &items, "shelf");
@@ -801,8 +809,8 @@ impl App {
     pub fn home_page(&mut self, ui: &mut egui::Ui, card: Rect, top: f32) {
         let user = self.home_prep(ui);
         let d = self.data.clone();
-        let g = d.home.lock();
-        match &*g {
+        let g = d.home.lock().clone();
+        match &g {
             State::Ready(s) => self.home_feed(ui, card, top, s, user.as_ref()),
             State::Failed(e) => {
                 let y = self.home_head(ui, card, top + self.page_top_inset(), user.as_ref());
@@ -1556,7 +1564,10 @@ impl App {
             self.avatar(ui, pic.as_deref(), pos2(row.min.x + 36., cy), 20., who);
             let import = svc == "spotify" && s.logged_in;
             let tx = row.min.x + 68.;
-            let tw = row.width() - if import { 380. } else { 220. };
+            // A phone has no room for the long label beside the account's name.
+            let import_text = if row.width() < 480. { "Import" } else { "Import playlists" };
+            let import_w = text_w(&p, import_text, font_w(13., Weight::Semi)) + 32.;
+            let tw = row.width() - if import { 136. + import_w + 52. } else { 220. };
             trunc(&p, pos2(tx, cy - 9.), tw, label, font_w(14., Weight::Semi), t.tx);
             let line = match (who, &s.error) {
                 (Some(n), _) if s.logged_in => format!("Signed in as {n}{}", if s.premium == Some(false) { " · Free account" } else { "" }),
@@ -1570,11 +1581,10 @@ impl App {
             let b = Rect::from_center_size(pos2(row.max.x - 16. - bw / 2., cy), vec2(bw, 36.));
             let r = ui.interact(b, ui.scope_id().with(("acct", svc)), egui::Sense::click());
             if import {
-                let iw = text_w(&p, "Import playlists", font_w(13., Weight::Semi)) + 32.;
-                let ib = Rect::from_center_size(pos2(b.min.x - 8. - iw / 2., cy), vec2(iw, 36.));
+                let ib = Rect::from_center_size(pos2(b.min.x - 8. - import_w / 2., cy), vec2(import_w, 36.));
                 let ir = ui.interact(ib, ui.scope_id().with("import"), egui::Sense::click());
                 p.rect_filled(ib, rad(18.), if ir.hovered() { t.s3.lerp_to_gamma(t.tx, 0.1) } else { t.s3 });
-                p.text(ib.center(), Align2::CENTER_CENTER, "Import playlists", font_w(13., Weight::Semi), t.tx);
+                p.text(ib.center(), Align2::CENTER_CENTER, import_text, font_w(13., Weight::Semi), t.tx);
                 if ir.hovered() {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
@@ -1830,6 +1840,7 @@ pub fn source_icon(src: &str) -> Option<&'static str> {
         "" => None,
         "spotify" => Some(icon!("mspot")),
         "jellyfin" => Some(icon!("src-jellyfin")),
+        "navidrome" => Some(icon!("src-navidrome")),
         "soundcloud" => Some(icon!("src-soundcloud")),
         "bandcamp" => Some(icon!("src-bandcamp")),
         _ => Some(icon!("src-generic")),

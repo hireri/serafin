@@ -63,12 +63,12 @@ impl History {
         let dt = self.last.replace(now).map_or(0., |l| (now - l).as_secs_f32());
         // A Spotify song played directly has no YouTube id; its own id still counts for the log.
         let Some((song, vid)) = song.map(|s| (s, key(s))).filter(|(_, v)| !v.is_empty()) else {
-            self.leave();
+            self.leave(None);
             return;
         };
         let repeated = self.vid == vid && dur > 0. && self.pos >= dur - END_SLACK && pos < self.pos - END_SLACK;
         if self.vid != vid || repeated {
-            self.leave();
+            self.leave(Some(song.source()));
             (self.vid, self.track, self.provider, self.played, self.sent, self.pos) = (vid.into(), song.track(), !matches!(song.source(), "yt" | crate::local::SOURCE), 0., false, pos);
             if let Some((_, played, sent)) = self.seed.take().filter(|(v, ..)| v == vid) {
                 (self.played, self.sent) = (played, sent);
@@ -89,7 +89,7 @@ impl History {
             }
             return;
         }
-        if playing && !self.started {
+        if playing && !self.started && self.played >= crate::scrobble::SETTLE {
             (self.started, self.was_playing, self.since_progress) = (true, true, 0.);
             send(format!("/music/played/{vid}?state=start&pos={pos:.1}"), true);
         } else if self.started {
@@ -110,7 +110,7 @@ impl History {
         if !self.sent && self.played >= need {
             self.sent = true;
             let at = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64 - (self.played * 1000.) as i64);
-            send(format!("/music/played/{vid}?state=finish&pos={:.1}&at={at}", self.pos), true);
+            send(format!("/music/played/{vid}?state=finish&pos={:.1}&len={:.1}&at={at}", self.pos, dur.max(self.pos)), true);
             self.log();
         }
     }
@@ -138,9 +138,9 @@ impl History {
         });
     }
 
-    /// The song ended or changed. A provider song that started is reported stopped at its position (Jellyfin ends its session there).
-    fn leave(&mut self) {
-        if self.provider && self.started {
+    /// The song ended or changed. The next song of the same source takes its place there; otherwise it is reported stopped.
+    fn leave(&mut self, next: Option<&str>) {
+        if self.provider && self.started && next != Some(self.track.source.as_str()) {
             send(format!("/music/played/{}?state=stop&pos={:.1}", self.vid, self.pos), true);
         }
         (self.started, self.seek_wait) = (false, None);
@@ -239,7 +239,7 @@ fn send(path: String, retry: bool) {
 
 /// Report the song the app is closing on as stopped, then wait (briefly) for queued reports to go out.
 pub fn flush(h: &mut History) {
-    h.leave();
+    h.leave(None);
     let (ack, done) = channel();
     if queue().send(Msg::Flush(ack)).is_ok() {
         let _ = done.recv_timeout(Duration::from_secs(10));

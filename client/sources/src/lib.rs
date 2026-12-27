@@ -10,9 +10,24 @@ pub mod navidrome;
 pub mod soundcloud;
 pub mod spotify;
 pub mod youtube;
+
+/// `lock()` that carries on after a thread crashed while holding it, so one crash doesn't become one on every later call.
+pub trait Held<T> {
+    fn held(&self) -> std::sync::MutexGuard<'_, T>;
+}
+
+impl<T> Held<T> for std::sync::Mutex<T> {
+    fn held(&self) -> std::sync::MutexGuard<'_, T> {
+        self.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
 mod types;
 
 pub use types::*;
+
+/// A page in the host's own browser: `(url, script, repeat every ms, timeout ms)`. The script runs after the page loads and
+/// hands its result to `W.done(string)`; `None` when none came.
+pub type Web = dyn Fn(&str, &str, u64, u64) -> Option<String> + Send + Sync;
 
 pub trait Source: Send + Sync {
     /// Connectivity and credentials check; may sign in again.
@@ -105,8 +120,8 @@ pub trait Favorites {
 }
 
 pub trait Playlists {
-    /// Returns the new playlist's id.
-    fn create(&self, title: &str, tracks: &[String]) -> Result<String>;
+    /// Returns the new playlist's id. An empty `description` is none.
+    fn create(&self, title: &str, description: &str, tracks: &[String]) -> Result<String>;
     fn rename(&self, id: &str, title: &str) -> Result<()>;
     fn delete(&self, id: &str) -> Result<()>;
     /// `top` puts the songs at the start instead of the end.

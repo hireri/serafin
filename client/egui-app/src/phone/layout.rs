@@ -122,6 +122,25 @@ fn insets(_: &Context) -> (f32, f32) {
     (34., 24.)
 }
 
+/// The radius of the screen's corners in points, 0 when square. Cached like the insets.
+#[cfg(target_os = "android")]
+pub fn corner(ctx: &Context) -> f32 {
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    static C: Mutex<Option<(Instant, f32)>> = Mutex::new(None);
+    let mut c = C.lock().unwrap();
+    if c.is_none_or(|(t, _)| t.elapsed() > Duration::from_secs(1)) {
+        *c = Some((Instant::now(), crate::android::corner_px()));
+    }
+    c.unwrap().1 / ctx.pixels_per_point()
+}
+
+/// The dev phone's (Pixel 9).
+#[cfg(not(target_os = "android"))]
+pub fn corner(_: &Context) -> f32 {
+    38.
+}
+
 /// Visual check of everything in this module, shown with `SERAFIN_PHONE_GALLERY=layout`.
 pub fn gallery(ui: &mut Ui, t: &Theme, full: Rect) {
     let m = metrics(ui.ctx(), full);

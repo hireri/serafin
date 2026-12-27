@@ -252,7 +252,9 @@ pub fn paint(ui: &Ui, rect: Rect, pcm: &[f32], opacity: f32, radius: f32) {
     let shown = ((4. - (now - deck.since)) / 1.).clamp(0., 1.) as f32;
     if shown > 0. {
         let name = deck.list[deck.cur].file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        p.text(pos2(rect.min.x + 16., rect.min.y + 118.), Align2::LEFT_TOP, name, FontId::proportional(12.), Color32::WHITE.gamma_multiply(0.8 * shown * opacity));
+        // Under the song's title, which sits lower on a phone.
+        let y = rect.min.y + if crate::phone::is_phone() { 160. } else { 125. };
+        crate::gfx::trunc(p, pos2(rect.min.x + 16., y), rect.width() - 32., &name, FontId::proportional(12.), Color32::WHITE.gamma_multiply(0.8 * shown * opacity));
     }
     ctx.request_repaint_after(Duration::from_millis(1000 / fps as u64));
 }

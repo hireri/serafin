@@ -356,9 +356,14 @@ impl Favorites for Navidrome {
 }
 
 impl Playlists for Navidrome {
-    fn create(&self, title: &str, tracks: &[String]) -> Result<String> {
+    fn create(&self, title: &str, description: &str, tracks: &[String]) -> Result<String> {
         let r = self.call_many("createPlaylist", ("name", title), "songId", tracks)?;
-        str_of(&r["playlist"], "id").ok_or_else(|| Error::Server("Navidrome returned no playlist id".into()))
+        let id = str_of(&r["playlist"], "id").ok_or_else(|| Error::Server("Navidrome returned no playlist id".into()))?;
+        if !description.is_empty() {
+            // Best effort: the playlist exists either way.
+            let _ = self.call("updatePlaylist", &[("playlistId", &id), ("comment", description)]);
+        }
+        Ok(id)
     }
 
     fn rename(&self, id: &str, title: &str) -> Result<()> {
@@ -457,7 +462,7 @@ impl Lyrics for Navidrome {
 /// now-playing just expires.
 impl Reporter for Navidrome {
     fn report(&self, id: &str, event: Play) -> Result<()> {
-        if let Play::Finish { at } = event {
+        if let Play::Finish { at, .. } = event {
             let at = at.to_string();
             let mut params = vec![("id", id), ("submission", "true")];
             if at != "0" {

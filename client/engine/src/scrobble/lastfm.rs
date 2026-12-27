@@ -1,4 +1,6 @@
+use serafin_sources::Held;
 use super::Play;
+use serafin_sources::Web;
 use crate::store::{self, AppKey, Pref, Store};
 use crate::{enc, say, Result};
 use md5::{Digest, Md5};
@@ -23,6 +25,8 @@ pub struct LastFm {
     http: ureq::Agent,
     /// `serafin-login`, whose webview can read the profile picture; the API no longer has it.
     helper: PathBuf,
+    /// The host's own browser (Android), used instead of the helper.
+    web: Option<Arc<Web>>,
     #[doc(hidden)]
     pub api: String,
     /// The request token of the running sign-in.
@@ -37,8 +41,8 @@ pub(super) fn shown(message: Option<&str>) -> Option<String> {
 
 /// Every method but `start` and the three that send returns the same object as `get`.
 impl LastFm {
-    pub fn new(store: Arc<Store>, http: ureq::Agent, helper: PathBuf) -> Self {
-        Self { store, http, helper, api: API.into(), pending: Mutex::new(None), avatar_tried: AtomicBool::new(false) }
+    pub fn new(store: Arc<Store>, http: ureq::Agent, helper: PathBuf, web: Option<Arc<Web>>) -> Self {
+        Self { store, http, helper, web, api: API.into(), pending: Mutex::new(None), avatar_tried: AtomicBool::new(false) }
     }
 
     /// The user's own key wins over the environment, which wins over `lastfm.properties`, which wins over the built-in one.
@@ -98,16 +102,29 @@ impl LastFm {
         }))
     }
 
-    /// The profile page sits behind a browser challenge, so the login helper's webview reads the picture; once per sign-in.
+    /// The profile page sits behind a browser challenge, so a webview (the host's, or the login helper's) reads the picture;
+    /// once per sign-in.
     fn refresh_avatar(&self, user: &str) {
-        if !self.helper.is_file() || self.avatar_tried.swap(true, Ordering::SeqCst) {
+        if (self.web.is_none() && !self.helper.is_file()) || self.avatar_tried.swap(true, Ordering::SeqCst) {
             return;
         }
-        let (store, helper, user) = (self.store.clone(), self.helper.clone(), user.to_string());
+        let (store, helper, web, user) = (self.store.clone(), self.helper.clone(), self.web.clone(), user.to_string());
         std::thread::spawn(move || {
-            let run = std::process::Command::new(helper).args(["lastfm-avatar", &user]).env("METROLIST_DATA", &store.dir).output();
-            let Some(out) = run.ok().filter(|o| o.status.success()) else { return eprintln!("last.fm avatar: the helper failed") };
-            let url = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            let url = match web {
+                Some(web) => {
+                    let name: String = user.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-')).collect();
+                    let script = r#"(()=>{const m=document.querySelector('meta[property="og:image"]');if(m&&m.content)W.done(m.content)})()"#;
+                    web(&format!("https://www.last.fm/user/{name}"), script, 1000, 30_000)
+                }
+                None => std::process::Command::new(helper)
+                    .args(["lastfm-avatar", &user])
+                    .env("METROLIST_DATA", &store.dir)
+                    .output()
+                    .ok()
+                    .filter(|o| o.status.success())
+                    .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()),
+            };
+            let Some(url) = url else { return eprintln!("last.fm avatar: no picture came") };
             if url.starts_with("https://") {
                 let saved = store.update(|c| {
                     if let Some(l) = c.lastfm.as_mut().filter(|l| l.username == user) {
@@ -122,7 +139,7 @@ impl LastFm {
     }
 
     fn forget(&self) {
-        *self.pending.lock().unwrap() = None;
+        *self.pending.held() = None;
         self.avatar_tried.store(false, Ordering::SeqCst);
     }
 
@@ -172,12 +189,12 @@ impl LastFm {
         }
         let (_, reply) = self.call("auth.getToken", &[])?;
         let token = reply["token"].as_str().ok_or_else(|| shown(reply["message"].as_str()).unwrap_or_else(|| say("Last.fm is unreachable")))?;
-        *self.pending.lock().unwrap() = Some(token.to_string());
+        *self.pending.held() = Some(token.to_string());
         Ok(json!({ "url": format!("https://www.last.fm/api/auth/?api_key={}&token={}", enc(&key), enc(token)) }))
     }
 
     pub fn finish(&self) -> Result<Value> {
-        let token = self.pending.lock().unwrap().clone().ok_or("Start the sign-in first")?;
+        let token = self.pending.held().clone().ok_or("Start the sign-in first")?;
         let unconfirmed = "Last.fm has not confirmed the sign-in yet: approve it in your browser, then try again";
         let (_, reply) = self.call("auth.getSession", &[("token", token)]).map_err(|_| say(unconfirmed))?;
         let (Some(session), Some(username)) = (reply["session"]["key"].as_str(), reply["session"]["name"].as_str()) else {

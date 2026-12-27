@@ -130,7 +130,11 @@ impl App {
         let ws: Vec<f32> = labels.iter().map(|l| text_w(ui.painter(), l, font(14.)) + 36.).collect();
         let total = ws.iter().sum::<f32>() + 8. * labels.len().saturating_sub(1) as f32 + 2. * PAD;
         let off = hscroll(ui, ui.scope_id().with(("chips", key)), row, total, false);
-        let bed = super::layout::across(ui, row);
+        let mut bed = super::layout::across(ui, row);
+        // Something else is on the row's right (search's source button): stop there instead of running under it.
+        if rect.max.x < ui.max_rect().max.x - 1. {
+            bed.max.x = bed.max.x.min(rect.max.x);
+        }
         let p = ui.painter().with_clip_rect(bed.expand2(vec2(0., 16.)).intersect(ui.clip_rect()));
         let (mut x, mut sel) = (row.min.x + PAD - off, current);
         for (i, l) in labels.iter().enumerate() {
@@ -541,8 +545,8 @@ impl App {
         if pr.triggered {
             d.home.refresh(ui.ctx(), self.home_loader());
         }
-        let g = d.home.lock();
-        let secs: Option<&[Section]> = match &*g {
+        let g = d.home.lock().clone();
+        let secs: Option<&[Section]> = match &g {
             State::Ready(s) => Some(s),
             _ => None,
         };
@@ -563,7 +567,7 @@ impl App {
             let (from, y) = (mark(ui), ui.cursor().min.y);
             self.phone_home_head(ui, rect, user.as_ref());
             crate::onboarding::settle(ui, from, Rect::from_x_y_ranges(rect.x_range(), y..=ui.cursor().min.y));
-            match &*g {
+            match &g {
                 State::Failed(e) => {
                     let (_, r) = ui.allocate_space(vec2(rect.width(), 60.));
                     trunc(ui.painter(), pos2(rect.min.x + PAD, r.center().y), rect.width() - 2. * PAD, e, font(13.), self.t.tf);

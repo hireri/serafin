@@ -1,5 +1,6 @@
 //! Every counted play, one JSON line each (`plays.jsonl`), for the History & stats page.
 
+use serafin_sources::Held;
 use crate::store::now_ms;
 use crate::{say, Result};
 use serafin_sources::Track;
@@ -30,16 +31,16 @@ impl PlayLog {
 
     /// Oldest first. A line cut short by a crash is skipped.
     pub fn all(&self) -> Vec<Entry> {
-        read(&self.file.lock().unwrap())
+        read(&self.file.held())
     }
 
     pub fn add(&self, track: Track) -> Result<()> {
-        append(&self.file.lock().unwrap(), &[Entry { at: now_ms(), track, dev: None }])
+        append(&self.file.held(), &[Entry { at: now_ms(), track, dev: None }])
     }
 
     /// Adds the plays not logged yet, and says how many there were.
     pub fn import(&self, plays: Vec<Entry>) -> Result<usize> {
-        let file = self.file.lock().unwrap();
+        let file = self.file.held();
         let mut seen: HashSet<(u64, String)> = read(&file).into_iter().map(|e| (e.at, e.track.id)).collect();
         let fresh: Vec<Entry> = plays.into_iter().filter(|e| seen.insert((e.at, e.track.id.clone()))).collect();
         append(&file, &fresh)?;

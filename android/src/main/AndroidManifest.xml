@@ -17,7 +17,8 @@
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
     <application android:name=".SerafinApp" android:label="Serafin" android:icon="@mipmap/ic_launcher_metal" android:appCategory="audio" android:usesCleartextTraffic="true">
         <activity android:name=".SerafinActivity" android:exported="true"
-            android:configChanges="orientation|keyboardHidden|screenSize|screenLayout|uiMode|density"
+            android:configChanges="orientation|keyboardHidden|screenSize|smallestScreenSize|screenLayout|uiMode|density"
+            android:supportsPictureInPicture="true"
             android:launchMode="singleTask"
             android:enableOnBackInvokedCallback="true">
             <meta-data android:name="android.app.lib_name" android:value="serafin_app" />
@@ -27,6 +28,7 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="serafin" android:host="pair" />
                 <data android:scheme="serafin" android:host="join" />
+                <data android:scheme="serafin" android:host="discord" />
             </intent-filter>
             <intent-filter android:autoVerify="true">
                 <action android:name="android.intent.action.VIEW" />

@@ -21,6 +21,11 @@ enum Ev {
     Loaded(String),
     YtScript(String),
     Reply(String),
+    /// What the daemon said to the credentials.
+    Posted(Result<(), String>),
+    /// Spotify's page was approved, or its helper is done.
+    Approved,
+    Ended,
 }
 
 /// Tells the window manager this is a small dialog, not a tiled app window: a fixed size (what Wayland compositors key on) plus the dialog hint (X11 window managers).
@@ -168,6 +173,65 @@ fn lastfm_avatar(user: &str) -> ! {
     });
 }
 
+/// Shows the page that `spotify::sign_in`, run as a process of its own, waits for approval on. Ends with its exit code.
+pub fn spotify() -> ! {
+    use std::io::BufRead;
+    let started = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).arg("spotify-approve").stdout(std::process::Stdio::piped()).spawn());
+    let mut child = started.unwrap_or_else(|e| {
+        eprintln!("spotify sign-in: {e}");
+        std::process::exit(1)
+    });
+    let mut lines = std::io::BufReader::new(child.stdout.take().unwrap()).lines().map_while(Result::ok);
+    let Some(page) = lines.find_map(|l| Some(l.strip_prefix("Browse to: ")?.trim().to_string())) else {
+        std::process::exit(child.wait().ok().and_then(|s| s.code()).unwrap_or(1))
+    };
+
+    let event_loop = EventLoopBuilder::<Ev>::with_user_event().build();
+    let (approved, ended) = (event_loop.create_proxy(), event_loop.create_proxy());
+    let window = sign_in_window(&event_loop, "Spotify");
+    let back = format!("http://{}/", crate::spotify::REDIRECT_ADDR);
+    // Nothing to keep: the saved login is all Serafin uses from here on.
+    let builder = WebViewBuilder::new().with_incognito(true).with_url(&page).with_navigation_handler(move |url| {
+        if url.starts_with(&back) {
+            let _ = approved.send_event(Ev::Approved);
+        }
+        true
+    });
+    #[cfg(windows)]
+    let webview = builder.build(&window);
+    #[cfg(unix)]
+    let webview = builder.build_gtk(window.default_vbox().unwrap());
+    let webview = webview.unwrap();
+    std::thread::spawn(move || {
+        lines.for_each(drop);
+        let _ = ended.send_event(Ev::Ended);
+    });
+    event_loop.run(move |event, _, flow| {
+        let _ = &webview;
+        *flow = ControlFlow::Wait;
+        match event {
+            Event::UserEvent(Ev::Approved) => window.set_visible(false),
+            Event::UserEvent(Ev::Ended) => std::process::exit(child.wait().ok().and_then(|s| s.code()).unwrap_or(1)),
+            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
+                let _ = child.kill();
+                std::process::exit(1)
+            }
+            _ => {}
+        }
+    })
+}
+
+fn sign_in_window(event_loop: &tao::event_loop::EventLoop<Ev>, service: &str) -> tao::window::Window {
+    let window = WindowBuilder::new()
+        .with_title(format!("Sign in to {service}"))
+        .with_inner_size(tao::dpi::LogicalSize::new(480.0, 720.0))
+        .with_resizable(false)
+        .build(event_loop)
+        .unwrap();
+    dialog(&window);
+    window
+}
+
 pub fn run(service: String) {
     if service == "lastfm-avatar" {
         lastfm_avatar(&std::env::args().nth(2).unwrap_or_default());
@@ -199,84 +263,74 @@ pub fn run(service: String) {
 
     let event_loop = EventLoopBuilder::<Ev>::with_user_event().build();
     let proxy = event_loop.create_proxy();
-    let window = WindowBuilder::new()
-        .with_title(if service == "youtube" { "Sign in to YouTube Music" } else { "Sign in to SoundCloud" })
-        .with_inner_size(tao::dpi::LogicalSize::new(480.0, 720.0))
-        .with_resizable(false)
-        .build(&event_loop)
-        .unwrap();
-    dialog(&window);
+    let window = sign_in_window(&event_loop, if service == "youtube" { "YouTube Music" } else { "SoundCloud" });
     let mut ctx = WebContext::new(Some(data_dir(&service)));
-    let p = proxy.clone();
-    let builder = WebViewBuilder::new_with_web_context(&mut ctx)
-        .with_url(start)
-        .with_on_page_load_handler(move |ev, url| {
-            if matches!(ev, PageLoadEvent::Finished) {
-                let _ = p.send_event(Ev::Loaded(url));
-            }
-        });
+    let builder = WebViewBuilder::new_with_web_context(&mut ctx).with_url(start);
     #[cfg(windows)]
     let webview = builder.build(&window);
     #[cfg(unix)]
     let webview = builder.build_gtk(window.default_vbox().unwrap());
     let webview = webview.unwrap();
 
-    // SoundCloud is a single-page app: signing in changes the page without a load event, so look for the cookie on a timer too.
-    if service == "soundcloud" {
-        let p = proxy.clone();
-        std::thread::spawn(move || loop {
-            std::thread::sleep(std::time::Duration::from_millis(1000));
-            if p.send_event(Ev::Tick).is_err() {
-                break;
-            }
-        });
-    }
-    let (mut ok, mut ticks) = (false, 0u32);
+    // Asked on a timer: SoundCloud signs in without loading a page, and YouTube Music's takes seconds to finish loading after
+    // it has said who is signed in.
+    let p = proxy.clone();
+    std::thread::spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        if p.send_event(Ev::Tick).is_err() {
+            break;
+        }
+    });
+    // What was last handed over, so that it isn't again if the daemon turned it down.
+    let (mut ok, mut busy, mut sent) = (false, false, String::new());
+    let path = format!("/auth/{service}");
+    // Out of the user's way from here; the window comes back if the daemon says no.
+    let mut hand_over = move |window: &tao::window::Window, secret: String, body: serde_json::Value| {
+        if secret == sent {
+            return false;
+        }
+        sent = secret;
+        window.set_visible(false);
+        let (p, path) = (proxy.clone(), path.clone());
+        std::thread::spawn(move || p.send_event(Ev::Posted(post(&path, body))));
+        true
+    };
+    let script = event_loop.create_proxy();
     event_loop.run(move |event, _, flow| {
         *flow = ControlFlow::Wait;
         match event {
-            Event::UserEvent(Ev::Loaded(url)) if url.starts_with(host) => {
-                if service == "youtube" {
-                    let p = proxy.clone();
+            Event::UserEvent(Ev::Tick) if !busy && service == "youtube" => {
+                if webview.url().is_ok_and(|u| u.starts_with(host)) {
+                    let p = script.clone();
                     let _ = webview.evaluate_script_with_callback(YT_JS, move |r| {
                         let _ = p.send_event(Ev::YtScript(r));
                     });
-                } else if service == "soundcloud" {
-                    if let Some(c) = webview.cookies_for_url(host).unwrap_or_default().iter().find(|c| c.name() == "oauth_token") {
-                        match post("/auth/soundcloud", serde_json::json!({ "token": c.value() })) {
-                            Ok(()) => { ok = true; *flow = ControlFlow::Exit }
-                            Err(e) => eprintln!("daemon rejected credentials: {e}"),
-                        }
-                    }
                 }
             }
-            Event::UserEvent(Ev::Tick) if !ok => {
+            Event::UserEvent(Ev::Tick) if !busy => {
                 let all = webview.cookies().unwrap_or_default();
                 if let Some(c) = all.iter().find(|c| c.name() == "oauth_token" && c.domain().is_none_or(|d| d.contains("soundcloud.com"))) {
-                    match post("/auth/soundcloud", serde_json::json!({ "token": c.value() })) {
-                        Ok(()) => { ok = true; *flow = ControlFlow::Exit }
-                        Err(e) => eprintln!("daemon rejected credentials: {e}"),
-                    }
-                } else {
-                    ticks += 1;
-                    if ticks % 10 == 0 {
-                        let names: Vec<String> = all.iter().map(|c| format!("{}@{}", c.name(), c.domain().unwrap_or("?"))).collect();
-                        eprintln!("soundcloud login: no oauth_token yet; cookies: {}", names.join(", "));
-                    }
+                    busy = hand_over(&window, c.value().into(), serde_json::json!({ "token": c.value() }));
                 }
             }
-            Event::UserEvent(Ev::YtScript(raw)) => {
+            Event::UserEvent(Ev::YtScript(raw)) if !busy => {
                 let inner: String = serde_json::from_str(&raw).unwrap_or_default();
                 let v: serde_json::Value = serde_json::from_str(&inner).unwrap_or_default();
                 let cookies = webview.cookies_for_url(host).unwrap_or_default();
                 let visitor = v["v"].as_str().filter(|s| !s.is_empty());
                 if v["l"].as_bool().unwrap_or(false) && cookies.iter().any(|c| c.name() == "SAPISID") && visitor.is_some() {
                     let header = cookies.iter().map(|c| format!("{}={}", c.name(), c.value())).collect::<Vec<_>>().join("; ");
-                    match post("/auth/youtube", serde_json::json!({ "cookie": header, "visitorData": visitor, "dataSyncId": v["d"] })) {
-                        Ok(()) => { ok = true; *flow = ControlFlow::Exit }
-                        Err(e) => eprintln!("daemon rejected credentials: {e}"),
-                    }
+                    busy = hand_over(&window, header.clone(), serde_json::json!({ "cookie": header, "visitorData": visitor, "dataSyncId": v["d"] }));
                 }
+            }
+            Event::UserEvent(Ev::Posted(Ok(()))) => {
+                ok = true;
+                *flow = ControlFlow::Exit;
+            }
+            Event::UserEvent(Ev::Posted(Err(e))) => {
+                eprintln!("daemon rejected credentials: {e}");
+                busy = false;
+                window.set_visible(true);
             }
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => *flow = ControlFlow::Exit,
             Event::LoopDestroyed => std::process::exit(if ok { 0 } else { 1 }),

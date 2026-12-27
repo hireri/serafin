@@ -118,6 +118,14 @@ impl YouTube {
         api.strip_suffix("/youtubei/v1").map(str::to_string).unwrap_or(api)
     }
 
+    /// Asks youtube.com itself, signed out.
+    pub(crate) fn post_web(&self, endpoint: &str, mut body: Value) -> Option<Value> {
+        body["context"] = json!({ "client": { "clientName": "WEB", "clientVersion": "2.20250101.00.00", "hl": "en", "gl": "US" } });
+        let request = self.http.post(&format!("{}/youtubei/v1/{endpoint}?prettyPrint=false", self.web()));
+        let reply = request.timeout(std::time::Duration::from_secs(10)).set("Content-Type", "application/json").send_string(&body.to_string()).ok()?;
+        serde_json::from_reader(reply.into_reader()).ok()
+    }
+
     pub fn signed_in(&self) -> bool {
         self.login.sapisid.is_some()
     }
@@ -235,8 +243,8 @@ impl Favorites for YouTube {
     }
 }
 impl Playlists for YouTube {
-    fn create(&self, title: &str, tracks: &[String]) -> Result<String> {
-        account::create_playlist(self, title, tracks)
+    fn create(&self, title: &str, description: &str, tracks: &[String]) -> Result<String> {
+        account::create_playlist(self, title, description, tracks)
     }
     fn rename(&self, id: &str, title: &str) -> Result<()> {
         account::rename_playlist(self, id, title)

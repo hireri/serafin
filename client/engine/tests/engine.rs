@@ -19,7 +19,7 @@ fn engine(name: &str, running: bool) -> (Arc<Engine>, Asked) {
         log.lock().unwrap().push(format!("{m} {p}"));
         Ok(json!(["yoru"]))
     };
-    (Engine::new(dir, "/nonexistent".into(), Java { call: Box::new(call), running: Box::new(move || running), has_browser: false }), asked)
+    (Engine::new(dir, "/nonexistent".into(), Java { call: Box::new(call), running: Box::new(move || running), web: None }), asked)
 }
 
 const NOTHING: Value = Value::Null;
@@ -88,11 +88,25 @@ fn plays_are_logged_once_and_not_when_paused() {
 }
 
 #[test]
-fn the_daemon_is_only_asked_about_japanese() {
+fn japanese_is_romanized_as_it_is_said() {
     let (e, asked) = engine("romaji", false);
-    assert_eq!(e.call("POST", "/romanize", &json!(["hello", ""])).unwrap(), json!(["", ""]));
+    let cases = [
+        ("hello", ""),
+        ("私は君を待っている", "watashi wa kimi o matte iru"),
+        ("東京へ行こうよ", "toukyou e iko u yo"),
+        ("言っちゃった", "icchatta"),
+        ("コーヒーとタバコの匂い", "kohi to tabako no nioi"),
+        ("君のLove Songが聴こえる", "kimi no love   song ga kikoeru"),
+        ("夢の中へ！？", "yume no naka e ！ ？"),
+        // The daemon got these wrong: a っ inside a word doubled the next word's first letter.
+        ("ずっと", "zutto"),
+        ("まっすぐ", "massugu"),
+        ("いっせーのーせで", "isse  no  se de"),
+    ];
+    let lines: Vec<_> = cases.iter().map(|c| c.0).collect();
+    let got = e.call("POST", "/romanize", &json!(lines)).unwrap();
+    assert_eq!(got, json!(cases.iter().map(|c| c.1).collect::<Vec<_>>()));
     assert!(asked.lock().unwrap().is_empty());
-    assert_eq!(e.call("POST", "/romanize", &json!(["夜に"])).unwrap(), json!(["yoru"]));
 }
 
 #[test]

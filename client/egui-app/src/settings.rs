@@ -71,6 +71,8 @@ pub struct Opts {
     pub video: bool,
     /// One of `VIDEO_HEIGHTS`.
     pub video_h: u32,
+    /// Leaving the app with a video open keeps it in a small window (Android).
+    pub pip: bool,
     /// Show the current song as Discord Rich Presence.
     pub discord: bool,
     /// Keep the presence up (marked paused, no timer) while playback is paused.
@@ -238,7 +240,7 @@ pub struct Opts {
 
 impl Default for Opts {
     fn default() -> Self {
-        Opts { compact: false, hide_off: false, home_layout: 0, tint: true, mode: 0, colours: Colours::Artwork, custom: false, auto_theme: true, accent: 0, spotify_direct: false, spotify_connect: false, crossfade: 0, gapless: true, endless: true, video: true, video_h: VIDEO_HEIGHTS[0], discord: true, discord_paused: false, discord_party: true, discord_join: false, discord_type: 0, discord_status: 0, discord_link: 0, discord_link2: 0, party_auto_accept: false, party_auto_sync: true, party_fallback: true, notify_requests: true, notify_people: true, notify_ended: true, notify_background: true, cache_mb: 512, local_dirs: Vec::new(), shuffle_local: false, hide_explicit: false, hide_video: false, show_bio: true, show_subs: true, show_monthly: true, artist_banner: true, stripes: true, pure_black: false, normalize: true, independent_volume: false, font: String::new(), romaji: false, lyrics_best: true, lyrics_size: 100, lyrics_center: false, lyrics_follow: true, lyrics_tap_seek: true, reduce_motion: false, close_tray: true, start_minimized: false, autostart: false, seek_step: 5, vol_step: 5, no_dupes: true, add_top: false, keep_search: true, ui_scale: 100, opacity: 100, scroll_speed: 100, target_lufs: -14, eq: Default::default(), eq_presets: Vec::new(), remember_modes: true, sleep_fade: false, sleep_extend: true, sleep_auto: false, sleep_at: 23 * 60, sleep_wk: false, sleep_at_wk: 24 * 60 - 30, sleep_log: Vec::new(), sleep_told: 0, progressive_seek: false, image_cache: 96, hide_recents: false, hide_moods: false, hide_top_picks: false, hide_shorts: false, music_only: false, search_chips: true, search_recents: true, search_browse: true, search_top_played: true, auto_playlists: true, auto_update: true, restore_queue: true, skip_on_error: true, output: String::new(), viz_style: 1, viz_logo: true, logo: 1, viz_ambient: false, viz_wave: false, viz_fps: 60, cover_style: 0, immersive_style: 0, immersive_window: false, sync_player_theme: false, crop_videos: false, liquid_glass: true, player_glass_buttons: false, phone_player_style: 0, custom_titlebar: true }
+        Opts { compact: false, hide_off: false, home_layout: 0, tint: true, mode: 0, colours: Colours::Artwork, custom: false, auto_theme: true, accent: 0, spotify_direct: false, spotify_connect: false, crossfade: 0, gapless: true, endless: true, video: true, video_h: VIDEO_HEIGHTS[0], pip: true, discord: true, discord_paused: false, discord_party: true, discord_join: false, discord_type: 0, discord_status: 0, discord_link: 0, discord_link2: 0, party_auto_accept: false, party_auto_sync: true, party_fallback: true, notify_requests: true, notify_people: true, notify_ended: true, notify_background: true, cache_mb: 512, local_dirs: Vec::new(), shuffle_local: false, hide_explicit: false, hide_video: false, show_bio: true, show_subs: true, show_monthly: true, artist_banner: true, stripes: true, pure_black: false, normalize: true, independent_volume: false, font: String::new(), romaji: false, lyrics_best: true, lyrics_size: 100, lyrics_center: false, lyrics_follow: true, lyrics_tap_seek: true, reduce_motion: false, close_tray: true, start_minimized: false, autostart: false, seek_step: 5, vol_step: 5, no_dupes: true, add_top: false, keep_search: true, ui_scale: 100, opacity: 100, scroll_speed: 100, target_lufs: -14, eq: Default::default(), eq_presets: Vec::new(), remember_modes: true, sleep_fade: false, sleep_extend: true, sleep_auto: false, sleep_at: 23 * 60, sleep_wk: false, sleep_at_wk: 24 * 60 - 30, sleep_log: Vec::new(), sleep_told: 0, progressive_seek: false, image_cache: 96, hide_recents: false, hide_moods: false, hide_top_picks: false, hide_shorts: false, music_only: false, search_chips: true, search_recents: true, search_browse: true, search_top_played: true, auto_playlists: true, auto_update: true, restore_queue: true, skip_on_error: true, output: String::new(), viz_style: 1, viz_logo: true, logo: 1, viz_ambient: false, viz_wave: false, viz_fps: 60, cover_style: 0, immersive_style: 0, immersive_window: false, sync_player_theme: false, crop_videos: false, liquid_glass: true, player_glass_buttons: false, phone_player_style: 0, custom_titlebar: true }
     }
 }
 
@@ -279,7 +281,8 @@ impl Daemon {
         let auth = if p.username.is_empty() && p.password.is_empty() {
             String::new()
         } else {
-            format!("{}:{}@", crate::backend::enc(&p.username), crate::backend::enc(&p.password))
+            // Not percent-encoded: ureq sends these exactly as written.
+            format!("{}:{}@", p.username, p.password)
         };
         Some(format!("{scheme}://{auth}{}", p.url))
     }
@@ -392,6 +395,7 @@ pub(crate) fn source_icons(ty: &str) -> (&'static str, Option<&'static str>) {
     match ty {
         "youtube" => (icon!("src-youtube"), Some(icon!("src-youtube-color"))),
         "jellyfin" => (icon!("src-jellyfin"), Some(icon!("src-jellyfin-color"))),
+        "navidrome" => (icon!("src-navidrome"), Some(icon!("src-navidrome-color"))),
         "soundcloud" => (icon!("src-soundcloud"), Some(icon!("src-soundcloud-color"))),
         "bandcamp" => (icon!("src-bandcamp"), Some(icon!("src-bandcamp-color"))),
         "spotify" => (icon!("mspot"), Some(icon!("src-spotify-color"))),
@@ -545,36 +549,19 @@ fn sheet_pick(ui: &egui::Ui, t: &crate::theme::Theme, key: &str, opts: &[&str], 
     out
 }
 
-/// What the phone settings list is made of; each is a page of the push navigation.
+/// The pages of the phone settings list: the desktop tabs, in bar order, and two pages of its own.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Cat {
-    Appearance,
-    Playback,
-    Lyrics,
-    Content,
-    Sources,
-    Accounts,
-    Storage,
-    Notifications,
-    Privacy,
+    Tab(Tab),
     About,
     Import,
 }
 
 impl Cat {
-    pub const ALL: [Cat; 10] = [Cat::Appearance, Cat::Playback, Cat::Lyrics, Cat::Content, Cat::Sources, Cat::Accounts, Cat::Storage, Cat::Notifications, Cat::Privacy, Cat::About];
     pub fn title(self) -> &'static str {
         match self {
-            Cat::Appearance => "Appearance",
-            Cat::Playback => "Playback",
-            Cat::Lyrics => "Lyrics",
-            Cat::Content => "Content & region",
-            Cat::Sources => "Sources",
-            Cat::Accounts => "Accounts",
-            Cat::Storage => "Library & storage",
-            Cat::Notifications => "Notifications",
-            Cat::Privacy => "Privacy & history",
-            Cat::About => "About & updates",
+            Cat::Tab(t) => t.title(),
+            Cat::About => "About",
             Cat::Import => "Import playlists",
         }
     }
@@ -587,29 +574,13 @@ impl App {
             return self.import_phone_body(ui, (x0, x1), y);
         }
         let mut pg = Page { x0, x1, y, q: q.trim().to_lowercase(), tab: "", head: None, card: None, rows: 0, card_rows: 0, last_row: None, pad: 0., mark: Default::default(), narrow: true };
-        for c in Cat::ALL.into_iter().filter(|c| cat.is_none_or(|k| k == *c)) {
+        let pages = cat.map_or_else(|| Tab::BAR.map(Cat::Tab).to_vec(), |c| vec![c]);
+        for c in pages {
             pg.tab = c.title();
             match c {
-                Cat::Appearance => self.appearance(ui, &mut pg),
-                Cat::Playback => self.playback(ui, &mut pg),
-                Cat::Lyrics => self.lyrics(ui, &mut pg),
-                Cat::Content => {
-                    self.content(ui, &mut pg);
-                    self.network(ui, &mut pg);
-                }
-                Cat::Sources => self.sources_tab(ui, &mut pg),
-                Cat::Accounts if cat.is_some() => self.accounts(ui, &mut pg),
-                Cat::Accounts => {}
-                Cat::Storage => self.storage_tab(ui, &mut pg),
-                Cat::Notifications => self.party_notifications(ui, &mut pg),
-                Cat::Privacy => self.privacy_tab(ui, &mut pg),
+                Cat::Tab(t) => self.tab_body(ui, &mut pg, t),
                 Cat::About => self.about(ui, &mut pg),
                 Cat::Import => {}
-            }
-        }
-        if pg.q.is_empty() && cat == Some(Cat::Content) {
-            if let Err(e) = self.daemon(ui) {
-                self.info(ui, &mut pg, &e);
             }
         }
         if !pg.q.is_empty() && pg.rows == 0 {
@@ -1103,7 +1074,7 @@ impl App {
         } else {
             40.
         };
-        let (x, w) = (rect.min.x + 20. + pad, (rect.width() - 40. - CONTROL_W - pad).max(120.));
+        let (x, w) = (rect.min.x + 20. + pad, (rect.width() - 40. - if pg.narrow { 56. } else { CONTROL_W } - pad).max(120.));
         let ty = if r.desc.is_empty() { cy } else { rect.min.y + 23. };
         trunc(p, pos2(x, ty), w, r.title, font(13.), if r.on { t.tx } else { t.tm });
         if !r.desc.is_empty() {
@@ -1119,8 +1090,10 @@ impl App {
     fn info(&self, ui: &egui::Ui, pg: &mut Page, text: &str) {
         if pg.q.is_empty() {
             self.close(ui, pg);
-            trunc(ui.painter(), pos2(pg.x0 + 6., pg.y + 22.), pg.x1 - pg.x0 - 12., text, font(13.), self.t.tf);
-            pg.y += 44.;
+            let g = wrapped(ui.painter(), text, font(13.), self.t.tf, pg.x1 - pg.x0 - 12., 3);
+            let h = g.size().y;
+            ui.painter().galley(pos2(pg.x0 + 6., pg.y + 14.), g, self.t.tf);
+            pg.y += h + 28.;
         }
     }
 
@@ -1436,17 +1409,6 @@ impl App {
         }
     }
     #[allow(unused_variables)]
-    fn appearance(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
-        #[cfg(target_os = "android")]
-        self.app_icon_section(ui, pg);
-        self.appearance_theme(ui, pg);
-        self.appearance_density(ui, pg);
-        self.appearance_player(ui, pg);
-        self.appearance_visualizer(ui, pg);
-        self.general_interface(ui, pg);
-        self.general_startup(ui, pg);
-    }
-
     /// System / light / dark as three small window previews in the current accent.
     fn mode_tiles(&mut self, ui: &egui::Ui, body: Rect) {
         let t = self.t;
@@ -1629,6 +1591,12 @@ impl App {
             let cur = VIDEO_HEIGHTS.iter().position(|h| *h == self.opts.video_h).unwrap_or(0);
             let sel = segmented(ui, &self.t, "video-h", right, cy, &labels.each_ref().map(String::as_str), cur);
             self.opts.video_h = VIDEO_HEIGHTS[sel];
+        }
+        if crate::phone::is_phone() {
+            if let Some(cy) = self.row(ui, pg, "Picture-in-picture", "Leaving the app keeps the video in a small window") {
+                self.revert(ui, pg, |o, d| o.pip = d.pip);
+                toggle(ui, &self.t, "pip", right, cy, &mut self.opts.pip);
+            }
         }
     }
     #[allow(unused_variables)]
@@ -1954,12 +1922,6 @@ impl App {
         }
         self.proxy_buf = Some(buf);
     }
-    #[allow(unused_variables)]
-    fn network(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
-        self.net_region(ui, pg);
-        self.net_proxy(ui, pg);
-    }
-
     fn lyrics(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
         let right = pg.right();
         self.sec(ui, pg, "Lyrics");
@@ -2123,12 +2085,6 @@ impl App {
             }
         }
     }
-    #[allow(unused_variables)]
-    fn privacy_tab(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
-        self.privacy_history(ui, pg);
-        self.sync_devices(ui, pg);
-    }
-
     /// How much audio is kept on disk.
     #[allow(unused_variables)]
     fn st_cache(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
@@ -2230,16 +2186,6 @@ impl App {
             }
         }
     }
-    #[allow(unused_variables)]
-    fn storage_tab(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
-        self.space(ui, pg);
-        self.st_cache(ui, pg);
-        self.st_local(ui, pg);
-        self.st_cover(ui, pg);
-        self.st_files(ui, pg);
-        self.backup(ui, pg);
-    }
-
     /// Storage at a glance: the total Serafin keeps, one segmented bar (iOS style) splitting it into its parts, then each part
     /// with its size and the drive's free space. The bar spans Serafin's own total: against a whole drive every part is a sliver.
     fn space(&self, ui: &egui::Ui, pg: &mut Page) {
@@ -2629,10 +2575,36 @@ impl App {
         }
     }
 
+    /// The sign-in row; returns why the rest can't be used while signed out.
+    #[cfg(target_os = "android")]
+    fn discord_account(&mut self, ui: &mut egui::Ui, pg: &mut Page) -> Option<&'static str> {
+        let (t, right) = (self.t, pg.right());
+        if self.discord.signed_in() {
+            let name = self.discord.profile().map_or_else(|| "Signed in".into(), |p| format!("Signed in as {}", p.name));
+            if let Some(cy) = self.row(ui, pg, "Discord account", &name) {
+                if button(ui, &t, "dc-out", right, cy, "Sign out") {
+                    self.discord.sign_out();
+                }
+            }
+            return None;
+        }
+        let desc = self.discord.error().unwrap_or_else(|| "Opens Discord to approve Serafin".into());
+        if let Some(cy) = self.row(ui, pg, "Discord account", &desc) {
+            if button(ui, &t, "dc-in", right, cy, "Sign in") {
+                self.opts.discord = true;
+                self.discord.sign_in(ui.ctx());
+            }
+        }
+        Some("Sign in to Discord first")
+    }
+
     fn discord_settings(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
         let t = self.t;
+        let phone = cfg!(target_os = "android");
         let off = (!self.opts.discord).then_some("Discord activity is off");
         self.sec(ui, pg, "Discord");
+        #[cfg(target_os = "android")]
+        let off = self.discord_account(ui, pg).or(off);
         if let Some(cy) = self.row(ui, pg, "Discord activity", "Current song on your Discord profile") {
             self.revert(ui, pg, |o, d| o.discord = d.discord);
             toggle(ui, &t, "discord", pg.right(), cy, &mut self.opts.discord);
@@ -2652,7 +2624,7 @@ impl App {
         if let Some(cy) = self.row(ui, pg, "Keep activity when paused", "Show as paused instead of clearing") {
             self.revert(ui, pg, |o, d| o.discord_paused = d.discord_paused);
             toggle(ui, &t, "discord-paused", pg.right(), cy, &mut self.opts.discord_paused);
-            self.gate(ui, pg, cy, "dc-paused", off);
+            self.gate(ui, pg, cy, "dc-paused", off.or(phone.then_some("On a phone the song always clears when you pause")));
         }
         self.sec(ui, pg, "Discord buttons");
         // Same list for both; the stored value is the index into `KINDS`, the screen order puts the song links first.
@@ -2679,7 +2651,7 @@ impl App {
         if let Some(cy) = self.row(ui, pg, "Allow joining from Discord", "Join button and chat invites while you host; Discord only offers them on the Playing type") {
             self.revert(ui, pg, |o, d| o.discord_join = d.discord_join);
             toggle(ui, &t, "discord-join", pg.right(), cy, &mut self.opts.discord_join);
-            self.gate(ui, pg, cy, "dc-join", off.or((!self.opts.discord_party).then_some("Needs Show listening party")).or((self.opts.discord_type == 0).then_some("Discord only offers invites on the Playing activity type")));
+            self.gate(ui, pg, cy, "dc-join", off.or(phone.then_some("Discord only offers joining from Serafin on a computer")).or((!self.opts.discord_party).then_some("Needs Show listening party")).or((self.opts.discord_type == 0).then_some("Discord only offers invites on the Playing activity type")));
         }
     }
 
@@ -2772,7 +2744,8 @@ impl App {
         self.sync_devices(ui, pg);
         self.lastfm(ui, pg);
         self.listenbrainz(ui, pg);
-        if !cfg!(any(target_os = "android", target_os = "ios")) {
+        // Signing in to Discord needs a web page of its own, which the iPhone app has none for yet.
+        if !cfg!(target_os = "ios") {
             self.discord_settings(ui, pg);
         }
     }
@@ -2790,6 +2763,8 @@ impl App {
                 self.about_updates(ui, pg);
             }
             Tab::Appearance => {
+                #[cfg(target_os = "android")]
+                self.app_icon_section(ui, pg);
                 self.appearance_theme(ui, pg);
                 self.appearance_density(ui, pg);
                 self.appearance_player(ui, pg);
@@ -2820,21 +2795,6 @@ impl App {
                 self.about_reset(ui, pg);
             }
             Tab::Help => self.help(ui, pg),
-        }
-    }
-
-    fn accounts(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
-        self.profile_settings(ui, pg);
-        // The sign-in cards are laid out by `accounts_panel` with 16px of inset, so give it a rect 16px wider each side.
-        let wide = Rect::from_min_max(pos2(pg.x0 - 16., pg.y), pos2(pg.x1 + 16., pg.y + 300.));
-        pg.y += self.accounts_panel(ui, wide, pg.y - 16.);
-        self.lastfm(ui, pg);
-        self.listenbrainz(ui, pg);
-        if !cfg!(any(target_os = "android", target_os = "ios")) {
-            self.discord_settings(ui, pg);
-        }
-        if !pg.narrow {
-            self.party_notifications(ui, pg);
         }
     }
 
@@ -3268,7 +3228,7 @@ impl App {
     fn about_reset(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
         let right = pg.right();
         self.sec(ui, pg, "Reset");
-        if let Some(cy) = self.row(ui, pg, "Run setup again", "Accounts, your name and picture, and scrobbling. Nothing is signed out") {
+        if let Some(cy) = self.row(ui, pg, "Run setup again", "Accounts, your name and picture. Nothing is signed out") {
             if button(ui, &self.t, "setup-again", right, cy, "Start") {
                 self.setup_again(ui.ctx());
             }
@@ -3288,28 +3248,14 @@ impl App {
     #[allow(unused_variables)]
     fn about(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
         if pg.narrow {
-            if pg.q.is_empty() {
-                pg.y = self.about_hero(ui, (pg.x0, pg.x1), pg.y);
-            }
-            // The page's own top does the checking; a search finds the way there.
+            pg.y = self.about_hero(ui, (pg.x0, pg.x1), pg.y);
+            // The page's own top does the checking, so the section keeps only the switch.
             self.sec(ui, pg, "Updates");
-            if !pg.q.is_empty() {
-                if let Some(cy) = self.row(ui, pg, "Check for updates", "") {
-                    if button(ui, &self.t, "update-page", pg.right(), cy, "Open") {
-                        crate::phone::settings::push(Cat::About);
-                    }
-                }
-            } else {
-                pg.head = None;
-            }
+            pg.head = None;
             self.auto_update_row(ui, pg);
-            if pg.q.is_empty() {
-                self.close(ui, pg);
-                pg.y = self.about_links(ui, (pg.x0, pg.x1), pg.y);
-                return;
-            }
-            self.about_legal(ui, pg);
-            return self.about_reset(ui, pg);
+            self.close(ui, pg);
+            pg.y = self.about_links(ui, (pg.x0, pg.x1), pg.y);
+            return;
         }
         self.about_updates(ui, pg);
         self.about_legal(ui, pg);
@@ -3792,7 +3738,7 @@ mod proxy_tests {
     fn audio_leaves_through_the_daemons_proxy() {
         assert_eq!(daemon(false, "HTTP", "", "").proxy_url(), None);
         assert_eq!(daemon(true, "HTTP", "", "").proxy_url().as_deref(), Some("http://proxy.example:1080"));
-        assert_eq!(daemon(true, "SOCKS", "us@er", "p:ss").proxy_url().as_deref(), Some("socks5://us%40er:p%3Ass@proxy.example:1080"));
+        assert_eq!(daemon(true, "SOCKS", "us@er", "p:ss").proxy_url().as_deref(), Some("socks5://us@er:p:ss@proxy.example:1080"));
     }
 }
 

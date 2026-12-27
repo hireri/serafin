@@ -2000,7 +2000,7 @@ impl App {
         if !liquid && !open {
             return;
         }
-        if open && (self.palette.is_some() || self.me_menu.is_some() || ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))) {
+        if open && (self.palette_live() || self.me_menu.is_some() || ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))) {
             self.party_open = None;
             open = false;
         }

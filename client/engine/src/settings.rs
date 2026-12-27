@@ -1,7 +1,7 @@
 //! The settings the engine and the daemon act on; the app keeps its own look and playback ones.
 
 use crate::store::{Pref, Prefs, Store};
-use crate::{enc, lyrics, Java, Result};
+use crate::{lyrics, Java, Result};
 use crate::locales::{COUNTRIES, LANGUAGES};
 use serde_json::{json, Map, Value};
 
@@ -41,7 +41,8 @@ pub fn proxy(p: &Prefs) -> Option<String> {
     let address = p.str("proxyUrl").filter(|a| p.bool("proxyEnabled") == Some(true) && valid_address(a))?;
     let scheme = if p.str("proxyType") == Some("SOCKS") { "socks5" } else { "http" };
     let (user, password) = (p.str("proxyUsername").unwrap_or_default(), p.str("proxyPassword").unwrap_or_default());
-    let login = if user.is_empty() && password.is_empty() { String::new() } else { format!("{}:{}@", enc(user), enc(password)) };
+    // Not percent-encoded: ureq sends these exactly as written.
+    let login = if user.is_empty() && password.is_empty() { String::new() } else { format!("{user}:{password}@") };
     Some(format!("{scheme}://{login}{address}"))
 }
 

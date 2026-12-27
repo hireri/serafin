@@ -59,6 +59,9 @@ pub struct Scrobbler {
     sent: bool,
 }
 
+/// Seconds of play before a song is announced as playing, so skipping through songs announces none of them.
+pub const SETTLE: f32 = 2.;
+
 fn unix() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
@@ -313,7 +316,7 @@ impl Scrobbler {
         let info = json!({ "artist": artist, "track": title, "album": (!album.is_empty()).then_some(album), "duration": (dur > 0.).then_some(dur as u32) });
         if playing {
             self.played += heard;
-            if !self.announced {
+            if !self.announced && self.played >= SETTLE {
                 self.announced = true;
                 if lf.as_ref().is_some_and(|c| c.now_playing) {
                     spawn(ctx, "/lastfm/now-playing", info.clone());

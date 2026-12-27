@@ -111,7 +111,7 @@ fn now_playing_then_a_counted_play() {
     });
     let nd = open(&config);
     let report = nd.reporter().unwrap();
-    for event in [Play::Start { pos: 3.0 }, Play::Progress { pos: 9.0, paused: true }, Play::Stop { pos: 9.0 }, Play::Finish { at: 1_700_000_000_000 }] {
+    for event in [Play::Start { pos: 3.0 }, Play::Progress { pos: 9.0, paused: true }, Play::Stop { pos: 9.0 }, Play::Finish { at: 1_700_000_000_000, pos: 30.0, len: 60.0 }] {
         report.report("s1", event).unwrap();
     }
     assert_eq!(count(&seen, "scrobble"), 2);
@@ -131,7 +131,7 @@ fn playback_report_covers_pause_and_stop() {
     });
     let nd = open(&config);
     let report = nd.reporter().unwrap();
-    for event in [Play::Start { pos: 3.0 }, Play::Progress { pos: 9.5, paused: true }, Play::Finish { at: 1 }, Play::Stop { pos: 9.5 }] {
+    for event in [Play::Start { pos: 3.0 }, Play::Progress { pos: 9.5, paused: true }, Play::Finish { at: 1, pos: 30.0, len: 60.0 }, Play::Stop { pos: 9.5 }] {
         report.report("s1", event).unwrap();
     }
     let states: Vec<String> = seen.lock().unwrap().iter().filter_map(|r| Some(r.split_once("&state=")?.1.split('&').next()?.to_string())).collect();
@@ -181,7 +181,7 @@ fn playlist_writes_and_image() {
     let nd = open(&config);
     let lists = nd.playlists().unwrap();
     let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-    assert_eq!(lists.create("My mix", &ids(&["a", "b"])).unwrap(), "p7");
+    assert_eq!(lists.create("My mix", "", &ids(&["a", "b"])).unwrap(), "p7");
     assert_eq!(count(&seen, "name=My%20mix&songId=a&songId=b"), 1);
     lists.add("p1", &ids(&["x"]), true).unwrap();
     assert_eq!(count(&seen, "playlistId=p1&songId=x&songId=a&songId=b&songId=a&songId=c"), 1);

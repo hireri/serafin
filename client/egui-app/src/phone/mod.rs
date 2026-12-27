@@ -7,6 +7,7 @@
 
 pub mod about;
 pub mod controls;
+pub mod corners;
 pub mod detail;
 pub mod eq_ui;
 pub mod gesture;
@@ -96,8 +97,25 @@ pub struct State {
     pub party: party_ui::PartyUi,
     /// How far Home is scrolled.
     pub home_off: f32,
+    pub cinema: crate::player::cinema::Cinema,
     /// The system's back gesture is holding the player part way down.
     peek: bool,
+}
+
+/// `r` filled but for a circle inside it.
+fn around_circle(r: Rect, c: egui::Pos2, radius: f32, color: egui::Color32) -> egui::Mesh {
+    const N: u32 = 48;
+    let mut m = egui::Mesh::default();
+    for i in 0..N {
+        let d = egui::Vec2::angled(i as f32 / N as f32 * std::f32::consts::TAU);
+        m.colored_vertex(c + d * radius, color);
+        // A far point pulled back onto `r`: its edges and corners.
+        m.colored_vertex((c + d * 1e4).clamp(r.min, r.max), color);
+        let (a, b) = (2 * i, 2 * ((i + 1) % N));
+        m.add_triangle(a, a + 1, b + 1);
+        m.add_triangle(a, b + 1, b);
+    }
+    m
 }
 
 fn has_detail_header(searching: bool, route: crate::app::Route, has_sel: bool) -> bool {
@@ -121,7 +139,7 @@ impl App {
             Some("glassbench") => return glasslab::bench(ui, &t, full),
             _ => {}
         }
-        // Dev: SERAFIN_PHONE_SEARCH=text opens search with that text, SERAFIN_PHONE_TAB=lib|hist picks the tab, SERAFIN_PHONE_OPEN=1 opens the player, SERAFIN_PHONE_CARD=1|queue the tablet card.
+        // Dev: SERAFIN_PHONE_SEARCH=text opens search with that text, SERAFIN_PHONE_TAB=lib|hist picks the tab, SERAFIN_PHONE_OPEN=1 opens the player, SERAFIN_PHONE_CARD=1|queue the tablet card, SERAFIN_PHONE_CINEMA=1|lyrics|queue the fullscreen video.
         if !std::mem::replace(&mut self.phone.dock.dev, true) {
             if let Ok(q) = std::env::var("SERAFIN_PHONE_SEARCH") {
                 self.phone.dock.q = q;
@@ -136,8 +154,26 @@ impl App {
             if let Ok(v) = std::env::var("SERAFIN_PHONE_CARD") {
                 (self.phone.anim.c.x, self.phone.anim.c.to, self.phone.anim.card_queue) = (1., 1., v == "queue");
             }
+            if let Ok(v) = std::env::var("SERAFIN_PHONE_CINEMA") {
+                use crate::player::cinema::Beside;
+                self.set_cinema(&ctx, true);
+                self.phone.cinema.beside = match v.as_str() {
+                    "lyrics" => Beside::Lyrics,
+                    "queue" => Beside::Queue,
+                    _ => Beside::Nothing,
+                };
+            }
             if std::env::var_os("SERAFIN_PHONE_OPEN").is_some() {
                 self.phone.anim.p.to = 1.;
+            }
+        }
+        // Leaving the app shrinks a video being watched into a window of its own.
+        #[cfg(target_os = "android")]
+        {
+            let watching = self.pl.playing && (self.phone.cinema.on || self.phone.anim.p.to > 0.5);
+            crate::android::set_pip(self.video_aspect().filter(|_| watching && self.opts.pip));
+            if crate::android::in_pip() {
+                return self.cinema_picture(ui, window);
             }
         }
         scroll::begin_frame(&ctx);
@@ -182,6 +218,14 @@ impl App {
             crate::toast::show(&ctx, &t, 0.);
             self.login_sheet(&ctx);
             return self.link_modal(&ctx);
+        }
+        if self.phone.cinema.on {
+            #[cfg(target_os = "android")]
+            crate::android::set_back(true);
+            self.cinema(ui, window);
+            crate::toast::set_phone_lift(24.);
+            crate::toast::show(&ctx, &t, 0.);
+            return self.context_menu(&ctx);
         }
         self.phone_back(&ctx);
         // With nothing left to close the system gets the gesture, and shows its own back-to-home preview.
@@ -297,6 +341,34 @@ impl App {
     /// The tab's page or the search results. A tab change fades the old page out, then the new one in; opening a page slides it
     /// over the one it came from, and going back slides it off again.
     fn phone_content(&mut self, ui: &mut egui::Ui, page: Rect, swipe: Option<f32>) {
+        self.phone_pages(ui, page, swipe);
+        self.phone_ghost(ui, page);
+    }
+
+    /// The page left sliding out by [`Self::phone_pages`], drawn over the rest until it is off the screen.
+    fn phone_ghost(&mut self, ui: &mut egui::Ui, page: Rect) {
+        let Some((loc, mut s)) = self.phone.dock.ghost.take() else { return };
+        let ctx = ui.ctx().clone();
+        s.to = 1.;
+        s.step(ctx.input(|i| i.unstable_dt));
+        if s.x >= 0.999 || crate::gfx::reduced_motion() {
+            return;
+        }
+        ctx.request_repaint();
+        let full = layout::bleed(&ctx, page.with_min_y(layout::screen(&ctx).min.y));
+        let dx = s.x * full.width();
+        let was = scroll::set_inert(&ctx, true);
+        crate::glass::new_layer(&ctx);
+        let (over, r) = (ui.painter().with_clip_rect(full), full.translate(vec2(dx, 0.)));
+        let cut = if dx > 0. { corners::save(&over, r) } else { None };
+        over.rect_filled(r, 0., self.t.s0);
+        self.phone_draw(ui, page, dx, &loc);
+        corners::restore(&over, r, cut);
+        scroll::set_inert(&ctx, was);
+        self.phone.dock.ghost = Some((loc, s));
+    }
+
+    fn phone_pages(&mut self, ui: &mut egui::Ui, page: Rect, swipe: Option<f32>) {
         /// Material fade-through: seconds out, then seconds in.
         const OUT: f64 = 0.09;
         const IN: f64 = 0.21;
@@ -308,6 +380,8 @@ impl App {
         let d = &mut self.phone.dock;
         let key = if d.searching { 3 } else { d.tab.index() };
         let last = d.last.replace(here.clone());
+        // The page on its way out, if the slide is a pop still under way: whatever takes the slide over leaves it to finish.
+        let popping = d.slide.as_ref().zip(ctx.data(|m| m.get_temp::<motion::Spring>(sp))).filter(|(_, s)| s.to == 1. && !s.settled()).map(|(slide, s)| (slide.0.clone(), s));
         let was_depth = std::mem::replace(&mut d.depth, depth);
 
         // Search and tab switches fade.
@@ -326,11 +400,13 @@ impl App {
                 // A swipe that just committed is already part way: keep its spring.
                 if !d.slide.as_ref().is_some_and(|s| s.0.same(&top) && s.1.same(&below)) {
                     ctx.data_mut(|m| m.insert_temp(sp, motion::Spring::new(if pop { 0. } else { 1. }, motion::P.0, motion::P.1)));
+                    d.ghost = popping.clone().filter(|g| !g.0.same(&top) && !g.0.same(&below));
                 }
                 d.slide = Some((top, below));
                 (d.shown, d.prev) = (key, None);
             } else {
                 d.slide = None;
+                d.ghost = popping.clone().filter(|g| !g.0.same(&here));
             }
         }
         let deep = here.route() == crate::app::Route::Settings && settings::in_category();
@@ -339,6 +415,7 @@ impl App {
         // A swipe during a slide that is not about the page shown (back again while still going back) starts its own.
         if swipe.is_some() && d.slide.as_ref().is_some_and(|s| !s.0.same(&here)) {
             d.slide = None;
+            d.ghost = popping.filter(|g| !g.0.same(&here));
         }
         if let (Some(_), Some(under), None) = (swipe, under, &d.slide) {
             ctx.data_mut(|m| m.insert_temp(sp, motion::Spring::new(0., motion::P.0, motion::P.1)));
@@ -346,7 +423,7 @@ impl App {
         }
         if let Some((top, below)) = d.slide.clone() {
             let to = if here.same(&top) { 0. } else { 1. };
-            let x = motion::drag(&ctx, sp, swipe, to, motion::PAGE);
+            let x = motion::drag_by(&ctx, sp, swipe, to, motion::PAGE);
             if swipe.is_none() && x == to {
                 d.slide = None;
             } else {
@@ -362,9 +439,13 @@ impl App {
                 let under = morph::between(&ctx);
                 ui.painter().rect_filled(full, 0., nav::shade(x));
                 let r = full.translate(vec2(x * w, 0.));
-                ui.painter().with_clip_rect(full).rect_filled(r, 0., self.t.s0);
+                let over = ui.painter().with_clip_rect(full);
+                let cut = if x > 0. { corners::save(&over, r) } else { None };
+                over.rect_filled(r, 0., self.t.s0);
                 crate::glass::new_layer(&ctx);
                 self.phone_draw(ui, page, x * w, &top);
+                // Before the flying cover, which must not be cut.
+                corners::restore(&over, r, cut);
                 self.morph_fly(ui, full, under, top.origin(), x, under_dx, x * w);
                 scroll::set_inert(&ctx, was);
                 return;
@@ -375,7 +456,8 @@ impl App {
         if key != d.shown {
             // Changing again during the fade-out keeps fading the page that is still on screen.
             if d.prev.is_none() || now - d.t0 >= OUT {
-                (d.prev, d.t0) = (last.map(|l| (d.shown, l)), now);
+                let hidden = if d.prev.is_none() { 0. } else { 1. - crate::gfx::ease_out(((now - d.t0 - OUT) / IN).clamp(0., 1.) as f32) };
+                (d.prev, d.t0) = (last.map(|l| (d.shown, l)), now - OUT * hidden as f64);
             }
             d.shown = key;
         }
@@ -402,10 +484,12 @@ impl App {
         let same_bar = !has_detail_header(from == 3, loc.route(), loc.id().is_some()) && !has_detail_header(here.search(), here.route(), here.id().is_some());
         let veil = self.t.s0.gamma_multiply(hidden);
         if same_bar {
-            // All but the corner with the profile picture, which both pages share.
+            // All but the profile picture, which both pages share. Cut round, so what is behind its corner fades with the rest.
             let x = page.max.x - 60.;
             ui.painter().rect_filled(full.with_max_x(x), 0., veil);
             ui.painter().rect_filled(Rect::from_min_max(pos2(x, page.min.y + shell::TOP_H), full.max), 0., veil);
+            let corner = Rect::from_min_max(pos2(x, full.min.y), pos2(full.max.x, page.min.y + shell::TOP_H));
+            ui.painter().add(around_circle(corner, pos2(page.max.x - 34., page.min.y + shell::TOP_H / 2.), 22., veil));
         } else {
             ui.painter().rect_filled(full, 0., veil);
         }

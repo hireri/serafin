@@ -43,13 +43,14 @@ import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import com.metrolist.music.utils.AppContext
 import dev.metrolist.desktop.PoToken
+import dev.metrolist.desktop.errorJson
+import dev.metrolist.desktop.handle
 import dev.metrolist.desktop.startDaemon
+import kotlinx.coroutines.runBlocking
 import java.io.File
 import java.net.URL
 import kotlin.concurrent.thread
 
-/** Where the Rust side looks for the daemon's `{"port":..,"token":..}` handshake; matches `backend::data_dir()` plus `daemon.json`. */
-private fun handshake(dir: File) = File(dir, "config/serafin/daemon.json")
 
 /** Command codes shared with `android.rs`. */
 private const val PLAY = 0
@@ -92,14 +93,44 @@ private fun applyAppIcon(context: Context, which: Int) {
 }
 
 /**
- * Tells every part of the process (Rust, the daemon) where the bundled Spotify helper lives. It also takes the calls Rust makes while no
+ * Tells every part of the process (Rust, the Kotlin side) where the bundled Spotify helper lives. It also takes the calls Rust makes while no
  * activity exists (the player keeps running after the task is swiped away), which is why they are not on [SerafinActivity].
  */
 class SerafinApp : android.app.Application() {
     override fun onCreate() {
         super.onCreate()
         android.system.Os.setenv("SERAFIN_LOGIN_HELPER", File(applicationInfo.nativeLibraryDir, "libserafin_login.so").path, true)
+        System.setProperty("metrolist.dataDir", File(filesDir, "config/serafin").path)
+        AppContext.context = this
+        AppContext.connectivity = getSystemService(ConnectivityManager::class.java)
+        timber.log.Timber.enabled = (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        PoToken.openPage = { html -> WebViewPage.open(applicationContext, html) }
     }
+
+    private val video by lazy {
+        useAppClassLoader()
+        startDaemon().let { (port, token) -> """{"port":$port,"token":"$token"}""" }
+    }
+
+    // A thread attached from native code only sees the system class loader.
+    private fun useAppClassLoader() { Thread.currentThread().contextClassLoader = classLoader }
+
+    /** Rust: the port and token of the video server, started on first use. */
+    fun videoServer(): String = video
+
+    /** Rust: the calls the desktop makes to the daemon over HTTP (`Main.kt`). */
+    fun daemon(method: String, path: String, body: String): String {
+        useAppClassLoader()
+        return try {
+            runBlocking { handle(method, path, body) }
+        } catch (e: Throwable) {
+            errorJson(path, e)
+        }
+    }
+
+    /** Rust: a page that only opens to a real browser, see [webTask]. Null on timeout or failure. */
+    fun web(url: String, script: String, repeatMs: Long, timeoutMs: Long): String? =
+        runCatching { runBlocking { webTask(applicationContext, url, script, repeatMs, timeoutMs) } }.getOrNull()
 
     @Suppress("DEPRECATION")
     override fun onTrimMemory(level: Int) {
@@ -158,7 +189,7 @@ class SerafinApp : android.app.Application() {
     }
 }
 
-/** The Rust UI is a NativeActivity; this starts the daemon service and relays what the player shows to the media session. */
+/** The Rust UI is a NativeActivity; this starts the playback service and relays what the player shows to the media session. */
 class SerafinActivity : NativeActivity() {
     private companion object {
         var newest: SerafinActivity? = null
@@ -168,8 +199,6 @@ class SerafinActivity : NativeActivity() {
         intent?.getStringExtra("gallery")?.takeIf { it.isNotEmpty() }?.let {
             android.system.Os.setenv("SERAFIN_PHONE_GALLERY", it, true)
         } ?: android.system.Os.unsetenv("SERAFIN_PHONE_GALLERY")
-        // A stale file would point the UI at a dead port, but the daemon outlives the activity: deleting its live handshake would hang the reopened UI.
-        if (!Playback.daemonUp) handshake(filesDir).delete()
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 0) // without it the media card is not shown
         }
@@ -421,7 +450,47 @@ class SerafinActivity : NativeActivity() {
 
     private var back: OnBackInvokedCallback? = null
 
-    /** Rust: keeps the screen on while a docked tablet plays. */
+    /** Rust: fullscreen video turns the screen on its side and hides the system bars, which a swipe from the edge brings back for a moment. */
+    @Suppress("DEPRECATION")
+    fun setFullscreen(on: Boolean) = runOnUiThread {
+        requestedOrientation = if (on) android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.insetsController?.run {
+                systemBarsBehavior = android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                if (on) hide(android.view.WindowInsets.Type.systemBars()) else show(android.view.WindowInsets.Type.systemBars())
+            }
+        } else {
+            val hidden = android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or android.view.View.SYSTEM_UI_FLAG_FULLSCREEN or android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+            window.decorView.run { systemUiVisibility = if (on) systemUiVisibility or hidden else systemUiVisibility and hidden.inv() }
+        }
+    }
+
+    private var pipShape = 0
+
+    private fun pipParams() = android.app.PictureInPictureParams.Builder().apply {
+        if (pipShape > 0) setAspectRatio(android.util.Rational(pipShape, 1000))
+        if (Build.VERSION.SDK_INT >= 31) setAutoEnterEnabled(pipShape > 0)
+    }.build()
+
+    /** Rust: the width of the video being watched for a height of 1000, or 0 when leaving the app should just leave. The media session puts the buttons on the window. */
+    fun setPip(shape: Int) = runOnUiThread {
+        pipShape = shape
+        // Refused where the device has no picture-in-picture.
+        runCatching { setPictureInPictureParams(pipParams()) }
+    }
+
+    /** Android 12 enters by itself. */
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (Build.VERSION.SDK_INT < 31 && pipShape > 0) runCatching { enterPictureInPictureMode(pipParams()) }
+    }
+
+    override fun onPictureInPictureModeChanged(inPip: Boolean, config: android.content.res.Configuration) {
+        super.onPictureInPictureModeChanged(inPip, config)
+        Playback.nativePip(inPip)
+    }
+
+    /** Rust: keeps the screen on while a docked tablet or a fullscreen video plays. */
     fun setAwake(on: Boolean) = runOnUiThread {
         val keep = android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
         if (on) window.addFlags(keep) else window.clearFlags(keep)
@@ -714,6 +783,7 @@ object Playback {
     @JvmStatic external fun nativeDestroy()
     @JvmStatic external fun nativeBack(phase: Int, progress: Float)
     @JvmStatic external fun nativeIme(px: Int)
+    @JvmStatic external fun nativePip(on: Boolean)
     @JvmStatic external fun nativeShake()
 
     /** Implemented in Rust (android.rs): Android is asking the process to shed caches. */
@@ -757,9 +827,6 @@ object Playback {
         }
         if (changed) nativeVolumeChanged(vol, span)
     }
-
-    /** True once the daemon thread has been started in this process. */
-    @Volatile var daemonUp = false
 
     @Synchronized fun setMetadata(title: String, artist: String, album: String, cover: String, durationMs: Long) {
         this.title = title; this.artist = artist; this.album = album; this.durationMs = durationMs
@@ -893,9 +960,8 @@ object Playback {
     }
 }
 
-/** Hosts the Kotlin daemon in-process. A foreground service also keeps playback alive when the screen is off. */
+/** A foreground service keeps playback alive when the screen is off. */
 class DaemonService : Service() {
-    private var started = false
     lateinit var session: MediaSession
     private var wakeLock: PowerManager.WakeLock? = null
 
@@ -916,7 +982,7 @@ class DaemonService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    /** Swiped from recents: stop playback and take the daemon down with the process, so the next launch is a cold start. */
+    /** Swiped from recents: stop playback and end the process, so the next launch is a cold start. */
     override fun onTaskRemoved(rootIntent: Intent?) {
         val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         prefs.getInt(NEXT_ICON, -1).takeIf { it >= 0 }?.let {
@@ -984,24 +1050,7 @@ class DaemonService : Service() {
         nm.createNotificationChannel(NotificationChannel("playback", "Playback", NotificationManager.IMPORTANCE_LOW))
         val notif = Playback.currentNotification(this)
         ensureForeground(notif)
-        if (!started) {
-            started = true
-            thread(name = "daemon") {
-                val dir = File(filesDir, "config/serafin").also { it.mkdirs() }
-                System.setProperty("metrolist.dataDir", dir.path)
-                AppContext.context = applicationContext
-                AppContext.connectivity = getSystemService(ConnectivityManager::class.java)
-                timber.log.Timber.enabled = (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
-                PoToken.openPage = { html -> WebViewPage.open(applicationContext, html) }
-                dev.metrolist.desktop.WebTask.run = { u, s, r, t -> webTask(applicationContext, u, s, r, t) }
-                val (port, token) = startDaemon()
-                val tmp = File(dir, "daemon.json.tmp")
-                tmp.writeText("""{"port":$port,"token":"$token"}""")
-                tmp.renameTo(handshake(filesDir))
-                Playback.daemonUp = true
-            }
-        }
-        return START_NOT_STICKY // a restart with no activity would bring up a daemon nothing talks to
+        return START_NOT_STICKY // a restart with no activity would have nothing to play
     }
 }
 

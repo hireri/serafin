@@ -4,12 +4,14 @@
 //! Tokens come from the caller's [`Mint`] (librespot, see [`helper_mint`]). The saved login never rotates, so there is
 //! nothing to hand back for storing; a login Spotify refuses shows up as [`Error::Auth`].
 
+use crate::Held;
 use crate::*;
 use md5::{Digest, Md5};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -97,6 +99,7 @@ pub fn helper_mint(helper: PathBuf, login: String) -> Mint {
 pub struct Options {
     pub pathfinder: String,
     pub spclient: String,
+    pub image_upload: String,
     /// Where the account's pages are kept between runs; `None` keeps them in memory only.
     pub snapshot_dir: Option<PathBuf>,
     /// After a failed mint, none is tried again for this long.
@@ -113,6 +116,7 @@ impl Default for Options {
         Self {
             pathfinder: "https://api-partner.spotify.com/pathfinder/v2/query".into(),
             spclient: "https://spclient.wg.spotify.com".into(),
+            image_upload: "https://image-upload.spotify.com".into(),
             snapshot_dir: None,
             retry_after: Duration::from_secs(5),
             recheck_after: Duration::from_secs(10),
@@ -147,6 +151,8 @@ struct Inner {
     blocked_until: Mutex<Option<Instant>>,
     answers: Mutex<HashMap<String, (SystemTime, Value)>>,
     refreshing: Mutex<HashSet<String>>,
+    /// Counts playlist writes, so an answer asked before one isn't kept after it.
+    writes: AtomicUsize,
     /// Track id to album cover id, from the rows seen: the lyrics service wants the cover named.
     covers: Mutex<HashMap<String, String>>,
 }
@@ -168,6 +174,7 @@ impl Spotify {
                 blocked_until: Default::default(),
                 answers: Default::default(),
                 refreshing: Default::default(),
+                writes: Default::default(),
                 covers: Default::default(),
             }),
         }
@@ -194,7 +201,7 @@ fn image_id(url: &str) -> Option<&str> {
 
 impl Inner {
     fn signed_in(&self) -> bool {
-        self.config.secret.is_some() && !self.tokens.lock().unwrap().refused
+        self.config.secret.is_some() && !self.tokens.held().refused
     }
 
     fn tokens(&self, recheck: bool) -> Result<Tokens> {
@@ -202,7 +209,7 @@ impl Inner {
             return Err(Error::Auth);
         }
         // Held while minting, so only one mint runs.
-        let mut state = self.tokens.lock().unwrap();
+        let mut state = self.tokens.held();
         if state.refused {
             return Err(Error::Auth);
         }
@@ -257,7 +264,7 @@ impl Inner {
                 if code == 429 {
                     let secs = r.header("Retry-After").and_then(|s| s.parse().ok()).unwrap_or(1u64).min(30);
                     let until = Instant::now() + Duration::from_secs(secs);
-                    let mut blocked = self.blocked_until.lock().unwrap();
+                    let mut blocked = self.blocked_until.held();
                     *blocked = Some(blocked.map_or(until, |b| b.max(until)));
                 }
                 Ok(r)
@@ -281,30 +288,39 @@ impl Inner {
     /// A fresh answer is reused; a stale one is returned at once and asked again behind it; nothing is sent while
     /// Spotify says to wait.
     fn gated(self: &Arc<Self>, key: String, keep: Duration, fetch: impl FnOnce(&Inner) -> Result<Value> + Send + 'static) -> Result<Value> {
-        let old = self.answers.lock().unwrap().get(&key).cloned();
+        let old = self.answers.held().get(&key).cloned();
         let Some((at, value)) = old else { return self.fetch(key, fetch) };
-        if at.elapsed().unwrap_or_default() >= keep && self.refreshing.lock().unwrap().insert(key.clone()) {
+        if at.elapsed().unwrap_or_default() >= keep && self.refreshing.held().insert(key.clone()) {
             let inner = self.clone();
             std::thread::spawn(move || {
                 let _ = inner.fetch(key.clone(), fetch);
-                inner.refreshing.lock().unwrap().remove(&key);
+                inner.refreshing.held().remove(&key);
             });
         }
         Ok(value)
     }
 
-    fn fetch(&self, key: String, fetch: impl FnOnce(&Inner) -> Result<Value>) -> Result<Value> {
-        let wait = self.blocked_until.lock().unwrap().and_then(|b| b.checked_duration_since(Instant::now()));
+    fn unblocked(&self) -> Result<()> {
+        let wait = self.blocked_until.held().and_then(|b| b.checked_duration_since(Instant::now()));
         if let Some(wait) = wait.filter(|w| !w.is_zero()) {
             return Err(Error::Server(format!("Spotify asked Serafin to slow down. Try again in {} s.", wait.as_secs() + 1)));
         }
+        Ok(())
+    }
+
+    fn fetch(&self, key: String, fetch: impl FnOnce(&Inner) -> Result<Value>) -> Result<Value> {
+        self.unblocked()?;
+        let writes = self.writes.load(Ordering::SeqCst);
         let (count, free) = &self.in_flight;
-        *free.wait_while(count.lock().unwrap(), |n| *n >= 6).unwrap() += 1;
+        *free.wait_while(count.held(), |n| *n >= 6).unwrap_or_else(std::sync::PoisonError::into_inner) += 1;
         let value = fetch(self);
-        *count.lock().unwrap() -= 1;
+        *count.held() -= 1;
         free.notify_one();
         let value = value?;
-        let mut answers = self.answers.lock().unwrap();
+        let mut answers = self.answers.held();
+        if writes != self.writes.load(Ordering::SeqCst) {
+            return Ok(value);
+        }
         if answers.len() > 200 {
             answers.clear();
         }
@@ -314,7 +330,9 @@ impl Inner {
 
     fn snapshot_file(&self, key: &str) -> Option<PathBuf> {
         let dir = self.opts.snapshot_dir.as_ref()?;
-        Some(dir.join(md5_hex(self.username.as_deref()?)).join(format!("{}.json", md5_hex(key))))
+        // Named by operation so a write can find the ones it outdates.
+        let operation = key.split(' ').next()?;
+        Some(dir.join(md5_hex(self.username.as_deref()?)).join(format!("{operation}-{}.json", md5_hex(key))))
     }
 
     /// One pathfinder query; returns its `data`.
@@ -324,7 +342,7 @@ impl Inner {
         // A snapshot counts as an answer from when it was written, so a restart shows it and asks again behind it.
         if let Some(f) = &file {
             let read = || Some((std::fs::metadata(f).ok()?.modified().ok()?, serde_json::from_slice(&std::fs::read(f).ok()?).ok()?));
-            let mut answers = self.answers.lock().unwrap();
+            let mut answers = self.answers.held();
             if !answers.contains_key(&key) {
                 if let Some(saved) = read() {
                     answers.insert(key.clone(), saved);
@@ -339,8 +357,9 @@ impl Inner {
             _ => 5,
         });
         self.gated(key, keep, move |inner| {
+            let writes = inner.writes.load(Ordering::SeqCst);
             let data = inner.send(operation, hash, variables)?;
-            if let Some(f) = file {
+            if let Some(f) = file.filter(|_| writes == inner.writes.load(Ordering::SeqCst)) {
                 save(&f, &data);
             }
             Ok(data)
@@ -357,6 +376,53 @@ impl Inner {
             return Err(Error::Server(format!("Spotify {operation}: no data")));
         }
         Ok(data)
+    }
+
+    /// Drops what a change to `playlist` outdates.
+    fn forget(&self, playlist: &str) {
+        let uri = format!("\"spotify:playlist:{playlist}\"");
+        let mut answers = self.answers.held();
+        self.writes.fetch_add(1, Ordering::SeqCst);
+        answers.retain(|k, _| !(k.starts_with("libraryV3 ") || k.starts_with("fetchPlaylist ") && k.contains(&uri)));
+        // ponytail: every playlist's snapshot goes, not just this one's; that only costs the next start a wait.
+        let account = self.snapshot_file("x").and_then(|f| f.parent().map(PathBuf::from));
+        for file in account.and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten() {
+            let name = file.file_name();
+            if name.to_str().is_some_and(|n| n.starts_with("libraryV3-") || n.starts_with("fetchPlaylist-")) {
+                let _ = std::fs::remove_file(file.path());
+            }
+        }
+    }
+
+    fn post(&self, url: &str, content: &str, body: &[u8], what: &str) -> Result<ureq::Response> {
+        self.unblocked()?;
+        Self::ok(self.call("POST", url, &[("Content-Type", content), ("Accept", "application/json")], Some(body))?, what)
+    }
+
+    fn post_json(&self, url: &str, body: Value, what: &str) -> Result<Value> {
+        Self::json(self.post(url, "application/json", body.to_string().as_bytes(), what)?)
+    }
+
+    /// One change to a playlist's songs or details.
+    fn change(&self, id: &str, op: Value) -> Result<()> {
+        if id == LIKED_ID {
+            return Err(Error::Unsupported);
+        }
+        let mut body = deltas(op);
+        body["wantSyncResult"] = true.into();
+        let url = format!("{}/playlist/v2/playlist/{}/changes", self.opts.spclient, enc(id));
+        let reply = self.post_json(&url, body, "playlist change");
+        self.forget(id);
+        text(&reply?["revision"]).map(drop).ok_or_else(|| Error::Server("Spotify didn't change the playlist".into()))
+    }
+
+    /// One change to the account's list of playlists.
+    fn rootlist(&self, id: &str, op: Value) -> Result<()> {
+        let user = self.username.as_deref().ok_or(Error::Auth)?;
+        let url = format!("{}/playlist/v2/user/{}/rootlist/changes", self.opts.spclient, enc(user));
+        let reply = self.post(&url, "application/json", deltas(op).to_string().as_bytes(), "library change");
+        self.forget(id);
+        reply.map(drop)
     }
 
     /// A GET against spclient whose 404 means "none".
@@ -388,7 +454,7 @@ impl Inner {
         let duration = if e["trackDuration"].is_null() { &e["duration"] } else { &e["trackDuration"] };
         let thumbnail = image(&of["coverArt"]["sources"]).or_else(|| album?.thumbnail.clone());
         if let Some(cover) = thumbnail.as_deref().and_then(image_id) {
-            self.covers.lock().unwrap().insert(id.clone(), cover.into());
+            self.covers.held().insert(id.clone(), cover.into());
         }
         Some(Track {
             id,
@@ -401,6 +467,9 @@ impl Inner {
             artist_id: id_of(&e["artists"]["items"][0], "artist"),
             album_id: id_of(of, "album").or_else(|| album.map(|a| a.id.clone())),
             explicit: e["contentRating"]["label"] == "EXPLICIT",
+            // Only an album lists its songs by these; a playlist would show them as its own numbers.
+            disc: album.and(e["discNumber"].as_u64()).map(|n| n as u32),
+            track_no: album.and(e["trackNumber"].as_u64()).map(|n| n as u32),
             ..Default::default()
         })
     }
@@ -682,6 +751,31 @@ fn save(file: &std::path::Path, data: &Value) {
     let _ = write();
 }
 
+fn deltas(op: Value) -> Value {
+    json!({ "deltas": [{ "ops": [op], "info": { "source": { "client": "WEBPLAYER" } } }] })
+}
+
+fn attributes(values: Value) -> Value {
+    json!({ "kind": "UPDATE_LIST_ATTRIBUTES", "updateListAttributes": { "newAttributes": { "values": values, "noValue": [] } } })
+}
+
+fn add_op(uris: &[String], top: bool) -> Value {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis().to_string();
+    let items: Vec<Value> = uris.iter().map(|uri| json!({ "uri": uri, "attributes": { "timestamp": now } })).collect();
+    let mut add = json!({ "items": items });
+    add[if top { "addFirst" } else { "addLast" }] = true.into();
+    json!({ "kind": "ADD", "add": add })
+}
+
+fn rem_op(uris: &[String]) -> Value {
+    let items: Vec<Value> = uris.iter().map(|uri| json!({ "uri": uri })).collect();
+    json!({ "kind": "REM", "rem": { "items": items, "itemsAsKey": true } })
+}
+
+fn track_uris(tracks: &[String]) -> Vec<String> {
+    tracks.iter().map(|t| format!("spotify:track:{t}")).collect()
+}
+
 fn list(v: &Value) -> impl Iterator<Item = &Value> {
     v.as_array().into_iter().flatten()
 }
@@ -931,6 +1025,12 @@ impl Source for Spotify {
     fn favorites(&self) -> Option<&dyn Favorites> {
         Some(self)
     }
+    fn playlists(&self) -> Option<&dyn Playlists> {
+        self.inner.signed_in().then_some(self as &dyn Playlists)
+    }
+    fn images(&self) -> Option<&dyn Images> {
+        self.inner.signed_in().then_some(self as &dyn Images)
+    }
     fn radio(&self) -> Option<&dyn Radio> {
         Some(self)
     }
@@ -966,6 +1066,76 @@ impl Favorites for Spotify {
     }
 }
 
+impl Playlists for Spotify {
+    fn create(&self, title: &str, description: &str, tracks: &[String]) -> Result<String> {
+        let inner = &self.inner;
+        inner.username.as_deref().ok_or(Error::Auth)?;
+        let mut values = json!({ "name": title, "formatAttributes": [], "pictureSize": [] });
+        if !description.is_empty() {
+            values["description"] = description.into();
+        }
+        let url = format!("{}/playlist/v2/playlist", inner.opts.spclient);
+        let reply = inner.post_json(&url, json!({ "ops": [attributes(values)] }), "playlist creation")?;
+        let uri = reply["uri"].as_str().unwrap_or_default().to_string();
+        let id = uri.strip_prefix("spotify:playlist:").ok_or_else(|| Error::Server("Spotify returned no playlist id".into()))?;
+        inner.rootlist(id, add_op(std::slice::from_ref(&uri), true))?;
+        if let Err(e) = self.add(id, tracks, false) {
+            // The caller tries again without the songs; don't leave this one behind.
+            let _ = self.delete(id);
+            return Err(e);
+        }
+        Ok(id.into())
+    }
+
+    fn rename(&self, id: &str, title: &str) -> Result<()> {
+        self.inner.change(id, attributes(json!({ "name": title })))
+    }
+
+    fn delete(&self, id: &str) -> Result<()> {
+        if id == LIKED_ID {
+            return Err(Error::Unsupported);
+        }
+        self.inner.rootlist(id, rem_op(&[format!("spotify:playlist:{id}")]))
+    }
+
+    fn add(&self, id: &str, tracks: &[String], top: bool) -> Result<()> {
+        if id == LIKED_ID {
+            return Err(Error::Unsupported);
+        }
+        let uris = track_uris(tracks);
+        let mut chunks: Vec<_> = uris.chunks(100).collect();
+        // Each goes before the last one sent, so the last goes first.
+        if top {
+            chunks.reverse();
+        }
+        chunks.into_iter().try_for_each(|c| self.inner.change(id, add_op(c, top)))
+    }
+
+    fn remove(&self, id: &str, tracks: &[String]) -> Result<()> {
+        if id == LIKED_ID {
+            return Err(Error::Unsupported);
+        }
+        track_uris(tracks).chunks(100).try_for_each(|c| self.inner.change(id, rem_op(c)))
+    }
+}
+
+impl Images for Spotify {
+    /// Upload the picture, register it to the playlist, then point the playlist at it.
+    fn set_image(&self, kind: ItemKind, id: &str, bytes: &[u8], mime: &str) -> Result<()> {
+        if kind != ItemKind::Playlist || mime != "image/jpeg" || id == LIKED_ID {
+            return Err(Error::Unsupported);
+        }
+        let inner = &self.inner;
+        let url = format!("{}/v4/playlist", inner.opts.image_upload);
+        let upload = Inner::json(inner.post(&url, mime, bytes, "cover upload")?)?;
+        let token = text(&upload["uploadToken"]).ok_or_else(|| Error::Server("Spotify didn't take the picture".into()))?;
+        let url = format!("{}/playlist/v2/playlist/{}/register-image", inner.opts.spclient, enc(id));
+        let registered = inner.post_json(&url, json!({ "uploadToken": token }), "cover registration")?;
+        let picture = text(&registered["picture"]).ok_or_else(|| Error::Server("Spotify didn't take the picture".into()))?;
+        inner.change(id, attributes(json!({ "picture": picture, "formatAttributes": [], "pictureSize": [] })))
+    }
+}
+
 impl Radio for Spotify {
     // An album gets its artist's radio, as in Spotify. Playlists give a station nothing here reads, so they are mixed.
     fn seeded(&self, kind: ItemKind, id: &str) -> Result<Option<Vec<Track>>> {
@@ -995,7 +1165,7 @@ impl Lyrics for Spotify {
             return None;
         }
         // A row read this run remembers its cover; a restored queue only has the thumbnail, whose last segment is the image id.
-        let known = self.inner.covers.lock().unwrap().get(id).cloned();
+        let known = self.inner.covers.held().get(id).cloned();
         let cover = known.or_else(|| cover?.rsplit('/').next().filter(|c| !c.is_empty()).map(enc));
         let image = cover.map(|c| format!("/image/spotify:image:{c}")).unwrap_or_default();
         let path = format!("/color-lyrics/v2/track/{}{image}?format=json&vocalRemoval=false&market=from_token", enc(id));

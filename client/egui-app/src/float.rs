@@ -969,7 +969,7 @@ fn crate_view(app: &mut App, ui: &Ui, p: &Painter, d: Rect, hue: f32, live: bool
         p.text(pos2(chip.max.x - pad, cy), Align2::RIGHT_CENTER, &time, mono, FAINT);
         if k == 0 {
             let c = pos2(r.max.x - 26., r.max.y - 26.);
-            let a = ctx.animate_bool_with_time_and_easing(egui::Id::unique("mini-sv-go"), hov, 0.2, egui::emath::easing::cubic_out);
+            let a = crate::gfx::Calm::calm_bool_ease(&ctx, egui::Id::unique("mini-sv-go"), hov, 0.2, egui::emath::easing::cubic_out);
             p.circle_filled(c, 15., CREAM.gamma_multiply(a));
             icon(ui, icon!("play"), c, 13., INK.gamma_multiply(a));
         }

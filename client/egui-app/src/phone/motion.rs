@@ -87,6 +87,21 @@ pub fn drag(ctx: &Context, id: Id, held: Option<f32>, to: f32, (k, c): (f32, f32
     })
 }
 
+/// [`drag`] over 0..1 for a gesture that reports how far it has travelled, not where it is: it takes the spring from wherever
+/// it is, so catching it midway does not jump.
+pub fn drag_by(ctx: &Context, id: Id, travel: Option<f32>, to: f32, sp: (f32, f32)) -> f32 {
+    let grab = id.with("grab");
+    let held = travel.map(|d| {
+        let from = ctx.data(|m| m.get_temp::<f32>(grab).or_else(|| m.get_temp::<Spring>(id).map(|s| s.x))).unwrap_or(to);
+        ctx.data_mut(|m| m.insert_temp(grab, from));
+        (from + d).clamp(0., 1.)
+    });
+    if held.is_none() {
+        ctx.data_mut(|m| m.remove::<f32>(grab));
+    }
+    drag(ctx, id, held, to, sp)
+}
+
 /// Sets the velocity of the spring `id` (for example a flick); it must already exist.
 pub fn kick(ctx: &Context, id: Id, v: f32) {
     if let Some(mut s) = ctx.data(|d| d.get_temp::<Spring>(id)) {
@@ -135,6 +150,14 @@ pub fn gallery(ui: &mut Ui, t: &Theme, full: Rect) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_swipe_takes_a_moving_spring_from_where_it_is() {
+        let (ctx, id) = (Context::default(), Id::unique("caught"));
+        ctx.data_mut(|d| d.insert_temp(id, Spring::new(0.4, P.0, P.1)));
+        assert_eq!(drag_by(&ctx, id, Some(0.), 0., P), 0.4);
+        assert!((drag_by(&ctx, id, Some(0.1), 0., P) - 0.5).abs() < 1e-6);
+    }
 
     #[test]
     fn a_held_spring_sits_exactly_under_the_finger() {

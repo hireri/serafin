@@ -308,39 +308,101 @@ func (s *Server) handlePair(w http.ResponseWriter, r *http.Request) {
 	serveStaticHTML(w, pairHTML)
 }
 
-const pairHTML = `<!doctype html>
+// Android opens the link in Serafin by itself when it is installed, so whoever sees this page mostly doesn't have it yet.
+// The attempt to open it falls back to this same page with ?get, or Chrome would go to the Play Store.
+// The {{words}} are filled in by linkPage.
+const linkHTML = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="no-referrer">
-<title>Link device - Serafin</title>
+<meta name="theme-color" content="#0e0f13" media="(prefers-color-scheme:dark)">
+<meta name="theme-color" content="#f7f7f9" media="(prefers-color-scheme:light)">
+{{head}}<link rel="icon" type="image/png" href="/icon.png">
+<title>{{title}} - Serafin</title>
 <style>
-body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#111;color:#eee;font:16px/1.5 system-ui,sans-serif}
-main{max-width:30rem;padding:1.5rem;text-align:center}
-a.btn,button{display:block;width:100%;box-sizing:border-box;padding:1rem;margin:1rem 0;border:0;border-radius:.75rem;font:inherit;font-weight:600;text-decoration:none;cursor:pointer}
-a.btn{background:#e8e8e8;color:#111;font-size:1.25rem}
-button{background:#2a2a2a;color:#eee}
-code{display:block;padding:.75rem;background:#1c1c1c;border-radius:.5rem;word-break:break-all;font:14px ui-monospace,monospace;user-select:all}
-p{color:#aaa}
+:root{color-scheme:dark light;--bg:#0e0f13;--s:#212329;--tx:#f3f2f0;--tm:#989ca6;--ax:#8fb4ff;--on:#0d1a33}
+@media(prefers-color-scheme:light){:root{--bg:#f7f7f9;--s:#e2e4e9;--tx:#17181c;--tm:#5c616c;--ax:#2f62c9;--on:#fff}}
+[hidden]{display:none!important}
+body{margin:0;min-height:100vh;min-height:100dvh;display:flex;align-items:center;justify-content:center;background:var(--bg);color:var(--tx);font:16px/1.5 system-ui,sans-serif}
+main{width:100%;max-width:22rem;padding:1.5rem;text-align:center}
+img{width:112px;height:112px}
+@media(prefers-color-scheme:light){img{filter:brightness(0)}}
+h1{margin:1.5rem 0 2rem;font-size:1.75rem;line-height:1.2;text-wrap:balance}
+a,button{display:block;width:100%;box-sizing:border-box;padding:.9rem;border:0;border-radius:2rem;background:none;color:var(--tm);font:inherit;font-weight:600;text-decoration:none;cursor:pointer}
+.go{background:var(--ax);color:var(--on)}
+:focus-visible{outline:2px solid var(--ax);outline-offset:2px}
+code{display:block;margin:.5rem 0;padding:.75rem;background:var(--s);border-radius:.75rem;word-break:break-all;font:14px ui-monospace,monospace;user-select:all}
+p{margin:1rem 0 0;color:var(--tm);font-size:.9rem}
 </style></head><body><main>
-<div id="ok" hidden>
-<a class="btn" id="open" href="#">Open in Serafin</a>
-<code id="code"></code>
-<button id="copy">Copy code</button>
-<p>On a computer? Paste this code in Serafin &rarr; Settings &rarr; Privacy &amp; history &rarr; Linked devices.</p>
-</div>
-<p id="bad" hidden>This link is incomplete &mdash; scan the code again.</p>
+<img src="/icon.png" alt="">
+<h1 id="title">Get Serafin</h1>
+<a class="go" id="get" href="https://github.com/hireri/serafin/releases/latest">Get Serafin</a>
+<a id="open" href="#" hidden>{{have}}</a>
+<button id="copy" hidden>{{copy}}</button>
+<code id="code" hidden></code>
+<p id="note">{{bad}}</p>
 <script>
-var h=location.hash.slice(1);
-if(/^([A-Za-z0-9_-]{22}|[0-9a-f]{64})$/.test(h)){
-document.getElementById("ok").hidden=false;
-document.getElementById("code").textContent=h;
-var u=/Android/i.test(navigator.userAgent)?"intent://pair/"+h+"#Intent;scheme=serafin;package=fish.aveline.serafin;end":"serafin://pair/"+h;
-document.getElementById("open").href=u;
-location.href=u;
-var b=document.getElementById("copy");
-b.onclick=function(){navigator.clipboard.writeText(h).then(function(){b.textContent="Copied"},function(){b.textContent="Copy failed - select the code"})};
-}else document.getElementById("bad").hidden=false;
+var $=function(i){return document.getElementById(i)},h=location.hash.slice(1),ua=navigator.userAgent;
+var android=/Android/i.test(ua),ios=/iPhone|iPad|iPod/i.test(ua);
+if(android)$("title").textContent="{{phone}}";
+if(ios){
+$("title").textContent="Serafin isn't on iPhone";
+$("get").hidden=true;
+$("note").textContent="It runs on Android, Windows and Linux.";
+}else if(/^([A-Za-z0-9_-]{22}|[0-9a-f]{64})$/.test(h)){
+var back=location.origin+"/{{kind}}?get#"+h;
+var u=android?"intent://{{kind}}/"+h+"#Intent;scheme=serafin;package=fish.aveline.serafin;S.browser_fallback_url="+encodeURIComponent(back)+";end":"serafin://{{kind}}/"+h;
+$("open").href=u;
+$("open").hidden=false;
+if(android)$("note").textContent="{{after}}";
+else{
+$("title").textContent="{{pc}}";
+$("open").textContent="{{open}}";
+$("open").className="go";
+$("get").className="";
+$("get").textContent="I don't have it yet";
+$("get").before($("open"));
+$("copy").hidden=false;
+$("note").textContent="{{paste}}";
+}
+$("copy").onclick=function(){
+var c={{copied}};
+navigator.clipboard.writeText(c).then(function(){$("copy").textContent="Copied"},function(){$("code").textContent=c;$("code").hidden=false});
+};
+if(location.search!=="?get")location.href=u;
+}
 </script></main></body></html>
+`
+
+func linkPage(words ...string) string {
+	return strings.NewReplacer(words...).Replace(linkHTML)
+}
+
+var pairHTML = linkPage(
+	"{{kind}}", "pair", "{{head}}", "", "{{title}}", "Link device",
+	"{{phone}}", "Get Serafin on your phone", "{{have}}", "I have it, open it", "{{after}}", "Once it's installed, scan the code again.",
+	"{{pc}}", "Link this computer", "{{open}}", "Open Serafin", "{{copy}}", "Copy the code", "{{copied}}", "h",
+	"{{paste}}", "Didn't open? Copy the code and paste it in Serafin's settings, under Sync across devices.",
+	"{{bad}}", "This link is incomplete. Scan the code again.",
+)
+
+var joinHTML = linkPage(
+	"{{kind}}", "join", "{{head}}", joinPreview, "{{title}}", "Listening Party",
+	"{{phone}}", "Get Serafin to join the party", "{{have}}", "I have it, join", "{{after}}", "Once it's installed, open the invite again.",
+	"{{pc}}", "Join the listening party", "{{open}}", "Join the party in Serafin", "{{copy}}", "Copy invite link", "{{copied}}", `location.origin+"/join#"+h`,
+	"{{paste}}", "Didn't open? Copy the link and paste it in Serafin's party panel.",
+	"{{bad}}", "This link is incomplete. Ask for a new invite.",
+)
+
+// What chat apps show for an invite.
+const joinPreview = `<meta property="og:type" content="website">
+<meta property="og:site_name" content="Serafin">
+<meta property="og:title" content="Listening Party">
+<meta property="og:description" content="Tap to join and listen together.">
+<meta property="og:url" content="https://party.aveline.fish/join">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:title" content="Listening Party">
+<meta name="twitter:description" content="Tap to join and listen together.">
 `
 
 func (s *Server) handleJoin(w http.ResponseWriter, r *http.Request) {
@@ -394,47 +456,3 @@ func assetLinksHandler(pkg, rawFingerprints string) http.HandlerFunc {
 		_, _ = w.Write(body)
 	}
 }
-
-const joinHTML = `<!doctype html>
-<html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="referrer" content="no-referrer">
-<meta name="theme-color" content="#18181b">
-<meta property="og:type" content="website">
-<meta property="og:site_name" content="Serafin">
-<meta property="og:title" content="Listening Party">
-<meta property="og:description" content="Tap to join and listen together.">
-<meta property="og:url" content="https://party.aveline.fish/join">
-<meta name="twitter:card" content="summary">
-<meta name="twitter:title" content="Listening Party">
-<meta name="twitter:description" content="Tap to join and listen together.">
-<link rel="icon" type="image/png" href="/icon.png">
-<title>Listening Party - Serafin</title>
-<style>
-body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#111;color:#eee;font:16px/1.5 system-ui,sans-serif}
-main{max-width:30rem;padding:1.5rem;text-align:center}
-img.logo{width:56px;height:56px;margin-bottom:1.25rem}
-a.btn,button{display:block;width:100%;box-sizing:border-box;padding:1rem;margin:1rem 0;border:0;border-radius:.75rem;font:inherit;font-weight:600;text-decoration:none;cursor:pointer}
-a.btn{background:#e8e8e8;color:#111;font-size:1.25rem}
-button{background:#2a2a2a;color:#eee}
-p{color:#aaa}
-</style></head><body><main>
-<img class="logo" src="/icon.png" alt="Serafin" width="56" height="56">
-<div id="ok" hidden>
-<a class="btn" id="open" href="#">Join the party in Serafin</a>
-<button id="copy">Copy invite link</button>
-<p>On a computer? Paste this link in Serafin&rsquo;s party panel.</p>
-</div>
-<p id="bad" hidden>This link is incomplete &mdash; ask for a new invite.</p>
-<script>
-var h=location.hash.slice(1);
-if(/^([A-Za-z0-9_-]{22}|[0-9a-f]{64})$/.test(h)){
-document.getElementById("ok").hidden=false;
-var u=/Android/i.test(navigator.userAgent)?"intent://join/"+h+"#Intent;scheme=serafin;package=fish.aveline.serafin;end":"serafin://join/"+h;
-document.getElementById("open").href=u;
-location.href=u;
-var b=document.getElementById("copy");
-b.onclick=function(){navigator.clipboard.writeText(location.href).then(function(){b.textContent="Copied"},function(){b.textContent="Copy failed"})};
-}else document.getElementById("bad").hidden=false;
-</script></main></body></html>
-`

@@ -25,6 +25,11 @@ mod local;
 mod local_page;
 mod remux;
 mod discord;
+// Android's side of `discord`; built everywhere so the PC build checks and tests it.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+mod discord_phone;
+#[allow(dead_code)]
+mod discord_web;
 mod notify;
 mod onboarding;
 mod openlink;
@@ -44,6 +49,7 @@ mod room_engine;
 mod party_bubbles;
 mod party_net;
 mod profile;
+mod radio_cover;
 mod phone;
 mod player;
 mod settings;
@@ -127,6 +133,8 @@ impl eframe::App for Carry {
     }
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        #[cfg(feature = "testctl")]
+        testctl::input(raw);
         // egui makes the font atlas this wide, and uploads and copies it by whole rows: at a phone GPU's 16384 that is 16 MB
         // for 256 rows of glyphs.
         let rows = if ctx.cumulative_pass_nr() > 0 { ctx.fonts(|f| f.font_image_size()[1]) } else { 0 };
@@ -214,6 +222,8 @@ pub fn run() -> eframe::Result {
         let opts = eframe::NativeOptions {
             // Asked for by hand, setup must not open at the size the window was left at.
             persist_window: std::env::var_os("SERAFIN_ONBOARDING").is_none(),
+            // Setup only: it would override where the app's window was left. Windows opens new windows at the top left.
+            centered: setup,
             viewport: if setup { view.with_max_inner_size(onboarding::WINDOW) } else { view }
                 .with_icon(icon.clone())
                 .with_title("Serafin")

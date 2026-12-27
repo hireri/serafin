@@ -10,6 +10,8 @@ fn parses() {
     is("music.youtube.com/watch?v=dQw4w9WgXcQ&list=RD1", Service::YouTube, ItemKind::Song, "dQw4w9WgXcQ", "us");
     is("https://www.youtube.com/playlist?list=PL1", Service::YouTube, ItemKind::Playlist, "PL1", "us");
     is("https://music.youtube.com/browse/MPREb_1", Service::YouTube, ItemKind::Album, "MPREb_1", "us");
+    is("https://www.youtube.com/@jawed/videos", Service::YouTube, ItemKind::Artist, "@jawed", "us");
+    is("https://www.youtube.com/c/blender", Service::YouTube, ItemKind::Artist, "c/blender", "us");
     is("https://open.spotify.com/intl-de/track/4PTG?si=a", Service::Spotify, ItemKind::Song, "4PTG", "us");
     is("spotify:album:6N9", Service::Spotify, ItemKind::Album, "6N9", "us");
     is("https://music.apple.com/de/album/x/1?i=2", Service::Apple, ItemKind::Song, "2", "de");

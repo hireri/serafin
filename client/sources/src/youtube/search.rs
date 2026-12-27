@@ -5,7 +5,6 @@ use super::{parse, YouTube};
 use crate::*;
 use serde_json::{json, Value};
 use std::collections::HashSet;
-use std::time::Duration;
 
 const ROW: &str = "musicResponsiveListItemRenderer";
 const TOP_RESULT: &str = "Top result";
@@ -82,23 +81,17 @@ pub(super) fn search(yt: &YouTube, query: &str, kind: ItemKind, page: usize) -> 
     let mut items = items;
     if kind == ItemKind::Video && page == 0 {
         // Plenty of songs exist only on youtube.com; failing to ask it is not the search's failure.
-        items.extend(web_videos(yt, query).unwrap_or_default());
+        // Turn about, or they would sit below a whole page of YouTube Music's.
+        let mut web = web_videos(yt, query).unwrap_or_default().into_iter();
+        items = items.into_iter().flat_map(|i| [Some(i), web.next()]).flatten().collect();
+        items.extend(web);
     }
     Ok(unique(items))
 }
 
 fn web_videos(yt: &YouTube, query: &str) -> Option<Vec<Item>> {
-    let client = json!({ "clientName": "WEB", "clientVersion": "2.20250101.00.00", "hl": "en", "gl": "US" });
     // The "videos only" filter.
-    let body = json!({ "context": { "client": client }, "query": query, "params": "EgIQAQ%3D%3D" });
-    let reply = yt
-        .http
-        .post(&format!("{}/youtubei/v1/search?prettyPrint=false", yt.web()))
-        .timeout(Duration::from_secs(10))
-        .set("Content-Type", "application/json")
-        .send_string(&body.to_string())
-        .ok()?;
-    let reply: Value = serde_json::from_reader(reply.into_reader()).ok()?;
+    let reply = yt.post_web("search", json!({ "query": query, "params": "EgIQAQ%3D%3D" }))?;
     let sections = &reply["contents"]["twoColumnSearchResultsRenderer"]["primaryContents"]["sectionListRenderer"]["contents"];
     let videos = parse::list(sections).flat_map(|s| parse::list(&s["itemSectionRenderer"]["contents"])).filter_map(|c| {
         let v = &c["videoRenderer"];

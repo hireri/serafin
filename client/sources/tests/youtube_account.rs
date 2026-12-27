@@ -184,7 +184,7 @@ fn favorites() {
 fn create_rename_delete() {
     let (seen, yt) = server(|r| if r.target.contains("create") { json!({"playlistId": "PLnew"}) } else { ok() });
     let p = yt.playlists().unwrap();
-    assert_eq!(p.create("Mix", &["a".into(), "b".into(), "a".into()]).unwrap(), "PLnew");
+    assert_eq!(p.create("Mix", "", &["a".into(), "b".into(), "a".into()]).unwrap(), "PLnew");
     p.rename("VLPL1", "New").unwrap();
     p.delete("VLPL1").unwrap();
     assert_eq!(bodies(&seen, "playlist/create"), [json!({"title": "Mix", "privacyStatus": "PRIVATE", "videoIds": ["a", "b"]})]);
@@ -205,9 +205,10 @@ fn add_to_top_and_remove() {
     p.remove("PL1", &["zzz".into()]).unwrap();
     let edits: Vec<_> = bodies(&seen, "edit_playlist").into_iter().map(|b| b["actions"].clone()).collect();
     let moved = |e: &str| json!({"action": "ACTION_MOVE_VIDEO_BEFORE", "setVideoId": e, "movedSetVideoIdSuccessor": "A"});
+    let added = |v: &str| json!({"action": "ACTION_ADD_VIDEO", "addedVideoId": v, "dedupeOption": "DEDUPE_OPTION_SKIP"});
     let removed = |e: &str, v: &str| json!({"action": "ACTION_REMOVE_VIDEO", "setVideoId": e, "removedVideoId": v});
     assert_eq!(edits, [
-        json!([{"action": "ACTION_ADD_VIDEO", "addedVideoId": "b"}, {"action": "ACTION_ADD_VIDEO", "addedVideoId": "c"}]),
+        json!([added("b"), added("c")]),
         json!([moved("B"), moved("C")]),
         json!([removed("B", "b"), removed("C", "c")]),
     ]);
@@ -248,8 +249,8 @@ fn a_finished_play_enters_the_history() {
     let reporter = yt.reporter().unwrap();
     reporter.report("v1", Play::Stop { pos: 1.0 }).unwrap();
     assert!(seen.lock().unwrap().is_empty());
-    reporter.report("v1", Play::Finish { at: 0 }).unwrap();
-    reporter.report("v1", Play::Finish { at: 0 }).unwrap();
+    reporter.report("v1", Play::Finish { at: 0, pos: 30.0, len: 60.0 }).unwrap();
+    reporter.report("v1", Play::Finish { at: 0, pos: 30.0, len: 60.0 }).unwrap();
 
     let player = &bodies(&seen, "/player?")[0];
     assert_eq!((&player["videoId"], &player["playbackContext"]["contentPlaybackContext"]["signatureTimestamp"]), (&json!("v1"), &json!(20100)));
@@ -268,7 +269,7 @@ fn a_foreign_tracking_url_gets_nothing() {
         true => json!({"playbackTracking": {"videostatsPlaybackUrl": {"baseUrl": "https://example.com/api/stats/playback"}}}),
         false => json!(""),
     });
-    assert!(yt.reporter().unwrap().report("v1", Play::Finish { at: 0 }).is_err());
+    assert!(yt.reporter().unwrap().report("v1", Play::Finish { at: 0, pos: 30.0, len: 60.0 }).is_err());
     assert_eq!(seen.lock().unwrap().len(), 2);
 }
 

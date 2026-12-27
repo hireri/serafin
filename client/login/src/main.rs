@@ -1,5 +1,5 @@
 //! Sign-in helper: credentials go straight to the daemon (they never pass through the UI). YouTube and SoundCloud open the
-//! service's own page in a wry webview; Spotify opens the user's browser instead (see `spotify.rs`).
+//! service's own page in a wry webview; so does Spotify, around the approval in `spotify.rs`.
 //! Usage: serafin-login <youtube|spotify|soundcloud>   env: METROLIST_URL, METROLIST_TOKEN, METROLIST_DATA
 //! Also, for the daemon: serafin-login spotify-token   env: SPOTIFY_LOGIN
 //! Also, for the app: serafin-login spotify-play   env: METROLIST_DATA (see `spotify_play.rs`)
@@ -38,7 +38,13 @@ fn data_dir(service: &str) -> PathBuf {
 fn main() {
     let service = std::env::args().nth(1).unwrap_or_default();
     match service.as_str() {
+        #[cfg(not(feature = "desktop"))]
         "spotify" => spotify::sign_in(),
+        #[cfg(feature = "desktop")]
+        "spotify" => webview::spotify(),
+        // The half without a window, which `webview::spotify` runs.
+        #[cfg(feature = "desktop")]
+        "spotify-approve" => spotify::sign_in(),
         "spotify-token" => spotify::token(),
         "spotify-play" => spotify_play::serve(),
         _ => {}

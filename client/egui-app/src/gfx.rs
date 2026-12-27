@@ -18,7 +18,11 @@ macro_rules! icon {
 }
 
 const ICONS: &[(&str, &[u8])] = &[
+    ("bytes://icons/serafin-code.svg", include_bytes!("../assets/icons/serafin-code.svg")),
+    ("bytes://icons/offcover.svg", include_bytes!("../assets/icons/offcover.svg")),
+    ("bytes://icons/offcover-front.svg", include_bytes!("../assets/icons/offcover-front.svg")),
     ("bytes://icons/qmark.svg", include_bytes!("../assets/icons/qmark.svg")),
+    ("bytes://icons/refresh.svg", include_bytes!("../assets/icons/refresh.svg")),
     ("bytes://icons/mplay.svg", include_bytes!("../assets/icons/mplay.svg")),
     ("bytes://icons/mnext.svg", include_bytes!("../assets/icons/mnext.svg")),
     ("bytes://icons/mnote.svg", include_bytes!("../assets/icons/mnote.svg")),
@@ -69,6 +73,7 @@ const ICONS: &[(&str, &[u8])] = &[
     ("bytes://icons/eq.svg", include_bytes!("../assets/icons/eq.svg")),
     ("bytes://icons/col.svg", include_bytes!("../assets/icons/col.svg")),
     ("bytes://icons/colr.svg", include_bytes!("../assets/icons/colr.svg")),
+    ("bytes://icons/cdown.svg", include_bytes!("../assets/icons/cdown.svg")),
     ("bytes://icons/expand.svg", include_bytes!("../assets/icons/expand.svg")),
     ("bytes://icons/shrink.svg", include_bytes!("../assets/icons/shrink.svg")),
     ("bytes://icons/sliders.svg", include_bytes!("../assets/icons/sliders.svg")),
@@ -118,11 +123,13 @@ const ICONS: &[(&str, &[u8])] = &[
     ("bytes://icons/vl.svg", include_bytes!("../assets/icons/vl.svg")),
     ("bytes://icons/src-youtube.svg", include_bytes!("../assets/sources/youtube.svg")),
     ("bytes://icons/src-jellyfin.svg", include_bytes!("../assets/sources/jellyfin.svg")),
+    ("bytes://icons/src-navidrome.svg", include_bytes!("../assets/sources/navidrome.svg")),
     ("bytes://icons/src-soundcloud.svg", include_bytes!("../assets/sources/soundcloud.svg")),
     ("bytes://icons/src-bandcamp.svg", include_bytes!("../assets/sources/bandcamp.svg")),
     ("bytes://icons/src-generic.svg", include_bytes!("../assets/sources/generic.svg")),
     ("bytes://icons/src-youtube-color.svg", include_bytes!("../assets/sources/youtube-color.svg")),
     ("bytes://icons/src-jellyfin-color.svg", include_bytes!("../assets/sources/jellyfin-color.svg")),
+    ("bytes://icons/src-navidrome-color.svg", include_bytes!("../assets/sources/navidrome-color.svg")),
     ("bytes://icons/src-soundcloud-color.svg", include_bytes!("../assets/sources/soundcloud-color.svg")),
     ("bytes://icons/src-bandcamp-color.svg", include_bytes!("../assets/sources/bandcamp-color.svg")),
     ("bytes://icons/src-spotify-color.svg", include_bytes!("../assets/sources/spotify-color.svg")),
@@ -132,7 +139,8 @@ const ICONS: &[(&str, &[u8])] = &[
     ("bytes://icons/vidoff.svg", include_bytes!("../assets/icons/vidoff.svg"))
 ];
 
-/// Allo axes besides weight (wght 100..900 is set per entry below). opsz 9..32; egui can't auto-size it, so pick one.
+/// Allo axes besides weight (wght 100..900 is set per entry below). opsz 9..32; egui can't auto-size it, so pick one, and
+/// the tighter cut for `Weight::Display`.
 const ALLO_OPSZ: f32 = 9.;
 
 pub fn install(ctx: &Context) {
@@ -164,7 +172,7 @@ pub fn set_fonts(ctx: &Context, user: &str) -> bool {
     let mut defs = egui::FontDefinitions::default();
     let fallback = defs.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
     // One font entry per weight so FontId can pick weight through its family.
-    let weights = [("400", 400., FontFamily::Proportional), ("500", 500., w(Weight::Medium)), ("600", 600., w(Weight::Semi)), ("650", 650., w(Weight::Bold)), ("800", 800., w(Weight::Extra))];
+    let weights = [("400", 400., FontFamily::Proportional), ("500", 500., w(Weight::Medium)), ("600", 600., w(Weight::Semi)), ("650", 650., w(Weight::Bold)), ("800", 800., w(Weight::Extra)), ("display", 650., w(Weight::Display))];
     let user = user.trim();
     let mut ok = true;
     // Japanese glyphs Allo lacks, in a rounded face that suits it.
@@ -197,7 +205,7 @@ pub fn set_fonts(ctx: &Context, user: &str) -> bool {
         let mine: Option<FontData> = None;
         ok &= mine.is_some() || user.is_empty();
         let data = FontData::from_static(include_bytes!("../assets/fonts/AlloVariable-Round60.ttf"))
-            .tweak(egui::FontTweak { coords: VariationCoords::new([(b"wght", wght), (b"opsz", ALLO_OPSZ)]), ..Default::default() });
+            .tweak(egui::FontTweak { coords: VariationCoords::new([(b"wght", wght), (b"opsz", if tag == "display" { 32. } else { ALLO_OPSZ })]), ..Default::default() });
         defs.font_data.insert(format!("allo-{tag}"), data.into());
         let mut list = vec![];
         if let Some(d) = mine {
@@ -220,10 +228,12 @@ pub enum Weight {
     Semi,
     Bold,
     Extra,
+    /// Bold in the cut drawn for large sizes, from about 30 up.
+    Display,
 }
 
 fn w(weight: Weight) -> FontFamily {
-    FontFamily::Name(match weight { Weight::Medium => "w500", Weight::Semi => "w600", Weight::Bold => "w650", Weight::Extra => "w800" }.into())
+    FontFamily::Name(match weight { Weight::Medium => "w500", Weight::Semi => "w600", Weight::Bold => "w650", Weight::Extra => "w800", Weight::Display => "display" }.into())
 }
 
 pub fn font(size: f32) -> FontId {
@@ -268,19 +278,76 @@ pub fn bezier(x1: f32, y1: f32, x2: f32, y2: f32, t: f32) -> f32 {
     at(y1, y2, (lo + hi) / 2.)
 }
 
+/// (from, to, start time, duration). The duration is kept: a reversal may ask for another one.
+type Tween = (f32, f32, f64, f32);
+
 /// Tween toward `target` over `secs` with `ease`; a new target starts from the value on screen, so it is interruptible.
 pub fn tween(ctx: &Context, id: egui::Id, target: f32, secs: f32, ease: impl Fn(f32) -> f32) -> f32 {
     let now = ctx.input(|i| i.time);
-    let (from, to, t0) = ctx.data(|d| d.get_temp::<(f32, f32, f64)>(id)).unwrap_or((target, target, f64::NEG_INFINITY));
-    let k = |t0: f64| if secs <= 0. { 1. } else { ((now - t0) / secs as f64).clamp(0., 1.) as f32 };
-    let (from, t0) = if to != target { (egui::lerp(from..=to, ease(k(t0))), now) } else { (from, t0) };
+    let (mut from, to, mut t0, mut dur) = ctx.data(|d| d.get_temp::<Tween>(id)).unwrap_or((target, target, f64::NEG_INFINITY, secs));
+    let k = |t0: f64, dur: f32| if dur <= 0. { 1. } else { ((now - t0) / dur as f64).clamp(0., 1.) as f32 };
+    if to != target {
+        (from, t0, dur) = (egui::lerp(from..=to, ease(k(t0, dur))), now, secs);
+    }
     // A jump leaves nothing to resume once `secs` is back.
-    let from = if secs <= 0. { target } else { from };
-    ctx.data_mut(|d| d.insert_temp(id, (from, target, t0)));
-    if k(t0) < 1. {
+    if secs <= 0. {
+        (from, dur) = (target, 0.);
+    }
+    ctx.data_mut(|d| d.insert_temp::<Tween>(id, (from, target, t0, dur)));
+    if k(t0, dur) < 1. {
         ctx.request_repaint();
     }
-    egui::lerp(from..=target, ease(k(t0)))
+    egui::lerp(from..=target, ease(k(t0, dur)))
+}
+
+/// Puts a [`tween`] at rest on `v`, so the next target animates from there.
+pub fn tween_set(ctx: &Context, id: egui::Id, v: f32) {
+    ctx.data_mut(|d| d.insert_temp::<Tween>(id, (v, v, f64::NEG_INFINITY, 0.)));
+}
+
+/// Where the [`tween`] `id` is heading, if it has run.
+pub fn tween_target(ctx: &Context, id: egui::Id) -> Option<f32> {
+    ctx.data(|d| d.get_temp::<Tween>(id)).map(|t| t.1)
+}
+
+/// A crossfade that takes a new picture at any point: each comes in over whatever is on screen, so nothing jumps.
+/// Bottom first: the picture, and when it started coming in.
+#[derive(Clone, Default)]
+pub struct Dissolve(Vec<(Option<String>, f64)>);
+
+impl Dissolve {
+    /// The newest picture.
+    pub fn top(&self) -> Option<&str> {
+        self.0.last()?.0.as_deref()
+    }
+
+    /// Starts over on `url`, with no crossfade.
+    pub fn snap(&mut self, url: Option<String>) {
+        self.0 = vec![(url, f64::NEG_INFINITY)];
+    }
+
+    /// Brings `url` in over what is there. No picture at all just replaces it.
+    pub fn show(&mut self, url: Option<String>, now: f64) {
+        if url.is_none() {
+            self.snap(url);
+        } else if self.top() != url.as_deref() {
+            self.0.push((url, now));
+        }
+    }
+
+    /// Bottom first, with how far each has come in (0..=1, not eased). Forgets what a finished one hides.
+    pub fn layers(&mut self, ctx: &Context, secs: f32) -> Vec<(Option<String>, f32)> {
+        let now = ctx.input(|i| i.time);
+        // A time still to come is from another window's clock: that fade is long over.
+        let k = |t0: f64| if secs <= 0. || t0 > now { 1. } else { ((now - t0) / secs as f64).min(1.) as f32 };
+        if let Some(i) = self.0.iter().rposition(|p| k(p.1) >= 1.) {
+            self.0.drain(..i);
+        }
+        if self.0.iter().any(|p| k(p.1) < 1.) {
+            ctx.request_repaint();
+        }
+        self.0.iter().map(|p| (p.0.clone(), k(p.1))).collect()
+    }
 }
 
 // Drag-to-reorder parts shared by the settings' ranked lists and the queue.
@@ -988,27 +1055,30 @@ fn swap_id(url: &str) -> egui::Id {
     egui::Id::unique(("cover-swap", picture(url)))
 }
 
-/// Which of the few [`blobs`] stands in for the cover at `url`.
+/// How many different [`blobs`] there are.
+const VARIANTS: u64 = 8;
+
+/// Which of the [`blobs`] stands in for the cover at `url`.
 fn blob_variant(ctx: &Context, url: Option<&str>) -> u64 {
     let Some(url) = url else { return 0 };
     let id = egui::Id::unique(("blob-variant", picture(url)));
-    ctx.data(|d| d.get_temp(id)).unwrap_or(id.value() % 6)
+    ctx.data(|d| d.get_temp(id)).unwrap_or(id.value() % VARIANTS)
 }
 
 /// The slot that showed `old` (or a stand-in for no picture at all) shows `url` from now on: a page's own cover after that of the
 /// card it was opened from. It goes on from what is there instead of starting over: `old` stays up until `url` has loaded, or
-/// the stand-in does, just as far along.
+/// the same stand-in does.
 pub fn continue_as(ctx: &Context, old: Option<&str>, url: &str) {
     if old.is_some_and(|o| picture(o) == picture(url)) || ctx.data(|d| d.get_temp::<(u32, String)>(shown_id(url))).is_some() {
         return;
     }
-    let (now, pass) = (ctx.input(|i| i.time), ctx.cumulative_pass_nr());
+    let pass = ctx.cumulative_pass_nr();
     let variant = blob_variant(ctx, old);
     ctx.data_mut(|d| {
         let state = match old {
             Some(o) => d.get_temp::<(Arrival, egui::Vec2)>(arrival_id(o)),
             // With nothing to wait for its stand-in was all the way up.
-            None => Some((Arrival::Missing(now - GRACE - STAND_IN, pass), egui::Vec2::ZERO)),
+            None => Some((Arrival::Missing(f64::NEG_INFINITY, pass), egui::Vec2::ZERO)),
         };
         if let Some(state) = state {
             d.insert_temp(arrival_id(url), state);
@@ -1056,11 +1126,10 @@ pub fn cover_broken(ctx: &Context, url: &str, size: egui::Vec2) -> bool {
     Image::new(sized_url(url, want)).load_for_size(ctx, size).is_err()
 }
 
-/// Seconds a picture may take before its slot shows a stand-in. One that is on disk or in memory makes it well within this and
-/// is simply there; only one really being fetched gets the stand-in, and comes into focus out of it.
+/// A slot shows its stand-in from the first frame its picture is missing. One that arrives within this many seconds (on disk
+/// or in memory) is then simply there; only one really being fetched comes into focus out of the stand-in.
 const GRACE: f64 = 0.15;
-/// Seconds the stand-in takes to come up, and the picture to come into focus.
-const STAND_IN: f64 = 0.25;
+/// Seconds a picture takes to come into focus.
 const REVEAL: f64 = 0.45;
 /// Seconds a better copy of a picture takes to replace the one on show.
 const SWAP: f64 = 0.25;
@@ -1070,8 +1139,8 @@ const SWAP: f64 = 0.25;
 enum Arrival {
     /// Since when, and the pass it was last looked for in.
     Missing(f64, u64),
-    /// When it came, and how far up its stand-in was.
-    Here(f64, f32),
+    /// When it came; negative infinity for one nobody had to wait for.
+    Here(f64),
 }
 
 fn arrival_id(url: &str) -> egui::Id {
@@ -1086,33 +1155,32 @@ fn arrive(was: Option<Arrival>, loaded: bool, now: f64, pass: u64) -> Arrival {
     };
     match (loaded, was, since) {
         (true, Some(here @ Arrival::Here(..)), _) => here,
-        (true, _, Some(since)) if now - since > GRACE => Arrival::Here(now, ((now - since - GRACE) / STAND_IN).clamp(0., 1.) as f32),
-        (true, ..) => Arrival::Here(f64::NEG_INFINITY, 0.),
+        (true, _, Some(since)) if now - since > GRACE => Arrival::Here(now),
+        (true, ..) => Arrival::Here(f64::NEG_INFINITY),
         (false, _, since) => Arrival::Missing(since.unwrap_or(now), pass),
     }
 }
 
-/// The cover at `url` once it can be shown, how far in it is and how far up its stand-in is, both 0..1. This is the only clock a
+/// The cover at `url` once it can be shown, how far in it is (0..1) and how far up its stand-in is (1, or 0 once unneeded). This is the only clock a
 /// picture has: whatever is drawn from it (its light, a backdrop) goes by it too. One nobody had to wait for is at once 1.
 fn progress(ctx: &Context, url: &str, size: egui::Vec2) -> (Option<(SizedTexture, String)>, f32, f32) {
     let (id, now, pass) = (arrival_id(url), ctx.input(|i| i.time), ctx.cumulative_pass_nr());
     let was = ctx.data(|d| d.get_temp::<(Arrival, egui::Vec2)>(id)).map(|s| s.0);
     // One that will come into focus is not here until the blurred copy it does that out of is.
-    let ready = |c: &(SizedTexture, String)| reduced_motion() || !matches!(arrive(was, true, now, pass), Arrival::Here(at, _) if at == now) || soft_texture(ctx, &c.1).is_some();
+    let ready = |c: &(SizedTexture, String)| reduced_motion() || !matches!(arrive(was, true, now, pass), Arrival::Here(at) if at == now) || soft_texture(ctx, &c.1).is_some();
     let cover = cover_loaded(ctx, url, size).filter(ready);
     let is = arrive(was, cover.is_some(), now, pass);
     ctx.data_mut(|d| d.insert_temp(id, (is, size)));
-    let (k, up) = match is {
-        Arrival::Here(..) if reduced_motion() => (1., 0.),
-        Arrival::Here(at, up) => (((now - at) / REVEAL).clamp(0., 1.) as f32, up),
-        Arrival::Missing(since, _) => (0., ((now - since - GRACE) / STAND_IN) as f32),
+    let k = match is {
+        Arrival::Here(..) if reduced_motion() => 1.,
+        Arrival::Here(at) => ((now - at) / REVEAL).clamp(0., 1.) as f32,
+        Arrival::Missing(..) => 0.,
     };
-    if up < 0. {
-        ctx.request_repaint_after(std::time::Duration::from_secs_f64(-up as f64 * STAND_IN));
-    } else if (cover.is_some() && k < 1.) || (cover.is_none() && up < 1.) {
+    // A load asks for its own repaint.
+    if cover.is_some() && k < 1. {
         ctx.request_repaint();
     }
-    (cover, k, if k >= 1. { 0. } else { up.clamp(0., 1.) })
+    (cover, k, if k >= 1. { 0. } else { 1. })
 }
 
 /// How far in the cover at `url` is for a `size` slot, for what is drawn with it: the light it casts, a backdrop made from it.
@@ -1279,10 +1347,17 @@ pub fn paint_cover(ui: &Ui, url: &str, rect: Rect, corners: CornerRadius, tint: 
 /// Stand-in pictures: a few soft light and dark blobs on [`stand_in_fill`], which read as a badly out-of-focus photo.
 pub fn blobs(ui: &Ui, variant: u64) -> egui::TextureHandle {
     let (ctx, fill) = (ui.ctx(), stand_in_fill(ui));
-    let id = egui::Id::unique(("blobs", variant, fill));
-    if let Some(t) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
-        return t;
-    }
+    let id = egui::Id::unique(("blobs", fill));
+    let all = ctx.data(|d| d.get_temp::<std::sync::Arc<[egui::TextureHandle]>>(id)).unwrap_or_else(|| {
+        // All at once, so none is made in the middle of use.
+        let all: std::sync::Arc<[_]> = (0..VARIANTS).map(|v| blob_texture(ctx, fill, v)).collect();
+        ctx.data_mut(|d| d.insert_temp(id, all.clone()));
+        all
+    });
+    all[(variant % VARIANTS) as usize].clone()
+}
+
+fn blob_texture(ctx: &Context, fill: Color32, variant: u64) -> egui::TextureHandle {
     // Small on purpose: linear filtering does the blurring.
     const N: usize = 24;
     let mut seed = variant.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
@@ -1300,13 +1375,10 @@ pub fn blobs(ui: &Ui, variant: u64) -> egui::TextureHandle {
             fill.lerp_to_gamma(if v > 0. { Color32::WHITE } else { Color32::BLACK }, v.abs().min(0.6) * 0.45)
         })
         .collect();
-    let tex = ctx.load_texture(format!("blobs:{variant}"), egui::ColorImage::new([N, N], pixels), egui::TextureOptions::LINEAR);
-    ctx.data_mut(|d| d.insert_temp(id, tex.clone()));
-    tex
+    ctx.load_texture(format!("blobs:{variant}"), egui::ColorImage::new([N, N], pixels), egui::TextureOptions::LINEAR)
 }
 
-/// A slot for the cover at `url`, in greyscale when `gray`. Until it has one: a plain fill while the cover can be expected any
-/// moment, blobs once it is really being fetched, or at once if there is none to come.
+/// A slot for the cover at `url`, in greyscale when `gray`. Blobs until it has one, or if there is none to come.
 pub fn paint_slot(ui: &Ui, url: Option<&str>, rect: Rect, corners: CornerRadius, gray: bool) {
     let ctx = ui.ctx();
     let (cover, up) = match url {
@@ -2081,7 +2153,8 @@ pub fn fade_blur_under(painter: &Painter, tex: TextureId, card: Rect, anchor: Re
         let held = i == ROWS;
         let f = i.min(ROWS - 1) as f32 / (ROWS - 1) as f32;
         let a = f * f * (3. - 2. * f) * alpha;
-        let a = a * (1. - over) / (1. - a * over);
+        // Nothing of this layer shows under a finished one (and `a == over == 1` would be 0 / 0).
+        let a = if over < 1. { a * (1. - over) / (1. - a * over) } else { 0. };
         let y = if held { hold } else { y0 + (y1 - y0) * f };
         let c = Color32::WHITE.gamma_multiply(a);
         let v = if held { backdrop_uv(anchor, Rect::from_min_max(egui::pos2(card.min.x, hold), card.max)).min.y } else { vy0 + (vy1 - vy0) * f };
@@ -2470,7 +2543,7 @@ fn card_pixel(p: [u8; 3], light: bool) -> [u8; 3] {
 /// Dominant hue of the pixels in OKLab, weighted by chroma so vivid pixels win: a mostly grey cover with one red stripe reads red.
 /// Averaging a/b over the whole cover would let opposite hues (red and teal) cancel to grey, so the winning 90° sector of the hue wheel is
 /// averaged alone. `None` when the result is too grey to theme around.
-fn tone(px: impl Iterator<Item = [u8; 3]>) -> Option<(f32, f32)> {
+pub(crate) fn tone(px: impl Iterator<Item = [u8; 3]>) -> Option<(f32, f32)> {
     const BINS: usize = 12;
     let (mut w, mut sums) = ([0f32; BINS], [(0f32, 0f32, 0f32); BINS]);
     for p in px {
@@ -2507,29 +2580,56 @@ pub fn sized(id: TextureId, size: f32) -> SizedTexture {
 pub const OFFLINE_COVER: &str = "offline-cover";
 pub const LIKED_COVER: &str = "liked-cover";
 
-/// Registers the Offline listening cover (a metro car pulling in) or the Liked songs one (just the gradient) in `t`'s accent
-/// and light or dark into `slot` (0 or 1), and returns its URI. A theme blend crossfades slot 0 (the colours it left) into
-/// slot 1 (where it is going).
-pub fn list_cover(ctx: &Context, t: &Theme, slot: usize, cover: &str) -> &'static str {
-    let (svg, uri) = if cover == LIKED_COVER {
-        (include_str!("../assets/icons/likedcover.svg"), ["bytes://icons/likedcover-0.svg", "bytes://icons/likedcover-1.svg"][slot])
-    } else {
-        (include_str!("../assets/icons/offcover.svg"), ["bytes://icons/offcover-0.svg", "bytes://icons/offcover-1.svg"][slot])
-    };
-    let key = egui::Id::NULL.with(cover).with(slot);
-    let colours = (t.ax, t.on_ax);
-    if ctx.data(|d| d.get_temp::<(Color32, Color32)>(key)) != Some(colours) {
-        // One URI per slot, forgotten before the new bytes go in, so old colours' rasterisations don't pile up.
-        ctx.forget_image(uri);
-        let hex = |c: Color32| format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b());
-        // The art is shaded so the text drawn over it (the theme's on_ax) contrasts: dark edges for light text, light edges for dark text.
-        let light_text = t.on_ax.r() as u32 + t.on_ax.g() as u32 + t.on_ax.b() as u32 > 382;
-        let (hi, lo) = if light_text { (mix(t.ax, Color32::WHITE, 0.2), mix(t.ax, Color32::BLACK, 0.62)) } else { (mix(t.ax, Color32::BLACK, 0.12), mix(t.ax, Color32::WHITE, 0.6)) };
-        let svg = svg.replace("{ax}", &hex(t.ax)).replace("{hi}", &hex(hi)).replace("{lo}", &hex(lo));
-        ctx.include_bytes(uri, svg.into_bytes());
-        ctx.data_mut(|d| d.insert_temp(key, colours));
+/// The accent of `t` and it lit and shaded, for [`paint_list_cover`]. The art is shaded so the text drawn over it (the theme's
+/// on_ax) contrasts: dark edges for light text, light edges for dark text.
+fn list_colours(t: &Theme) -> [Color32; 3] {
+    let light_text = t.on_ax.r() as u32 + t.on_ax.g() as u32 + t.on_ax.b() as u32 > 382;
+    let (hi, lo) = if light_text { (mix(t.ax, Color32::WHITE, 0.2), mix(t.ax, Color32::BLACK, 0.62)) } else { (mix(t.ax, Color32::BLACK, 0.12), mix(t.ax, Color32::WHITE, 0.6)) };
+    [t.ax, hi, lo]
+}
+
+/// White whose alpha is the weight of the covers' radial light: centred on the bottom edge, gone 260/256 of the side away.
+fn glow_image() -> ColorImage {
+    const N: usize = 128;
+    let pixels = (0..N * N)
+        .map(|p| {
+            let (x, y) = (((p % N) as f32 + 0.5) / N as f32 - 0.5, ((p / N) as f32 + 0.5) / N as f32 - 1.);
+            Color32::from_white_alpha(((1. - x.hypot(y) * 256. / 260.).clamp(0., 1.) * 255.).round() as u8)
+        })
+        .collect();
+    ColorImage::new([N, N], pixels)
+}
+
+/// Paints the Offline listening cover or the Liked songs one (just the light) in the accent and light or dark of a theme blend
+/// `k` of the way from `from` to `to`. The textures carry no colour, so nothing is made again when the theme changes.
+pub fn paint_list_cover(ui: &Ui, from: &Theme, to: &Theme, k: f32, cover: &str, rect: Rect, corners: CornerRadius) {
+    let (ctx, p) = (ui.ctx(), ui.painter());
+    let (a, b) = (list_colours(from), list_colours(to));
+    let [ax, hi, lo] = std::array::from_fn(|i| mix(a[i], b[i], k));
+    let id = egui::Id::NULL.with("list-glow");
+    let glow = ctx.data(|d| d.get_temp::<TextureHandle>(id)).unwrap_or_else(|| {
+        let glow = ctx.load_texture("list-glow", glow_image(), TextureOptions::LINEAR);
+        ctx.data_mut(|d| d.insert_temp(id, glow.clone()));
+        glow
+    });
+    let picture = |tex: TextureId, tint| p.add(egui::epaint::RectShape::filled(rect, corners, tint).with_texture(tex, Rect::from_min_max(Pos2::ZERO, egui::pos2(1., 1.))));
+    p.rect_filled(rect, corners, lo);
+    picture(glow.id(), hi);
+    if cover != OFFLINE_COVER {
+        return;
     }
-    uri
+    // The train, behind and in front of its accent stripe. One size for every slot: `svg` draws a quick small one on the spot, so it
+    // is there from the first frame, and this one is sharp by the time a small cover grows into its page.
+    let side = egui::Vec2::splat(1024. / ctx.pixels_per_point());
+    let train = |uri: &'static str| {
+        if let Ok(TexturePoll::Ready { texture }) = Image::new(uri).load_for_size(ctx, side) {
+            picture(texture.id, Color32::WHITE);
+        }
+    };
+    train(icon!("offcover"));
+    let at = |x: f32, y: f32| rect.min + rect.size() * egui::vec2(x, y) / 256.;
+    p.rect_filled(Rect::from_min_max(at(30., 174.), at(256., 186.)), 0., ax);
+    train(icon!("offcover-front"));
 }
 
 fn blur(src: &ColorImage, w: u32, h: u32, sigma: f32) -> ColorImage {
@@ -2559,14 +2659,14 @@ mod tests {
 
     #[test]
     fn only_a_picture_someone_waited_for_is_revealed() {
-        let at_once = Arrival::Here(f64::NEG_INFINITY, 0.);
-        // Already loaded, or there within the grace: no stand-in, no transition.
+        let at_once = Arrival::Here(f64::NEG_INFINITY);
+        // Already loaded, or there within the grace: no transition.
         assert!(arrive(None, true, 5., 1) == at_once);
         let asked = arrive(None, false, 5., 1);
         assert!(arrive(Some(asked), true, 5.1, 2) == at_once);
         // Really fetched: comes in from when it arrived, and stays in.
         let came = arrive(Some(arrive(Some(asked), false, 5.5, 2)), true, 6., 3);
-        assert!(came == Arrival::Here(6., 1.));
+        assert!(came == Arrival::Here(6.));
         assert!(arrive(Some(came), true, 9., 9) == came);
         // Loaded while it was off screen: nobody waited.
         assert!(arrive(Some(asked), true, 60., 500) == at_once);
@@ -2591,21 +2691,21 @@ mod tests {
         let ctx = Context::default();
         ctx.data_mut(|d| {
             d.insert_temp(shown_id(card), (192u32, card.to_owned()));
-            d.insert_temp(arrival_id(card), (Arrival::Here(f64::NEG_INFINITY, 0.), size));
+            d.insert_temp(arrival_id(card), (Arrival::Here(f64::NEG_INFINITY), size));
         });
         continue_as(&ctx, Some(card), page);
         assert_eq!(ctx.data(|d| d.get_temp::<(u32, String)>(shown_id(page))), Some((1, card.to_owned())));
-        assert!(state(&ctx, page) == Some(Arrival::Here(f64::NEG_INFINITY, 0.)));
+        assert!(state(&ctx, page) == Some(Arrival::Here(f64::NEG_INFINITY)));
         // It was still being waited for: the wait goes on, so the page's cover comes into focus however fast it loads.
         let ctx = Context::default();
         ctx.data_mut(|d| d.insert_temp(arrival_id(card), (Arrival::Missing(-1., 0), size)));
         continue_as(&ctx, Some(card), page);
-        assert!(matches!(arrive(state(&ctx, page), true, 0.01, 1), Arrival::Here(at, up) if at == 0.01 && up == 1.));
+        assert!(matches!(arrive(state(&ctx, page), true, 0.01, 1), Arrival::Here(at) if at == 0.01));
         assert_eq!(blob_variant(&ctx, Some(page)), blob_variant(&ctx, Some(card)));
         // The card had none to show.
         let ctx = Context::default();
         continue_as(&ctx, None, page);
-        assert!(matches!(arrive(state(&ctx, page), true, 0.01, 1), Arrival::Here(_, up) if up == 1.));
+        assert!(matches!(arrive(state(&ctx, page), true, 0.01, 1), Arrival::Here(at) if at == 0.01));
     }
 
     #[test]
@@ -2637,17 +2737,15 @@ mod tests {
     }
 
     #[test]
-    fn covers_follow_the_theme() {
-        let ctx = Context::default();
-        for cover in [OFFLINE_COVER, LIKED_COVER] {
-        let render = |t: &Theme| {
-            let Ok(egui::load::BytesPoll::Ready { bytes, .. }) = ctx.try_load_bytes(list_cover(&ctx, t, 0, cover)) else { panic!("not registered") };
-            assert!(!bytes.contains(&b'{'), "a colour token was left in");
-            egui_extras::image::load_svg_bytes_with_size(&bytes, egui::SizeHint::Width(40), &Default::default()).expect("renders").pixels
-        };
-        let violet = render(&Theme::preset(1, true));
-        assert_ne!(violet, render(&Theme::preset(6, true)));
-        assert_eq!(violet, render(&Theme::preset(1, true)));
+    fn list_covers_are_whole_on_the_first_frame() {
+        let t = Theme::preset(1, true);
+        for (cover, pictures) in [(LIKED_COVER, 1), (OFFLINE_COVER, 3)] {
+            let ctx = Context::default();
+            install(&ctx);
+            let mut out = ctx.run_ui(Default::default(), |ui| paint_list_cover(ui, &t, &t, 1., cover, Rect::from_min_size(Pos2::ZERO, egui::Vec2::splat(300.)), rad(8.)));
+            let drawn = out.shapes.iter().filter(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.brush.is_some())).count();
+            out.textures_delta.clear();
+            assert_eq!(drawn, pictures, "{cover}");
         }
     }
 
@@ -2756,6 +2854,7 @@ mod tests {
 }
 
 /// egui's `animate_*` with the duration forced to zero under "Reduce motion", so every transition snaps.
+/// The eased one is a [`tween`]: `animate_bool_with_time_and_easing` jumps when an ease-out is reversed midway.
 pub trait Calm {
     fn calm_bool(&self, id: egui::Id, on: bool, secs: f32) -> f32;
     fn calm_bool_ease(&self, id: egui::Id, on: bool, secs: f32, ease: fn(f32) -> f32) -> f32;
@@ -2767,7 +2866,7 @@ impl Calm for egui::Context {
         self.animate_bool_with_time(id, on, if reduced_motion() { 0. } else { secs })
     }
     fn calm_bool_ease(&self, id: egui::Id, on: bool, secs: f32, ease: fn(f32) -> f32) -> f32 {
-        self.animate_bool_with_time_and_easing(id, on, if reduced_motion() { 0. } else { secs }, ease)
+        tween(self, id, on as u8 as f32, if reduced_motion() { 0. } else { secs }, ease)
     }
     fn calm_value(&self, id: egui::Id, to: f32, secs: f32) -> f32 {
         self.animate_value_with_time(id, to, if reduced_motion() { 0. } else { secs })
@@ -2851,5 +2950,60 @@ mod blur_tests {
             }
         });
         frame.textures_delta.clear();
+    }
+}
+
+#[cfg(test)]
+mod motion_tests {
+    #[test]
+    fn a_blur_under_a_finished_layer_is_clear_not_nan() {
+        let ctx = eframe::egui::Context::default();
+        ctx.run_ui(Default::default(), |ui| {
+            let r = eframe::egui::Rect::from_min_size(Default::default(), eframe::egui::vec2(10., 10.));
+            super::fade_blur_under(ui.painter(), Default::default(), r, r, 0., 5., 10., 1., 1.);
+        })
+        .textures_delta
+        .clear();
+    }
+
+    use super::*;
+
+    fn at(ctx: &Context, time: f64, mut f: impl FnMut(&Context) -> f32) -> f32 {
+        let mut v = 0.;
+        ctx.run_ui(egui::RawInput { time: Some(time), ..Default::default() }, |ui| v = f(ui.ctx())).textures_delta.clear();
+        v
+    }
+
+    #[test]
+    fn a_reversed_ease_out_carries_on_from_what_is_on_screen() {
+        let (ctx, id) = (Context::default(), egui::Id::unique("reverse"));
+        let quart: fn(f32) -> f32 = |t| 1. - (1. - t).powi(4);
+        at(&ctx, 0., |c| c.calm_bool_ease(id, false, 1., quart));
+        at(&ctx, 1., |c| c.calm_bool_ease(id, true, 1., quart));
+        let shown = at(&ctx, 1.3, |c| c.calm_bool_ease(id, true, 1., quart));
+        // Turned round, with a duration of its own: the same value on the frame it turns.
+        let turned = at(&ctx, 1.3, |c| c.calm_bool_ease(id, false, 0.2, quart));
+        assert!((shown - turned).abs() < 1e-5, "{shown} -> {turned}");
+        assert_eq!(at(&ctx, 1.6, |c| c.calm_bool_ease(id, false, 0.2, quart)), 0.);
+    }
+
+    #[test]
+    fn a_third_picture_mid_fade_leaves_the_first_two_as_they_were() {
+        let ctx = Context::default();
+        let mut d = Dissolve::default();
+        let layers = |d: &mut Dissolve, time| {
+            let mut out = vec![];
+            at(&ctx, time, |c| {
+                out = d.layers(c, 1.);
+                0.
+            });
+            out.into_iter().map(|(u, k)| (u.unwrap(), k)).collect::<Vec<_>>()
+        };
+        d.snap(Some("a".into()));
+        d.show(Some("b".into()), 10.);
+        assert_eq!(layers(&mut d, 10.5), [("a".into(), 1.), ("b".into(), 0.5)]);
+        d.show(Some("c".into()), 10.5);
+        assert_eq!(layers(&mut d, 10.5), [("a".into(), 1.), ("b".into(), 0.5), ("c".into(), 0.)]);
+        assert_eq!(layers(&mut d, 11.5), [("c".into(), 1.)]);
     }
 }

@@ -19,12 +19,4 @@ object YouTubeAuth {
             it.takeIf { v -> !v.contains("||") } ?: it.takeIf { v -> v.endsWith("||") }?.substringBefore("||") ?: it.substringAfter("||")
         }
     }
-
-    suspend fun status(creds: YouTubeCreds?): ServiceStatus {
-        if (creds == null) return ServiceStatus(false)
-        return YouTube.accountInfo().fold(
-            onSuccess = { ServiceStatus(true, UserDto(it.name, it.email ?: it.channelHandle, it.thumbnailUrl)) },
-            onFailure = { ServiceStatus(false, error = it.message ?: it::class.simpleName) },
-        )
-    }
 }

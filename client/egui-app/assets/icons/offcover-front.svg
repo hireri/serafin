@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+<!-- What of the train in offcover.svg lies over its accent stripe: door shading and windows. -->
+<defs>
+<linearGradient id="glass" gradientUnits="userSpaceOnUse" x1="0" y1="134" x2="0" y2="168"><stop offset="0" stop-color="#1a1838"/><stop offset=".5" stop-color="#1a1838"/><stop offset="1" stop-color="#6a68b4"/></linearGradient>
+</defs>
+<g fill="#000" fill-opacity=".1"><rect x="84" y="132" width="24" height="64" rx="4"/><rect x="204" y="132" width="24" height="64" rx="4"/></g>
+<g fill="url(#glass)"><rect x="36" y="132" width="38" height="40" rx="4"/><rect x="89" y="138" width="14" height="30" rx="4"/><rect x="118" y="134" width="34" height="30" rx="4"/><rect x="160" y="134" width="34" height="30" rx="4"/><rect x="209" y="138" width="14" height="30" rx="4"/><rect x="238" y="134" width="34" height="30" rx="4"/></g>
+</svg>

@@ -116,6 +116,36 @@ pub fn insets_px() -> [f32; 4] {
     v
 }
 
+/// The screen's corner radius in physical pixels (the top left one stands for all). 0 below Android 13, which keeps
+/// pages square.
+pub fn corner_px() -> f32 {
+    static SDK: OnceLock<i32> = OnceLock::new();
+    with_activity(|env, act| {
+        let sdk = match SDK.get() {
+            Some(v) => *v,
+            None => {
+                let v = env.get_static_field("android/os/Build$VERSION", "SDK_INT", "I")?.i()?;
+                *SDK.get_or_init(|| v)
+            }
+        };
+        if sdk < 33 {
+            return Ok(0.);
+        }
+        let window = env.call_method(act, "getWindow", "()Landroid/view/Window;", &[])?.l()?;
+        let decor = env.call_method(&window, "getDecorView", "()Landroid/view/View;", &[])?.l()?;
+        let wi = env.call_method(&decor, "getRootWindowInsets", "()Landroid/view/WindowInsets;", &[])?.l()?;
+        if wi.is_null() {
+            return Ok(0.);
+        }
+        let corner = env.call_method(&wi, "getRoundedCorner", "(I)Landroid/view/RoundedCorner;", &[0.into()])?.l()?;
+        if corner.is_null() {
+            return Ok(0.);
+        }
+        Ok(env.call_method(&corner, "getRadius", "()I", &[])?.i()? as f32)
+    })
+    .unwrap_or(0.)
+}
+
 /// The system's "Touch & hold delay" setting.
 pub fn long_press_secs() -> f64 {
     let ms = with_activity(|env, _| env.call_static_method("android/view/ViewConfiguration", "getLongPressTimeout", "()I", &[])?.i()).ok();
@@ -185,13 +215,17 @@ fn android_main(app: AndroidApp) {
         }), &el)
     };
     // eframe draws nothing while the activity is stopped, so without this tick the player would not see media-session commands or advance its queue.
+    let mut checked = Instant::now();
     while !DESTROYED.load(Ordering::Relaxed) && NEWEST.load(Ordering::Relaxed) == me {
         let idle = frames_stopped() && !PLAYING.load(Ordering::Relaxed);
         let wait = if idle { Duration::from_secs(5) } else { Duration::from_millis(250) };
         if let eframe::EframePumpStatus::Exit(_) = win.pump_eframe_app(&mut el, Some(wait)) {
             break;
         }
-        if SAVE_NOW.swap(false, Ordering::Relaxed) {
+        // Android can kill the app without `onStop`, and eframe's own autosave has no storage here.
+        let due = !idle && checked.elapsed() > Duration::from_secs(10);
+        if SAVE_NOW.swap(false, Ordering::Relaxed) || due {
+            checked = Instant::now();
             if let Some(a) = shared.borrow().as_ref() {
                 crate::prefs_file::save(a);
             }
@@ -307,6 +341,35 @@ pub fn set_back(on: bool) {
     }
 }
 
+/// Fullscreen video: on its side whichever way the phone is locked, without the system's bars.
+pub fn set_fullscreen(on: bool) {
+    call_activity("setFullscreen", "(Z)V", &[jni::objects::JValue::Bool(on as u8)]);
+}
+
+static IN_PIP: AtomicBool = AtomicBool::new(false);
+
+/// Whether the app is showing as a picture-in-picture window.
+pub fn in_pip() -> bool {
+    IN_PIP.load(Ordering::Relaxed)
+}
+
+/// The shape of the video that leaving the app should shrink into a picture-in-picture window; `None` when it should not.
+pub fn set_pip(aspect: Option<f32>) {
+    // In thousandths; the system takes nothing past 2.39:1 either way.
+    static LAST: AtomicI32 = AtomicI32::new(0);
+    let shape = aspect.map_or(0, |a| (a.clamp(0.42, 2.38) * 1000.) as i32);
+    if LAST.swap(shape, Ordering::Relaxed) != shape {
+        call_activity("setPip", "(I)V", &[jni::objects::JValue::Int(shape)]);
+    }
+}
+
+/// Kotlin's `onPictureInPictureModeChanged`.
+#[no_mangle]
+pub extern "system" fn Java_fish_aveline_serafin_Playback_nativePip(_env: jni::JNIEnv, _class: jni::objects::JClass, on: jni::sys::jboolean) {
+    IN_PIP.store(on != 0, Ordering::Relaxed);
+    wake_ui();
+}
+
 static AWAKE_ON: AtomicUsize = AtomicUsize::new(0);
 
 /// Keeps the screen from timing out.
@@ -391,6 +454,48 @@ fn call_host(name: &str, sig: &str, args: &[jni::objects::JValue]) {
             eprintln!("android: {name} failed: {e}");
         }
     }
+}
+
+/// Calls a `SerafinApp` method that takes strings, then longs, and returns a string; blocks for as long as it does.
+fn host_string(name: &str, strings: &[&str], longs: &[u64]) -> Option<String> {
+    use jni::objects::{JObject, JString, JValue};
+    let sig = format!("({}{})Ljava/lang/String;", "Ljava/lang/String;".repeat(strings.len()), "J".repeat(longs.len()));
+    with_host(|env, host| {
+        let strings = strings.iter().map(|s| env.new_string(s)).collect::<jni::errors::Result<Vec<_>>>()?;
+        let args: Vec<JValue> = strings.iter().map(|s| JValue::Object(s)).chain(longs.iter().map(|l| JValue::Long(*l as i64))).collect();
+        let out: JObject = env.call_method(host, name, &sig, &args)?.l()?;
+        if out.is_null() {
+            return Ok(None);
+        }
+        Ok(Some(env.get_string(&JString::from(out))?.into()))
+    })
+    .unwrap_or_else(|e| {
+        eprintln!("android: {name} failed: {e}");
+        None
+    })
+}
+
+const NO_ANSWER: &str = "The playback helper stopped. Restart Serafin.";
+
+/// The daemon's calls, which on Android are a direct call into Kotlin.
+pub fn ask_daemon(method: &str, path: &str, body: Option<&serde_json::Value>) -> Result<serde_json::Value, String> {
+    let body = body.map(ToString::to_string).unwrap_or_default();
+    let answer = host_string("daemon", &[method, path, &body], &[]).ok_or(NO_ANSWER)?;
+    let v: serde_json::Value = serde_json::from_str(&answer).map_err(|e| e.to_string())?;
+    match v["error"].as_str() {
+        Some(e) => Err(e.into()),
+        None => Ok(v),
+    }
+}
+
+/// The port and token of the video server, which this starts.
+pub fn video_server() -> Result<String, String> {
+    host_string("videoServer", &[], &[]).ok_or_else(|| NO_ANSWER.into())
+}
+
+/// The engine's [`serafin_sources::Web`], a WebView of the app's own.
+pub fn web(url: &str, script: &str, repeat_ms: u64, timeout_ms: u64) -> Option<String> {
+    host_string("web", &[url, script], &[repeat_ms, timeout_ms])
 }
 
 /// Runs `f` in order on one worker thread: the media session and its notification are binder calls that can take tens of
@@ -622,6 +727,8 @@ pub extern "system" fn Java_fish_aveline_serafin_Playback_nativePairLink(mut env
         let uri = String::from(uri);
         if uri.starts_with("serafin://join") || uri.contains("/join#") || uri.contains("/join/") {
             crate::party::set_pending_invite(&uri);
+        } else if uri.starts_with("serafin://discord") {
+            crate::discord_phone::set_link(uri);
         } else if crate::openlink::is_music_link(&uri) {
             crate::openlink::set_pending(&uri, true);
         } else {

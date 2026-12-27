@@ -198,6 +198,13 @@ fn one_song_and_its_lyrics() {
     });
     let t = yt.song("v1").unwrap();
     assert_eq!((t.id.as_str(), t.artists.join(""), t.album.as_deref(), t.album_id.as_deref(), t.duration_sec), ("v1", "Band".to_string(), Some("LP"), Some("MPREb_1"), Some(187)));
+    // One only youtube.com has.
+    let (_, web) = open(|body| match body["videoId"].as_str() {
+        Some(_) => json!({"videoDetails": {"title": "Zoo", "author": "jawed", "channelId": "UC2", "lengthSeconds": "19"}}),
+        None => json!({}),
+    });
+    let t = web.song("w1").unwrap();
+    assert_eq!((t.id.as_str(), t.title.as_str(), t.artists.join(""), t.duration_sec, t.video), ("w1", "Zoo", "jawed".to_string(), Some(19), true));
     assert_eq!(yt.lyrics_for("v1").as_deref(), Some("la\nla"));
     assert!(seen.lock().unwrap()[0].0.starts_with("/music/get_queue?"));
 }

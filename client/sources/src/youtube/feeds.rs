@@ -154,7 +154,30 @@ impl YouTube {
     pub fn song(&self, id: &str) -> Result<Track> {
         let reply = self.post("music/get_queue", json!({ "videoIds": [id] }), true)?;
         let song = parse::list(&reply["queueDatas"]).find_map(|q| queued(&q["content"], &self.config.id));
-        song.ok_or_else(|| Error::Server("YouTube Music didn't find the song".into()))
+        song.or_else(|| self.web_video(id)).ok_or_else(|| Error::Server("YouTube didn't find the video".into()))
+    }
+
+    /// A video YouTube Music knows nothing of, as youtube.com describes it.
+    fn web_video(&self, id: &str) -> Option<Track> {
+        let reply = self.post_web("player", json!({ "videoId": id }))?;
+        let v = &reply["videoDetails"];
+        Some(Track {
+            id: id.into(),
+            title: v["title"].as_str()?.into(),
+            artists: v["author"].as_str().map(str::to_string).into_iter().collect(),
+            artist_id: v["channelId"].as_str().map(str::to_string),
+            duration_sec: v["lengthSeconds"].as_str().and_then(|s| s.parse().ok()).filter(|s| *s > 0),
+            thumbnail: Some(format!("https://i.ytimg.com/vi/{id}/mqdefault.jpg")),
+            video: true,
+            source: self.config.id.clone(),
+            ..Default::default()
+        })
+    }
+
+    /// The channel behind an address that names it (`@name`, `c/name`, `user/name`).
+    pub fn channel(&self, name: &str) -> Option<String> {
+        let reply = self.post_web("navigation/resolve_url", json!({ "url": format!("https://www.youtube.com/{name}") }))?;
+        reply["endpoint"]["browseEndpoint"]["browseId"].as_str().filter(|i| i.starts_with("UC")).map(str::to_string)
     }
 
     /// YouTube Music's own lyrics, as plain text: the watch page names the lyrics tab, which is a page of its own.

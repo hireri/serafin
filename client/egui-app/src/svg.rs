@@ -108,7 +108,7 @@ impl TextureLoader for Loader {
             let make = move || {
                 let Ok((tex, size)) = render(&ctx, &uri, &bytes, (want, options)) else { return };
                 let mut s = state.lock().unwrap();
-                // Forgotten meanwhile (the theme's colours changed): this is the old picture.
+                // Forgotten meanwhile: this is the old picture.
                 if matches!(s.made.get(&uri).and_then(|m| m.get(&(want, options))), Some(Entry::Making(t)) if *t == ticket) {
                     s.keep(&uri, (want, options), tex, size, ctx.cumulative_pass_nr());
                     drop(s);

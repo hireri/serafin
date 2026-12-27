@@ -69,7 +69,7 @@ fn a_stand_in_is_the_same_edit() {
 
 #[test]
 fn matches_look_past_decoration_but_not_other_songs() {
-    let find = |title, artist, secs, hits| best(hits, &Wanted { title, artist, seconds: Some(secs), album: None }).map(|t: Track| t.id);
+    let find = |title, artist, secs, hits| best(hits, &Wanted { title, artist, seconds: Some(secs), album: None, no: None }).map(|t: Track| t.id);
     assert_eq!(find("Señorita (feat. B)", "A, B", 190, vec![track("x", "A - Senorita [Official Video]", "A", 192)]).as_deref(), Some("x"));
     // A cover: the same title, someone else, another length.
     assert_eq!(find("Hurt", "Johnny Cash", 218, vec![track("x", "Hurt", "Nine Inch Nails", 373)]), None);
@@ -77,4 +77,25 @@ fn matches_look_past_decoration_but_not_other_songs() {
     assert_eq!(find("Song (Remix)", "A", 200, vec![track("x", "Song", "A", 200)]), None);
     assert_eq!(find("夜に駆ける", "YOASOBI", 261, vec![track("w", "群青", "YOASOBI", 261), track("x", "夜に駆ける", "YOASOBI", 262)]).as_deref(), Some("x"));
     assert_eq!(normalized("  Beyoncé—HALO! "), "beyonce halo");
+}
+
+#[test]
+fn songs_named_in_another_script() {
+    use serafin_engine::matching::{on_album, upload};
+    let hit = |title: &str, artist: &str, secs| Track { title: title.into(), artists: vec![artist.into()], duration_sec: Some(secs), ..Default::default() };
+    let want = |title: &'static str, artist: &'static str, secs| Wanted { title, artist, seconds: Some(secs), album: None, no: None };
+    // Both names in one title, and a Japanese title spelled out.
+    assert!(best(vec![hit("あなぐらぐらし - Hole dwelling", "KIKUO", 366)], &want("Hole Dwelling", "Kikuo", 365)).is_some());
+    assert!(best(vec![hit("東京へ行こう", "Band", 200)], &want("Tokyo e Ikou", "Band", 200)).is_some());
+    assert!(best(vec![hit("Привет", "Band", 200)], &want("Hello", "Band", 200)).is_none());
+    // On its own album a translated title is told by its length, unless two are as long.
+    let album = |b| vec![hit("勇者", "YOASOBI", 194), hit("祝福", "YOASOBI", b), hit("Seventeen", "YOASOBI", 194)];
+    assert_eq!(on_album(album(210), &want("The Brave", "YOASOBI", 194)).unwrap().title, "勇者");
+    assert!(on_album(album(195), &want("The Brave", "YOASOBI", 194)).is_none());
+    let second = Wanted { no: Some(2), ..want("The Blessing", "YOASOBI", 194) };
+    assert_eq!(on_album(album(195), &second).unwrap().title, "祝福");
+    // An upload has to name the song and the artist, and be as long.
+    let of = |title: &str, by: &str, secs| upload(vec![hit(title, by, secs)], &want("Lost Song", "Band", 200)).is_some();
+    assert!(of("Band - Lost Song (Official Video)", "Some Label", 201) && of("Lost Song", "Band", 200));
+    assert!(!of("Lost Song", "Someone", 200) && !of("Band - Lost Song (cover)", "Someone", 200) && !of("Band - Lost Song", "Band", 260));
 }
