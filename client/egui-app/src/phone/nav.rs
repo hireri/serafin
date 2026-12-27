@@ -136,8 +136,9 @@ impl<P: PartialEq> Nav<P> {
             None => page(ui, top, self.pages.last_mut(), x * w, held.is_none()),
         }
         corners::restore(&over, moved, cut);
-        if x >= 0.999 {
-            self.leaving = None;
+        if x >= 0.999 && self.leaving.take().is_some() && n > 0 {
+            // The page arrived at is the top one now, at rest; left where it is, the slide would bring it in again.
+            ctx.data_mut(|d| d.insert_temp(sp, Spring::new(0., motion::P.0, motion::P.1)));
         }
         if let Some((p, s)) = self.ghost.as_mut() {
             s.to = 1.;
@@ -153,5 +154,37 @@ impl<P: PartialEq> Nav<P> {
                 ctx.request_repaint();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Going back to a page that itself lies over another ends with it at rest, not sliding in a second time.
+    #[test]
+    fn popping_a_second_level_page_slides_once() {
+        let ctx = eframe::egui::Context::default();
+        let (id, mut nav, mut frame) = (Id::unique("nav-test"), Nav::<u8>::default(), 0.);
+        let mut run = |nav: &mut Nav<u8>, frames: usize| {
+            let mut xs = vec![];
+            for _ in 0..frames {
+                frame += 1. / 60.;
+                let input = eframe::egui::RawInput { time: Some(frame), screen_rect: Some(Rect::from_min_size(Default::default(), vec2(400., 800.))), ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| nav.show(ui, &Theme::new(30., 0.1, 0.01, true), id, Rect::from_min_size(Default::default(), vec2(400., 800.)), None, |_, _| {}));
+                out.textures_delta.clear();
+                xs.push(ctx.data(|d| d.get_temp::<Spring>(id.with("x"))).map_or(0., |s| s.x));
+            }
+            xs
+        };
+        nav.push(1);
+        run(&mut nav, 120);
+        nav.push(2);
+        run(&mut nav, 120);
+        nav.pop();
+        let xs = run(&mut nav, 120);
+        // Out to the edge, then at rest: a value on the way back down would be the page sliding in again.
+        let back = xs.windows(2).find(|w| w[1] < w[0]).expect("the slide ends");
+        assert_eq!(back[1], 0., "{xs:?}");
     }
 }

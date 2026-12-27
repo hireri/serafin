@@ -537,9 +537,9 @@ fn icon_grid(ui: &egui::Ui, t: &crate::theme::Theme, area: Rect, sel: usize) -> 
         let on = sel == i;
         let h = ui.ctx().calm_bool_ease(ui.scope_id().with(("app-icon-hot", i)), hit.hovered(), 0.12, ease_out);
         let p = ui.painter();
-        p.rect_filled(r, rad(14.), t.s2.lerp_to_gamma(t.s3, h).lerp_to_gamma(t.axc, on as u8 as f32));
+        p.rect_filled(r, round(14., 20.), t.s2.lerp_to_gamma(t.s3, h).lerp_to_gamma(t.axc, on as u8 as f32));
         if on {
-            p.rect_stroke(r, rad(14.), egui::Stroke::new(2., t.ax), egui::StrokeKind::Inside);
+            p.rect_stroke(r, round(14., 20.), egui::Stroke::new(2., t.ax), egui::StrokeKind::Inside);
         }
         let img = Rect::from_center_size(pos2(r.center().x, r.min.y + 46.), vec2(64., 64.));
         p.image(app_icon_texture(ui.ctx(), i as u8).id(), img, Rect::from_min_max(egui::Pos2::ZERO, pos2(1., 1.)), Color32::WHITE);
@@ -648,11 +648,17 @@ fn under(ui: &egui::Ui, h: f32) -> Rect {
 fn on_row(ui: &egui::Ui, t: &crate::theme::Theme, key: impl std::hash::Hash + std::fmt::Debug, text: &str, ink: Color32, chevron: bool, risky: bool) -> Option<bool> {
     let [_, right, b, top] = ui.data(|d| d.get_temp::<[f32; 4]>(row_id())).unwrap_or_default();
     let (x0, x1) = ui.data(|d| d.get_temp::<(f32, f32)>(row_id().with("card_x")))?;
-    let end = ui.data(|d| d.get_temp::<egui::Pos2>(row_id().with("end")))?;
+    let end = ui.data(|d| d.get_temp::<f32>(row_id().with("end")))?;
     let f = font_w(15., if chevron { Weight::Medium } else { Weight::Semi });
-    let (w, room) = (text_w(ui.painter(), text, f.clone()), right - end.x - 14. - if chevron { 18. } else { 0. });
+    let (w, room) = (text_w(ui.painter(), text, f.clone()), right - end - 14. - if chevron { 18. } else { 0. });
     if ui.data(|d| d.get_temp::<bool>(row_id().with("used"))).is_some() || room < if chevron { w.min(90.) } else { w } {
         return None;
+    }
+    let shown = w.min(room).min(190.);
+    let (tid, took, mid) = (row_id().with(("took", row_title(ui).as_str())), shown + if chevron { 32. } else { 14. }, (top + b) / 2.);
+    if ui.data(|d| d.get_temp::<f32>(tid)) != Some(took) {
+        ui.data_mut(|d| d.insert_temp(tid, took));
+        ui.ctx().request_repaint();
     }
     ui.data_mut(|d| d.insert_temp(row_id().with("used"), true));
     let r = Rect::from_min_max(pos2(if risky { right - w - 16. } else { x0 }, top), pos2(x1, b));
@@ -663,9 +669,9 @@ fn on_row(ui: &egui::Ui, t: &crate::theme::Theme, key: impl std::hash::Hash + st
     }
     let x = right - if chevron { 18. } else { 0. };
     let ink = ink.gamma_multiply(1. - 0.4 * k * risky as u8 as f32);
-    trunc(ui.painter(), pos2(x - w.min(room), end.y), w.min(room) + 1., text, f, ink);
+    trunc(ui.painter(), pos2(x - shown, mid), shown + 1., text, f, ink);
     if chevron {
-        chev(ui.painter(), pos2(right - 5., end.y), t.tf);
+        chev(ui.painter(), pos2(right - 5., mid), t.tf);
     }
     let clicked = hit.clicked() || crate::phone::scroll::touch_hold_tap(ui, hit.rect).1;
     if clicked {
@@ -750,6 +756,9 @@ impl App {
                 self.settings_fresh();
             }
             return ctx.request_repaint();
+        }
+        if self.route != crate::app::Route::Settings {
+            crate::phone::settings::reset();
         }
         self.go(crate::app::Route::Settings);
         if tab != Tab::Me {
@@ -855,7 +864,7 @@ impl App {
 
     /// Corner radius and fill of a section card.
     pub(crate) fn card_style(&self, pg: &Page) -> (egui::CornerRadius, egui::Color32) {
-        if pg.narrow { (rad(16.), self.t.s1) } else { (rad(14.), self.t.s2) }
+        if pg.narrow { (round(16., 26.), self.t.s1) } else { (round(14., 20.), self.t.s2) }
     }
 
     /// Phone: makes room for wide controls under the last row and paints any pending highlight/gate with rounded card corners.
@@ -867,11 +876,12 @@ impl App {
         pg.y += extra;
         if let Some((hl_slot, mut rect, is_first)) = pg.last_row.take() {
             rect.max.y += extra;
+            let c = self.card_style(pg).0.nw;
             let r = egui::CornerRadius {
-                nw: if is_first { 16 } else { 0 },
-                ne: if is_first { 16 } else { 0 },
-                sw: if is_last { 16 } else { 0 },
-                se: if is_last { 16 } else { 0 },
+                nw: if is_first { c } else { 0 },
+                ne: if is_first { c } else { 0 },
+                sw: if is_last { c } else { 0 },
+                se: if is_last { c } else { 0 },
             };
             if let Some(hl_color) = ui.data_mut(|d| d.remove_temp::<Color32>(row_id().with("hl_color"))) {
                 ui.painter().set(hl_slot, egui::Shape::rect_filled(rect, r, hl_color));
@@ -1025,18 +1035,23 @@ impl App {
         let is_first = pg.card_rows == 0;
         pg.card_rows += 1;
         let w = pg.x1 - pg.x0 - 32. - 64. - pg.pad;
-        let g = (!desc.is_empty()).then(|| p.layout(desc.into(), font(13.), t.tm, w));
+        // What the control on this row took up last frame: the description wraps clear of it.
+        let took = ui.data(|d| d.get_temp::<f32>(row_id().with(("took", title)))).unwrap_or(0.);
+        let g = (!desc.is_empty()).then(|| p.layout(desc.into(), font(13.), t.tm, w.min(pg.x1 - pg.x0 - 32. - pg.pad - took)));
         let h = g.as_ref().map_or(56., |g| (24. + 20. + 8. + g.size().y).max(56.));
         let (x, top) = (pg.x0 + 16. + pg.pad, pg.y);
         self.flash(ui, title, Rect::from_min_max(pos2(pg.x0, top), pos2(pg.x1, top + h)));
-        let end = match g {
+        // Measured whole, so a title that would be cut short sends the control under it instead.
+        let end = x + text_w(p, title, font_w(16., Weight::Medium));
+        match g {
             Some(g) => {
-                let r = trunc(p, pos2(x, top + 22.), w, title, font_w(16., Weight::Medium), t.tx);
+                trunc(p, pos2(x, top + 22.), w, title, font_w(16., Weight::Medium), t.tx);
                 p.galley(pos2(x, top + 36.), g, t.tm);
-                pos2(r.max.x, top + 22.)
             }
-            None => pos2(trunc(p, pos2(x, top + h / 2.), w, title, font_w(16., Weight::Medium), t.tx).max.x, top + h / 2.),
-        };
+            None => {
+                trunc(p, pos2(x, top + h / 2.), w, title, font_w(16., Weight::Medium), t.tx);
+            }
+        }
         let base = Rect::from_min_max(pos2(pg.x0, top), pos2(pg.x1, top + h));
         ui.data_mut(|d| {
             d.insert_temp(row_id(), [pg.x0 + 16., pg.x1 - 16., top + h, top]);
@@ -1589,11 +1604,10 @@ impl App {
                 }
             }
         }
-        if let Some(cy) = self.row(ui, pg, "Equalizer controls", if pg.narrow { "" } else { "The equalizer opens from the title bar" }) {
-            let cur = !self.opts.eq_simple() as usize;
-            let sel = dropdown(ui, &self.t, "eq-mode", right, cy, &["Simple", "Advanced"], cur);
-            if sel != cur {
-                self.opts.set_eq_simple(sel == 0);
+        if let Some(cy) = self.row(ui, pg, "Advanced equalizer", "Ten bands, presets and effects. Off gives you one pad to drag") {
+            let mut on = !self.opts.eq_simple();
+            if toggle(ui, &self.t, "eq-mode", right, cy, &mut on) {
+                self.opts.set_eq_simple(!on);
                 self.pl.engine.set_eq(self.opts.eq_now());
             }
         }
@@ -2378,7 +2392,7 @@ impl App {
         let card = Rect::from_min_size(pos2(pg.x0, pg.y), vec2(pg.x1 - pg.x0, 20. + 34. + 18. + 12. + 16. + ROW * 5. + 14.));
         pg.rows += 1;
         pg.y = card.max.y + 22.;
-        p.rect_filled(card, rad(16.), t.s2);
+        p.rect_filled(card, round(16., 26.), t.s2);
         let (x0, x1) = (card.min.x + 20., card.max.x - 20.);
         let top = card.min.y + 20.;
         let big = p.text(pos2(x0, top), Align2::LEFT_TOP, if b.is_some() { bytes(used) } else { "…".into() }, font_w(28., Weight::Semi), t.tx);
@@ -2453,11 +2467,7 @@ impl App {
             Pick::Country => (self.t, "Content country", &d.countries, &d.content_country),
         };
         let b = Rect::from_center_size(pos2(panel.min.x + 36., panel.min.y + 28.), vec2(32., 32.));
-        let hit = press(ui, "pick-back", b);
-        if hit.hovered() {
-            ui.painter().rect_filled(b, rad(8.), t.s3);
-        }
-        icon(ui, icon!("back"), b.center(), 18., t.tx);
+        let hit = bar_button(ui, &t, "pick-back", b, icon!("back"), 18., Color32::TRANSPARENT);
         trunc(ui.painter(), pos2(b.max.x + 8., panel.min.y + 28.), panel.width() - 100., title, font_w(15., Weight::Semi), t.tx);
         if hit.clicked() {
             return self.settings_pick = None;
@@ -2517,7 +2527,7 @@ impl App {
             }
             let mut desc = shown.line(self.sources.checking(&s.id));
             if s.id == "yt" && s.enabled && !signed_in.is_empty() {
-                desc = format!("{desc} · {signed_in}");
+                desc = if desc == "Connected" { signed_in.clone() } else { format!("{desc} · {signed_in}") };
             }
             let (mono, colour) = source_icons(&s.r#type);
             let icon = match (s.enabled, colour) {
@@ -3018,9 +3028,9 @@ impl App {
         let right = card.max.x - pad;
         let field = Rect::from_min_size(pos2(x, c.y - 26.), vec2((right - x).max(80.), 40.));
         let id = ui.scope_id().with("profile-name");
-        ui.painter().rect_filled(field, rad(12.), t.s1);
+        ui.painter().rect_filled(field, round(12., 20.), t.s1);
         if ui.memory(|m| m.has_focus(id)) {
-            ui.painter().rect_stroke(field, rad(12.), egui::Stroke::new(2., t.ax), egui::StrokeKind::Inside);
+            ui.painter().rect_stroke(field, round(12., 20.), egui::Stroke::new(2., t.ax), egui::StrokeKind::Inside);
         }
         // Held only while typing and shared by both tabs that show the field, so neither goes stale nor loses an edit to a tab switch.
         let buf_id = egui::Id::unique("profile-name-buf");
@@ -3330,7 +3340,7 @@ impl App {
         self.head(ui, pg);
         let p = ui.painter().clone();
         let panel = Rect::from_min_size(pos2(pg.x0, pg.y), vec2(pg.x1 - pg.x0, per_col as f32 * 40. + 16.));
-        p.rect_filled(panel, rad(16.), t.s2);
+        p.rect_filled(panel, round(16., 26.), t.s2);
         let col_w = (panel.width() - 48. - 32. * (cols - 1) as f32) / cols as f32;
         for (i, (name, keys)) in SHORTCUTS.iter().enumerate() {
             let x = panel.min.x + 24. + (i / per_col) as f32 * (col_w + 32.);
@@ -3531,6 +3541,22 @@ const SEEK: [u8; 3] = [5, 10, 15];
 const IMAGE_CACHE: [u16; 4] = [48, 96, 192, 384];
 const VOL: [u8; 3] = [2, 5, 10];
 
+/// A corner radius: `solid`, or `glass` with liquid glass on, whose shapes are rounder and whose controls are capsules.
+pub(crate) fn round(solid: f32, glass: f32) -> egui::CornerRadius {
+    rad(if crate::glass::liquid_on() { glass } else { solid })
+}
+
+/// A round button in the window's title bar: glass, or an icon on `fill` that lights up under the pointer.
+pub(crate) fn bar_button(ui: &egui::Ui, t: &crate::theme::Theme, key: &str, r: Rect, ic: &'static str, size: f32, fill: Color32) -> egui::Response {
+    if crate::glass::liquid_on() {
+        return crate::liquid::desktop_icon_button(ui, t, key, r, ic, size, crate::liquid::MaterialKind::Regular, None, t.tx, true);
+    }
+    let hit = press(ui, key, r);
+    ui.painter().circle_filled(r.center(), 16., if hit.hovered() { t.s3 } else { fill });
+    icon(ui, ic, r.center(), size, t.tx);
+    hit
+}
+
 /// Pill switch; true when clicked this frame.
 pub(crate) fn toggle(ui: &egui::Ui, t: &crate::theme::Theme, key: &str, right: f32, cy: f32, on: &mut bool) -> bool {
     if phone() {
@@ -3601,11 +3627,8 @@ fn pill_button(ui: &egui::Ui, t: &crate::theme::Theme, key: &str, right: f32, cy
     let r = Rect::from_center_size(pos2(right - w / 2., cy), vec2(w, 34.));
     if crate::glass::liquid_on() {
         let rose = if t.dark { Color32::from_rgb(0xff, 0x9f, 0xb4) } else { Color32::from_rgb(0xd9, 0x38, 0x48) };
-        let fill = if on_release { rose.gamma_multiply(0.18) } else { t.s3 };
-        let ink = if on_release { rose } else { t.tx };
-        let (hit, gel) = crate::liquid::plain_press_button(ui, t, ("settings", key), r, 18., fill, false);
-        ui.painter().text(gel.rect.center(), Align2::CENTER_CENTER, text, font_w(13. * gel.scale, Weight::Semi), ink);
-        return hit.clicked();
+        let (tint, ink) = if on_release { (Some(rose.gamma_multiply(0.18)), rose) } else { (None, t.tx) };
+        return crate::liquid::with_on_glass(true, || crate::liquid::desktop_pill_button(ui, t, ("settings", key), r, text, tint, ink, 13.)).clicked();
     }
     let hit = press(ui, ("settings", key), r);
     let ink = if !on_release { t.tx } else if t.dark { Color32::from_rgb(0xff, 0x8a, 0x80) } else { Color32::from_rgb(0xc6, 0x28, 0x28) };
@@ -3695,6 +3718,11 @@ fn picker_pill(ui: &egui::Ui, t: &crate::theme::Theme, key: impl std::hash::Hash
         return pill_under(ui, t, key, text);
     }
     let f = font_w(13., Weight::Medium);
+    if crate::glass::liquid_on() {
+        let w = text_w(ui.painter(), text, f).min(180.) + 43.;
+        let r = Rect::from_min_max(pos2(right - w, cy - 16.), pos2(right, cy + 16.));
+        return crate::liquid::with_on_glass(true, || crate::liquid::picker_pill_desktop(ui, t, key, r, text)).clicked();
+    }
     let w = text_w(ui.painter(), text, f.clone()).min(220.);
     let r = Rect::from_min_max(pos2(right - w - 28., cy - 16.), pos2(right + 8., cy + 16.));
     let hit = press(ui, key, r);
@@ -3742,10 +3770,10 @@ fn stepper(ui: &egui::Ui, t: &crate::theme::Theme, key: &str, right: f32, cy: f3
         return out;
     }
     let track = Rect::from_min_size(pos2(right - 136., cy - 16.), vec2(136., 32.));
-    ui.painter().rect_filled(track, rad(16.), t.s1);
     if crate::glass::liquid_on() {
-        ui.painter().rect_stroke(track, rad(16.), egui::Stroke::new(1., t.edge()), egui::StrokeKind::Inside);
+        return crate::liquid::with_on_glass(true, || crate::liquid::stepper_desktop(ui, t, ("settings", key), track, label, can_dec, can_inc));
     }
+    ui.painter().rect_filled(track, rad(16.), t.s1);
     ui.painter().text(track.center(), Align2::CENTER_CENTER, label, font_w(13., Weight::Medium), t.tx);
     let mut out = 0;
     for (i, (on, dx)) in [(can_dec, 16.), (can_inc, 120.)].into_iter().enumerate() {
@@ -3785,7 +3813,7 @@ fn bytes(n: u64) -> String {
 fn text_field(ui: &mut egui::Ui, t: &crate::theme::Theme, key: &str, right: f32, cy: f32, buf: &mut String, password: bool) -> bool {
     let is_phone = phone();
     let r = if is_phone { under(ui, 48.) } else { Rect::from_min_size(pos2(right - 220., cy - 16.), vec2(220., 32.)) };
-    let (cr, bg, fs) = if is_phone { (rad(14.), t.s2, font(15.)) } else { (rad(8.), t.s1, font(13.)) };
+    let (cr, bg, fs) = if is_phone { (round(14., 24.), t.s2, font(15.)) } else { (round(8., 16.), t.s1, font(13.)) };
     let id = ui.scope_id().with(("settings-field", key));
     ui.painter().rect_filled(r, cr, bg);
     if ui.memory(|m| m.has_focus(id)) {

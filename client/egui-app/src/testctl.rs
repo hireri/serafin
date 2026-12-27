@@ -155,8 +155,9 @@ pub fn poll(app: &mut App, ctx: &Context) {
                 app.settings_q = q.into();
                 "ok".into()
             }
-            (Some("key"), Some(_)) => {
-                EVENTS.lock().unwrap().push_back(eframe::egui::Event::Key { key: eframe::egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() });
+            (Some("key"), Some(k)) => {
+                let key = if k == "back" { eframe::egui::Key::BrowserBack } else { eframe::egui::Key::Escape };
+                EVENTS.lock().unwrap().push_back(eframe::egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() });
                 "ok".into()
             }
             (Some("mode"), Some(m)) => {

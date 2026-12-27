@@ -1557,7 +1557,7 @@ impl App {
         for (i, (svc, label, s)) in [("youtube", "YouTube Music", &st.youtube), ("spotify", "Spotify", &st.spotify)].into_iter().enumerate() {
             let row = Rect::from_min_size(pos2(card.min.x + 16., top + 16. + i as f32 * 84.), vec2(card.width() - 32., 72.));
             let p = ui.painter().clone();
-            p.rect_filled(row, rad(14.), if crate::phone::is_phone() { t.s1 } else { t.s2 });
+            p.rect_filled(row, crate::settings::round(14., 26.), if crate::phone::is_phone() { t.s1 } else { t.s2 });
             let cy = row.center().y;
             let who = s.user.as_ref().map(|u| u.name.as_str());
             let pic = s.logged_in.then(|| backend::avatar_for(svc, s.user.as_ref().and_then(|u| u.avatar_url.as_deref()))).flatten();
@@ -1624,7 +1624,7 @@ impl App {
         let t = self.t;
         let ctx = ui.ctx().clone();
         let p = ui.painter().clone();
-        p.rect_filled(row, rad(14.), if crate::phone::is_phone() { t.s1 } else { t.s2 });
+        p.rect_filled(row, crate::settings::round(14., 26.), if crate::phone::is_phone() { t.s1 } else { t.s2 });
         let cy = row.center().y;
         let src = self.sources.list(&ctx).and_then(|l| l.ok()).and_then(|l| l.into_iter().find(|s| s.r#type == "soundcloud"));
         let signed = src.as_ref().is_some_and(|s| s.secret_set);

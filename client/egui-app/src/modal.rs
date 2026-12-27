@@ -86,14 +86,13 @@ pub fn show(ctx: &Context, t: &Theme, id: &'static str, width: f32, add: impl Fn
     crate::phone::scroll::block(ctx, scr, true);
     popup(ctx, rect);
     let liquid = crate::glass::liquid_on();
-    // Scrim that also keeps clicks from reaching the page beneath.
-    egui::Area::new(Id::NULL.with(("modal-scrim", id))).order(egui::Order::Foreground).fixed_pos(scr.min).show(ctx, |ui| {
-        ui.allocate_rect(scr, egui::Sense::click_and_drag());
-        ui.painter().rect_filled(scr, 0., Color32::from_black_alpha((if liquid { 55. } else { 110. } * k) as u8));
-    });
     let scale = if liquid && !reduced_motion() { 1.0 + 0.08 * (1.0 - k) } else { 1.0 };
     let draw_rect = if scale != 1.0 { Rect::from_center_size(rect.center(), rect.size() * scale) } else { rect };
-    egui::Area::new(Id::NULL.with(("modal-card", id))).order(egui::Order::Foreground).fixed_pos(rect.min).show(ctx, |ui| {
+    egui::Area::new(Id::NULL.with(("modal-card", id))).order(egui::Order::Foreground).fixed_pos(scr.min).show(ctx, |ui| {
+        // The scrim, which also keeps clicks from reaching the page beneath. In the card's own layer: a press on one of its
+        // own would bring it to the front, and the next card would open under it.
+        ui.allocate_rect(scr, egui::Sense::click_and_drag());
+        ui.painter().rect_filled(scr, 0., Color32::from_black_alpha((if liquid { 55. } else { 110. } * k) as u8));
         ui.set_opacity(if h > 0. { k * (1. - 0.5 * crate::phone::scroll::peek(ctx)) } else { 0. });
         ui.allocate_rect(rect, egui::Sense::click_and_drag());
         let p = ui.painter().clone().with_clip_rect(scr);

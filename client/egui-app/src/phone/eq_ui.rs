@@ -167,7 +167,7 @@ pub fn show(ctx: &Context, t: &Theme, app: &mut App) {
     if advanced {
         open = false;
         haptic(Haptic::Tick);
-        app.show_setting(ctx, crate::settings::Tab::Sound, "Equalizer controls");
+        app.show_setting(ctx, crate::settings::Tab::Sound, "Advanced equalizer");
     }
 
     // Child sheets rendered after the EQ sheet so they appear on top.

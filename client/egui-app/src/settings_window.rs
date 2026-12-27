@@ -22,32 +22,34 @@ impl App {
         let rect = Rect::from_min_size((scr.center() - size / 2. + vec2(0., 8. * (1. - k))).round(), size);
         let (route, float_id) = (self.route, Id::unique("settings-floats"));
 
-        egui::Area::new(Id::unique("settings-scrim")).order(egui::Order::Foreground).fixed_pos(scr.min).show(ctx, |ui| {
+        egui::Area::new(Id::unique("settings-window")).order(egui::Order::Foreground).fixed_pos(scr.min).show(ctx, |ui| {
+            // The scrim shares the window's layer: a press on one of its own would bring it to the front for good.
             ui.allocate_rect(scr, Sense::click_and_drag());
-            ui.painter().rect_filled(scr, 0., Color32::from_black_alpha((if liquid { 55. } else { 110. } * k) as u8));
-        });
-        egui::Area::new(Id::unique("settings-window")).order(egui::Order::Foreground).fixed_pos(rect.min).show(ctx, |ui| {
+            ui.painter().rect_filled(scr, 0., Color32::from_black_alpha((110. * k) as u8));
             ui.set_opacity(k);
             ui.allocate_rect(rect, Sense::click_and_drag());
             let side = rect.with_max_x(rect.min.x + SIDE);
+            let corner = if liquid { 26. } else { 16. };
+            shadow(&ui.painter().clone().with_clip_rect(scr), rect, corner, 24, 60, 130);
+            ui.painter().rect_filled(rect, rad(corner), t.s1);
+            if !liquid {
+                ui.painter().rect_filled(side, egui::CornerRadius { nw: 16, sw: 16, ne: 0, se: 0 }, t.s0);
+                ui.painter().vline(side.max.x, rect.y_range(), egui::Stroke::new(1., t.edge()));
+            }
+            ui.painter().rect_stroke(rect, rad(corner), egui::Stroke::new(1., t.edge()), egui::StrokeKind::Inside);
+            self.settings_pane(ui, rect.with_min_x(side.max.x + 1.));
+            // Glass is for what navigates; the settings themselves stay on solid ground.
             if liquid {
-                crate::phone::player::paint_modal_bg(ui, rect, rad(26.), &t);
-                // One sheet of glass; what lies on it is a plain see-through fill.
+                let side = side.shrink2(vec2(0., 8.)).with_min_x(side.min.x + 8.);
+                crate::liquid::popover_bg(ui.painter(), &t, side, 18., k);
                 let d = t.dark as u8 as f32;
                 let soft = crate::liquid::SurfaceColors::glass_fill(d);
                 (self.t.s1, self.t.s2, self.t.s3) = (soft, soft, crate::liquid::SurfaceColors::glass_strong_fill(d));
+                crate::liquid::with_on_glass(true, || self.settings_side(ui, side));
+                self.t = t;
             } else {
-                shadow(&ui.painter().clone().with_clip_rect(scr), rect, 16., 24, 60, 130);
-                ui.painter().rect_filled(rect, rad(16.), t.s1);
-                ui.painter().rect_filled(side, egui::CornerRadius { nw: 16, sw: 16, ne: 0, se: 0 }, t.s0);
-                ui.painter().rect_stroke(rect, rad(16.), egui::Stroke::new(1., t.edge()), egui::StrokeKind::Inside);
-            }
-            crate::liquid::with_on_glass(liquid, || {
-                ui.painter().vline(side.max.x, rect.y_range(), egui::Stroke::new(1., t.edge()));
                 self.settings_side(ui, side);
-                self.settings_pane(ui, rect.with_min_x(side.max.x + 1.));
-            });
-            self.t = t;
+            }
         });
 
         // Esc and a press outside go to whatever is open on top first.
@@ -94,9 +96,13 @@ impl App {
         let mut lui = App::region(ui, area);
         ScrollArea::vertical().id_salt("settings-list").auto_shrink(false).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(&mut lui, |ui| {
             ui.spacing_mut().item_spacing = vec2(0., 0.);
+            let liquid = crate::glass::liquid_on();
+            // With glass, one capsule slides to the open page, as in rust-glass's `nav_list`.
+            let (slot, top) = (ui.painter().add(egui::Shape::Noop), ui.cursor().min.y);
             for (g, group) in Tab::ROOT.iter().enumerate() {
                 if g > 0 {
-                    ui.add_space(10.);
+                    let (r, _) = ui.allocate_exact_size(vec2(area.width(), 13.), Sense::hover());
+                    ui.painter().hline((r.min.x + 14.)..=(r.max.x - 14.), r.center().y.round(), egui::Stroke::new(1., t.edge()));
                 }
                 for &tab in *group {
                     let me = tab == Tab::Me;
@@ -105,7 +111,13 @@ impl App {
                     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                     let on = ui.ctx().calm_bool_ease(Id::unique(("settings-side", tab)), tab == root && !searching, 0.16, ease_out);
                     let hot = ui.ctx().calm_bool_ease(Id::unique(("settings-side-hot", tab)), resp.hovered(), 0.12, ease_out);
-                    ui.painter().rect_filled(r, rad(10.), t.s3.gamma_multiply(on.max(hot * 0.5)));
+                    if liquid && tab == root && !searching {
+                        let y = crate::liquid::spring(ui.ctx(), Id::unique("settings-side-at"), r.min.y - top, crate::liquid::Tuning::new(0.34, 0.78), crate::liquid::dt(ui.ctx()));
+                        let at = Rect::from_min_size(pos2(r.min.x, top + y), r.size());
+                        ui.painter().set(slot, egui::Shape::rect_filled(at, rad(18.), t.s3));
+                    }
+                    let fill = if liquid { hot * 0.5 * (1. - on) } else { on.max(hot * 0.5) };
+                    ui.painter().rect_filled(r, crate::settings::round(10., 18.), t.s3.gamma_multiply(fill));
                     let x = if me {
                         let (pic, name) = (crate::profile::picture_uri(), self.profile_name());
                         self.avatar(ui, pic.as_deref(), pos2(r.min.x + 25., r.center().y), 17., name.as_deref());
@@ -136,9 +148,7 @@ impl App {
         let t = self.t;
         let (tab, q) = (self.settings_tab, self.settings_q.trim().to_string());
         let close = Rect::from_center_size(pos2(pane.max.x - 32., pane.min.y + 30.), vec2(36., 36.));
-        let hit = press(ui, "settings-window-close", close);
-        ui.painter().circle_filled(close.center(), 16., if hit.hovered() { t.s3 } else { t.s2 });
-        icon(ui, icon!("x"), close.center(), 15., t.tx);
+        let hit = crate::settings::bar_button(ui, &t, "settings-window-close", close, icon!("x"), 15., t.s2);
         if hit.clicked() {
             self.settings_at = None;
         }
@@ -149,11 +159,7 @@ impl App {
         let mut x = pane.min.x + 26.;
         if let (Some(_), true) = (tab.parent(), q.is_empty()) {
             let b = Rect::from_center_size(pos2(pane.min.x + 34., pane.min.y + 30.), vec2(32., 32.));
-            let hit = press(ui, "settings-window-back", b);
-            if hit.hovered() {
-                ui.painter().circle_filled(b.center(), 16., t.s3);
-            }
-            icon(ui, icon!("back"), b.center(), 18., t.tx);
+            let hit = crate::settings::bar_button(ui, &t, "settings-window-back", b, icon!("back"), 18., egui::Color32::TRANSPARENT);
             if hit.clicked() {
                 self.settings_leave();
             }

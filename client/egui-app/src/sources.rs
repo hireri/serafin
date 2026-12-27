@@ -46,12 +46,12 @@ fn yes() -> bool {
 }
 
 impl Source {
-    /// "Connected · detail", "Can't connect: …" and the like, for the row's second line.
+    /// The account or other detail, "Can't connect: …" and the like, for the row's second line.
     pub fn line(&self, checking: bool) -> String {
         match (self.enabled, checking, self.status.as_str()) {
             (false, ..) => "Turned off".into(),
             (_, true, _) => "Checking…".into(),
-            (_, _, "ok") => self.detail.as_deref().filter(|d| !d.is_empty()).map_or("Connected".into(), |d| format!("Connected · {d}")),
+            (_, _, "ok") => self.detail.as_deref().filter(|d| !d.is_empty()).unwrap_or("Connected").into(),
             (_, _, "error") => format!("Can't connect: {}", self.error.as_deref().unwrap_or("unknown error")),
             _ => "Not checked yet".into(),
         }

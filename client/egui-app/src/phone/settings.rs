@@ -57,6 +57,14 @@ pub fn push(cat: Tab) {
     ST.with(|s| s.borrow_mut().go = Some(cat));
 }
 
+/// Back to the list, for settings opened anew.
+pub fn reset() {
+    ST.with(|s| {
+        let mut s = s.borrow_mut();
+        *s = St { dev: s.dev, ..Default::default() };
+    });
+}
+
 /// Closes the open page.
 pub fn pop() {
     ST.with(|s| s.borrow_mut().up = true);
@@ -83,7 +91,7 @@ fn list_row(ui: &Ui, t: &crate::theme::Theme, card: Rect, i: usize, len: usize, 
     let k = held(ui, &hit);
     let p = ui.painter();
     if k > 0.001 {
-        p.rect_filled(r, row_rad(i, len, 16), t.tx.gamma_multiply(0.08 * k));
+        p.rect_filled(r, row_rad(i, len, if crate::glass::liquid_on() { 26 } else { 16 }), t.tx.gamma_multiply(0.08 * k));
     }
     if i > 0 {
         p.hline((r.min.x + 64.)..=r.max.x, r.min.y, egui::Stroke::new(1., t.s2));
@@ -176,13 +184,7 @@ impl App {
         let po = area.show(&mut super::layout::page_region(ui, rect), |ui| {
             ui.spacing_mut().item_spacing = vec2(0., 0.);
             let (_, virt) = ui.allocate_space(vec2(rect.width(), h));
-            let mut y = virt.min.y + BAR_H;
-            let title = cat.map_or_else(|| "Settings".into(), |c| self.settings_title(&ctx, c));
-            // About opens on the logo and the app's name instead.
-            if cat != Some(Tab::About) {
-                trunc(ui.painter(), pos2(x.0 + 4., y + 22.), x.1 - x.0, &title, font_w(34., Weight::Bold), t.tx);
-                y += 56.;
-            }
+            let mut y = virt.min.y + BAR_H + 8.;
             if cat.is_none() {
                 y += self.search_field(ui, Rect::from_min_size(pos2(x.0, y), vec2(x.1 - x.0, 52.)), &mut st.q) + 4.;
             }
@@ -209,7 +211,7 @@ impl App {
         if go.is_some() {
             st.go = go;
         }
-        // Sticky bar: soft scroll-edge feather and title fade in as the large title scrolls away.
+        // Sticky bar: the title sits beside the back button, and what scrolls under it fades out.
         let p = ((po.state.clamped_offset().y - 4.) / 40.).clamp(0., 1.);
         let bar = Rect::from_min_size(rect.min, vec2(rect.width(), BAR_H));
         let pt = ui.painter();
@@ -225,13 +227,10 @@ impl App {
             pt.hline(bed.x_range(), bar.max.y, egui::Stroke::new(1., t.s2.gamma_multiply(p)));
         }
         let (bx, tx) = super::layout::back_x(&ctx, bar.min.x, 42., 10.);
-        if let Some(c) = cat {
-            // About's own heading, the app's name, sits lower: it has to be gone first.
-            let p = if c == Tab::About { ((po.state.clamped_offset().y - 250.) / 40.).clamp(0., 1.) } else { p };
-            pt.text(pos2(tx, bar.center().y), Align2::LEFT_CENTER, self.settings_title(&ctx, c), font_w(18., Weight::Bold), t.tx.gamma_multiply(p));
-        } else {
-            pt.text(pos2(tx, bar.center().y), Align2::LEFT_CENTER, "Settings", font_w(18., Weight::Bold), t.tx.gamma_multiply(p));
-        }
+        let title = cat.map_or_else(|| "Settings".into(), |c| self.settings_title(&ctx, c));
+        // About opens on the logo and the app's name, which have to be gone first.
+        let k = if cat == Some(Tab::About) { ((po.state.clamped_offset().y - 250.) / 40.).clamp(0., 1.) } else { 1. };
+        trunc(pt, pos2(tx + 2., bar.center().y), x.1 - tx, &title, font_w(24., Weight::Bold), t.tx.gamma_multiply(k));
         let b = Rect::from_center_size(pos2(bx, bar.center().y), vec2(42., 42.));
         let hit = liquid::icon_button(ui, &t, ("settings-back", cat), b, icon!("back"), 24., MaterialKind::Regular, None, t.tx);
         hit.clicked() || scroll::touch_hold_tap(ui, hit.rect).1
@@ -242,7 +241,7 @@ impl App {
         let t = self.t;
         let r = Rect::from_min_size(pos2(x.0, y), vec2(x.1 - x.0, 80.));
         let hit = press(ui, "settings-me", r);
-        ui.painter().rect_filled(r, rad(16.), t.s1.lerp_to_gamma(t.tx, 0.08 * held(ui, &hit)));
+        ui.painter().rect_filled(r, crate::settings::round(16., 26.), t.s1.lerp_to_gamma(t.tx, 0.08 * held(ui, &hit)));
         let (pic, name) = (crate::profile::picture_uri(), self.profile_name());
         self.avatar(ui, pic.as_deref(), pos2(r.min.x + 44., r.center().y), 28., name.as_deref());
         trunc(ui.painter(), pos2(r.min.x + 86., r.center().y - 11.), r.width() - 126., name.as_deref().unwrap_or("You"), font_w(18., Weight::Semi), t.tx);
@@ -259,7 +258,7 @@ impl App {
     fn list_group(&self, ui: &mut Ui, x: (f32, f32), y: f32, rows: &[Tab], go: &mut Option<Tab>) -> f32 {
         let t = self.t;
         let card = Rect::from_min_size(pos2(x.0, y), vec2(x.1 - x.0, rows.len() as f32 * 64.));
-        ui.painter().rect_filled(card, rad(16.), t.s1);
+        ui.painter().rect_filled(card, crate::settings::round(16., 26.), t.s1);
         for (i, tab) in rows.iter().enumerate() {
             let (ic, c) = tab.badge();
             let value = if *tab == Tab::About && crate::update::available() { "Update" } else { "" };

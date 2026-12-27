@@ -14,7 +14,7 @@ impl App {
     pub(crate) fn about_hero(&mut self, ui: &mut Ui, x: (f32, f32), y: f32) -> f32 {
         let (t, ctx) = (self.t, ui.ctx().clone());
         let banner = Rect::from_min_size(pos2(x.0, y), vec2(x.1 - x.0, 250.));
-        self.about_banner(ui, banner, rad(16.));
+        self.about_banner(ui, banner, crate::settings::round(16., 26.));
         // The baseline of the name; the version sits on it too.
         let mut y = banner.max.y + 50.;
         let name = ui.painter().text(pos2(x.0 + 6., y), Align2::LEFT_BOTTOM, "Serafin", font_w(30., Weight::Bold), t.tx);
@@ -80,7 +80,7 @@ impl App {
         if let Some((tag, notes)) = release.as_ref().map(|r| (&r.tag_name, r.notes())).filter(|(_, n)| !n.is_empty()) {
             let g = wrapped(ui.painter(), &notes, font(14.), t.tm, x.1 - x.0 - 32., 16);
             let card = Rect::from_min_size(pos2(x.0, y), vec2(x.1 - x.0, g.size().y + 60.));
-            ui.painter().rect_filled(card, rad(16.), if super::is_phone() { t.s1 } else { t.s2 });
+            ui.painter().rect_filled(card, crate::settings::round(16., 26.), if super::is_phone() { t.s1 } else { t.s2 });
             ui.painter().text(pos2(x.0 + 16., y + 25.), Align2::LEFT_CENTER, format!("What's new in {tag}"), font_w(16., Weight::Semi), t.tx);
             ui.painter().galley(pos2(x.0 + 16., y + 44.), g, t.tm);
             y = card.max.y + 22.;
@@ -98,7 +98,7 @@ impl App {
             (icon!("revert"), "Run setup again"),
         ];
         let card = Rect::from_min_size(pos2(x.0, y), vec2(x.1 - x.0, rows.len() as f32 * 60.));
-        ui.painter().rect_filled(card, rad(16.), if super::is_phone() { self.t.s1 } else { self.t.s2 });
+        ui.painter().rect_filled(card, crate::settings::round(16., 26.), if super::is_phone() { self.t.s1 } else { self.t.s2 });
         let open = |ui: &Ui, path: &str| ui.ctx().open_url(eframe::egui::OpenUrl::new_tab(format!("{REPO}{path}")));
         for (i, (ic, title)) in rows.iter().enumerate() {
             if nav_row(ui, &self.t, card, i, rows.len(), ic, title, "") {

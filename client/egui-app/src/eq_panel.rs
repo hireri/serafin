@@ -314,7 +314,7 @@ impl App {
             self.eq_set(eq, tone);
             if advanced {
                 self.eq_open = None;
-                self.show_setting(ctx, crate::settings::Tab::Sound, "Equalizer controls");
+                self.show_setting(ctx, crate::settings::Tab::Sound, "Advanced equalizer");
             }
         }
         self.eq_save_dialog(ctx);
