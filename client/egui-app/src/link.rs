@@ -223,17 +223,17 @@ impl App {
                 }
             }),
             Link::Unlink => {
-                if sheet::confirm_sheet(ctx, &t, id, &mut open, "Unlink this device?", "Your history and settings stay on this device. Link again with a new code to resume.", "Unlink") == Some(true) {
+                if sheet::confirm_sheet(ctx, &t, id, &mut open, "Unlink this device?", "Your history and settings stay on this device. Link again with a new code to resume.", "Unlink", crate::modal::Kind::Danger) == Some(true) {
                     crate::sync::unlink();
                 }
             }
             Link::Remove(d) => {
-                if sheet::confirm_sheet(ctx, &t, id, &mut open, &format!("Unlink {}?", d.name), &remove_text(d), "Unlink") == Some(true) {
+                if sheet::confirm_sheet(ctx, &t, id, &mut open, &format!("Unlink {}?", d.name), &remove_text(d), "Unlink", crate::modal::Kind::Danger) == Some(true) {
                     removed = Some(d.clone());
                 }
             }
             Link::Confirm(code) => {
-                if sheet::confirm_sheet(ctx, &t, id, &mut open, "Link this device?", "Your listening history and settings will sync with the device that showed this code.", "Link") == Some(true) {
+                if sheet::confirm_sheet(ctx, &t, id, &mut open, "Link this device?", "Your listening history and settings will sync with the device that showed this code.", "Link", crate::modal::Kind::Primary) == Some(true) {
                     pairing = Some(code.clone());
                 }
             }

@@ -567,7 +567,7 @@ impl App {
         let others = self.party.room.as_ref().map_or(0, |r| r.members.iter().filter(|m| m.connected && m.id != r.me).count());
         let msg = format!("This ends the party for {others} other{}.", if others == 1 { "" } else { "s" });
         let mut end = self.phone.party.end;
-        if let Some(yes) = sheet::confirm_sheet(ctx, &t, "party-end", &mut end, "End the party?", &msg, "End party") {
+        if let Some(yes) = sheet::confirm_sheet(ctx, &t, "party-end", &mut end, "End the party?", &msg, "End party", crate::modal::Kind::Danger) {
             if yes {
                 self.party.leave();
                 crate::toast::info("Party ended");

@@ -972,7 +972,7 @@ fn draw_delete_sheet(ctx: &Context, t: &Theme, app: &mut App, st: &mut St) {
     } else {
         format!("Remove saved preset “{}”?", st.delete_name)
     };
-    if super::sheet::confirm_sheet(ctx, t, "eq-del-sheet", &mut del_open, "Delete preset?", &msg, "Delete") == Some(true) {
+    if super::sheet::confirm_sheet(ctx, t, "eq-del-sheet", &mut del_open, "Delete preset?", &msg, "Delete", crate::modal::Kind::Danger) == Some(true) {
         if let Some(i) = idx.filter(|i| *i < app.opts.eq_presets.len()) {
             app.opts.eq_presets.remove(i);
             haptic(Haptic::Confirm);

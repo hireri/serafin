@@ -399,7 +399,7 @@ pub fn list_sheet(ctx: &Context, t: &Theme, id: impl std::hash::Hash + std::fmt:
 }
 
 /// Title, message and Cancel / confirm buttons. `Some(true)` on confirm, `Some(false)` on Cancel; either closes. Dismissing by scrim or drag gives `None`.
-pub fn confirm_sheet(ctx: &Context, t: &Theme, id: impl std::hash::Hash + std::fmt::Debug, open: &mut bool, heading: &str, msg: &str, confirm: &str) -> Option<bool> {
+pub fn confirm_sheet(ctx: &Context, t: &Theme, id: impl std::hash::Hash + std::fmt::Debug, open: &mut bool, heading: &str, msg: &str, confirm: &str, kind: crate::modal::Kind) -> Option<bool> {
     let mut out = None;
     sheet(ctx, t, id, open, |ui| {
         title(ui, t, heading);
@@ -410,7 +410,8 @@ pub fn confirm_sheet(ctx: &Context, t: &Theme, id: impl std::hash::Hash + std::f
         if button(ui, "Cancel", t.s3, t.tx, a) {
             out = Some(false);
         }
-        if button(ui, confirm, t.axc, t.tx, b) {
+        let (fill, ink) = if kind == crate::modal::Kind::Danger { crate::modal::fill(t, kind) } else { (t.axc, t.tx) };
+        if button(ui, confirm, fill, ink, b) {
             out = Some(true);
         }
     });
@@ -435,7 +436,7 @@ pub fn gallery(ui: &mut Ui, t: &Theme, full: Rect) {
     if let Some(n) = list_sheet(&ctx, t, "g-list", &mut s.0, "Song options", &items, Some(s.2 as usize)) {
         s.2 = n as u8;
     }
-    confirm_sheet(&ctx, t, "g-conf", &mut s.1, "Clear audio cache?", "This removes saved audio. Songs stream again the next time you play them.", "Clear cache");
+    confirm_sheet(&ctx, t, "g-conf", &mut s.1, "Clear audio cache?", "This removes saved audio. Songs stream again the next time you play them.", "Clear cache", crate::modal::Kind::Danger);
     ctx.data_mut(|d| d.insert_temp(st, s));
 }
 

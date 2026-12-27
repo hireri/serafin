@@ -50,7 +50,7 @@ pub struct Card<'a> {
     title_end: f32,
 }
 
-fn fill(t: &Theme, kind: Kind) -> (Color32, Color32) {
+pub(crate) fn fill(t: &Theme, kind: Kind) -> (Color32, Color32) {
     match kind {
         Kind::Primary => (t.ax, t.on_ax),
         Kind::Danger if t.dark => (Color32::from_rgb(0xff, 0x8a, 0x80), Color32::from_rgb(0x3a, 0x0a, 0x07)),

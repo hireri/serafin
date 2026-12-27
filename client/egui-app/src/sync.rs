@@ -542,7 +542,8 @@ fn own_public() -> String {
 /// The other linked devices, the last heard from first.
 pub fn known() -> Vec<Known> {
     let mut k = load().known;
-    k.sort_by_key(|k| std::cmp::Reverse(k.seen));
+    // By day, then name: those online are heard from all the time, and a row must not move under a finger.
+    k.sort_by_key(|k| (std::cmp::Reverse(k.seen / 86_400_000), k.name.to_lowercase(), k.dev.clone()));
     k
 }
 
