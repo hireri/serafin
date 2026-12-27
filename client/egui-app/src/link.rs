@@ -178,7 +178,7 @@ impl App {
                     return;
                 }
                 sheet::title(ui, &t, "Link a device");
-                sheet::message(ui, &t, "On your computer, open Settings → Privacy & history → Linked devices and press Link. Then scan the code with this phone's camera.", 15.);
+                sheet::message(ui, &t, "On your computer, open Settings › Your devices and press Link. Then scan the code with this phone's camera.", 15.);
                 status_row(ui, &t);
                 ui.add_space(4.);
                 if let Some(c) = paste_row(ui, &t) {
