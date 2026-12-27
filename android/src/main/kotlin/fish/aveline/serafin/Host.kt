@@ -61,7 +61,7 @@ private const val SEEK = 5
 private const val NOISY = 6
 
 /** Launcher aliases in `AndroidManifest.xml`, in the same order as the icon choices in settings. */
-private val ICON_ALIASES = arrayOf("LauncherFlat", "LauncherMetal", "LauncherFuzzy")
+private val ICON_ALIASES = arrayOf("LauncherFlat", "LauncherMetal", "LauncherFuzzy", "LauncherGlass", "LauncherGlassPurple", "LauncherGlassLight")
 /** The one `android:enabled="true"` in the manifest, i.e. what a still-`DEFAULT` alias resolves to. */
 private const val ICON_DEFAULT = 1
 private const val PREFS = "serafin"
@@ -517,7 +517,7 @@ class SerafinActivity : NativeActivity() {
         }
     }
 
-    /** Rust: the app icon picked in settings (0 flat, 1 metal, 2 fuzzy). Saved so the next launch starts with it. */
+    /** Rust: the app icon picked in settings (0 flat, 1 metal, 2 fuzzy, 3 glass). Saved so the next launch starts with it. */
     fun setAppIcon(which: Int) {
         // commit, not apply: disabling the launching alias stops the process before an async write would land.
         getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(APP_ICON, which).remove(NEXT_ICON).commit()

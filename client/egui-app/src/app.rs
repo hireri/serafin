@@ -668,7 +668,7 @@ impl App {
         if !n.is_empty() { Some(n) } else { self.user_name() }
     }
 
-    /// Draws the Serafin logo (flat, 3D, or fuzzy) with optional visualizer pulse, and updates the window icon.
+    /// Draws the Serafin logo (flat, 3D, fuzzy or glass) with optional visualizer pulse, and updates the window icon.
     pub(crate) fn draw_brand_logo(&self, ui: &mut Ui, center: egui::Pos2) {
         let (t, ctx, p) = (self.t, ui.ctx().clone(), ui.painter().clone());
         let (scale, flash) = if self.opts.viz_logo {
@@ -678,12 +678,12 @@ impl App {
         } else {
             (1., 0.)
         };
-        let logo = self.opts.logo.min(2);
+        let logo = self.opts.logo;
         match logo {
             1 => crate::logo3d::show(ui, center, 28., scale, t.ax),
-            2 => crate::logo3d::show_fuzzy(ui, center, 28., scale, t.ax),
+            2.. => crate::logo3d::show_still(ui, center, 28., scale, t.ax, logo > 2),
             // Rasterised at the pulse's largest size (~1.32x).
-            _ => icon_scaled(ui, icon!("serafin"), center, 40., scale * 0.75, t.ax.lerp_to_gamma(Color32::WHITE, flash)),
+            0 => icon_scaled(ui, icon!("serafin"), center, 40., scale * 0.75, t.ax.lerp_to_gamma(Color32::WHITE, flash)),
         }
         // Only a change (or the first frame) needs the command; the main.rs builder icon covers the flat default until then.
         let wid = egui::Id::unique("window-icon");

@@ -539,7 +539,7 @@ pub fn set_playback(state: i32, pos_ms: i64) {
     offload(move || call_host("setPlayback", "(IJ)V", &[JValue::Int(state), JValue::Long(pos_ms)]));
 }
 
-/// The launcher icon picked in settings: 0 flat, 1 metal, 2 fuzzy.
+/// The launcher icon picked in settings: its number in `logo3d::NAMES`.
 pub fn set_app_icon(which: u8) {
     use jni::objects::JValue;
     call_activity("setAppIcon", "(I)V", &[JValue::Int(which as i32)]);

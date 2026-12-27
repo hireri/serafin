@@ -1280,7 +1280,7 @@ impl App {
         let (at, was, from) = ctx.data(|d| d.get_temp::<(f64, u8, f32)>(id)).unwrap_or((f64::NEG_INFINITY, 0, 1.));
         let p = if reduced_motion() { 1. } else { ((now - at) / POP).min(1.) as f32 };
         // The old one shrinks, the new one comes out of it a little too big.
-        let (which, pop) = if p < 0.35 { (was, from - (from - 0.8) * p / 0.35) } else { (self.opts.logo.min(2), 0.8 + 0.2 * ease_out((p - 0.35) / 0.65) + 0.08 * ((p - 0.35) / 0.65 * std::f32::consts::PI).sin()) };
+        let (which, pop) = if p < 0.35 { (was, from - (from - 0.8) * p / 0.35) } else { (self.opts.logo.min(3), 0.8 + 0.2 * ease_out((p - 0.35) / 0.65) + 0.08 * ((p - 0.35) / 0.65 * std::f32::consts::PI).sin()) };
         if p < 1. {
             ctx.request_repaint();
         }
@@ -1292,16 +1292,16 @@ impl App {
         }
         match which {
             1 => crate::logo3d::show(&mut art, c, made, size / made * pop, t.ax),
-            2 => crate::logo3d::show_fuzzy(&mut art, c, made, size / made * pop, t.ax),
+            2 | 3 => crate::logo3d::show_still(&mut art, c, made, size / made * pop, t.ax, which == 3),
             _ => icon_scaled(ui, icon!("serafin"), c, made * 1.07, size / made * pop, t.ax),
         }
         let hit = press(ui, "setup-logo", Rect::from_center_size(c, vec2(size, size)));
         if live && hit.clicked() {
             // While the old one is still shrinking it just carries on; the new pick is what comes out.
             if p >= 0.35 {
-                ctx.data_mut(|d| d.insert_temp(id, (now, self.opts.logo.min(2), pop)));
+                ctx.data_mut(|d| d.insert_temp(id, (now, self.opts.logo.min(3), pop)));
             }
-            self.opts.logo = (self.opts.logo.min(2) + 1) % 3;
+            self.opts.logo = (self.opts.logo.min(3) + 1) % 4;
             crate::phone::gesture::haptic(crate::phone::gesture::Haptic::Tick);
             #[cfg(target_os = "android")]
             crate::android::plan_app_icon(self.opts.logo);

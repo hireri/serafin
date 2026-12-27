@@ -211,7 +211,7 @@ pub struct Opts {
     pub viz_style: u8,
     /// The app logo pulses with the bass.
     pub viz_logo: bool,
-    /// The titlebar and window logo: 0 = flat, 1 = metal (a 3D model you can drag to turn), 2 = fuzzy.
+    /// The logo in the app and the app icon, numbered as in `logo3d::NAMES`. Metal (1) is a 3D model you can drag to turn.
     pub logo: u8,
     /// Blurred album art glows behind the album-page cover, breathing with the bass.
     pub viz_ambient: bool,
@@ -411,23 +411,54 @@ const BAR_H: f32 = 44.;
 /// Room kept free left of a row's text for its control.
 const CONTROL_W: f32 = 320.;
 
-/// The three launcher icons, decoded once; 0 flat, 1 metal, 2 fuzzy.
-#[cfg(any(target_os = "android", target_os = "ios"))]
+/// The app icons, decoded once.
 fn app_icon_texture(ctx: &egui::Context, n: u8) -> egui::TextureHandle {
     let id = egui::Id::NULL.with(("settings-app-icon", n));
     if let Some(t) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
         return t;
     }
-    let bytes: &[u8] = match n {
-        0 => include_bytes!("../assets/logo/serafin-app-icon.png"),
-        1 => include_bytes!("../assets/logo/serafin-app-icon-metal-256.png"),
-        _ => include_bytes!("../assets/logo/serafin-app-icon-fuzzy-256.png"),
-    };
-    let img = image::load_from_memory(bytes).expect("bundled app icon").into_rgba8();
+    let img = image::load_from_memory(crate::logo3d::app_icon(n)).expect("bundled app icon").into_rgba8();
     let size = [img.width() as usize, img.height() as usize];
     let tex = ctx.load_texture(format!("settings-app-icon-{n}"), egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw()), egui::TextureOptions::LINEAR);
     ctx.data_mut(|d| d.insert_temp(id, tex.clone()));
     tex
+}
+
+const ICON_TILE_H: f32 = 108.;
+const ICON_GAP: f32 = 10.;
+
+fn icon_grid_h() -> f32 {
+    let rows = crate::logo3d::NAMES.len().div_ceil(3) as f32;
+    rows * (ICON_TILE_H + ICON_GAP) - ICON_GAP
+}
+
+/// Every app icon, three to a row; the one clicked.
+fn icon_grid(ui: &egui::Ui, t: &crate::theme::Theme, area: Rect, sel: usize) -> Option<usize> {
+    let w = (area.width() - 2. * ICON_GAP) / 3.;
+    let mut out = None;
+    for (i, name) in crate::logo3d::NAMES.iter().enumerate() {
+        let r = Rect::from_min_size(area.min + vec2((i % 3) as f32 * (w + ICON_GAP), (i / 3) as f32 * (ICON_TILE_H + ICON_GAP)), vec2(w, ICON_TILE_H));
+        let hit = press(ui, ("app-icon", i), r);
+        let on = sel == i;
+        let h = ui.ctx().calm_bool_ease(ui.scope_id().with(("app-icon-hot", i)), hit.hovered(), 0.12, ease_out);
+        let p = ui.painter();
+        p.rect_filled(r, rad(14.), t.s2.lerp_to_gamma(t.s3, h).lerp_to_gamma(t.axc, on as u8 as f32));
+        if on {
+            p.rect_stroke(r, rad(14.), egui::Stroke::new(2., t.ax), egui::StrokeKind::Inside);
+        }
+        let img = Rect::from_center_size(pos2(r.center().x, r.min.y + 46.), vec2(64., 64.));
+        p.image(app_icon_texture(ui.ctx(), i as u8).id(), img, Rect::from_min_max(egui::Pos2::ZERO, pos2(1., 1.)), Color32::WHITE);
+        p.text(pos2(r.center().x, r.max.y - 16.), Align2::CENTER_CENTER, *name, font_w(12., if on { Weight::Semi } else { Weight::Medium }), t.tm.lerp_to_gamma(t.tx, (on as u8 as f32).max(h * 0.4)));
+        if on {
+            let c = pos2(img.max.x - 2., img.min.y + 2.);
+            p.circle_filled(c, 9., t.ax);
+            icon(ui, icon!("check"), c, 11., t.on_ax);
+        }
+        if hit.clicked() {
+            out = Some(i);
+        }
+    }
+    out
 }
 
 /// Layout cursor for one pass over the settings: sections are rounded cards of rows under a small title.
@@ -465,7 +496,7 @@ impl Page {
 
 /// Rows that only mean something with a mouse, a keyboard or a window; the phone page leaves them out.
 const DESKTOP_ONLY: &[&str] = &[
-    "Interface scale", "Scroll speed", "Pulse the logo", "Logo", "Visualizer frame rate", "Fullscreen inside the window", "Font",
+    "Interface scale", "Scroll speed", "Pulse the logo", "Visualizer frame rate", "Fullscreen inside the window", "Font",
     "Window opacity", "Custom title bar", "Keep playing in the tray", "Start minimized", "Launch on login", "Output device", "Seek step", "Progressive seek", "Volume step",
 ];
 
@@ -1332,13 +1363,6 @@ impl App {
             self.revert(ui, pg, |o, d| o.viz_logo = d.viz_logo);
             toggle(ui, &self.t, "viz-logo", right, cy, &mut self.opts.viz_logo);
         }
-        // On Android the icon picker above covers this; the titlebar logo follows the same choice.
-        if !cfg!(any(target_os = "android", target_os = "ios")) {
-            if let Some(cy) = self.row(ui, pg, "Logo", "Metal is a 3D logo you can drag") {
-                self.revert(ui, pg, |o, d| o.logo = d.logo);
-                self.opts.logo = segmented(ui, &self.t, "logo", right, cy, &["Flat", "Metal", "Fuzzy"], (self.opts.logo as usize).min(2)) as u8;
-            }
-        }
         if let Some(cy) = self.row(ui, pg, "Ambient glow", "The light behind Home, album and artist pages moves with the music") {
             self.revert(ui, pg, |o, d| o.viz_ambient = d.viz_ambient);
             toggle(ui, &self.t, "viz-ambient", right, cy, &mut self.opts.viz_ambient);
@@ -1692,43 +1716,50 @@ impl App {
             }
         }
     }
-    #[allow(unused_variables)]
-    /// The launcher icon as three live previews; picking one re-themes it on the home screen and in the titlebar.
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    /// The app icon, picked in a dialog (a sheet on phones).
     fn app_icon_section(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
+        let phone_os = cfg!(any(target_os = "android", target_os = "ios"));
         self.sec(ui, pg, "App");
-        let Some((_, body)) = self.block(ui, pg, "App icon", "Shown on your home screen and in the app", 100.) else { return };
+        let desc = if phone_os { "Shown on your home screen and in the app" } else { "Shown in the title bar and the taskbar" };
+        let Some(cy) = self.row(ui, pg, "App icon", desc) else { return };
         self.revert(ui, pg, |o, d| o.logo = d.logo);
-        let t = self.t;
-        let (gap, tile_h) = (12., 92.);
-        let tile_w = ((body.width() - gap * 2.) / 3.).min(140.);
-        let x0 = body.min.x + ((body.width() - (tile_w * 3. + gap * 2.)) / 2.).max(0.);
-        let y0 = body.center().y - tile_h / 2.;
-        for (i, name) in ["Flat", "Metal", "Fuzzy"].into_iter().enumerate() {
-            let r = Rect::from_min_size(pos2(x0 + i as f32 * (tile_w + gap), y0), vec2(tile_w, tile_h));
-            let hit = press(ui, ("app-icon", i), r);
-            let on = self.opts.logo as usize == i;
-            let k = ui.ctx().calm_bool_ease(ui.scope_id().with(("app-icon-on", i)), on, 0.18, ease_out);
-            let h = ui.ctx().calm_bool_ease(ui.scope_id().with(("app-icon-hot", i)), hit.hovered(), 0.12, ease_out);
-            let p = ui.painter();
-            p.rect_filled(r, rad(14.), t.s1.lerp_to_gamma(t.s3, h).lerp_to_gamma(t.axc, k));
-            if k > 0. {
-                p.rect_stroke(r, rad(14.), egui::Stroke::new(2., t.ax.gamma_multiply(k)), egui::StrokeKind::Inside);
-            }
-            let img = Rect::from_center_size(pos2(r.center().x, r.min.y + 37.), vec2(54., 54.));
-            p.image(app_icon_texture(ui.ctx(), i as u8).id(), img, Rect::from_min_max(egui::Pos2::ZERO, pos2(1., 1.)), Color32::WHITE);
-            p.text(pos2(r.center().x, r.max.y - 16.), Align2::CENTER_CENTER, name, font_w(12., if on { Weight::Semi } else { Weight::Medium }), t.tm.lerp_to_gamma(t.tx, k.max(h * 0.4)));
-            if k > 0.5 {
-                let c = pos2(img.max.x - 2., img.min.y + 2.);
-                p.circle_filled(c, 9., t.ax);
-                icon(ui, icon!("check"), c, 11., t.on_ax);
-            }
-            if hit.clicked() {
-                self.opts.logo = i as u8;
-                // Switching the alias stops this process (its task came from the alias being disabled), so the choice
-                // has to be on disk before the switch; the next start would otherwise read the old one back.
-                #[cfg(target_os = "android")]
-                crate::prefs_file::save(self);
+        let (t, sel, id) = (self.t, (self.opts.logo as usize).min(crate::logo3d::NAMES.len() - 1), egui::Id::NULL.with("app-icon-open"));
+        let was = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+        let mut open = was | picker_pill(ui, &t, "app-icon", pg.right(), cy, crate::logo3d::NAMES[sel]);
+        let hint = if cfg!(target_os = "android") {
+            "Android closes Serafin to change its icon."
+        } else if cfg!(target_os = "ios") {
+            "Glass follows light and dark mode."
+        } else {
+            "You can drag the metal logo to turn it."
+        };
+        let mut hit = None;
+        if phone() {
+            crate::phone::sheet::sheet(ui.ctx(), &t, "app-icon", &mut open, |ui| {
+                crate::phone::sheet::title(ui, &t, "App icon");
+                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), icon_grid_h()), egui::Sense::hover());
+                hit = icon_grid(ui, &t, r, sel);
+                ui.add_space(8.);
+                crate::phone::sheet::message(ui, &t, hint, 13.);
+            });
+        } else if was {
+            let closed = crate::modal::show(ui.ctx(), &t, "app-icon", 400., |c| {
+                c.title(icon!("serafin"), "App icon");
+                hit = icon_grid(c.ui, &t, Rect::from_min_size(pos2(c.l, c.y), vec2(c.w, icon_grid_h())), sel);
+                c.y += icon_grid_h() + 12.;
+                c.text(hint, false);
+            });
+            open &= !closed;
+        }
+        ui.data_mut(|d| d.insert_temp(id, open && hit.is_none()));
+        if let Some(i) = hit {
+            self.opts.logo = i as u8;
+            // Switching the alias stops this process (its task came from the alias being disabled), so the choice
+            // has to be on disk before the switch; the next start would otherwise read the old one back.
+            #[cfg(target_os = "android")]
+            crate::prefs_file::save(self);
+            // On a computer the title bar does this when it sees the new logo.
+            if phone_os {
                 crate::logo3d::install_launcher_icon(i as u8);
             }
         }
@@ -2777,7 +2808,6 @@ impl App {
                 self.about_updates(ui, pg);
             }
             Tab::Appearance => {
-                #[cfg(any(target_os = "android", target_os = "ios"))]
                 self.app_icon_section(ui, pg);
                 self.appearance_theme(ui, pg);
                 self.appearance_density(ui, pg);

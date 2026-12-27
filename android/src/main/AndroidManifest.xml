@@ -88,6 +88,30 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity-alias>
+        <activity-alias android:name=".LauncherGlass" android:targetActivity=".SerafinActivity"
+            android:exported="true" android:label="Serafin" android:icon="@mipmap/ic_launcher_glass" android:enabled="false">
+            <meta-data android:name="android.app.lib_name" android:value="serafin_app" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias android:name=".LauncherGlassPurple" android:targetActivity=".SerafinActivity"
+            android:exported="true" android:label="Serafin" android:icon="@mipmap/ic_launcher_glass_purple" android:enabled="false">
+            <meta-data android:name="android.app.lib_name" android:value="serafin_app" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias android:name=".LauncherGlassLight" android:targetActivity=".SerafinActivity"
+            android:exported="true" android:label="Serafin" android:icon="@mipmap/ic_launcher_glass_light" android:enabled="false">
+            <meta-data android:name="android.app.lib_name" android:value="serafin_app" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
         <service android:name=".DaemonService" android:exported="false" android:foregroundServiceType="mediaPlayback" android:stopWithTask="false" />
         <provider android:name=".ImageProvider" android:authorities="${applicationId}.images" android:exported="false" android:grantUriPermissions="true" />
     </application>

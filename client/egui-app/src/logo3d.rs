@@ -234,11 +234,28 @@ fn alpha_bbox(img: &image::RgbaImage) -> Option<(u32, u32, u32, u32)> {
     b
 }
 
-/// The fuzzy render cropped to its visible glyph and premultiplied, so resizing can't bleed dark colour into the edges.
-fn fuzzy() -> &'static image::RgbaImage {
-    static F: OnceLock<image::RgbaImage> = OnceLock::new();
-    F.get_or_init(|| {
-        let img = image::load_from_memory(include_bytes!("../assets/logo/serafin-3d-fuzzy.png")).expect("bundled fuzzy logo").into_rgba8();
+/// The logo choices in settings, by number.
+/// The glass ones are one logo on different app icons. The iPhone's Glass turns light by itself, so it has no light one.
+pub const NAMES: &[&str] = if cfg!(target_os = "ios") { &["Flat", "Metal", "Fuzzy", "Glass", "Purple glass"] } else { &["Flat", "Metal", "Fuzzy", "Glass", "Purple glass", "Light glass"] };
+
+/// The app icon for logo choice `n`, 256 px.
+pub fn app_icon(n: u8) -> &'static [u8] {
+    match n {
+        0 => include_bytes!("../assets/logo/serafin-app-icon.png"),
+        1 => include_bytes!("../assets/logo/serafin-app-icon-metal-256.png"),
+        2 => include_bytes!("../assets/logo/serafin-app-icon-fuzzy-256.png"),
+        3 => include_bytes!("../assets/logo/serafin-app-icon-glass-256.png"),
+        4 => include_bytes!("../assets/logo/serafin-app-icon-glass-purple-256.png"),
+        _ => include_bytes!("../assets/logo/serafin-app-icon-glass-light-256.png"),
+    }
+}
+
+/// The fuzzy or glass render cropped to its visible glyph and premultiplied, so resizing can't bleed dark colour into the edges.
+fn still(glass: bool) -> &'static image::RgbaImage {
+    static I: [OnceLock<image::RgbaImage>; 2] = [OnceLock::new(), OnceLock::new()];
+    I[glass as usize].get_or_init(|| {
+        let b: &[u8] = if glass { include_bytes!("../assets/logo/serafin-glass.png") } else { include_bytes!("../assets/logo/serafin-3d-fuzzy.png") };
+        let img = image::load_from_memory(b).expect("bundled logo").into_rgba8();
         let (x0, y0, x1, y1) = alpha_bbox(&img).unwrap_or((0, 0, img.width(), img.height()));
         let mut c = image::imageops::crop_imm(&img, x0, y0, x1 - x0, y1 - y0).to_image();
         for p in c.pixels_mut() {
@@ -251,11 +268,11 @@ fn fuzzy() -> &'static image::RgbaImage {
     })
 }
 
-/// Brightest unpremultiplied luma of the fuzzy render, so tinting spans the whole shade ramp.
-fn fuzzy_luma_max() -> f32 {
-    static M: OnceLock<f32> = OnceLock::new();
-    *M.get_or_init(|| {
-        fuzzy().pixels().filter(|p| p.0[3] > 0).map(|p| luma(p.0, p.0[3] as f32 / 255.)).fold(1., f32::max)
+/// Brightest unpremultiplied luma of [`still`], so tinting spans the whole shade ramp.
+fn still_luma_max(glass: bool) -> f32 {
+    static M: [OnceLock<f32>; 2] = [OnceLock::new(), OnceLock::new()];
+    *M[glass as usize].get_or_init(|| {
+        still(glass).pixels().filter(|p| p.0[3] > 0).map(|p| luma(p.0, p.0[3] as f32 / 255.)).fold(1., f32::max)
     })
 }
 
@@ -265,21 +282,21 @@ fn luma(p: [u8; 4], a: f32) -> f32 {
 }
 
 /// Visible glyph width as a fraction of the slot, matching the metal model.
-const FUZZY_FILL: f32 = 0.82;
+const STILL_FILL: f32 = 0.82;
 
-/// The still fuzzy logo in the same `size` slot as [`show`], pulsed by `scale`. Not draggable. Its shading is baked; the colour is the theme `accent` run through the same ramp as the metal.
-pub fn show_fuzzy(ui: &mut Ui, center: egui::Pos2, size: f32, scale: f32, accent: Color32) {
+/// The still fuzzy or glass logo in the same `size` slot as [`show`], pulsed by `scale`. Not draggable. Its shading is baked; the colour is the theme `accent` run through the same ramp as the metal.
+pub fn show_still(ui: &mut Ui, center: egui::Pos2, size: f32, scale: f32, accent: Color32, glass: bool) {
     let ctx = ui.ctx().clone();
-    let src = fuzzy();
-    let w = size * FUZZY_FILL;
+    let src = still(glass);
+    let w = size * STILL_FILL;
     let (pw, ph) = (w * ctx.pixels_per_point(), w * src.height() as f32 / src.width() as f32 * ctx.pixels_per_point());
     let (pw, ph) = ((pw.round() as u32).max(1), (ph.round() as u32).max(1));
-    let id = Id::unique("logo-fuzzy");
+    let id = Id::unique(("logo-still", glass));
     let accent = [accent.r(), accent.g(), accent.b()];
     let tex = match ctx.data(|d| d.get_temp::<(TextureHandle, u32, [u8; 3])>(id)) {
         Some((t, lw, lac)) if lw == pw && lac == accent => t,
         _ => {
-            let (lut, lmax) = (ramp(accent), fuzzy_luma_max());
+            let (lut, lmax) = (ramp(accent), still_luma_max(glass));
             let r = image::imageops::resize(src, pw, ph, image::imageops::FilterType::Lanczos3);
             let px = r.pixels().map(|p| {
                 let a = p.0[3];
@@ -290,7 +307,7 @@ pub fn show_fuzzy(ui: &mut Ui, center: egui::Pos2, size: f32, scale: f32, accent
                 let k = |v: u8| (v as u32 * a as u32 / 255) as u8;
                 Color32::from_rgba_premultiplied(k(c[0]), k(c[1]), k(c[2]), a)
             });
-            let t = ctx.load_texture("logo-fuzzy", ColorImage { size: [pw as usize, ph as usize], pixels: px.collect(), source_size: vec2(pw as f32, ph as f32) }, TextureOptions::LINEAR);
+            let t = ctx.load_texture("logo-still", ColorImage { size: [pw as usize, ph as usize], pixels: px.collect(), source_size: vec2(pw as f32, ph as f32) }, TextureOptions::LINEAR);
             ctx.data_mut(|d| d.insert_temp(id, (t.clone(), pw, accent)));
             t
         }
@@ -299,17 +316,25 @@ pub fn show_fuzzy(ui: &mut Ui, center: egui::Pos2, size: f32, scale: f32, accent
     ui.painter().image(tex.id(), r, Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)), Color32::WHITE);
 }
 
+/// AppImage managers write a fixed image path into the launcher entry, which hides the chosen icon. The entry with the themed
+/// name instead, or None when it needs no change (including an icon someone set in an entry of their own).
+#[cfg(target_os = "linux")]
+fn themed_entry(entry: &str) -> Option<String> {
+    let path = entry.lines().find(|l| l.starts_with("Icon=/"))?;
+    entry.contains("\nX-AppImage").then(|| entry.replacen(path, "Icon=serafin", 1))
+}
+
 /// Linux launchers and Wayland compositors take the app icon from the icon theme, not the window, so put the chosen logo where
 /// `Icon=serafin` is looked up first. Skipped when unchanged; the cache refresh is best-effort and off the UI thread.
 #[cfg(target_os = "linux")]
 pub fn install_launcher_icon(n: u8) {
-    let bytes: &'static [u8] = match n {
-        0 => include_bytes!("../assets/logo/serafin-app-icon.png"),
-        1 => include_bytes!("../assets/logo/serafin-app-icon-metal-256.png"),
-        _ => include_bytes!("../assets/logo/serafin-app-icon-fuzzy-256.png"),
-    };
+    let bytes = app_icon(n);
     std::thread::spawn(move || {
         let Some(home) = std::env::var_os("XDG_DATA_HOME").map(std::path::PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(".local/share"))) else { return };
+        let entry = home.join("applications/serafin.desktop");
+        if let Some(fixed) = std::fs::read_to_string(&entry).ok().and_then(|e| themed_entry(&e)) {
+            let _ = std::fs::write(&entry, fixed);
+        }
         let theme = home.join("icons/hicolor");
         let file = theme.join("256x256/apps/serafin.png");
         if std::fs::read(&file).is_ok_and(|old| old == bytes) {
@@ -323,23 +348,18 @@ pub fn install_launcher_icon(n: u8) {
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub fn install_launcher_icon(n: u8) {
-    crate::host::set_app_icon(n.min(2));
+    crate::host::set_app_icon(n.min(NAMES.len() as u8 - 1));
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "ios")))]
 pub fn install_launcher_icon(_: u8) {}
 
-/// Window icon for logo choice `n` (0 flat, 1 metal, 2 fuzzy), decoded once.
+/// Window icon for logo choice `n` ([`NAMES`]), decoded once.
 pub fn window_icon(n: u8) -> std::sync::Arc<egui::IconData> {
-    static I: [OnceLock<std::sync::Arc<egui::IconData>>; 3] = [OnceLock::new(), OnceLock::new(), OnceLock::new()];
-    let n = (n as usize).min(2);
-    I[n].get_or_init(|| {
-        let b: &[u8] = match n {
-            0 => include_bytes!("../assets/logo/serafin-app-icon.png"),
-            1 => include_bytes!("../assets/logo/serafin-app-icon-metal-256.png"),
-            _ => include_bytes!("../assets/logo/serafin-app-icon-fuzzy-256.png"),
-        };
-        let i = image::load_from_memory(b).expect("bundled app icon").into_rgba8();
+    static I: [OnceLock<std::sync::Arc<egui::IconData>>; 6] = [const { OnceLock::new() }; 6];
+    let n = n.min(5);
+    I[n as usize].get_or_init(|| {
+        let i = image::load_from_memory(app_icon(n)).expect("bundled app icon").into_rgba8();
         std::sync::Arc::new(egui::IconData { width: i.width(), height: i.height(), rgba: i.into_raw() })
     })
     .clone()
@@ -351,14 +371,24 @@ mod tests {
     const A: [u8; 3] = [0xA2, 0x4B, 0xFF];
 
     #[test]
-    fn fuzzy_crop_fits() {
+    fn still_crop_fits() {
         let mut i = image::RgbaImage::new(10, 10);
         assert_eq!(alpha_bbox(&i), None);
         i.put_pixel(2, 3, image::Rgba([1, 1, 1, 9]));
         i.put_pixel(6, 4, image::Rgba([1, 1, 1, 9]));
         assert_eq!(alpha_bbox(&i), Some((2, 3, 7, 5)));
-        let f = fuzzy();
-        assert!(f.width() < 1024 && f.width() > f.height());
+        for f in [still(false), still(true)] {
+            assert!(f.width() < 1024 && f.width() > f.height());
+        }
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn only_appimage_entries_change() {
+        let managed = "[Desktop Entry]\nIcon=/a/.icons/serafin\nExec=x\nX-AppImage-Name=Serafin\n";
+        assert_eq!(themed_entry(managed).as_deref(), Some("[Desktop Entry]\nIcon=serafin\nExec=x\nX-AppImage-Name=Serafin\n"));
+        assert_eq!(themed_entry(&managed.replace("/a/.icons/", "")), None);
+        assert_eq!(themed_entry("[Desktop Entry]\nIcon=/home/me/own.png\n"), None);
     }
 
     #[test]

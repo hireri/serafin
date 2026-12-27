@@ -1056,11 +1056,13 @@ mod system {
         }
     }
 
-    /// 0 flat (the app's own icon), 1 metal, 2 fuzzy. iOS tells the user itself when it changes. UI thread.
+    /// `which` as in `logo3d::NAMES`; Glass is the app's own icon. iOS tells the user itself when it changes. UI thread.
     pub fn set_app_icon(which: u8) {
         let name = match which {
+            0 => Some(NSString::from_str("flat")),
             1 => Some(NSString::from_str("metal")),
             2 => Some(NSString::from_str("fuzzy")),
+            4 => Some(NSString::from_str("PurpleIcon")),
             _ => None,
         };
         unsafe {

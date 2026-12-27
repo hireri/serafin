@@ -1,0 +1,70 @@
+{
+  "features": [
+    "refractivity"
+  ],
+  "groups": [
+    {
+      "name": "Serafin",
+      "layers": [
+        {
+          "name": "serafin",
+          "image-name": "serafin.svg",
+          "glass": true,
+          "fill-specializations": [
+            {
+              "value": {
+                "linear-gradient": [
+                  "srgb:0.85098,0.65098,1.00000,1.00000",
+                  "srgb:0.54118,0.20784,1.00000,1.00000"
+                ]
+              }
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "extended-gray:1.00000,1.00000"
+              }
+            }
+          ]
+        }
+      ],
+      "specular": true,
+      "lighting": "individual",
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.5
+      },
+      "refractivity": {
+        "enabled": true,
+        "strength": 0.25,
+        "depth": 0.1
+      },
+      "translucency-specializations": [
+        {
+          "value": {
+            "enabled": true,
+            "value": 0.4
+          }
+        },
+        {
+          "appearance": "tinted",
+          "value": {
+            "enabled": true,
+            "value": 0.5
+          }
+        }
+      ]
+    }
+  ],
+  "supported-platforms": {
+    "squares": [
+      "iOS"
+    ]
+  },
+  "fill": {
+    "linear-gradient": [
+      "srgb:0.17255,0.07451,0.37647,1.00000",
+      "srgb:0.05490,0.02353,0.12157,1.00000"
+    ]
+  }
+}

@@ -3,6 +3,11 @@
 #
 # Needs, once: rustup target add aarch64-apple-ios; clang; xtool sdk install <Xcode 26 .xip>; and
 # ios/youtube/build/bin/iosArm64/releaseStatic/libyoutube.a, which only a Mac can make (the ios workflow's youtube-iphone artifact).
+#
+# icons/Assets.car is icons/AppIcon.icon and icons/PurpleIcon.icon (the glass icons) compiled, with accord b61b562 (github.com/MiloLug/dine-accord) and
+# icons/accord-refractivity.patch, which has it write the iOS 27 lens effect, in place of
+# Apple's actool. After a change to one: accord --compile <dir> --platform iphoneos --minimum-deployment-target 15.0
+# --app-icon AppIcon --include-all-app-icons --target-device iphone --target-device ipad icons/AppIcon.icon icons/PurpleIcon.icon
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -20,7 +25,7 @@ cargo build --release --target aarch64-apple-ios --bin $bin "$@"
 
 rm -rf target/ipa && mkdir -p target/ipa/Payload/Serafin.app
 cp target/aarch64-apple-ios/release/$bin target/ipa/Payload/Serafin.app/
-[ -n "${TEST:-}" ] || cp icons/*.png target/ipa/Payload/Serafin.app/
+[ -n "${TEST:-}" ] || cp icons/*.png icons/Assets.car target/ipa/Payload/Serafin.app/
 sed 's|^</dict>|\t<key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>\n&|' $plist > target/ipa/Payload/Serafin.app/Info.plist
 (cd target/ipa && zip -qr $ipa Payload)
 ls -lh "$PWD/target/ipa/$ipa"

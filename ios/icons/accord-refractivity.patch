@@ -1,0 +1,90 @@
+diff --git a/src/car.rs b/src/car.rs
+index 84968d7..3e6e1ce 100644
+--- a/src/car.rs
++++ b/src/car.rs
+@@ -852,6 +852,8 @@ pub struct LayerRef {
+     pub kind: u32,
+     /// Stacks: the group's value (TLV 1020 and 1022).
+     pub value: f32,
++    /// Stacks: strength and depth of the group's refraction (TLV 1022), when it has any.
++    pub refraction: Option<(f32, f32)>,
+     /// Groups: the layer's own fill facet, empty when it has none.
+     pub fill: String,
+     /// Stack group entries only.
+@@ -920,12 +922,12 @@ fn layer_tables(layers: &[LayerRef]) -> Vec<u8> {
+ }
+ 
+ /// TLV 1022: a (0, `value`, 0) row per layer; IconGroup rows are all zero.
+-fn layer_values_tlv(values: impl ExactSizeIterator<Item = f32>) -> Vec<u8> {
++fn layer_values_tlv(values: impl ExactSizeIterator<Item = (f32, f32)>) -> Vec<u8> {
+     let mut body = Vec::new();
+     body.write_u32::<LittleEndian>(values.len() as u32).unwrap();
+     body.write_u32::<LittleEndian>(0).unwrap();
+-    for v in values {
+-        body.write_u32::<LittleEndian>(0).unwrap();
++    for (strength, v) in values {
++        body.write_f32::<LittleEndian>(strength).unwrap();
+         body.write_f32::<LittleEndian>(v).unwrap();
+         body.write_u32::<LittleEndian>(0).unwrap();
+     }
+@@ -939,7 +941,7 @@ fn layer_values_tlv(values: impl ExactSizeIterator<Item = f32>) -> Vec<u8> {
+ pub fn build_iconstack_csi(name: &str, dim: u32, layers: &[LayerRef], tlv_1022: bool) -> Vec<u8> {
+     let mut tlv = layer_tables(layers);
+     if tlv_1022 {
+-        tlv.extend(layer_values_tlv(layers.iter().map(|l| l.value)));
++        tlv.extend(layer_values_tlv(layers.iter().map(|l| l.refraction.unwrap_or((0.0, l.value)))));
+     }
+     tlv.extend(make_blend_opacity_tlv());
+     tlv.extend(make_uti_tlv("public.layeredimage"));
+@@ -952,7 +954,7 @@ pub fn build_iconstack_csi(name: &str, dim: u32, layers: &[LayerRef], tlv_1022:
+ pub fn build_icongroup_csi(name: &str, layers: &[LayerRef], tlv_1022: bool) -> Vec<u8> {
+     let mut tlv = layer_tables(layers);
+     if tlv_1022 {
+-        tlv.extend(layer_values_tlv(layers.iter().map(|_| 0.0)));
++        tlv.extend(layer_values_tlv(layers.iter().map(|_| (0.0, 0.0))));
+     }
+     tlv.extend(make_blend_opacity_tlv());
+     tlv.extend(make_exif_orientation_tlv(1));
+diff --git a/src/icon_bundle.rs b/src/icon_bundle.rs
+index 64e1c1f..2e114ce 100644
+--- a/src/icon_bundle.rs
++++ b/src/icon_bundle.rs
+@@ -1432,6 +1432,7 @@ fn build_icon_car(
+                         Lighting::Individual => 2,
+                     },
+                     value: xcode.group_value(eff.blur_material),
++                    refraction: group.refractivity.map(|r| if r.enabled { (r.strength, r.depth) } else { (0.0, 0.0) }),
+                     effects: Some(car::GroupEffects {
+                         specular: eff.specular,
+                         translucency: if eff.translucency.enabled { eff.translucency.value } else { 0.0 },
+diff --git a/src/icon_json.rs b/src/icon_json.rs
+index 5e2ca26..211111a 100644
+--- a/src/icon_json.rs
++++ b/src/icon_json.rs
+@@ -60,6 +60,8 @@ pub struct Group {
+     #[serde(default, rename = "opacity-specializations")]
+     pub opacity_specializations: Option<Vec<serde_json::Value>>,
+     #[serde(default)]
++    pub refractivity: Option<Refractivity>,
++    #[serde(default)]
+     pub lighting: Option<String>,
+     #[serde(default, rename = "lighting-specializations")]
+     pub lighting_specializations: Option<Vec<serde_json::Value>>,
+@@ -99,6 +101,17 @@ pub struct Layer {
+     pub fill: Option<Fill>,
+ }
+ 
++/// Xcode 27's lens effect. vlc, the one sample, has strength 0 and depth 0.5.
++#[derive(Debug, Clone, Copy, Deserialize)]
++pub struct Refractivity {
++    #[serde(default)]
++    pub enabled: bool,
++    #[serde(default)]
++    pub strength: f32,
++    #[serde(default)]
++    pub depth: f32,
++}
++
+ #[derive(Debug, Clone, Deserialize)]
+ pub struct Position {
+     #[serde(default)]
