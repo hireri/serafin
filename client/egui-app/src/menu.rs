@@ -255,6 +255,7 @@ pub fn show_sized(ctx: &Context, t: &Theme, id: &'static str, open: &mut bool, a
                 crate::liquid::with_on_glass(true, || draw_items(ui, rect));
             } else {
                 draw_items(ui, rect);
+                crate::arrive::popover(ui, rect, if keep.is_positive() { keep } else { Rect::from_center_size(at, vec2(0., 0.)) });
             }
         }
     });

@@ -72,7 +72,7 @@ pub fn show(ctx: &Context, t: &Theme, id: &'static str, width: f32, add: impl Fn
         (now, frame)
     });
     ctx.data_mut(|d| d.insert_temp(sid, (t0, frame)));
-    let k = if reduced_motion() { 1. } else { ease_out((((now - t0) / 0.14) as f32).min(1.)) };
+    let k = if reduced_motion() || !crate::glass::liquid_on() { 1. } else { ease_out((((now - t0) / 0.14) as f32).min(1.)) };
     if k < 1. {
         ctx.request_repaint();
     }
@@ -96,6 +96,7 @@ pub fn show(ctx: &Context, t: &Theme, id: &'static str, width: f32, add: impl Fn
         ui.set_opacity(if h > 0. { k * (1. - 0.5 * crate::phone::scroll::peek(ctx)) } else { 0. });
         ui.allocate_rect(rect, egui::Sense::click_and_drag());
         let p = ui.painter().clone().with_clip_rect(scr);
+        let card = mark(ui);
         if !liquid {
             shadow(&p, rect, 16., 16, 40, 102);
         }
@@ -112,6 +113,9 @@ pub fn show(ctx: &Context, t: &Theme, id: &'static str, width: f32, add: impl Fn
         };
         if scale != 1.0 {
             squish(ui, start, rect.center(), scale);
+        }
+        if h > 0. {
+            crate::arrive::popup(ui, card, rect.center(), 0.95);
         }
         if (nh - h).abs() > 0.5 {
             ctx.data_mut(|d| d.insert_temp(hid, nh));

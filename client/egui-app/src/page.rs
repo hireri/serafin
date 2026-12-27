@@ -329,6 +329,22 @@ impl App {
     }
 
     /// Shared page shell for every route: full-bleed edge-to-edge canvas when liquid glass is on, or rounded tonal card otherwise.
+    /// Where the page that was just opened comes from and how far it is in: from the right going deeper, from the left going
+    /// back. It takes clicks from the first frame.
+    fn page_turn(&self, ctx: &egui::Context) -> (egui::Vec2, f32) {
+        let id = egui::Id::unique("page-turn");
+        let (now, at) = (ctx.input(|i| i.time), (self.route, self.sel.clone(), self.back.len()));
+        let (was, t0, from) = ctx.data(|d| d.get_temp::<((Route, _, usize), f64, f32)>(id)).unwrap_or((at.clone(), f64::NEG_INFINITY, 0.));
+        let (t0, from) = if (was.0, &was.1) == (at.0, &at.1) { (t0, from) } else { (now, if at.2 < was.2 { -18. } else { 18. }) };
+        ctx.data_mut(|d| d.insert_temp(id, (at, t0, from)));
+        // The phone's pages slide on their own.
+        let k = if crate::gfx::reduced_motion() || crate::phone::is_phone() { 1. } else { crate::gfx::ease_out_soft((((now - t0) / 0.3) as f32).clamp(0., 1.)) };
+        if k < 1. {
+            ctx.request_repaint();
+        }
+        (vec2(from, 0.), k)
+    }
+
     pub fn page(&mut self, ui: &mut egui::Ui, card: Rect) {
         self.pl_ctx = None; // set again below by a playlist page the user can edit
         self.song_to_album(ui.ctx());
@@ -361,6 +377,9 @@ impl App {
         }
         p.add(egui::Shape::Noop);
         ui.ctx().data_mut(|d| d.insert_temp(light_bed(), bed));
+        let (from, k) = self.page_turn(ui.ctx());
+        ui.multiply_opacity(k);
+        let start = crate::gfx::mark(ui);
         match self.route {
             Route::Album | Route::Artist if self.sel.is_some() => {
                 let (kind, id) = self.sel.clone().unwrap();
@@ -381,6 +400,7 @@ impl App {
             Route::Local => self.local_page(ui, card),
             r => self.plain(ui, card, r),
         }
+        crate::gfx::shift(ui, start, from * (1. - k), if liquid { ui.ctx().content_rect() } else { card });
         if !liquid {
             round_corners_shadowed(&p, card, 18., t.s0, 10, 32, 61);
         }

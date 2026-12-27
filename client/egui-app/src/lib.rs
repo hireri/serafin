@@ -8,6 +8,7 @@ pub mod liquid;
 mod about;
 mod about_banner;
 mod app;
+mod arrive;
 #[cfg(feature = "testctl")]
 mod testctl;
 mod audio;

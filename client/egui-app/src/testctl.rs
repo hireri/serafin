@@ -8,7 +8,16 @@ use std::sync::Mutex;
 
 static EVENTS: Mutex<std::collections::VecDeque<eframe::egui::Event>> = Mutex::new(std::collections::VecDeque::new());
 
+/// Slow motion: how much slower, the real time of the last frame, and the time shown then.
+static SLOW: Mutex<(f64, f64, f64)> = Mutex::new((1., 0., 0.));
+
 pub fn input(raw: &mut eframe::egui::RawInput) {
+    if let Some(t) = raw.time {
+        let mut s = SLOW.lock().unwrap();
+        *s = (s.0, t, s.2 + (t - s.1) / s.0);
+        raw.time = Some(s.2);
+        raw.predicted_dt /= s.0 as f32;
+    }
     raw.events.extend(EVENTS.lock().unwrap().pop_front());
 }
 
@@ -196,6 +205,12 @@ pub fn poll(app: &mut App, ctx: &Context) {
                 let k = crate::sync::known().into_iter().find(|k| k.name == n);
                 k.iter().for_each(|k| crate::sync::remove(&k.dev));
                 format!("{}", k.is_some())
+            }
+            // How many frames were drawn so far, for telling whether anything keeps it busy.
+            (Some("frames"), _) => format!("frames={} t={:.2}", ctx.cumulative_frame_nr(), ctx.input(|i| i.time)),
+            (Some("slow"), Some(n)) => {
+                SLOW.lock().unwrap().0 = n.parse::<f64>().unwrap_or(1.).max(1.);
+                "ok".into()
             }
             (Some("palette"), _) => {
                 app.setup = None;

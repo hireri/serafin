@@ -2172,7 +2172,9 @@ impl App {
         let d = self.daemon(ui);
         let offline = d.as_ref().err().map(|_| "The daemon isn't connected");
         self.sec(ui, pg, "History");
-        if let Some(cy) = self.row(ui, pg, "Private session", "Pauses Discord, YouTube and Last.fm, off after 6 h idle") {
+        // The phone has it in the list itself.
+        let listed = pg.narrow && pg.q.is_empty();
+        if let Some(cy) = (!listed).then(|| self.row(ui, pg, "Private session", "Pauses Discord, YouTube and Last.fm, off after 6 h idle")).flatten() {
             let mut on = self.private.is_some();
             if toggle(ui, &self.t, "private", right, cy, &mut on) {
                 self.private = on.then(std::time::Instant::now);
@@ -2277,6 +2279,26 @@ impl App {
             }
         }
     }
+    /// Rows that open under the one above them: uncovered from the top while what follows makes way, and the same way back.
+    fn unfold(&mut self, ui: &mut egui::Ui, pg: &mut Page, key: &str, open: bool, body: impl FnOnce(&mut Self, &mut egui::Ui, &mut Page)) {
+        let k = ui.ctx().calm_bool_ease(egui::Id::unique(("settings-unfold", key)), open, if open { 0.26 } else { 0.18 }, ease_out_soft);
+        if k <= 0.001 {
+            return;
+        }
+        let (top, clip, hid) = (pg.y, ui.clip_rect(), egui::Id::unique(("settings-unfold-h", key)));
+        // Its height is known once it has been laid out; the first frame shows nothing yet.
+        let h = ui.data(|d| d.get_temp::<f32>(hid)).unwrap_or(0.);
+        if k < 1. {
+            ui.set_clip_rect(clip.intersect(Rect::everything_above(top + h * k)));
+        }
+        body(self, ui, pg);
+        ui.data_mut(|d| d.insert_temp(hid, pg.y - top));
+        if k < 1. {
+            ui.set_clip_rect(clip);
+            pg.y = top + (pg.y - top) * k;
+        }
+    }
+
     /// A row led by its own icon.
     fn art_row(&self, ui: &egui::Ui, pg: &mut Page, art: (&'static str, Color32), title: &str, desc: &str) -> Option<f32> {
         let pad = pg.pad;
@@ -2668,11 +2690,12 @@ impl App {
         }).collect();
         let shown = (!pg.narrow && self.settings_tab == Tab::Source).then(|| self.sources.open.clone()).flatten();
         let act = self.ranked(ui, pg, "src", &items, |app, ui, pg, i| {
-            if shown.as_deref() == Some(list[i].id.as_str()) {
+            let id = list[i].id.as_str();
+            app.unfold(ui, pg, id, shown.as_deref() == Some(id), |app, ui, pg| {
                 pg.pad += 34.;
                 app.source_details(ui, pg, &list[i]);
                 pg.pad -= 34.;
-            }
+            });
         });
         // Rows change places by their height, which an open one does not have.
         if shown.is_some() && (act.dragging || act.clicked.is_some_and(|i| shown.as_deref() == Some(list[i].id.as_str()))) {
@@ -2693,9 +2716,8 @@ impl App {
         self.info(ui, pg, "A song that is on several plays from the highest one.");
         self.sec(ui, pg, "Your own server");
         self.link_row(ui, pg, Tab::AddSource, "Add a server", "Navidrome or Jellyfin", "");
-        if !pg.narrow && self.settings_tab == Tab::AddSource {
-            self.add_source(ui, pg);
-        }
+        let add = !pg.narrow && self.settings_tab == Tab::AddSource;
+        self.unfold(ui, pg, "add-source", add, |app, ui, pg| app.add_source(ui, pg));
         // The sign-in cards are laid out by `accounts_panel` with 16px of inset, so give it a rect 16px wider each side.
         if pg.q.is_empty() {
             self.close(ui, pg);
@@ -3833,8 +3855,10 @@ fn pill_button(ui: &egui::Ui, t: &crate::theme::Theme, key: &str, right: f32, cy
     }
     let hit = press(ui, ("settings", key), r);
     let ink = if !on_release { t.tx } else if t.dark { Color32::from_rgb(0xff, 0x8a, 0x80) } else { Color32::from_rgb(0xc6, 0x28, 0x28) };
-    p.rect_filled(r, rad(10.), if hit.hovered() { t.s3.lerp_to_gamma(t.tx, 0.1) } else { t.s3 });
+    let (hot, m) = (ui.ctx().calm_bool_ease(hit.id.with("hot"), hit.hovered(), 0.12, ease_out), mark(ui));
+    p.rect_filled(r, rad(10.), t.s3.lerp_to_gamma(t.tx, 0.1 * hot));
     p.text(r.center(), Align2::CENTER_CENTER, text, font_w(13., Weight::Semi), ink);
+    squish(ui, m, r.center(), 1. - 0.03 * held(ui, &hit));
     hit.clicked()
 }
 

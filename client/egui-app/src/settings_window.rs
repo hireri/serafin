@@ -13,7 +13,7 @@ impl App {
         let Some(t0) = self.settings_at else { return };
         let t = self.t;
         let liquid = crate::glass::liquid_on();
-        let k = if reduced_motion() { 1. } else { ease_out((((ctx.input(|i| i.time) - t0) / 0.16) as f32).min(1.)) };
+        let k = if reduced_motion() || !liquid { 1. } else { ease_out((((ctx.input(|i| i.time) - t0) / 0.16) as f32).min(1.)) };
         if k < 1. {
             ctx.request_repaint();
         }
@@ -31,6 +31,7 @@ impl App {
             ui.allocate_rect(rect, Sense::click_and_drag());
             let side = rect.with_max_x(rect.min.x + SIDE);
             let corner = if liquid { 20. } else { 16. };
+            let window = mark(ui);
             shadow(&ui.painter().clone().with_clip_rect(scr), rect, corner, 24, 60, 130);
             let c = corner as u8;
             ui.painter().rect_filled(if liquid { rect.with_min_x(side.max.x) } else { rect }, egui::CornerRadius { nw: if liquid { 0 } else { c }, sw: if liquid { 0 } else { c }, ne: c, se: c }, t.s1);
@@ -56,6 +57,7 @@ impl App {
             } else {
                 self.settings_side(ui, side);
             }
+            crate::arrive::popup(ui, window, rect.center(), 0.97);
         });
 
         // Esc and a press outside go to whatever is open on top first.
@@ -103,7 +105,7 @@ impl App {
         ScrollArea::vertical().id_salt("settings-list").auto_shrink(false).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(&mut lui, |ui| {
             ui.spacing_mut().item_spacing = vec2(0., 0.);
             let liquid = crate::glass::liquid_on();
-            // With glass, one capsule slides to the open page, as in rust-glass's `nav_list`.
+            // One highlight slides to the open page, as in rust-glass's `nav_list`.
             let (slot, top) = (ui.painter().add(egui::Shape::Noop), ui.cursor().min.y);
             for (g, group) in Tab::SIDE.iter().enumerate() {
                 if g > 0 {
@@ -117,12 +119,13 @@ impl App {
                     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                     let on = ui.ctx().calm_bool_ease(Id::unique(("settings-side", tab)), tab == root && !searching, 0.16, ease_out);
                     let hot = ui.ctx().calm_bool_ease(Id::unique(("settings-side-hot", tab)), resp.hovered(), 0.12, ease_out);
-                    if liquid && tab == root && !searching {
-                        let y = crate::liquid::spring(ui.ctx(), Id::unique("settings-side-at"), r.min.y - top, crate::liquid::Tuning::new(0.34, 0.78), crate::liquid::dt(ui.ctx()));
-                        let at = Rect::from_min_size(pos2(r.min.x, top + y), r.size());
-                        ui.painter().set(slot, egui::Shape::rect_filled(at, rad(18.), t.s3));
+                    if tab == root {
+                        let feel = if liquid { crate::liquid::Tuning::new(0.34, 0.78) } else { crate::liquid::Tuning::new(0.28, 1.) };
+                        let [y, h] = [("y", r.min.y - top), ("h", r.height())].map(|(k, v)| crate::liquid::spring(ui.ctx(), Id::unique(("settings-side-at", k)), v, feel, crate::liquid::dt(ui.ctx())));
+                        let at = Rect::from_min_size(pos2(r.min.x, top + y), vec2(r.width(), h));
+                        ui.painter().set(slot, egui::Shape::rect_filled(at, crate::settings::round(10., 18.), t.s3.gamma_multiply(on)));
                     }
-                    let fill = if liquid { hot * 0.5 * (1. - on) } else { on.max(hot * 0.5) };
+                    let fill = hot * 0.5 * (1. - on);
                     ui.painter().rect_filled(r, crate::settings::round(10., 18.), t.s3.gamma_multiply(fill));
                     let x = if me {
                         let (pic, name) = (crate::profile::picture_uri(), self.profile_name());
@@ -171,15 +174,23 @@ impl App {
         let t1 = ui.input(|i| i.time);
         let (was, since) = ui.data(|d| d.get_temp::<(Option<Tab>, f64)>(seen)).unwrap_or((key, 0.));
         let since = if was == key { since } else { t1 };
-        ui.data_mut(|d| d.insert_temp(seen, (key, since)));
-        let k = if reduced_motion() { 1. } else { ease_out((((t1 - since) / 0.16) as f32).clamp(0., 1.)) };
+        // The page comes from the side of the list it is on: from below for one further down.
+        let place = |k: Option<Tab>| Tab::SIDE.iter().copied().flatten().position(|&t| Some(t) == k);
+        let from = if was == key { ui.data(|d| d.get_temp::<f32>(seen.with("from"))).unwrap_or(0.) } else { place(was).zip(place(key)).map_or(0., |(a, b)| if b > a { 14. } else { -14. }) };
+        ui.data_mut(|d| {
+            d.insert_temp(seen, (key, since));
+            d.insert_temp(seen.with("from"), from);
+        });
+        let k = if reduced_motion() { 1. } else { ease_out_soft((((t1 - since) / 0.28) as f32).clamp(0., 1.)) };
         if k < 1. {
             ui.ctx().request_repaint();
         }
         ScrollArea::vertical().id_salt(id).auto_shrink(false).show(&mut lui, |ui| {
             ui.multiply_opacity(0.2 + 0.8 * k);
+            let start = mark(ui);
             let top = ui.cursor().min.y;
             let used = self.settings_body(ui, (area.min.x + 24., area.max.x - 24.), top + 2., key, &q);
+            shift(ui, start, vec2(0., from * (1. - k)), area);
             // Not `allocate_space`: text fields have moved the cursor down the page by now.
             ui.expand_to_include_rect(Rect::from_min_size(pos2(area.min.x, top), vec2(area.width(), used + 28.)));
         });
