@@ -806,10 +806,7 @@ impl App {
     fn run_act(&mut self, ctx: &Context, a: Act) {
         match a {
             Act::Go(r) => self.go(r),
-            Act::Settings => {
-                (self.settings_tab, self.settings_q) = (crate::settings::Tab::General, String::new());
-                self.go(Route::Settings);
-            }
+            Act::Settings => self.open_settings(ctx, crate::settings::Tab::Me),
             Act::Player => self.set_player((!self.player_open).then_some(self.view)),
             Act::Library => self.lib_open = !self.lib_open,
             Act::PlayPause => self.pl.toggle(ctx),

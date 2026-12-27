@@ -114,7 +114,7 @@ impl App {
             Link::Enter(text) => modal::show(ctx, t, "link-enter", 360., |c| {
                 c.title(icon!("mlink"), "Enter a code");
                 c.text("Paste the code or link shown on your other device.", false);
-                c.field("code", "Code or link", text, "Paste it here");
+                c.field("code", "", text, "Paste a code or link");
                 let ok = !text.trim().is_empty();
                 answer = c.actions("Link", Kind::Primary, ok);
                 if ok && modal::enter(c.ui.ctx()) {

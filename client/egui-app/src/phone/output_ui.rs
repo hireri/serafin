@@ -424,7 +424,7 @@ pub fn show(ctx: &Context, t: &Theme, app: &mut App) {
     }
     let sheet_open = open;
     let quality = app.pl.quality_label().map(|q| q.1);
-    let eq_sub = super::eq_ui::summary(&app.opts.eq, &app.opts.eq_presets);
+    let eq_sub = app.opts.eq_name();
     let (mut volume, mut picked, mut cast, mut eq_open) = (None, None, false, false);
     let (cards, mirrored) = (app.dev_cards(), app.pl.remote.is_some());
     let mut moved: Option<String> = None;

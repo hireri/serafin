@@ -1,4 +1,4 @@
-//! Settings page: a tab bar (with a search button at its right end) above titled sections of rows and blocks (cards), one tab at a time.
+//! Settings: the pages, as titled sections of rows and blocks (cards). `settings_window.rs` shows them on a computer, `phone/settings.rs` on a phone.
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
 use crate::rfd;
@@ -165,6 +165,9 @@ pub struct Opts {
     pub target_lufs: i8,
     /// Equalizer, effects and the user's saved band presets; edited in the titlebar popup.
     pub eq: crate::eq::Eq,
+    /// The simple equalizer's pad, and which of the two plays (`Opts::eq_simple`; None until chosen).
+    pub eq_tone: crate::eq::Tone,
+    pub eq_mode: Option<bool>,
     pub eq_presets: Vec<(String, [f32; crate::eq::BANDS])>,
     /// Restore shuffle and repeat on the next start.
     pub remember_modes: bool,
@@ -240,7 +243,7 @@ pub struct Opts {
 
 impl Default for Opts {
     fn default() -> Self {
-        Opts { compact: false, hide_off: false, home_layout: 0, tint: true, mode: 0, colours: Colours::Artwork, custom: false, auto_theme: true, accent: 0, spotify_direct: false, spotify_connect: false, crossfade: 0, gapless: true, endless: true, video: true, video_h: VIDEO_HEIGHTS[0], pip: true, discord: true, discord_paused: false, discord_party: true, discord_join: false, discord_type: 0, discord_status: 0, discord_link: 0, discord_link2: 0, party_auto_accept: false, party_auto_sync: true, party_fallback: true, notify_requests: true, notify_people: true, notify_ended: true, notify_background: true, cache_mb: 512, local_dirs: Vec::new(), shuffle_local: false, hide_explicit: false, hide_video: false, show_bio: true, show_subs: true, show_monthly: true, artist_banner: true, stripes: true, pure_black: false, normalize: true, independent_volume: false, font: String::new(), romaji: false, lyrics_best: true, lyrics_size: 100, lyrics_center: false, lyrics_follow: true, lyrics_tap_seek: true, reduce_motion: false, close_tray: true, start_minimized: false, autostart: false, seek_step: 5, vol_step: 5, no_dupes: true, add_top: false, keep_search: true, ui_scale: 100, opacity: 100, scroll_speed: 100, target_lufs: -14, eq: Default::default(), eq_presets: Vec::new(), remember_modes: true, sleep_fade: false, sleep_extend: true, sleep_auto: false, sleep_at: 23 * 60, sleep_wk: false, sleep_at_wk: 24 * 60 - 30, sleep_log: Vec::new(), sleep_told: 0, progressive_seek: false, image_cache: 96, hide_recents: false, hide_moods: false, hide_top_picks: false, hide_shorts: false, music_only: false, search_chips: true, search_recents: true, search_browse: true, search_top_played: true, auto_playlists: true, auto_update: true, restore_queue: true, skip_on_error: true, output: String::new(), viz_style: 1, viz_logo: true, logo: 1, viz_ambient: false, viz_wave: false, viz_fps: 60, cover_style: 0, immersive_style: 0, immersive_window: false, sync_player_theme: false, crop_videos: false, liquid_glass: true, player_glass_buttons: false, phone_player_style: 0, custom_titlebar: true }
+        Opts { compact: false, hide_off: false, home_layout: 0, tint: true, mode: 0, colours: Colours::Artwork, custom: false, auto_theme: true, accent: 0, spotify_direct: false, spotify_connect: false, crossfade: 0, gapless: true, endless: true, video: true, video_h: VIDEO_HEIGHTS[0], pip: true, discord: true, discord_paused: false, discord_party: true, discord_join: false, discord_type: 0, discord_status: 0, discord_link: 0, discord_link2: 0, party_auto_accept: false, party_auto_sync: true, party_fallback: true, notify_requests: true, notify_people: true, notify_ended: true, notify_background: true, cache_mb: 512, local_dirs: Vec::new(), shuffle_local: false, hide_explicit: false, hide_video: false, show_bio: true, show_subs: true, show_monthly: true, artist_banner: true, stripes: true, pure_black: false, normalize: true, independent_volume: false, font: String::new(), romaji: false, lyrics_best: true, lyrics_size: 100, lyrics_center: false, lyrics_follow: true, lyrics_tap_seek: true, reduce_motion: false, close_tray: true, start_minimized: false, autostart: false, seek_step: 5, vol_step: 5, no_dupes: true, add_top: false, keep_search: true, ui_scale: 100, opacity: 100, scroll_speed: 100, target_lufs: -14, eq: Default::default(), eq_tone: Default::default(), eq_mode: None, eq_presets: Vec::new(), remember_modes: true, sleep_fade: false, sleep_extend: true, sleep_auto: false, sleep_at: 23 * 60, sleep_wk: false, sleep_at_wk: 24 * 60 - 30, sleep_log: Vec::new(), sleep_told: 0, progressive_seek: false, image_cache: 96, hide_recents: false, hide_moods: false, hide_top_picks: false, hide_shorts: false, music_only: false, search_chips: true, search_recents: true, search_browse: true, search_top_played: true, auto_playlists: true, auto_update: true, restore_queue: true, skip_on_error: true, output: String::new(), viz_style: 1, viz_logo: true, logo: 1, viz_ambient: false, viz_wave: false, viz_fps: 60, cover_style: 0, immersive_style: 0, immersive_window: false, sync_player_theme: false, crop_videos: false, liquid_glass: true, player_glass_buttons: false, phone_player_style: 0, custom_titlebar: true }
     }
 }
 
@@ -309,36 +312,131 @@ pub enum Pick {
 }
 
 const SYSTEM: &str = "SYSTEM_DEFAULT";
-/// The desktop settings tabs; `Help` is opened from the question mark at the end of the bar rather than from a tab.
+/// The settings pages. The first group of names is the list itself (`Tab::ROOT`), the rest open from a row on one of those.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub enum Tab {
+    /// Profile and sharing; what the window opens on.
     #[default]
-    General,
-    Appearance,
+    Me,
+    Sound,
+    Look,
     Playback,
+    Lyrics,
     Library,
-    Storage,
     Accounts,
-    Privacy,
-    Help,
+    Devices,
+    Party,
+    Storage,
+    General,
+    About,
+    Discord,
+    LastFm,
+    ListenBrainz,
+    Player,
+    Visualizer,
+    Lists,
+    Sleep,
+    Search,
+    Artist,
+    /// The source in `sources.open`.
+    Source,
+    AddSource,
+    SyncWhat,
+    Keys,
+    Import,
 }
 
 impl Tab {
-    /// The tabs in bar order.
-    pub const BAR: [Tab; 7] = [Tab::General, Tab::Appearance, Tab::Playback, Tab::Library, Tab::Storage, Tab::Accounts, Tab::Privacy];
+    /// The list, most to least often changed.
+    pub const ROOT: [&'static [Tab]; 5] = [&[Tab::Me], &[Tab::Sound, Tab::Look, Tab::Playback, Tab::Lyrics, Tab::Library], &[Tab::Accounts, Tab::Devices, Tab::Party], &[Tab::Storage, Tab::General], &[Tab::About]];
+    /// Every page a search looks through.
+    pub const ALL: [Tab; 22] = [
+        Tab::Me, Tab::Discord, Tab::LastFm, Tab::ListenBrainz, Tab::Sound, Tab::Look, Tab::Player, Tab::Visualizer, Tab::Lists, Tab::Playback, Tab::Sleep, Tab::Lyrics, Tab::Library, Tab::Search,
+        Tab::Artist, Tab::Accounts, Tab::Devices, Tab::SyncWhat, Tab::Party, Tab::Storage, Tab::General, Tab::About,
+    ];
     pub fn title(self) -> &'static str {
         match self {
-            Tab::General => "General",
-            Tab::Appearance => "Appearance",
+            Tab::Me => "Profile",
+            Tab::Sound => "Sound",
+            Tab::Look => "Appearance",
             Tab::Playback => "Playback",
-            Tab::Library => "Library",
-            Tab::Storage => "Sources & storage",
-            Tab::Accounts => "Accounts & sharing",
-            Tab::Privacy => "Privacy & data",
-            Tab::Help => "Help",
+            Tab::Lyrics => "Lyrics",
+            Tab::Library => "Library & browsing",
+            Tab::Accounts => "Accounts & sources",
+            Tab::Devices => "Your devices",
+            Tab::Party => "Listening party",
+            Tab::Storage => "Storage",
+            Tab::General => "General",
+            Tab::About => "About",
+            Tab::Discord => "Discord",
+            Tab::LastFm => "Last.fm",
+            Tab::ListenBrainz => "ListenBrainz",
+            Tab::Player => "Player",
+            Tab::Visualizer => "Visualizer",
+            Tab::Lists => "Lists & motion",
+            Tab::Sleep => "Sleep timer",
+            Tab::Search => "Search page",
+            Tab::Artist => "Artist page",
+            Tab::Source => "Source",
+            Tab::AddSource => "Add a server",
+            Tab::SyncWhat => "Settings",
+            Tab::Keys => "Keyboard shortcuts",
+            Tab::Import => "Import playlists",
         }
     }
+    /// What is inside, under the title in the phone's list.
+    pub fn hint(self) -> &'static str {
+        match self {
+            Tab::Me => "Profile and sharing",
+            Tab::Sound => "Equalizer, output, quality",
+            Tab::Look => "Theme, player, visualizer",
+            Tab::Playback => "Sleep timer, queue, transitions",
+            Tab::Lyrics => "Size, romaji, providers",
+            Tab::Library => "Home, search, artists",
+            Tab::Accounts => "Where your music comes from",
+            Tab::Devices => "Syncing, playback on other devices",
+            Tab::Party => "Joining, notifications",
+            Tab::Storage => "Space used, local music",
+            Tab::General => "Language, backup",
+            Tab::About => "Version, updates, what's new",
+            _ => "",
+        }
+    }
+    /// Icon and colour in the list.
+    pub fn badge(self) -> (&'static str, Color32) {
+        let c = Color32::from_rgb;
+        match self {
+            Tab::Sound => (icon!("sliders"), c(0xf2, 0xc1, 0x4e)),
+            Tab::Look => (icon!("star"), c(0x8b, 0x7b, 0xff)),
+            Tab::Playback => (icon!("play"), c(0x5f, 0xd3, 0x8a)),
+            Tab::Lyrics => (icon!("lyr"), c(0xff, 0x6f, 0xae)),
+            Tab::Library => (icon!("lib"), c(0x48, 0xc7, 0xd6)),
+            Tab::Accounts => (icon!("macct"), c(0x5a, 0xa9, 0xff)),
+            Tab::Devices => (icon!("phone"), c(0x48, 0xc7, 0xd6)),
+            Tab::Party => (icon!("party"), c(0xff, 0x6f, 0xae)),
+            Tab::Storage => (icon!("dir"), c(0xb9, 0xa6, 0x9c)),
+            Tab::General => (icon!("gear"), c(0xc4, 0xa2, 0x7f)),
+            _ => (icon!("qmark"), c(0xb9, 0xa6, 0x9c)),
+        }
+    }
+    /// The page whose row opens this one; none for the list's own.
+    pub fn parent(self) -> Option<Tab> {
+        Some(match self {
+            Tab::Discord | Tab::LastFm | Tab::ListenBrainz => Tab::Me,
+            Tab::Player | Tab::Visualizer | Tab::Lists => Tab::Look,
+            Tab::Sleep => Tab::Playback,
+            Tab::Search | Tab::Artist => Tab::Library,
+            Tab::Source | Tab::AddSource | Tab::Import => Tab::Accounts,
+            Tab::SyncWhat => Tab::Devices,
+            Tab::Keys => Tab::General,
+            _ => return None,
+        })
+    }
 }
+
+/// Icons on the list's coloured circles.
+pub(crate) const BADGE_INK: Color32 = Color32::from_rgb(0x1c, 0x10, 0x0a);
+
 pub const SCALES: [u8; 6] = [80, 90, 100, 110, 125, 150];
 pub const OPACITIES: [u8; 6] = [100, 95, 90, 80, 70, 60];
 const SCROLL: [u8; 3] = [60, 100, 150];
@@ -405,11 +503,8 @@ pub(crate) fn source_icons(ty: &str) -> (&'static str, Option<&'static str>) {
 
 const ROW_H: f32 = 60.;
 
-/// Widest the desktop settings column grows; wider windows leave margins on both sides.
-const MAX_PAGE_W: f32 = 1140.;
-const BAR_H: f32 = 44.;
 /// Room kept free left of a row's text for its control.
-const CONTROL_W: f32 = 320.;
+const CONTROL_W: f32 = 236.;
 
 /// The app icons, decoded once.
 fn app_icon_texture(ctx: &egui::Context, n: u8) -> egui::TextureHandle {
@@ -463,7 +558,7 @@ fn icon_grid(ui: &egui::Ui, t: &crate::theme::Theme, area: Rect, sel: usize) -> 
 
 /// Layout cursor for one pass over the settings: sections are rounded cards of rows under a small title.
 /// While `q` (the lowercased search text) is set, only rows whose title or description contain it are laid out.
-struct Page {
+pub(crate) struct Page {
     x0: f32,
     x1: f32,
     y: f32,
@@ -489,7 +584,7 @@ struct Page {
 
 impl Page {
     /// Control edge: where a row's switch, buttons and fields end.
-    fn right(&self) -> f32 {
+    pub(crate) fn right(&self) -> f32 {
         self.x1 - 20.
     }
 }
@@ -522,6 +617,10 @@ Connections to the party server pass through Cloudflare.
 **Questions**
 To ask what the server holds about you, or to have it removed, contact the operator at aveline.fish.";
 
+fn flash_id() -> egui::Id {
+    egui::Id::unique("settings-flash")
+}
+
 fn phone() -> bool {
     crate::phone::is_phone()
 }
@@ -544,13 +643,54 @@ fn under(ui: &egui::Ui, h: f32) -> Rect {
     Rect::from_min_max(pos2(l, y), pos2(r, y + h))
 }
 
+/// Phone: `text` at the right end of the current row's title, the row being the button (only the text itself when `risky`).
+/// None when the row already has a control or the text doesn't fit; the caller then draws one under the title.
+fn on_row(ui: &egui::Ui, t: &crate::theme::Theme, key: impl std::hash::Hash + std::fmt::Debug, text: &str, ink: Color32, chevron: bool, risky: bool) -> Option<bool> {
+    let [_, right, b, top] = ui.data(|d| d.get_temp::<[f32; 4]>(row_id())).unwrap_or_default();
+    let (x0, x1) = ui.data(|d| d.get_temp::<(f32, f32)>(row_id().with("card_x")))?;
+    let end = ui.data(|d| d.get_temp::<egui::Pos2>(row_id().with("end")))?;
+    let f = font_w(15., if chevron { Weight::Medium } else { Weight::Semi });
+    let (w, room) = (text_w(ui.painter(), text, f.clone()), right - end.x - 14. - if chevron { 18. } else { 0. });
+    if ui.data(|d| d.get_temp::<bool>(row_id().with("used"))).is_some() || room < if chevron { w.min(90.) } else { w } {
+        return None;
+    }
+    ui.data_mut(|d| d.insert_temp(row_id().with("used"), true));
+    let r = Rect::from_min_max(pos2(if risky { right - w - 16. } else { x0 }, top), pos2(x1, b));
+    let hit = press(ui, key, r);
+    let k = held(ui, &hit);
+    if k > 0.001 && !risky {
+        ui.data_mut(|d| d.insert_temp(row_id().with("hl_color"), t.tx.gamma_multiply(0.08 * k)));
+    }
+    let x = right - if chevron { 18. } else { 0. };
+    let ink = ink.gamma_multiply(1. - 0.4 * k * risky as u8 as f32);
+    trunc(ui.painter(), pos2(x - w.min(room), end.y), w.min(room) + 1., text, f, ink);
+    if chevron {
+        chev(ui.painter(), pos2(right - 5., end.y), t.tf);
+    }
+    let clicked = hit.clicked() || crate::phone::scroll::touch_hold_tap(ui, hit.rect).1;
+    if clicked {
+        crate::phone::gesture::haptic(crate::phone::gesture::Haptic::Tick);
+    }
+    Some(clicked)
+}
+
+/// A chevron pointing right, centred on `c`.
+pub(crate) fn chev(p: &egui::Painter, c: egui::Pos2, ink: Color32) {
+    let s = egui::Stroke::new(1.8, ink);
+    p.line_segment([c + vec2(-2.5, -5.), c + vec2(2.5, 0.)], s);
+    p.line_segment([c + vec2(2.5, 0.), c + vec2(-2.5, 5.)], s);
+}
+
 /// Phone: the heading of the current row, for the picker sheets.
 fn row_title(ui: &egui::Ui) -> String {
     ui.data(|d| d.get_temp::<String>(row_id().with("title"))).unwrap_or_default()
 }
 
 /// Phone: a value pill under the title that opens a list sheet; true when tapped.
-fn pill_under(ui: &egui::Ui, t: &crate::theme::Theme, key: impl std::hash::Hash + std::fmt::Debug, text: &str) -> bool {
+fn pill_under(ui: &egui::Ui, t: &crate::theme::Theme, key: impl std::hash::Hash + std::fmt::Debug + Copy, text: &str) -> bool {
+    if let Some(hit) = on_row(ui, t, key, text, t.tm, true, false) {
+        return hit;
+    }
     let r = under(ui, 48.);
     let hit = press(ui, key, r);
     let k = held(ui, &hit);
@@ -573,54 +713,75 @@ fn pill_under(ui: &egui::Ui, t: &crate::theme::Theme, key: impl std::hash::Hash 
 fn sheet_pick(ui: &egui::Ui, t: &crate::theme::Theme, key: &str, opts: &[&str], sel: usize) -> usize {
     let id = ui.scope_id().with(("settings-dd", key));
     let mut open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
-    open |= pill_under(ui, t, ("dd", key), opts[sel]);
+    open |= pill_under(ui, t, ("dd", key), opts.get(sel).unwrap_or(&"Custom"));
     let items: Vec<_> = opts.iter().map(|o| crate::phone::sheet::Item::new(o)).collect();
     let out = crate::phone::sheet::list_sheet(ui.ctx(), t, ("dd", key), &mut open, &row_title(ui), &items, Some(sel)).unwrap_or(sel);
     ui.data_mut(|d| d.insert_temp(id, open));
     out
 }
 
-/// The pages of the phone settings list: the desktop tabs, in bar order, and two pages of its own.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum Cat {
-    Tab(Tab),
-    About,
-    Import,
-}
-
-impl Cat {
-    pub fn title(self) -> &'static str {
-        match self {
-            Cat::Tab(t) => t.title(),
-            Cat::About => "About",
-            Cat::Import => "Import playlists",
-        }
-    }
-}
-
 impl App {
-    /// The rows of one phone settings page (or, with `cat` unset, every searchable one) from `x0..x1` down from `y`; returns the height used.
-    pub(crate) fn phone_body(&mut self, ui: &mut egui::Ui, (x0, x1): (f32, f32), y: f32, cat: Option<Cat>, q: &str) -> f32 {
-        if cat == Some(Cat::Import) {
+    /// The rows of page `tab` (or, with it unset, every one that matches `q`) from `x0..x1` down from `y`; returns the height used.
+    pub(crate) fn settings_body(&mut self, ui: &mut egui::Ui, (x0, x1): (f32, f32), y: f32, tab: Option<Tab>, q: &str) -> f32 {
+        let narrow = phone();
+        if tab == Some(Tab::Import) {
             return self.import_phone_body(ui, (x0, x1), y);
         }
-        let mut pg = Page { x0, x1, y, q: q.trim().to_lowercase(), tab: "", head: None, card: None, rows: 0, card_rows: 0, last_row: None, pad: 0., mark: Default::default(), narrow: true };
-        let pages = cat.map_or_else(|| Tab::BAR.map(Cat::Tab).to_vec(), |c| vec![c]);
-        for c in pages {
+        let mut pg = Page { x0, x1, y, q: q.trim().to_lowercase(), tab: "", head: None, card: None, rows: 0, card_rows: 0, last_row: None, pad: 0., mark: Default::default(), narrow };
+        for c in tab.as_ref().map_or(&Tab::ALL[..], std::slice::from_ref) {
             pg.tab = c.title();
-            match c {
-                Cat::Tab(t) => self.tab_body(ui, &mut pg, t),
-                Cat::About => self.about(ui, &mut pg),
-                Cat::Import => {}
-            }
+            self.tab_body(ui, &mut pg, *c);
         }
         if !pg.q.is_empty() && pg.rows == 0 {
             let msg = format!("No settings match “{}”", q.trim());
-            ui.painter().text(pos2((x0 + x1) / 2., pg.y + 48.), Align2::CENTER_CENTER, msg, font(15.), self.t.tm);
+            ui.painter().text(pos2((x0 + x1) / 2., pg.y + 48.), Align2::CENTER_CENTER, msg, font(if narrow { 15. } else { 13. }), self.t.tm);
             pg.y += 96.;
         }
         self.close(ui, &mut pg);
         pg.y - y
+    }
+
+    /// Opens settings on `tab`: the window on a computer, the route on a phone.
+    pub(crate) fn open_settings(&mut self, ctx: &egui::Context, tab: Tab) {
+        (self.settings_tab, self.settings_q) = (tab, String::new());
+        if !phone() {
+            if self.settings_at.is_none() {
+                self.settings_at = Some(ctx.input(|i| i.time));
+                self.settings_fresh();
+            }
+            return ctx.request_repaint();
+        }
+        self.go(crate::app::Route::Settings);
+        if tab != Tab::Me {
+            crate::phone::settings::push(tab);
+        }
+    }
+
+    /// What every visit starts with: the daemon's settings and the sign-ins fetched again, no half-typed fields.
+    pub(crate) fn settings_fresh(&mut self) {
+        (self.settings_pick, self.proxy_buf, self.lfm_buf, self.settings_q) = (None, None, None, String::new());
+        self.reload_custom();
+        self.data.settings.reset();
+        self.recheck_login = true;
+    }
+
+    /// Opens settings on `tab` and points out the row called `row`.
+    pub(crate) fn show_setting(&mut self, ctx: &egui::Context, tab: Tab, row: &'static str) {
+        self.open_settings(ctx, tab);
+        let now = ctx.input(|i| i.time);
+        ctx.data_mut(|d| d.insert_temp(flash_id(), (row, now)));
+    }
+
+    /// Lights up the row `show_setting` named, for a moment.
+    fn flash(&self, ui: &egui::Ui, title: &str, r: Rect) {
+        let Some((row, t0)) = ui.data(|d| d.get_temp::<(&'static str, f64)>(flash_id())).filter(|f| f.0 == title) else { return };
+        let k = 1. - ((ui.input(|i| i.time) - t0) as f32 / 1.6);
+        if k <= 0. {
+            return ui.data_mut(|d| d.remove_temp::<(&'static str, f64)>(flash_id())).map_or((), |_| ());
+        }
+        let _ = row;
+        ui.painter().rect_filled(r, rad(12.), self.t.ax.gamma_multiply(0.22 * (k * 2.).min(1.)));
+        ui.ctx().request_repaint();
     }
 
     /// Phone: the language or country list opened from Content & region, as a sheet.
@@ -646,135 +807,6 @@ impl App {
         if !open {
             self.settings_pick = None;
         }
-    }
-
-    pub fn settings_page(&mut self, ui: &mut egui::Ui, card: Rect, top: f32) {
-        if std::mem::take(&mut self.recheck_login) {
-            self.data.status.refresh(ui.ctx(), crate::backend::status);
-        }
-        let t = self.t;
-        let side = ((card.width() - MAX_PAGE_W) / 2.).max(22.);
-        let (x0, x1) = (card.min.x + side, card.max.x - side);
-        self.tab_bar(ui, Rect::from_min_max(pos2(x0, top), pos2(x1, top + BAR_H)));
-        let area = Rect::from_min_max(pos2(x0, top + BAR_H + 12.), pos2(x1, (card.max.y - 8.).max(top + 140.)));
-        let (tab, q) = (self.settings_tab, self.settings_q.trim().to_lowercase());
-        let mut pui = App::region(ui, area);
-        if let (Tab::General, Some(which), true) = (tab, self.settings_pick, q.is_empty()) {
-            pui.painter().rect_filled(area, rad(18.), t.s2);
-            return self.picker(&mut pui, area, which);
-        }
-        ScrollArea::vertical().id_salt(("settings-body", tab, &q)).auto_shrink(false).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(&mut pui, |ui| {
-            // Rows are laid out as they are drawn, so the scrollable height is last frame's.
-            let hid = ui.scope_id().with(("settings-h", tab, !q.is_empty()));
-            let h = ui.data(|d| d.get_temp::<f32>(hid)).unwrap_or(area.height());
-            let (_, virt) = ui.allocate_space(vec2(area.width(), h));
-            let mut pg = Page { x0: virt.min.x, x1: virt.max.x, y: virt.min.y + 4., q, tab: tab.title(), head: None, card: None, rows: 0, card_rows: 0, last_row: None, pad: 0., mark: Default::default(), narrow: false };
-            if pg.q.is_empty() {
-                self.tab_body(ui, &mut pg, tab);
-            } else {
-                // Help is a custom layout, so the search looks through the other tabs.
-                for t in Tab::BAR {
-                    pg.tab = t.title();
-                    self.tab_body(ui, &mut pg, t);
-                }
-                if pg.rows == 0 {
-                    let msg = format!("No settings match “{}”", self.settings_q.trim());
-                    ui.painter().text(pos2(pg.x0 + 6., pg.y + 24.), Align2::LEFT_CENTER, msg, font(13.), t.tm);
-                    pg.y += 48.;
-                }
-            }
-            self.close(ui, &mut pg);
-            let used = pg.y - virt.min.y + 20. + crate::gfx::MINI_GUTTER;
-            if (used - h).abs() > 0.5 {
-                ui.data_mut(|d| d.insert_temp(hid, used));
-                ui.ctx().request_repaint();
-            }
-        });
-    }
-
-    /// Text tabs with an accent underline on the active one and a hairline under the bar; a search button at the right end expands into a field.
-    fn tab_bar(&mut self, ui: &mut egui::Ui, bar: Rect) {
-        let t = self.t;
-        let (sid, oid) = (ui.scope_id().with("settings-search"), ui.scope_id().with("settings-search-open"));
-        let mut open = ui.data(|d| d.get_temp::<bool>(oid)).unwrap_or(false) || !self.settings_q.is_empty();
-        if open && ui.memory(|m| m.has_focus(sid)) && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.settings_q.clear();
-            open = false;
-            ui.memory_mut(|m| m.surrender_focus(sid));
-        }
-        let k = ui.ctx().calm_bool_ease(oid, open, 0.18, ease_out);
-        let sw = 36. + 204. * k;
-        let search = Rect::from_min_size(pos2(bar.max.x - sw, bar.center().y - 18.), vec2(sw, 36.));
-        let p = ui.painter().clone();
-        p.hline(bar.x_range(), bar.max.y, egui::Stroke::new(1., t.s2));
-        let help = Rect::from_center_size(pos2(search.min.x - 20., search.center().y), vec2(32., 32.));
-        let tabs = p.with_clip_rect(Rect::from_min_max(bar.min, pos2(help.min.x - 8., bar.max.y + 1.)));
-        let searching = !self.settings_q.trim().is_empty();
-        let mut x = bar.min.x;
-        for (i, tab) in Tab::BAR.into_iter().enumerate() {
-            let name = tab.title();
-            let on = self.settings_tab == tab && !searching;
-            let tw = text_w(&p, name, font_w(13., Weight::Semi));
-            let r = Rect::from_min_size(pos2(x, bar.min.y), vec2(tw + 22., BAR_H));
-            let hit = press(ui, ("settings-tab", i), r.intersect(tabs.clip_rect()));
-            let a = ui.ctx().calm_bool_ease(ui.scope_id().with(("settings-tab-on", i)), on, 0.18, ease_out);
-            let h = ui.ctx().calm_bool_ease(ui.scope_id().with(("settings-tab-hot", i)), hit.hovered(), 0.12, ease_out);
-            let c = t.tm.lerp_to_gamma(t.tx, a.max(h * 0.6));
-            let cx = r.min.x + tw / 2.;
-            tabs.text(pos2(r.min.x, bar.center().y), Align2::LEFT_CENTER, name, font_w(13., if on { Weight::Semi } else { Weight::Medium }), c);
-            if a > 0. {
-                tabs.rect_filled(Rect::from_min_max(pos2(cx - tw / 2. * a, bar.max.y - 2.), pos2(cx + tw / 2. * a, bar.max.y)), rad(1.), t.ax);
-            }
-            if hit.clicked() {
-                (self.settings_tab, self.settings_q, open) = (tab, String::new(), false);
-                self.settings_pick = None;
-            }
-            x += tw + 22.;
-        }
-        {
-            // Keyboard shortcuts live behind a question mark rather than a tab of their own.
-            let on = self.settings_tab == Tab::Help && !searching;
-            let hit = press(ui, "settings-help", help);
-            p.rect_filled(help, rad(16.), t.s0.gamma_multiply(if hit.hovered() || on { 1. } else { 0. }));
-            icon(ui, icon!("qmark"), help.center(), 18., if hit.hovered() || on { t.tx } else { t.tm });
-            hit.clone().tip(&t, "Keyboard shortcuts");
-            if hit.clicked() {
-                (self.settings_tab, self.settings_q, open) = (Tab::Help, String::new(), false);
-                self.settings_pick = None;
-            }
-        }
-        if open {
-            p.rect_filled(search, rad(18.), t.s0);
-            if ui.memory(|m| m.has_focus(sid)) {
-                p.rect_stroke(search, rad(18.), egui::Stroke::new(2., t.ax), egui::StrokeKind::Inside);
-            }
-            icon(ui, icon!("search"), pos2(search.min.x + 18., search.center().y), 16., t.tm);
-            {
-                // Drawn from the first frame: a focused field that is skipped loses focus.
-                let edit = Rect::from_min_max(pos2(search.min.x + 36., search.min.y), pos2((search.max.x - 36.).max(search.min.x + 37.), search.max.y));
-                let hint = egui::RichText::new("Search settings").font(font(13.)).color(t.tf);
-                let mut field = ui.new_child(egui::UiBuilder::new().max_rect(edit));
-                field.set_clip_rect(search.intersect(ui.clip_rect()));
-                let te = field.put(edit, egui::TextEdit::singleline(&mut self.settings_q).id(sid).frame(egui::Frame::NONE).font(font(13.)).hint_text(hint).align(Align2::LEFT_CENTER).desired_width(edit.width()));
-                crate::phone::ime::bind(ui.ctx(), &te, &mut self.settings_q);
-            }
-            let b = Rect::from_center_size(pos2(search.max.x - 18., search.center().y), vec2(24., 24.));
-            let hit = press(ui, "settings-search-clear", b);
-            icon(ui, icon!("x"), b.center(), 14., if hit.hovered() { t.tx } else { t.tm });
-            if hit.clicked() {
-                (self.settings_q, open) = (String::new(), false);
-            }
-        } else {
-            let hit = press(ui, "settings-search-open", search);
-            p.rect_filled(search, rad(18.), t.s0.gamma_multiply(if hit.hovered() { 1. } else { 0. }));
-            icon(ui, icon!("search"), search.center(), 18., if hit.hovered() { t.tx } else { t.tm });
-            hit.clone().tip(&t, "Search settings");
-            if hit.clicked() {
-                open = true;
-                ui.memory_mut(|m| m.request_focus(sid));
-            }
-        }
-        ui.data_mut(|d| d.insert_temp(oid, open));
     }
 
     /// Fetches the daemon's settings once per visit; `Err` is what to show while they are not there.
@@ -807,13 +839,13 @@ impl App {
     }
 
     /// Starts a section: its title is drawn with its first row that survives the search.
-    fn sec(&self, ui: &egui::Ui, pg: &mut Page, title: &'static str) {
+    pub(crate) fn sec(&self, ui: &egui::Ui, pg: &mut Page, title: &'static str) {
         self.close(ui, pg);
         pg.head = Some(title);
     }
 
     /// Fills in the open section's card behind its rows.
-    fn close(&self, ui: &egui::Ui, pg: &mut Page) {
+    pub(crate) fn close(&self, ui: &egui::Ui, pg: &mut Page) {
         self.settle_row(ui, pg, true);
         if let Some((slot, y0)) = pg.card.take() {
             ui.painter().set(slot, egui::Shape::rect_filled(Rect::from_min_max(pos2(pg.x0, y0), pos2(pg.x1, pg.y)), self.card_style(pg).0, self.card_style(pg).1));
@@ -822,8 +854,8 @@ impl App {
     }
 
     /// Corner radius and fill of a section card.
-    fn card_style(&self, pg: &Page) -> (egui::CornerRadius, egui::Color32) {
-        if pg.narrow { (rad(20.), self.t.s1) } else { (rad(16.), self.t.s2) }
+    pub(crate) fn card_style(&self, pg: &Page) -> (egui::CornerRadius, egui::Color32) {
+        if pg.narrow { (rad(16.), self.t.s1) } else { (rad(14.), self.t.s2) }
     }
 
     /// Phone: makes room for wide controls under the last row and paints any pending highlight/gate with rounded card corners.
@@ -836,10 +868,10 @@ impl App {
         if let Some((hl_slot, mut rect, is_first)) = pg.last_row.take() {
             rect.max.y += extra;
             let r = egui::CornerRadius {
-                nw: if is_first { 20 } else { 0 },
-                ne: if is_first { 20 } else { 0 },
-                sw: if is_last { 20 } else { 0 },
-                se: if is_last { 20 } else { 0 },
+                nw: if is_first { 16 } else { 0 },
+                ne: if is_first { 16 } else { 0 },
+                sw: if is_last { 16 } else { 0 },
+                se: if is_last { 16 } else { 0 },
             };
             if let Some(hl_color) = ui.data_mut(|d| d.remove_temp::<Color32>(row_id().with("hl_color"))) {
                 ui.painter().set(hl_slot, egui::Shape::rect_filled(rect, r, hl_color));
@@ -851,12 +883,16 @@ impl App {
     }
 
     /// Draws the pending section title.
-    fn head(&self, ui: &egui::Ui, pg: &mut Page) {
+    pub(crate) fn head(&self, ui: &egui::Ui, pg: &mut Page) {
         let Some(h) = pg.head.take() else { return };
         let t = self.t;
-        let label = if pg.q.is_empty() { h.to_string() } else { format!("{} · {h}", pg.tab) };
+        // The page already says it.
+        if pg.q.is_empty() && h == pg.tab {
+            return;
+        }
+        let label = if pg.q.is_empty() || h == pg.tab { h.to_string() } else { format!("{} · {h}", pg.tab) };
         if pg.narrow {
-            ui.painter().text(pos2(pg.x0 + 8., pg.y + 9.), Align2::LEFT_CENTER, label.to_uppercase(), font_w(12., Weight::Semi), t.tf);
+            ui.painter().text(pos2(pg.x0 + 8., pg.y + 9.), Align2::LEFT_CENTER, label, font_w(13., Weight::Semi), t.tm);
         } else {
             ui.painter().text(pos2(pg.x0 + 4., pg.y + 9.), Align2::LEFT_CENTER, label, font_w(12., Weight::Semi), t.tm);
         }
@@ -875,7 +911,7 @@ impl App {
         true
     }
 
-    fn visible(pg: &Page, title: &str, desc: &str) -> bool {
+    pub(crate) fn visible(pg: &Page, title: &str, desc: &str) -> bool {
         if pg.narrow && DESKTOP_ONLY.contains(&title) {
             return false;
         }
@@ -906,7 +942,7 @@ impl App {
 
     /// One setting: title and description on the left; returns the row's vertical centre for the caller's control,
     /// or `None` when the search hides it.
-    fn row(&self, ui: &egui::Ui, pg: &mut Page, title: &str, desc: &str) -> Option<f32> {
+    pub(crate) fn row(&self, ui: &egui::Ui, pg: &mut Page, title: &str, desc: &str) -> Option<f32> {
         if !Self::visible(pg, title, desc) {
             return None;
         }
@@ -920,14 +956,66 @@ impl App {
             return Some(self.phone_row(ui, pg, title, desc));
         }
         let w = (pg.x1 - pg.x0 - 40. - CONTROL_W - pg.pad).max(120.);
-        let (ty, dy) = if desc.is_empty() { (pg.y + ROW_H / 2., 0.) } else { (pg.y + 23., pg.y + 43.) };
+        let g = (!desc.is_empty()).then(|| wrapped(p, desc, font(12.), t.tm, w, 2));
+        let h = g.as_ref().map_or(50., |g| 44. + g.size().y);
+        self.flash(ui, title, Rect::from_min_max(pos2(pg.x0, pg.y), pos2(pg.x1, pg.y + h)));
+        let ty = if g.is_none() { pg.y + h / 2. } else { pg.y + 21. };
         let tr = trunc(p, pos2(pg.x0 + 20. + pg.pad, ty), w, title, font(13.), t.tx);
         pg.mark = pos2(tr.max.x + 14., tr.center().y);
-        if dy > 0. {
-            trunc(p, pos2(pg.x0 + 20. + pg.pad, dy), w, desc, font(12.), t.tm);
+        if let Some(g) = g {
+            p.galley(pos2(pg.x0 + 20. + pg.pad, pg.y + 32.), g, t.tm);
         }
-        pg.y += ROW_H;
-        Some(pg.y - ROW_H / 2.)
+        pg.y += h;
+        ui.data_mut(|d| d.insert_temp(row_id(), [pg.x0, pg.x1, pg.y, pg.y - h]));
+        Some(pg.y - h / 2.)
+    }
+
+    /// A row that opens page `tab`, with its current `value`.
+    pub(crate) fn link_row(&mut self, ui: &mut egui::Ui, pg: &mut Page, tab: Tab, title: &str, desc: &str, value: &str) {
+        let Some(cy) = self.row(ui, pg, title, desc) else { return };
+        let t = self.t;
+        let hit = if pg.narrow {
+            on_row(ui, &t, ("settings-open", title), value, t.tm, true, false).unwrap_or(false)
+        } else {
+            let [x0, x1, b, top] = ui.data(|d| d.get_temp::<[f32; 4]>(row_id())).unwrap_or_default();
+            let hit = press(ui, ("settings-open", title), Rect::from_min_max(pos2(x0, top), pos2(x1, b)));
+            let k = ui.ctx().calm_bool_ease(ui.scope_id().with(("settings-open-hot", title)), hit.hovered(), 0.12, ease_out);
+            let ink = t.tm.lerp_to_gamma(t.tx, k);
+            ui.painter().text(pos2(pg.right() - 18., cy), Align2::RIGHT_CENTER, value, font_w(13., Weight::Medium), ink);
+            chev(ui.painter(), pos2(pg.right() - 4., cy), ink);
+            hit.clicked()
+        };
+        if hit {
+            self.settings_enter(tab);
+        }
+    }
+
+    /// Back to the page this one opened from.
+    pub(crate) fn settings_leave(&mut self) {
+        if phone() {
+            crate::phone::settings::pop();
+        } else if let Some(p) = self.settings_tab.parent() {
+            (self.settings_tab, self.settings_pick) = (p, None);
+        }
+    }
+
+    /// `tab`'s title; a source's page has the source's name.
+    pub(crate) fn settings_title(&self, ctx: &egui::Context, tab: Tab) -> String {
+        if let (Tab::Source, Some(Ok(l))) = (tab, self.sources.list(ctx)) {
+            if let Some(s) = l.iter().find(|s| self.sources.open.as_deref() == Some(s.id.as_str())) {
+                return s.name.clone();
+            }
+        }
+        tab.title().into()
+    }
+
+    /// Goes one page deeper.
+    pub(crate) fn settings_enter(&mut self, tab: Tab) {
+        if phone() {
+            crate::phone::settings::push(tab);
+        } else {
+            (self.settings_tab, self.settings_q) = (tab, String::new());
+        }
     }
 
     /// Phone row: 16 pt inset, title over a wrapped description, room on the right for a switch.
@@ -940,19 +1028,21 @@ impl App {
         let g = (!desc.is_empty()).then(|| p.layout(desc.into(), font(13.), t.tm, w));
         let h = g.as_ref().map_or(56., |g| (24. + 20. + 8. + g.size().y).max(56.));
         let (x, top) = (pg.x0 + 16. + pg.pad, pg.y);
-        match g {
+        self.flash(ui, title, Rect::from_min_max(pos2(pg.x0, top), pos2(pg.x1, top + h)));
+        let end = match g {
             Some(g) => {
-                trunc(p, pos2(x, top + 22.), w, title, font_w(16., Weight::Medium), t.tx);
+                let r = trunc(p, pos2(x, top + 22.), w, title, font_w(16., Weight::Medium), t.tx);
                 p.galley(pos2(x, top + 36.), g, t.tm);
+                pos2(r.max.x, top + 22.)
             }
-            None => {
-                trunc(p, pos2(x, top + h / 2.), w, title, font_w(16., Weight::Medium), t.tx);
-            }
-        }
+            None => pos2(trunc(p, pos2(x, top + h / 2.), w, title, font_w(16., Weight::Medium), t.tx).max.x, top + h / 2.),
+        };
         let base = Rect::from_min_max(pos2(pg.x0, top), pos2(pg.x1, top + h));
         ui.data_mut(|d| {
             d.insert_temp(row_id(), [pg.x0 + 16., pg.x1 - 16., top + h, top]);
             d.insert_temp(row_id().with("card_x"), (pg.x0, pg.x1));
+            d.insert_temp(row_id().with("end"), end);
+            d.remove_temp::<bool>(row_id().with("used"));
             d.remove_temp::<Color32>(row_id().with("hl_color"));
             d.remove_temp::<Option<(egui::layers::ShapeIdx, Color32)>>(row_id().with("gate"));
             d.insert_temp(row_id().with("title"), title.to_string());
@@ -1106,7 +1196,7 @@ impl App {
         } else {
             40.
         };
-        let (x, w) = (rect.min.x + 20. + pad, (rect.width() - 40. - if pg.narrow { 56. } else { CONTROL_W } - pad).max(120.));
+        let (x, w) = (rect.min.x + 20. + pad, (rect.width() - 40. - if pg.narrow { 56. } else { 90. } - pad).max(120.));
         let ty = if r.desc.is_empty() { cy } else { rect.min.y + 23. };
         trunc(p, pos2(x, ty), w, r.title, font(13.), if r.on { t.tx } else { t.tm });
         if !r.desc.is_empty() {
@@ -1119,13 +1209,13 @@ impl App {
     }
 
     /// A line of plain text in a card of its own (daemon status and the like); hidden while searching.
-    fn info(&self, ui: &egui::Ui, pg: &mut Page, text: &str) {
+    pub(crate) fn info(&self, ui: &egui::Ui, pg: &mut Page, text: &str) {
         if pg.q.is_empty() {
             self.close(ui, pg);
             let g = wrapped(ui.painter(), text, font(13.), self.t.tf, pg.x1 - pg.x0 - 12., 3);
             let h = g.size().y;
-            ui.painter().galley(pos2(pg.x0 + 6., pg.y + 14.), g, self.t.tf);
-            pg.y += h + 28.;
+            ui.painter().galley(pos2(pg.x0 + 6., pg.y - 12.), g, self.t.tf);
+            pg.y += h + 8.;
         }
     }
 
@@ -1156,7 +1246,7 @@ impl App {
     }
 
     /// Dims the row centred on `cy` while `why` is set and, over it, blocks the controls and says why on hover.
-    fn gate(&self, ui: &egui::Ui, pg: &Page, cy: f32, key: &str, why: Option<&str>) {
+    pub(crate) fn gate(&self, ui: &egui::Ui, pg: &Page, cy: f32, key: &str, why: Option<&str>) {
         let id = ui.scope_id().with(("settings-gate", key));
         let k = ui.ctx().calm_bool_ease(id, why.is_some(), 0.2, ease_out);
         if pg.narrow {
@@ -1207,7 +1297,7 @@ impl App {
             const SOURCES: [Colours; 4] = [Colours::Accent, Colours::Artwork, Colours::Custom, Colours::System];
             let n = if system_colours().is_some() { 4 } else { 3 };
             let cur = SOURCES[..n].iter().position(|c| *c == self.opts.colours).unwrap_or(1);
-            let sel = segmented(ui, &self.t, "colours", right, cy, &["Accent", "Artwork", "Custom", "System"][..n], cur);
+            let sel = dropdown(ui, &self.t, "colours", right, cy, &["Accent", "Artwork", "Custom", "System"][..n], cur);
             if sel != cur {
                 self.opts.colours = SOURCES[sel];
                 self.reload_custom();
@@ -1266,7 +1356,7 @@ impl App {
         self.sec(ui, pg, "Density");
         if let Some(cy) = self.row(ui, pg, "Row density", "Height of track rows") {
             self.revert(ui, pg, |o, d| o.compact = d.compact);
-            let sel = segmented(ui, &self.t, "density", right, cy, &["Comfortable", "Compact"], self.opts.compact as usize);
+            let sel = dropdown(ui, &self.t, "density", right, cy, &["Comfortable", "Compact"], self.opts.compact as usize);
             self.opts.compact = sel == 1;
         }
         if !crate::phone::is_phone() {
@@ -1278,7 +1368,7 @@ impl App {
         if let Some(cy) = self.row(ui, pg, "Scroll speed", "Mouse wheel only, not touchpads") {
             self.revert(ui, pg, |o, d| o.scroll_speed = d.scroll_speed);
             let cur = SCROLL.iter().position(|v| *v == self.opts.scroll_speed).unwrap_or(1);
-            let sel = segmented(ui, &self.t, "scroll-speed", right, cy, &["Slow", "Normal", "Fast"], cur);
+            let sel = dropdown(ui, &self.t, "scroll-speed", right, cy, &["Slow", "Normal", "Fast"], cur);
             if SCROLL[sel] != self.opts.scroll_speed {
                 self.opts.scroll_speed = SCROLL[sel];
                 set_scroll_speed(ui.ctx(), self.opts.scroll_speed);
@@ -1302,13 +1392,13 @@ impl App {
         let no_dock = (!crate::phone::layout::tablet(crate::phone::layout::screen(ui.ctx()))).then_some("Needs a tablet-sized screen");
         if let Some(cy) = self.row(ui, pg, "Artwork", "Auto keeps videos wide. Framed floats covers clear of the edges, in the player and on pages. Cropped squares videos everywhere") {
             self.revert(ui, pg, |o, d| o.cover_style = d.cover_style);
-            self.opts.cover_style = segmented(ui, &self.t, "cover-style", right, cy, &["Auto", "Framed", "Cropped"], (self.opts.cover_style as usize).min(2)) as u8;
+            self.opts.cover_style = dropdown(ui, &self.t, "cover-style", right, cy, &["Auto", "Framed", "Cropped"], (self.opts.cover_style as usize).min(2)) as u8;
             self.opts.apply_globals();
         }
         let (name, how) = if phone() { ("Docked player", "How the player looks on a tablet propped up to be watched") } else { ("Fullscreen player", "Opens from the player header, or with F") };
         if let Some(cy) = self.row(ui, pg, name, how) {
             self.revert(ui, pg, |o, d| o.immersive_style = d.immersive_style);
-            self.opts.immersive_style = segmented(ui, &self.t, "immersive-style", right, cy, &["Apple Music", "YouTube Music"], (self.opts.immersive_style as usize).min(1)) as u8;
+            self.opts.immersive_style = dropdown(ui, &self.t, "immersive-style", right, cy, &["Apple Music", "YouTube Music"], (self.opts.immersive_style as usize).min(1)) as u8;
             if phone() {
                 self.gate(ui, pg, cy, "immersive-style", no_dock);
             }
@@ -1337,6 +1427,7 @@ impl App {
             }
             self.gate(ui, pg, cy, "crop-videos", (self.opts.cover_style == 2).then_some("Artwork is set to Cropped, which squares these too"));
         }
+        self.sec(ui, pg, "Glass");
         if let Some(cy) = self.row(ui, pg, "Liquid glass", "Refracting glass bars, popovers, and droplet controls") {
             self.revert(ui, pg, |o, d| o.liquid_glass = d.liquid_glass);
             if toggle(ui, &self.t, "liquid-glass", right, cy, &mut self.opts.liquid_glass) {
@@ -1370,7 +1461,7 @@ impl App {
         }
         if let Some(cy) = self.row(ui, pg, "Visualizer frame rate", "Lower when the window isn't focused") {
             self.revert(ui, pg, |o, d| o.viz_fps = d.viz_fps);
-            let sel = segmented(ui, &self.t, "viz-fps", right, cy, &["30", "60", "Uncapped"], match self.opts.viz_fps { 0 => 2, 60.. => 1, _ => 0 });
+            let sel = dropdown(ui, &self.t, "viz-fps", right, cy, &["30", "60", "Uncapped"], match self.opts.viz_fps { 0 => 2, 60.. => 1, _ => 0 });
             self.opts.viz_fps = [30, 60, 0][sel];
             crate::viz::set_fps(self.opts.viz_fps);
         }
@@ -1471,20 +1562,40 @@ impl App {
         }
     }
 
+    fn quality_row(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
+        let right = pg.right();
+        let d = self.daemon(ui);
+        let offline = d.as_ref().err().map(|_| "The daemon isn't connected");
+        if let Some(cy) = self.row(ui, pg, "Audio quality", "") {
+            const Q: [&str; 3] = ["AUTO", "LOW", "HIGH"];
+            let cur = d.as_ref().ok().and_then(|d| Q.iter().position(|q| *q == d.audio_quality)).unwrap_or(0);
+            let sel = dropdown(ui, &self.t, "aq", right, cy, &["Auto", "Low", "High"], cur);
+            if let (Ok(_), true) = (&d, sel != cur) {
+                self.put(ui, json!({ "audioQuality": Q[sel] }), |d| d.audio_quality = Q[sel].into());
+            }
+            self.gate(ui, pg, cy, "aq", offline);
+        }
+    }
     #[allow(unused_variables)]
     fn playback_sound(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
         let right = pg.right();
         let d = self.daemon(ui);
         let offline = d.as_ref().err().map(|_| "The daemon isn't connected");
         self.sec(ui, pg, "Sound");
-        if let Some(cy) = self.row(ui, pg, "Audio quality", "") {
-            const Q: [&str; 3] = ["AUTO", "LOW", "HIGH"];
-            let cur = d.as_ref().ok().and_then(|d| Q.iter().position(|q| *q == d.audio_quality)).unwrap_or(0);
-            let sel = segmented(ui, &self.t, "aq", right, cy, &["Auto", "Low", "High"], cur);
-            if let (Ok(_), true) = (&d, sel != cur) {
-                self.put(ui, json!({ "audioQuality": Q[sel] }), |d| d.audio_quality = Q[sel].into());
+        if pg.narrow {
+            if let Some(_) = self.row(ui, pg, "Equalizer", "") {
+                if on_row(ui, &self.t, "eq-open", &self.opts.eq_name(), self.t.tm, true, false) == Some(true) {
+                    crate::phone::eq_ui::open(ui.ctx());
+                }
             }
-            self.gate(ui, pg, cy, "aq", offline);
+        }
+        if let Some(cy) = self.row(ui, pg, "Equalizer controls", if pg.narrow { "" } else { "The equalizer opens from the title bar" }) {
+            let cur = !self.opts.eq_simple() as usize;
+            let sel = dropdown(ui, &self.t, "eq-mode", right, cy, &["Simple", "Advanced"], cur);
+            if sel != cur {
+                self.opts.set_eq_simple(sel == 0);
+                self.pl.engine.set_eq(self.opts.eq_now());
+            }
         }
         if let Some(cy) = self.row(ui, pg, "Output device", "Uses the default if it disconnects") {
             self.revert(ui, pg, |o, d| o.output = d.output.clone());
@@ -1502,6 +1613,8 @@ impl App {
                 self.set_output(ui.ctx());
             }
         }
+        self.quality_row(ui, pg);
+        self.sec(ui, pg, "Loudness");
         if let Some(cy) = self.row(ui, pg, "Normalize volume", "Keeps songs at a similar volume") {
             self.revert(ui, pg, |o, d| o.normalize = d.normalize);
             if toggle(ui, &self.t, "normalize", right, cy, &mut self.opts.normalize) {
@@ -1511,7 +1624,7 @@ impl App {
         if let Some(cy) = self.row(ui, pg, "Loudness target", "How loud normalized songs play") {
             self.revert(ui, pg, |o, d| o.target_lufs = d.target_lufs);
             let cur = LOUD.iter().position(|v| *v == self.opts.target_lufs).unwrap_or(1);
-            let sel = segmented(ui, &self.t, "loudness", right, cy, &["Quiet", "Balanced", "Loud"], cur);
+            let sel = dropdown(ui, &self.t, "loudness", right, cy, &["Quiet", "Balanced", "Loud"], cur);
             if LOUD[sel] != self.opts.target_lufs {
                 self.opts.target_lufs = LOUD[sel];
                 self.pl.engine.set_target(LOUD[sel]);
@@ -1523,14 +1636,6 @@ impl App {
             self.revert(ui, pg, |o, d| o.independent_volume = d.independent_volume);
             if toggle(ui, &self.t, "independent-volume", right, cy, &mut self.opts.independent_volume) {
                 self.apply_volume();
-            }
-        }
-        if pg.narrow {
-            let sub = crate::phone::eq_ui::summary(&self.opts.eq, &self.opts.eq_presets);
-            if let Some(cy) = self.row(ui, pg, "Equalizer", &sub) {
-                if button(ui, &self.t, "eq-open", right, cy, "Open") {
-                    crate::phone::eq_ui::open(ui.ctx());
-                }
             }
         }
     }
@@ -1614,7 +1719,7 @@ impl App {
             self.revert(ui, pg, |o, d| o.video_h = d.video_h);
             let labels = VIDEO_HEIGHTS.map(|h| format!("{h}p"));
             let cur = VIDEO_HEIGHTS.iter().position(|h| *h == self.opts.video_h).unwrap_or(0);
-            let sel = segmented(ui, &self.t, "video-h", right, cy, &labels.each_ref().map(String::as_str), cur);
+            let sel = dropdown(ui, &self.t, "video-h", right, cy, &labels.each_ref().map(String::as_str), cur);
             self.opts.video_h = VIDEO_HEIGHTS[sel];
         }
         if crate::phone::is_phone() {
@@ -1647,12 +1752,26 @@ impl App {
             self.opts.vol_step = VOL[(cur as i32 + d) as usize];
         }
     }
+    fn sleep_row(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
+        let right = pg.right();
+        if let Some(cy) = self.row(ui, pg, "Sleep timer", &self.sleep.describe()) {
+            const SLEEP: [&str; 5] = ["Off", "15 min", "30 min", "60 min", "End of song"];
+            let sel = dropdown(ui, &self.t, "sleep", right, cy, &SLEEP, self.sleep.slot());
+            if sel != self.sleep.slot() {
+                let song = self.pl.song().map(|s| (s.title.as_str(), s.artist.as_str()));
+                if let Some(n) = crate::sleep::Sleep::pick(sel, song) {
+                    self.sleep = n;
+                }
+            }
+        }
+    }
     #[allow(unused_variables)]
     fn playback_sleep(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
         let right = pg.right();
         let d = self.daemon(ui);
         let offline = d.as_ref().err().map(|_| "The daemon isn't connected");
         self.sec(ui, pg, "Sleep timer");
+        self.sleep_row(ui, pg);
         if let Some(cy) = self.row(ui, pg, "Fade out before sleep", "Volume drops over the last 30 s") {
             self.revert(ui, pg, |o, d| o.sleep_fade = d.sleep_fade);
             toggle(ui, &self.t, "sleep-fade", right, cy, &mut self.opts.sleep_fade);
@@ -1702,16 +1821,6 @@ impl App {
                     } else if button(ui, &self.t, if w { "sleep-keep-wk" } else { "sleep-keep" }, right - 130., cy, "Keep") {
                         crate::sleep::forget(&mut self.opts, w);
                     }
-                }
-            }
-        }
-        if let Some(cy) = self.row(ui, pg, "Sleep timer", &self.sleep.describe()) {
-            const SLEEP: [&str; 5] = ["Off", "15 min", "30 min", "60 min", "End of song"];
-            let sel = segmented(ui, &self.t, "sleep", right, cy, &SLEEP, self.sleep.slot());
-            if sel != self.sleep.slot() {
-                let song = self.pl.song().map(|s| (s.title.as_str(), s.artist.as_str()));
-                if let Some(n) = crate::sleep::Sleep::pick(sel, song) {
-                    self.sleep = n;
                 }
             }
         }
@@ -1765,15 +1874,6 @@ impl App {
         }
     }
 
-    fn playback(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
-        self.playback_sound(ui, pg);
-        self.playback_transitions(ui, pg);
-        self.playback_queue(ui, pg);
-        self.playback_video(ui, pg);
-        self.playback_controls(ui, pg);
-        self.playback_sleep(ui, pg);
-    }
-
     #[allow(unused_variables)]
     fn lib_home(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
         let right = pg.right();
@@ -1808,7 +1908,7 @@ impl App {
                 self.data.home.reset();
             }
             let cur = self.opts.home_layout as usize;
-            let sel = segmented(ui, &self.t, "home-layout", right, cy, &["Mixed shelves", "One section per source"], cur);
+            let sel = dropdown(ui, &self.t, "home-layout", right, cy, &["Mixed shelves", "One section per source"], cur);
             if sel != cur {
                 self.opts.home_layout = sel as u8;
                 self.data.home.reset();
@@ -1861,7 +1961,7 @@ impl App {
         }
         if let Some(cy) = self.row(ui, pg, "Unavailable items", "Items from sources that are off or offline") {
             self.revert(ui, pg, |o, d| o.hide_off = d.hide_off);
-            self.opts.hide_off = segmented(ui, &self.t, "hide-off", right, cy, &["Gray out", "Hide"], self.opts.hide_off as usize) == 1;
+            self.opts.hide_off = dropdown(ui, &self.t, "hide-off", right, cy, &["Gray out", "Hide"], self.opts.hide_off as usize) == 1;
         }
     }
     #[allow(unused_variables)]
@@ -1895,15 +1995,6 @@ impl App {
             }
         }
     }
-    #[allow(unused_variables)]
-    fn content(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
-        self.lib_home(ui, pg);
-        self.lib_search(ui, pg);
-        self.lib_filters(ui, pg);
-        self.lib_sidebar(ui, pg);
-        self.lib_artist(ui, pg);
-    }
-
     /// Language and country, which live in the daemon's settings.
     #[allow(unused_variables)]
     fn net_region(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
@@ -1917,7 +2008,7 @@ impl App {
         ].into_iter().enumerate() {
             let Some(cy) = self.row(ui, pg, title, desc) else { continue };
             if picker_pill(ui, &self.t, ("pick", i), right, cy, &name(list, cur)) {
-                (self.settings_pick, self.settings_tab, self.settings_q) = (Some(which), Tab::General, String::new());
+                self.settings_pick = Some(which);
             }
         }
     }
@@ -1935,7 +2026,7 @@ impl App {
         if let Some(cy) = self.row(ui, pg, "Proxy type", "") {
             const KINDS: [&str; 2] = ["HTTP", "SOCKS"];
             let cur = KINDS.iter().position(|k| *k == d.proxy.r#type).unwrap_or(0);
-            let sel = segmented(ui, &self.t, "proxy-type", right, cy, &KINDS, cur);
+            let sel = dropdown(ui, &self.t, "proxy-type", right, cy, &KINDS, cur);
             if sel != cur {
                 self.put(ui, json!({ "proxy": { "type": KINDS[sel] } }), |d| d.proxy.r#type = KINDS[sel].into());
             }
@@ -1972,7 +2063,7 @@ impl App {
         if let Some(cy) = self.row(ui, pg, "Lyrics size", "Text size in the player") {
             self.revert(ui, pg, |o, d| o.lyrics_size = d.lyrics_size);
             let cur = LYR_SIZES.iter().position(|v| *v == self.opts.lyrics_size).unwrap_or(1);
-            let sel = segmented(ui, &self.t, "lyrics-size", right, cy, &["Small", "Medium", "Large"], cur);
+            let sel = dropdown(ui, &self.t, "lyrics-size", right, cy, &["Small", "Medium", "Large"], cur);
             self.opts.lyrics_size = LYR_SIZES[sel];
             self.pl.lyr_size = self.opts.lyrics_size as f32 / 100.;
         }
@@ -1997,7 +2088,7 @@ impl App {
     /// Lyric providers in priority order; a connected Jellyfin or Navidrome server is always asked first, so its row is fixed and dimmed without one.
     fn lyric_providers(&mut self, ui: &mut egui::Ui, pg: &mut Page, list: &[crate::sources::Source]) {
         let Ok(d) = self.daemon(ui) else { return };
-        self.sec(ui, pg, "Lyric providers");
+        self.sec(ui, pg, "Asked in this order");
         let servers: Vec<&str> = list.iter().filter(|s| s.enabled && !s.builtin && !s.singleton).map(|s| s.name.as_str()).collect();
         let desc = if servers.is_empty() { "Add a Jellyfin or Navidrome server to use its lyrics".to_string() } else { format!("{} · always asked first", servers.join(", ")) };
         if let Some(cy) = self.row(ui, pg, "Your servers", &desc) {
@@ -2039,6 +2130,12 @@ impl App {
             }
             self.gate(ui, pg, cy, "report-history", offline);
         }
+    }
+
+    /// What the search page remembers.
+    fn search_history(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
+        let right = pg.right();
+        self.sec(ui, pg, "Your searches");
         if let Some(cy) = self.row(ui, pg, "Remember searches", "Recent searches in the command palette") {
             self.revert(ui, pg, |o, d| o.keep_search = d.keep_search);
             if toggle(ui, &self.t, "keep-search", right, cy, &mut self.opts.keep_search) && !self.opts.keep_search {
@@ -2055,7 +2152,6 @@ impl App {
     #[allow(unused_variables)]
     fn sync_devices(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
         let right = pg.right();
-        self.sec(ui, pg, "Sync across devices");
         let st = crate::sync::status();
         let ago = st.last_sync.and_then(|t| t.elapsed().ok()).map(|d| match d.as_secs() / 60 {
             0 => "Synced just now".to_string(),
@@ -2071,50 +2167,38 @@ impl App {
         } else {
             format!("{} · {} other device{} online", ago.unwrap_or("Syncing".into()), st.peers, if st.peers == 1 { "" } else { "s" })
         };
-        if let Some(cy) = self.row(ui, pg, "Sync with your other devices", &desc) {
-            if button(ui, &self.t, "sync-link", right, cy, if st.linked { "Show code" } else { "Link" }) {
-                self.link = Some(crate::link::Link::Show(crate::sync::new_code()));
-            }
-        }
         if st.linked {
-            let (mut history, mut settings, mut playback) = (crate::sync::history_on(), crate::sync::settings_on(), crate::sync::playback_on());
+            let (mut history, settings, mut playback) = (crate::sync::history_on(), crate::sync::settings_on(), crate::sync::playback_on());
+            self.sec(ui, pg, "Shared between them");
             if let Some(cy) = self.row(ui, pg, "Sync listening history", "Send and receive plays between your devices") {
                 if toggle(ui, &self.t, "sync-history", right, cy, &mut history) {
                     crate::sync::set_history(history);
                 }
             }
-            if let Some(cy) = self.row(ui, pg, "Sync settings", "Share settings between your devices. Off keeps this device's settings its own") {
-                if toggle(ui, &self.t, "sync-settings", right, cy, &mut settings) {
-                    crate::sync::set_settings(settings);
-                }
-            }
-            let skipped = crate::sync::settings_skipped();
-            for (name, covers, _) in crate::settings_sync::CATEGORIES {
-                if let Some(cy) = self.row(ui, pg, &format!("Sync {}", name.to_lowercase()), covers) {
-                    let mut on = !skipped.iter().any(|s| s == name);
-                    if toggle(ui, &self.t, name, right, cy, &mut on) {
-                        crate::sync::set_category(name, on);
-                    }
-                    self.gate(ui, pg, cy, name, (!settings).then_some("Needs Sync settings"));
-                }
-            }
+            let left = crate::settings_sync::CATEGORIES.len() - crate::sync::settings_skipped().len();
+            let what = if settings { format!("{left} of {}", crate::settings_sync::CATEGORIES.len()) } else { "Off".into() };
+            self.link_row(ui, pg, Tab::SyncWhat, "Settings", "", &what);
             if let Some(cy) = self.row(ui, pg, "Playback across devices", "Play on your other devices and control them from here, listening parties included") {
                 if toggle(ui, &self.t, "sync-playback", right, cy, &mut playback) {
                     crate::sync::set_playback(playback);
                 }
             }
-            if let Some(cy) = self.row(ui, pg, "This device's name", &format!("How your other devices list it · {}", crate::sync::device_name())) {
-                let id = ui.scope_id().with("sync-device-name");
-                let mut buf = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(crate::sync::custom_name);
-                if text_field(ui, &self.t, "sync-device-name", right, cy, &mut buf, false) {
-                    crate::sync::set_device_name(&buf);
-                }
-                ui.data_mut(|d| d.insert_temp(id, buf));
-            }
+            self.sec(ui, pg, "This device");
             if let Some(cy) = self.row(ui, pg, "Unlink this device", "Stops syncing; your history and settings stay here") {
                 if danger_button(ui, &self.t, "sync-unlink", right, cy, "Unlink") {
                     self.link = Some(crate::link::Link::Unlink);
                 }
+            }
+        }
+        self.sec(ui, pg, "Other devices");
+        for d in self.devs.peers.iter().filter(|p| p.online()).map(|p| p.who.name.clone()).collect::<Vec<_>>() {
+            if let Some(cy) = self.row(ui, pg, &d, "") {
+                ui.painter().text(pos2(right, cy), Align2::RIGHT_CENTER, "Online", font(if pg.narrow { 15. } else { 13. }), self.t.tm);
+            }
+        }
+        if let Some(cy) = self.row(ui, pg, if st.linked { "Link another device" } else { "Link your devices" }, &desc) {
+            if button(ui, &self.t, "sync-link", right, cy, if st.linked { "Show code" } else { "Link" }) {
+                self.link = Some(crate::link::Link::Show(crate::sync::new_code()));
             }
         }
         // The phone's Link sheet has its own paste field.
@@ -2127,6 +2211,45 @@ impl App {
             }
         }
     }
+    /// Which settings the linked devices share.
+    fn sync_what(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
+        if !crate::sync::status().linked {
+            return;
+        }
+        let (right, mut settings) = (pg.right(), crate::sync::settings_on());
+        self.sec(ui, pg, "Shared settings");
+        if let Some(cy) = self.row(ui, pg, "Sync settings", "Share settings between your devices. Off keeps this device's settings its own") {
+            if toggle(ui, &self.t, "sync-settings", right, cy, &mut settings) {
+                crate::sync::set_settings(settings);
+            }
+        }
+        self.sec(ui, pg, "Which ones");
+        let skipped = crate::sync::settings_skipped();
+        for (name, covers, _) in crate::settings_sync::CATEGORIES {
+            if let Some(cy) = self.row(ui, pg, &format!("Sync {}", name.to_lowercase()), covers) {
+                let mut on = !skipped.iter().any(|s| s == name);
+                if toggle(ui, &self.t, name, right, cy, &mut on) {
+                    crate::sync::set_category(name, on);
+                }
+                self.gate(ui, pg, cy, name, (!settings).then_some("Needs Sync settings"));
+            }
+        }
+    }
+
+    /// How the linked devices list this one.
+    fn device_name(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
+        let right = pg.right();
+        self.sec(ui, pg, "This device");
+        if let Some(cy) = self.row(ui, pg, "This device's name", "How your other devices list it") {
+            let id = ui.scope_id().with("sync-device-name");
+            let mut buf = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(crate::sync::device_name);
+            if text_field(ui, &self.t, "sync-device-name", right, cy, &mut buf, false) && buf.trim() != crate::sync::device_name() {
+                crate::sync::set_device_name(&buf);
+            }
+            ui.data_mut(|d| d.insert_temp(id, buf));
+        }
+    }
+
     /// How much audio is kept on disk.
     #[allow(unused_variables)]
     fn st_cache(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
@@ -2138,7 +2261,7 @@ impl App {
             self.revert(ui, pg, |o, d| o.cache_mb = d.cache_mb);
             const CACHE: [u16; 5] = [0, 256, 512, 1024, 2048];
             let labels = ["Off", "256 MB", "512 MB", "1 GB", "2 GB"];
-            let sel = segmented(ui, &self.t, "cache-mb", right, cy, &labels, CACHE.iter().position(|m| *m == self.opts.cache_mb).unwrap_or(usize::MAX));
+            let sel = dropdown(ui, &self.t, "cache-mb", right, cy, &labels, CACHE.iter().position(|m| *m == self.opts.cache_mb).unwrap_or(usize::MAX));
             if CACHE.get(sel).is_some_and(|m| *m != self.opts.cache_mb) {
                 self.opts.cache_mb = CACHE[sel];
                 crate::cache::set_limit_mb(self.opts.cache_mb);
@@ -2202,7 +2325,7 @@ impl App {
         if let Some(cy) = self.row(ui, pg, "Covers to keep", &format!("{n} loaded now, {:.0} MB of memory", bytes as f64 / (1 << 20) as f64)) {
             self.revert(ui, pg, |o, d| o.image_cache = d.image_cache);
             let labels = ["48", "96", "192", "384"];
-            let sel = segmented(ui, &self.t, "image-cache", right, cy, &labels, IMAGE_CACHE.iter().position(|m| *m == self.opts.image_cache).unwrap_or(usize::MAX));
+            let sel = dropdown(ui, &self.t, "image-cache", right, cy, &labels, IMAGE_CACHE.iter().position(|m| *m == self.opts.image_cache).unwrap_or(usize::MAX));
             if let Some(v) = IMAGE_CACHE.get(sel).filter(|v| **v != self.opts.image_cache) {
                 self.opts.image_cache = *v;
                 crate::gfx::set_cover_limit(*v);
@@ -2248,7 +2371,7 @@ impl App {
         let b = crate::cache::breakdown(ui.ctx());
         let sizes = b.unwrap_or_default();
         let used: u64 = sizes[..4].iter().sum();
-        self.sec(ui, pg, "Overview");
+        self.sec(ui, pg, "Storage");
         self.close(ui, pg);
         self.head(ui, pg);
         let (p, t) = (ui.painter(), self.t);
@@ -2323,7 +2446,7 @@ impl App {
     }
 
     /// Full-panel list for the Library tab's language or country; a pick closes it.
-    fn picker(&mut self, ui: &mut egui::Ui, panel: Rect, which: Pick) {
+    pub(crate) fn picker(&mut self, ui: &mut egui::Ui, panel: Rect, which: Pick) {
         let Ok(d) = self.daemon(ui) else { return self.settings_pick = None };
         let (t, title, list, cur) = match which {
             Pick::Language => (self.t, "Content language", &d.languages, &d.content_language),
@@ -2372,7 +2495,7 @@ impl App {
     }
 
     /// Music sources in priority order (drag the grip to reorder), their details when expanded, and the add form.
-    fn sources_tab(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
+    fn accounts_page(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
         let (t, ctx) = (self.t, ui.ctx().clone());
         let list = match self.sources.list(&ctx) {
             None => return self.info(ui, pg, "Loading sources…"),
@@ -2404,18 +2527,12 @@ impl App {
             };
             Rank { id: &s.id, title: &s.name, desc, icon: Some(icon), on: s.enabled, fixed: false }
         }).collect();
-        let act = self.ranked(ui, pg, "src", &items, |app, ui, pg, i| {
-            let open = app.sources.open.as_deref() == Some(list[i].id.as_str());
-            app.details_anim(ui, pg, &list[i], open);
-        });
-        if act.dragging {
-            self.sources.open = None;
-        }
+        let act = self.ranked(ui, pg, "src", &items, |_, _, _, _| {});
         if let Some(i) = act.clicked {
             let s = &list[i];
-            let open = self.sources.open.as_deref() == Some(s.id.as_str());
             self.sources.confirm = None;
-            self.sources.open = (!open).then(|| s.id.clone());
+            self.sources.open = Some(s.id.clone());
+            self.settings_enter(Tab::Source);
             self.sources.edit = crate::sources::Edit { name: s.name.clone(), url: s.url.clone().unwrap_or_default(), user: s.username.clone().unwrap_or_default(), secret: String::new() };
         }
         if let Some((i, on)) = act.toggled {
@@ -2424,34 +2541,26 @@ impl App {
         if let Some((from, to)) = act.moved {
             self.sources.reorder(&ctx, from, to);
         }
-        self.add_source(ui, pg);
-        self.info(ui, pg, "When a song is in more than one source, the one higher up plays.");
+        self.info(ui, pg, "A song that is on several plays from the highest one.");
+        self.sec(ui, pg, "Your own server");
+        self.link_row(ui, pg, Tab::AddSource, "Add a server", "Navidrome or Jellyfin", "");
+        // The sign-in cards are laid out by `accounts_panel` with 16px of inset, so give it a rect 16px wider each side.
+        if pg.q.is_empty() {
+            self.close(ui, pg);
+            let wide = Rect::from_min_max(pos2(pg.x0 - 16., pg.y), pos2(pg.x1 + 16., pg.y + 300.));
+            pg.y += self.accounts_panel(ui, wide, pg.y - 16.);
+        }
     }
 
-    /// The expanded source's settings, opened and closed with a slide and fade. Its height is measured while it is drawn and reused the next frame.
-    fn details_anim(&mut self, ui: &mut egui::Ui, pg: &mut Page, s: &crate::sources::Source, open: bool) {
-        let id = ui.scope_id().with(("src-open", &s.id));
-        let k = ui.ctx().calm_bool_ease(id, open, 0.22, ease_out);
-        if k <= 0.001 {
-            return;
-        }
-        let hid = id.with("h");
-        let full = ui.data(|d| d.get_temp::<f32>(hid)).unwrap_or(0.);
-        let y0 = pg.y;
-        let clip = Rect::from_min_max(pos2(pg.x0 - 2., y0), pos2(pg.x1 + 2., y0 + if open && k >= 1. { 10_000. } else { full * k }));
-        ui.scope(|ui| {
-            ui.set_clip_rect(clip.intersect(ui.clip_rect()));
-            ui.set_opacity(k);
-            self.source_details(ui, pg, s);
-        });
-        let used = pg.y - y0;
-        if (used - full).abs() > 0.5 && used > 0. {
-            ui.data_mut(|d| d.insert_temp(hid, used));
-            ui.ctx().request_repaint();
-        }
-        if k < 1. || !open {
-            pg.y = y0 + used * k;
-        }
+    /// The page of the source in `sources.open`.
+    fn source_page(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
+        let ctx = ui.ctx().clone();
+        let Some(Ok(list)) = self.sources.list(&ctx) else { return };
+        let Some(s) = list.iter().find(|s| self.sources.open.as_deref() == Some(s.id.as_str())) else {
+            return self.info(ui, pg, "This source is gone.");
+        };
+        self.sec(ui, pg, "Source");
+        self.source_details(ui, pg, s);
     }
 
     fn source_details(&mut self, ui: &mut egui::Ui, pg: &mut Page, s: &crate::sources::Source) {
@@ -2493,7 +2602,7 @@ impl App {
                     self.pl.restream(ui.ctx());
                 }
                 let cur = (self.opts.spotify_direct && crate::spotify::premium()) as usize;
-                let sel = segmented(ui, &self.t, "spsrc", right, cy, &["YouTube Music", "Spotify"], cur);
+                let sel = dropdown(ui, &self.t, "spsrc", right, cy, &["YouTube Music", "Spotify"], cur);
                 if sel != cur {
                     self.opts.spotify_direct = sel == 1;
                     crate::spotify::set_direct(sel == 1);
@@ -2539,7 +2648,7 @@ impl App {
         if server {
             if let Some(cy) = self.row(ui, pg, "Scrobble to Last.fm via", "Pick “This server” if it already scrobbles, so plays don't count twice") {
                 let cur = (s.scrobble_via == "server") as usize;
-                let sel = segmented(ui, &t, "src-via", right, cy, &["Serafin", "This server"], cur);
+                let sel = dropdown(ui, &t, "src-via", right, cy, &["Serafin", "This server"], cur);
                 if sel != cur {
                     let via = ["serafin", "server"][sel];
                     self.sources.patch(&ctx, &s.id, json!({ "scrobbleVia": via }), false, |s| s.scrobble_via = via.into());
@@ -2571,25 +2680,14 @@ impl App {
     /// The "Add a source" row and, once opened, its form.
     fn add_source(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
         let (t, right, ctx) = (self.t, pg.right(), ui.ctx().clone());
-        let open = self.sources.open.as_deref() == Some("+");
         if self.sources.take_added() {
             self.sources.form = Default::default();
-            self.sources.open = None;
-            return;
+            return self.settings_leave();
         }
-        if let Some(cy) = self.row(ui, pg, "Add a source", "Navidrome or Jellyfin. SoundCloud and Bandcamp are already listed") {
-            if button(ui, &t, "src-add-open", right, cy, if open { "Cancel" } else { "Add…" }) {
-                self.sources.open = (!open).then(|| "+".to_string());
-                self.sources.confirm = None;
-                self.sources.clear_msg();
-            }
-        }
-        if !open {
-            return;
-        }
+        self.sec(ui, pg, "Server");
         let kind = self.sources.form.kind;
         if let Some(cy) = self.row(ui, pg, "Type", "") {
-            let sel = segmented(ui, &t, "src-kind", right, cy, &["Navidrome", "Jellyfin"], kind);
+            let sel = dropdown(ui, &t, "src-kind", right, cy, &["Navidrome", "Jellyfin"], kind);
             if sel != kind {
                 self.sources.form.kind = sel;
                 self.sources.clear_msg();
@@ -2608,7 +2706,7 @@ impl App {
         }
         if server {
             if let Some(cy) = self.row(ui, pg, "Does this server already scrobble?", "If it does, pick “This server” so plays don't count twice") {
-                self.sources.form.via = segmented(ui, &t, "src-f-via", right, cy, &["Serafin", "This server"], self.sources.form.via);
+                self.sources.form.via = dropdown(ui, &t, "src-f-via", right, cy, &["Serafin", "This server"], self.sources.form.via);
             }
         }
         let f = &self.sources.form;
@@ -2661,15 +2759,15 @@ impl App {
             toggle(ui, &t, "discord", pg.right(), cy, &mut self.opts.discord);
         }
         self.discord_preview(ui, pg);
-        self.sec(ui, pg, "Discord presence");
+        self.sec(ui, pg, "What it shows");
         if let Some(cy) = self.row(ui, pg, "Activity type", "Playing shows the party size on the card") {
             self.revert(ui, pg, |o, d| o.discord_type = d.discord_type);
-            self.opts.discord_type = segmented(ui, &t, "discord-type", pg.right(), cy, &["Listening", "Playing"], (self.opts.discord_type as usize).min(1)) as u8;
+            self.opts.discord_type = dropdown(ui, &t, "discord-type", pg.right(), cy, &["Listening", "Playing"], (self.opts.discord_type as usize).min(1)) as u8;
             self.gate(ui, pg, cy, "dc-type", off);
         }
         if let Some(cy) = self.row(ui, pg, "Status text", "Shown next to your name in the member list") {
             self.revert(ui, pg, |o, d| o.discord_status = d.discord_status);
-            self.opts.discord_status = segmented(ui, &t, "discord-status", pg.right(), cy, &["Track", "Artist", "Album", "Serafin"], (self.opts.discord_status as usize).min(3)) as u8;
+            self.opts.discord_status = dropdown(ui, &t, "discord-status", pg.right(), cy, &["Track", "Artist", "Album", "Serafin"], (self.opts.discord_status as usize).min(3)) as u8;
             self.gate(ui, pg, cy, "dc-status", off);
         }
         if let Some(cy) = self.row(ui, pg, "Keep activity when paused", "Show as paused instead of clearing") {
@@ -2677,7 +2775,7 @@ impl App {
             toggle(ui, &t, "discord-paused", pg.right(), cy, &mut self.opts.discord_paused);
             self.gate(ui, pg, cy, "dc-paused", off.or(phone.then_some("On a phone the song always clears when you pause")));
         }
-        self.sec(ui, pg, "Discord buttons");
+        self.sec(ui, pg, "Buttons");
         // Same list for both; the stored value is the index into `KINDS`, the screen order puts the song links first.
         const SHOW: [usize; 5] = [0, 3, 1, 2, 4];
         let names: Vec<&str> = SHOW.iter().map(|&k| crate::discord::KINDS[k]).collect();
@@ -2693,7 +2791,7 @@ impl App {
             self.opts.discord_link2 = SHOW[dropdown(ui, &t, "discord-link2", pg.right(), cy, &names, sel)] as u8;
             self.gate(ui, pg, cy, "dc-link2", off);
         }
-        self.sec(ui, pg, "Discord party");
+        self.sec(ui, pg, "Listening parties");
         if let Some(cy) = self.row(ui, pg, "Show listening party", "Party size instead of the progress bar") {
             self.revert(ui, pg, |o, d| o.discord_party = d.discord_party);
             toggle(ui, &t, "discord-party", pg.right(), cy, &mut self.opts.discord_party);
@@ -2784,71 +2882,102 @@ impl App {
     }
 
     /// Desktop Accounts & sharing: who you are, what you sign in to, and who you listen with.
-    fn accounts_tab(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
-        self.profile_settings(ui, pg);
-        // The sign-in cards are laid out by `accounts_panel` with 16px of inset, so give it a rect 16px wider each side.
-        if pg.q.is_empty() {
-            let wide = Rect::from_min_max(pos2(pg.x0 - 16., pg.y), pos2(pg.x1 + 16., pg.y + 300.));
-            pg.y += self.accounts_panel(ui, wide, pg.y - 16.);
-        }
-        self.party_notifications(ui, pg);
-        self.sync_devices(ui, pg);
-        self.lastfm(ui, pg);
-        self.listenbrainz(ui, pg);
-        // Signing in to Discord needs a web page of its own, which the iPhone app has none for yet.
-        if !cfg!(target_os = "ios") {
-            self.discord_settings(ui, pg);
-        }
-    }
-
-    /// The rows of one desktop tab.
     fn tab_body(&mut self, ui: &mut egui::Ui, pg: &mut Page, tab: Tab) {
         match tab {
-            Tab::General => {
-                // Also under Accounts & sharing, which is where a search finds it.
-                if pg.q.is_empty() {
-                    self.profile_settings(ui, pg);
+            Tab::Me => {
+                self.profile_settings(ui, pg);
+                // Listed a second time, where there is room for it; a search finds them on their own pages.
+                if !pg.narrow && pg.q.is_empty() {
+                    self.sec(ui, pg, "Often changed");
+                    self.sleep_row(ui, pg);
+                    self.quality_row(ui, pg);
+                    self.link_row(ui, pg, Tab::Look, "Theme", "", ["System", "Light", "Dark"][(self.opts.mode as usize).min(2)]);
                 }
+                self.privacy_history(ui, pg);
+                self.device_name(ui, pg);
+                self.sec(ui, pg, "Show what you play on");
+                let onoff = |b: bool| if b { "On" } else { "Off" };
+                // Signing in to Discord needs a web page of its own, which the iPhone app has none for yet.
+                if !cfg!(target_os = "ios") {
+                    self.link_row(ui, pg, Tab::Discord, "Discord", "", onoff(self.opts.discord));
+                }
+                let (fm, lb) = (self.scrobbler.cfg().is_some_and(|c| c.logged_in && c.enabled), self.scrobbler.lb().is_some_and(|c| c.logged_in && c.enabled));
+                self.link_row(ui, pg, Tab::LastFm, "Last.fm", "", onoff(fm));
+                self.link_row(ui, pg, Tab::ListenBrainz, "ListenBrainz", "", onoff(lb));
+            }
+            Tab::Discord if cfg!(target_os = "ios") => {}
+            Tab::Discord => self.discord_settings(ui, pg),
+            Tab::LastFm => self.lastfm(ui, pg),
+            Tab::ListenBrainz => self.listenbrainz(ui, pg),
+            Tab::Sound => self.playback_sound(ui, pg),
+            Tab::Look => {
+                self.appearance_theme(ui, pg);
+                self.sec(ui, pg, "More");
+                self.link_row(ui, pg, Tab::Player, "Player", "Artwork, fullscreen, liquid glass", "");
+                self.link_row(ui, pg, Tab::Visualizer, "Visualizer", "", crate::viz::STYLES[(self.opts.viz_style as usize).min(crate::viz::STYLES.len() - 1)]);
+                self.link_row(ui, pg, Tab::Lists, "Lists & motion", "Row density, ambient colour", "");
+                self.app_icon_section(ui, pg);
+                self.general_interface(ui, pg);
+            }
+            Tab::Player => self.appearance_player(ui, pg),
+            Tab::Visualizer => self.appearance_visualizer(ui, pg),
+            Tab::Lists => self.appearance_density(ui, pg),
+            Tab::Playback => {
+                if pg.q.is_empty() {
+                    let left = self.sleep.describe();
+                    self.link_row(ui, pg, Tab::Sleep, "Sleep timer", &left, "");
+                }
+                self.playback_queue(ui, pg);
+                self.playback_transitions(ui, pg);
+                self.playback_video(ui, pg);
+                self.playback_controls(ui, pg);
+            }
+            Tab::Sleep => self.playback_sleep(ui, pg),
+            Tab::Lyrics => self.lyrics(ui, pg),
+            Tab::Library => {
+                self.lib_home(ui, pg);
+                self.lib_filters(ui, pg);
+                self.lib_sidebar(ui, pg);
+                self.sec(ui, pg, "Pages");
+                self.link_row(ui, pg, Tab::Search, "Search page", "", "");
+                self.link_row(ui, pg, Tab::Artist, "Artist page", "", "");
+            }
+            Tab::Search => {
+                self.lib_search(ui, pg);
+                self.search_history(ui, pg);
+            }
+            Tab::Artist => self.lib_artist(ui, pg),
+            Tab::Accounts => self.accounts_page(ui, pg),
+            Tab::Source => self.source_page(ui, pg),
+            Tab::AddSource => self.add_source(ui, pg),
+            Tab::Devices => self.sync_devices(ui, pg),
+            Tab::SyncWhat => self.sync_what(ui, pg),
+            Tab::Party => self.party_notifications(ui, pg),
+            Tab::Storage => {
+                self.space(ui, pg);
+                self.st_cache(ui, pg);
+                self.st_cover(ui, pg);
+                self.st_local(ui, pg);
+                self.st_files(ui, pg);
+            }
+            Tab::General => {
                 self.net_region(ui, pg);
                 if let Err(e) = self.daemon(ui) {
                     self.info(ui, pg, &e);
                 }
-                self.general_interface(ui, pg);
                 self.general_startup(ui, pg);
-                self.about_updates(ui, pg);
-            }
-            Tab::Appearance => {
-                self.app_icon_section(ui, pg);
-                self.appearance_theme(ui, pg);
-                self.appearance_density(ui, pg);
-                self.appearance_player(ui, pg);
-                self.appearance_visualizer(ui, pg);
-            }
-            Tab::Playback => self.playback(ui, pg),
-            Tab::Library => {
-                self.content(ui, pg);
-                self.lyrics(ui, pg);
-            }
-            Tab::Storage => {
-                self.sources_tab(ui, pg);
-                self.space(ui, pg);
-                self.st_local(ui, pg);
-                self.st_cache(ui, pg);
-                self.st_cover(ui, pg);
-                self.st_files(ui, pg);
                 self.net_proxy(ui, pg);
-                if let Err(e) = self.daemon(ui) {
-                    self.info(ui, pg, &e);
+                self.sec(ui, pg, "Backup & reset");
+                self.backup(ui, pg);
+                self.about_reset(ui, pg);
+                if !pg.narrow {
+                    self.sec(ui, pg, "Help");
+                    self.link_row(ui, pg, Tab::Keys, "Keyboard shortcuts", "", "");
                 }
             }
-            Tab::Accounts => self.accounts_tab(ui, pg),
-            Tab::Privacy => {
-                self.privacy_history(ui, pg);
-                self.backup(ui, pg);
-                self.about_legal(ui, pg);
-                self.about_reset(ui, pg);
-            }
-            Tab::Help => self.help(ui, pg),
+            Tab::About => self.about(ui, pg),
+            Tab::Keys => self.help(ui, pg),
+            Tab::Import => {}
         }
     }
 
@@ -3016,15 +3145,16 @@ impl App {
             self.revert(ui, pg, |o, d| o.party_fallback = d.party_fallback);
             toggle(ui, &self.t, "party-fallback", pg.right(), cy, &mut self.opts.party_fallback);
         }
-        if let Some(cy) = self.row(ui, pg, "Notify about join requests", "Requests and the host's replies") {
+        self.sec(ui, pg, "Notify me about");
+        if let Some(cy) = self.row(ui, pg, "Join requests", "Requests and the host's replies") {
             self.revert(ui, pg, |o, d| o.notify_requests = d.notify_requests);
             toggle(ui, &self.t, "notify-requests", pg.right(), cy, &mut self.opts.notify_requests);
         }
-        if let Some(cy) = self.row(ui, pg, "Notify when people join or leave", "") {
+        if let Some(cy) = self.row(ui, pg, "People joining or leaving", "") {
             self.revert(ui, pg, |o, d| o.notify_people = d.notify_people);
             toggle(ui, &self.t, "notify-people", pg.right(), cy, &mut self.opts.notify_people);
         }
-        if let Some(cy) = self.row(ui, pg, "Notify when the party ends", "When you're removed or the party closes") {
+        if let Some(cy) = self.row(ui, pg, "The party ending", "When you're removed or the party closes") {
             self.revert(ui, pg, |o, d| o.notify_ended = d.notify_ended);
             toggle(ui, &self.t, "notify-ended", pg.right(), cy, &mut self.opts.notify_ended);
         }
@@ -3122,7 +3252,7 @@ impl App {
         if let Some(cy) = self.row(ui, pg, "Scrobble after", "How much of a song must play") {
             const PCT: [f32; 4] = [0.3, 0.5, 0.7, 0.9];
             let cur = PCT.iter().position(|p| (p - c.delay_percent).abs() < 0.01).unwrap_or(usize::MAX);
-            let sel = segmented(ui, &t, "lfm-pct", right, cy, &["30%", "50%", "70%", "90%"], cur);
+            let sel = dropdown(ui, &t, "lfm-pct", right, cy, &["30%", "50%", "70%", "90%"], cur);
             if sel != cur && sel < PCT.len() {
                 self.scrobbler.set(&ctx, json!({ "delayPercent": PCT[sel] }), |c| c.delay_percent = PCT[sel]);
             }
@@ -3131,7 +3261,7 @@ impl App {
         if let Some(cy) = self.row(ui, pg, "Or after at most", "Long songs count once this much has played") {
             const SECS: [u32; 4] = [60, 120, 180, 240];
             let cur = SECS.iter().position(|s| *s == c.delay_seconds).unwrap_or(usize::MAX);
-            let sel = segmented(ui, &t, "lfm-secs", right, cy, &["1 min", "2 min", "3 min", "4 min"], cur);
+            let sel = dropdown(ui, &t, "lfm-secs", right, cy, &["1 min", "2 min", "3 min", "4 min"], cur);
             if sel != cur && sel < SECS.len() {
                 self.scrobbler.set(&ctx, json!({ "delaySeconds": SECS[sel] }), |c| c.delay_seconds = SECS[sel]);
             }
@@ -3140,7 +3270,7 @@ impl App {
         if let Some(cy) = self.row(ui, pg, "Minimum song length", "Shorter songs are never scrobbled") {
             const MIN: [u32; 4] = [0, 30, 60, 120];
             let cur = MIN.iter().position(|s| *s == c.min_duration).unwrap_or(usize::MAX);
-            let sel = segmented(ui, &t, "lfm-min", right, cy, &["Any", "30 s", "1 min", "2 min"], cur);
+            let sel = dropdown(ui, &t, "lfm-min", right, cy, &["Any", "30 s", "1 min", "2 min"], cur);
             if sel != cur && sel < MIN.len() {
                 self.scrobbler.set(&ctx, json!({ "minDuration": MIN[sel] }), |c| c.min_duration = MIN[sel]);
             }
@@ -3218,54 +3348,6 @@ impl App {
         pg.y = panel.max.y + 22.;
     }
 
-    #[allow(unused_variables)]
-    fn about_updates(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
-        let right = pg.right();
-        self.sec(ui, pg, "Updates");
-        let ctx = ui.ctx().clone();
-        let state = crate::update::latest().lock();
-        let desc = match &*state {
-            crate::data::State::Ready(r) if crate::update::newer(&r.tag_name) => format!("{} is available, you have {}", r.tag_name, crate::update::VERSION),
-            crate::data::State::Ready(_) => format!("Serafin {} is up to date", crate::update::VERSION),
-            crate::data::State::Failed(e) => format!("Couldn't check: {e}"),
-            crate::data::State::Loading => "Checking…".into(),
-            crate::data::State::Idle => format!("Serafin {}", crate::update::VERSION),
-        };
-        let release = match &*state { crate::data::State::Ready(r) => Some(r.clone()), _ => None };
-        drop(state);
-        if let Some(cy) = self.row(ui, pg, "Check for updates", &desc) {
-            match release.as_ref().filter(|r| crate::update::newer(&r.tag_name)) {
-                Some(r) => match r.file() {
-                    Some(_) if crate::update::progress().is_some() => {
-                        button(ui, &self.t, "update-install", right - 124., cy, "Updating…");
-                    }
-                    Some(a) => {
-                        if button(ui, &self.t, "update-install", right - 124., cy, "Update now") {
-                            crate::update::install(&ctx, a.clone());
-                        }
-                    }
-                    None => {
-                        if button(ui, &self.t, "update-open", right - 124., cy, "Download") {
-                            ctx.open_url(egui::OpenUrl::new_tab(&r.html_url));
-                        }
-                    }
-                },
-                None => {}
-            }
-            if button(ui, &self.t, "update-check", right, cy, "Check now") {
-                crate::update::check(&ctx, true);
-            }
-        }
-        self.auto_update_row(ui, pg);
-        if let Some(r) = release.filter(|r| !r.notes().is_empty()) {
-            let title = format!("What's new in {}", r.tag_name);
-            if let Some((_, body)) = self.block(ui, pg, &title, "", 96.) {
-                let g = wrapped(ui.painter(), &r.notes(), font(12.), self.t.tm, body.width(), 6);
-                ui.painter().galley(body.min, g, self.t.tm);
-            }
-        }
-    }
-
     fn auto_update_row(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
         let right = pg.right();
         if let Some(cy) = self.row(ui, pg, "Check automatically", "Checks GitHub when Serafin starts") {
@@ -3275,19 +3357,8 @@ impl App {
     }
 
     #[allow(unused_variables)]
-    fn about_legal(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
-        let right = pg.right();
-        self.sec(ui, pg, "Legal");
-        if let Some(cy) = self.row(ui, pg, "Terms & privacy", "What Serafin stores, and what the party and sync servers see") {
-            if button(ui, &self.t, "terms", right, cy, "Read") {
-                self.link = Some(crate::link::Link::Terms);
-            }
-        }
-    }
-    #[allow(unused_variables)]
     fn about_reset(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
         let right = pg.right();
-        self.sec(ui, pg, "Reset");
         if let Some(cy) = self.row(ui, pg, "Run setup again", "Accounts, your name and picture. Nothing is signed out") {
             if button(ui, &self.t, "setup-again", right, cy, "Start") {
                 self.setup_again(ui.ctx());
@@ -3307,19 +3378,15 @@ impl App {
     }
     #[allow(unused_variables)]
     fn about(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
-        if pg.narrow {
+        if pg.q.is_empty() {
             pg.y = self.about_hero(ui, (pg.x0, pg.x1), pg.y);
-            // The page's own top does the checking, so the section keeps only the switch.
-            self.sec(ui, pg, "Updates");
-            pg.head = None;
-            self.auto_update_row(ui, pg);
-            self.close(ui, pg);
-            pg.y = self.about_links(ui, (pg.x0, pg.x1), pg.y);
-            return;
         }
-        self.about_updates(ui, pg);
-        self.about_legal(ui, pg);
-        self.about_reset(ui, pg);
+        self.sec(ui, pg, "Updates");
+        self.auto_update_row(ui, pg);
+        self.close(ui, pg);
+        if pg.q.is_empty() {
+            pg.y = self.about_links(ui, (pg.x0, pg.x1), pg.y);
+        }
     }
 
     /// Reopens the audio output on `opts.output` and carries the engine settings over.
@@ -3341,7 +3408,7 @@ impl App {
         e.set_gapless(self.opts.gapless);
         e.set_normalize(self.opts.normalize);
         e.set_target(self.opts.target_lufs);
-        e.set_eq(self.opts.eq);
+        e.set_eq(self.opts.eq_now());
         self.pl.swap_engine(ctx, e);
     }
 
@@ -3368,7 +3435,7 @@ impl App {
         self.pl.engine.set_gapless(o.gapless);
         self.pl.engine.set_normalize(o.normalize);
         self.pl.engine.set_target(o.target_lufs);
-        self.pl.engine.set_eq(o.eq);
+        self.pl.engine.set_eq(o.eq_now());
         crate::cache::set_limit_mb(o.cache_mb);
         o.apply_globals();
         crate::data::HIDE_EXPLICIT.store(o.hide_explicit, std::sync::atomic::Ordering::Relaxed);
@@ -3437,6 +3504,7 @@ impl Opts {
         self.lyrics_size = nearest(self.lyrics_size, &LYR_SIZES);
         self.target_lufs = nearest(self.target_lufs, &LOUD);
         self.eq.sanitize();
+        self.eq_tone.sanitize();
         self.eq_presets.truncate(32);
         self.eq_presets.iter_mut().for_each(|(_, b)| *b = crate::eq::clamp_bands(*b));
         self.seek_step = nearest(self.seek_step, &SEEK);
@@ -3505,6 +3573,10 @@ fn danger_button(ui: &egui::Ui, t: &crate::theme::Theme, key: &str, right: f32, 
 
 fn pill_button(ui: &egui::Ui, t: &crate::theme::Theme, key: &str, right: f32, cy: f32, text: &str, on_release: bool) -> bool {
     if phone() {
+        let ink = if on_release { if t.dark { Color32::from_rgb(0xff, 0x8a, 0x80) } else { Color32::from_rgb(0xc6, 0x28, 0x28) } } else { t.ax };
+        if let Some(hit) = on_row(ui, t, ("settings", key), text, ink, false, on_release) {
+            return hit;
+        }
         let r = under(ui, 48.);
         let hit = press(ui, ("settings", key), r);
         let k = held(ui, &hit);
@@ -3526,7 +3598,7 @@ fn pill_button(ui: &egui::Ui, t: &crate::theme::Theme, key: &str, right: f32, cy
     }
     let p = ui.painter();
     let w = text_w(p, text, font_w(13., Weight::Semi)) + 32.;
-    let r = Rect::from_center_size(pos2(right - w / 2., cy), vec2(w, 36.));
+    let r = Rect::from_center_size(pos2(right - w / 2., cy), vec2(w, 34.));
     if crate::glass::liquid_on() {
         let rose = if t.dark { Color32::from_rgb(0xff, 0x9f, 0xb4) } else { Color32::from_rgb(0xd9, 0x38, 0x48) };
         let fill = if on_release { rose.gamma_multiply(0.18) } else { t.s3 };
@@ -3536,9 +3608,10 @@ fn pill_button(ui: &egui::Ui, t: &crate::theme::Theme, key: &str, right: f32, cy
         return hit.clicked();
     }
     let hit = press(ui, ("settings", key), r);
-    p.rect_filled(r, rad(18.), if hit.hovered() { t.s3.lerp_to_gamma(t.tx, 0.1) } else { t.s3 });
-    p.text(r.center(), Align2::CENTER_CENTER, text, font_w(13., Weight::Semi), t.tx);
-    if on_release { hit.clicked() } else { hit.clicked() }
+    let ink = if !on_release { t.tx } else if t.dark { Color32::from_rgb(0xff, 0x8a, 0x80) } else { Color32::from_rgb(0xc6, 0x28, 0x28) };
+    p.rect_filled(r, rad(10.), if hit.hovered() { t.s3.lerp_to_gamma(t.tx, 0.1) } else { t.s3 });
+    p.text(r.center(), Align2::CENTER_CENTER, text, font_w(13., Weight::Semi), ink);
+    hit.clicked()
 }
 
 /// Value pill that opens a menu of `opts` (for lists too long for `segmented`); returns the selected index.
@@ -3548,7 +3621,7 @@ fn dropdown(ui: &egui::Ui, t: &crate::theme::Theme, key: &'static str, right: f3
     if phone() {
         return sheet_pick(ui, t, key, opts, sel);
     }
-    if picker_pill(ui, t, ("dd", key), right, cy, opts[sel]) {
+    if picker_pill(ui, t, ("dd", key), right, cy, opts.get(sel).unwrap_or(&"Custom")) {
         open = !open;
     }
     let pill = Rect::from_min_size(pos2(right - 200., cy - 16.), vec2(200., 32.));
@@ -3559,42 +3632,6 @@ fn dropdown(ui: &egui::Ui, t: &crate::theme::Theme, key: &'static str, right: f3
         open = false;
     }
     ui.data_mut(|d| d.insert_temp(id, open));
-    out
-}
-
-/// Two-or-more option control; returns the selected index.
-fn segmented(ui: &egui::Ui, t: &crate::theme::Theme, key: &str, right: f32, cy: f32, opts: &[&str], sel: usize) -> usize {
-    if phone() {
-        // Past four options the labels no longer fit a phone-wide track.
-        if opts.len() > 4 {
-            return sheet_pick(ui, t, key, opts, sel.min(opts.len() - 1));
-        }
-        let mut s = sel;
-        crate::phone::controls::segmented(ui, t, ("settings", key), under(ui, 48.), opts, &mut s);
-        return s;
-    }
-    if crate::glass::liquid_on() {
-        return crate::liquid::segmented_desktop(ui, t, ("settings", key), right, cy, opts, sel);
-    }
-    let p = ui.painter();
-    let ws: Vec<f32> = opts.iter().map(|o| text_w(p, o, font_w(13., Weight::Medium)) + 28.).collect();
-    let total: f32 = ws.iter().sum::<f32>() + 4.;
-    let track = Rect::from_min_size(pos2(right - total, cy - 16.), vec2(total, 32.));
-    p.rect_filled(track, rad(8.), t.s1);
-    let (mut x, mut out) = (track.min.x + 2., sel);
-    for (i, o) in opts.iter().enumerate() {
-        let r = Rect::from_min_size(pos2(x, track.min.y + 2.), vec2(ws[i], 28.));
-        let hit = press(ui, ("settings", key, i), r);
-        let k = ui.ctx().calm_bool_ease(ui.scope_id().with(("settings-seg", key, i)), i == sel, 0.18, ease_out);
-        let h = ui.ctx().calm_bool_ease(ui.scope_id().with(("settings-seg-hot", key, i)), hit.hovered(), 0.12, ease_out);
-        p.rect_filled(r, rad(6.), t.s2.gamma_multiply(h * (1. - k)));
-        p.rect_filled(r, rad(6.), t.axc.gamma_multiply(k));
-        p.text(r.center(), Align2::CENTER_CENTER, o, font_w(13., Weight::Medium), t.tm.lerp_to_gamma(t.tx, k));
-        if hit.clicked() {
-            out = i;
-        }
-        x += ws[i];
-    }
     out
 }
 
@@ -3652,30 +3689,20 @@ fn slider(ui: &egui::Ui, t: &crate::theme::Theme, key: &str, l: f32, r: f32, cy:
     *v != was
 }
 
-/// Value pill (200px) that opens a list, with a chevron; true when clicked.
-fn picker_pill(ui: &egui::Ui, t: &crate::theme::Theme, key: impl std::hash::Hash + std::fmt::Debug, right: f32, cy: f32, text: &str) -> bool {
+/// The row's value with a chevron, which opens a list; true when clicked.
+fn picker_pill(ui: &egui::Ui, t: &crate::theme::Theme, key: impl std::hash::Hash + std::fmt::Debug + Copy, right: f32, cy: f32, text: &str) -> bool {
     if phone() {
         return pill_under(ui, t, key, text);
     }
-    let r = Rect::from_min_size(pos2(right - 200., cy - 16.), vec2(200., 32.));
-    if crate::glass::liquid_on() {
-        let (hit, gel) = crate::liquid::plain_press_button(ui, t, key, r, 16., t.s1, false);
-        let body = gel.rect;
-        let p = ui.painter();
-        p.rect_stroke(body, rad(16.), egui::Stroke::new(1., t.edge()), egui::StrokeKind::Inside);
-        trunc(p, pos2(body.min.x + 14., body.center().y), (body.width() - 42.).max(0.), text, font_w(13. * gel.scale, Weight::Medium), t.tx);
-        let c = pos2(body.max.x - 16., body.center().y);
-        let s = egui::Stroke::new(1.8, t.tm);
-        p.line_segment([c + vec2(-4., -2.) * gel.scale, c + vec2(0., 2.) * gel.scale], s);
-        p.line_segment([c + vec2(0., 2.) * gel.scale, c + vec2(4., -2.) * gel.scale], s);
-        return hit.clicked();
-    }
+    let f = font_w(13., Weight::Medium);
+    let w = text_w(ui.painter(), text, f.clone()).min(220.);
+    let r = Rect::from_min_max(pos2(right - w - 28., cy - 16.), pos2(right + 8., cy + 16.));
     let hit = press(ui, key, r);
+    let k = ui.ctx().calm_bool_ease(ui.scope_id().with(("settings-pick-hot", key)), hit.hovered(), 0.12, ease_out);
     let p = ui.painter();
-    p.rect_filled(r, rad(16.), if hit.hovered() { t.s3 } else { t.s1 });
-    trunc(p, pos2(r.min.x + 16., cy), r.width() - 48., text, font_w(13., Weight::Medium), t.tx);
-    let c = pos2(r.max.x - 18., cy);
-    let s = egui::Stroke::new(1.8, t.tm);
+    p.rect_filled(r, rad(10.), t.s3.gamma_multiply(k));
+    trunc(p, pos2(r.min.x + 10., cy), w + 1., text, f, t.tm.lerp_to_gamma(t.tx, k));
+    let (c, s) = (pos2(right - 5., cy), egui::Stroke::new(1.8, t.tm));
     p.line_segment([c + vec2(-4., -2.), c + vec2(0., 2.)], s);
     p.line_segment([c + vec2(0., 2.), c + vec2(4., -2.)], s);
     hit.clicked()

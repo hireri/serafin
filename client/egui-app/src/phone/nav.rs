@@ -60,6 +60,10 @@ impl<P: PartialEq> Nav<P> {
         self.pop()
     }
 
+    pub fn top(&self) -> Option<&P> {
+        self.pages.last()
+    }
+
     pub fn depth(&self) -> usize {
         self.pages.len()
     }

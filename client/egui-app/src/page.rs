@@ -419,7 +419,8 @@ impl App {
             Route::Artist => self.note(ui, card, top, "Pick an artist from Home, Search or your library."),
             Route::Home => self.home_page(ui, card, top),
             Route::Shelf => self.shelf_page(ui, card, top),
-            Route::Settings => self.settings_page(ui, card, top),
+            // A window of its own on a computer, see `settings_window`.
+            Route::Settings => {}
             _ => {}
         }
     }

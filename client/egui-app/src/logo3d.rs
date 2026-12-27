@@ -6,10 +6,10 @@
 use eframe::egui::{self, pos2, vec2, Color32, ColorImage, CursorIcon, Id, Rect, Sense, TextureHandle, TextureOptions, Ui};
 use std::sync::OnceLock;
 
-struct Model {
-    v: Vec<[f32; 3]>,
+pub(crate) struct Model {
+    pub(crate) v: Vec<[f32; 3]>,
     n: Vec<[f32; 3]>,
-    t: Vec<[u32; 3]>,
+    pub(crate) t: Vec<[u32; 3]>,
 }
 
 /// A shade map, not colours: 0 is the deepest shadow, 128 the surface's own colour, 255 the brightest highlight.
@@ -19,7 +19,7 @@ struct Matcap {
 }
 
 /// `serafin-3d.bin`: u32 vertex count, u32 triangle count, then per vertex position and normal (6 × f32), then u32 triangle indices.
-fn model() -> &'static Model {
+pub(crate) fn model() -> &'static Model {
     static M: OnceLock<Model> = OnceLock::new();
     M.get_or_init(|| {
         let b = include_bytes!("../assets/logo/serafin-3d.bin");

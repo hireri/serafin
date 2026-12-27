@@ -3,7 +3,7 @@
 
 use super::gesture::{haptic, Haptic};
 use crate::app::App;
-use crate::eq::{Eq, BANDS, FREQS, PRESETS, RANGE};
+use crate::eq::{Eq, Tone, BANDS, FREQS, PRESETS, RANGE};
 use crate::eq_panel::{fade, mini_curve, pill_segment};
 use crate::gfx::{font, font_w, press, rad, text_w, trunc, Calm, Weight};
 use crate::theme::Theme;
@@ -60,23 +60,6 @@ pub fn open(ctx: &Context) {
     ctx.data_mut(|d| d.insert_temp(Id::NULL.with(OPEN), true));
 }
 
-/// Short summary of the current EQ state for Settings / Audio output subtitles.
-pub fn summary(eq: &Eq, user: &[(String, [f32; BANDS])]) -> String {
-    if !eq.on {
-        return "Off".into();
-    }
-    if eq.neutral() {
-        return "Flat".into();
-    }
-    if let Some((name, _)) = user.iter().find(|p| p.1 == eq.bands) {
-        return name.clone();
-    }
-    if let Some((name, _)) = PRESETS.iter().find(|p| p.1 == eq.bands) {
-        return (*name).into();
-    }
-    "Custom".into()
-}
-
 /// Renders the Equalizer modal sheet and its save/delete child sheets. Call once per frame from the phone shell.
 pub fn show(ctx: &Context, t: &Theme, app: &mut App) {
     let mut st = ST.with(|s| std::mem::take(&mut *s.borrow_mut()));
@@ -93,6 +76,8 @@ pub fn show(ctx: &Context, t: &Theme, app: &mut App) {
     let interactive = sheet_open && !sub_open;
     let glass = super::player::has_backdrop(ctx);
     let mut eq = app.opts.eq;
+    let (simple, name, mut tone) = (app.opts.eq_simple(), app.opts.eq_name(), app.opts.eq_tone);
+    let mut advanced = false;
 
     super::sheet::full_sheet(ctx, t, "eq-sheet", &mut open, freeze, sub_open, |ui| {
         let was_inert = super::scroll::set_inert(ctx, !interactive);
@@ -101,12 +86,38 @@ pub fn show(ctx: &Context, t: &Theme, app: &mut App) {
         let w = ui.available_width();
 
         // 1. Header row: title, reset pill, and master switch.
-        let (hdr, _) = ui.allocate_exact_size(vec2(w, 40.), Sense::hover());
-        ui.painter().text(pos2(hdr.min.x + 2., hdr.center().y), Align2::LEFT_CENTER, "Equalizer", font_w(20., Weight::Bold), t.tx);
+        let (hdr, _) = ui.allocate_exact_size(vec2(w, if simple { 46. } else { 40. }), Sense::hover());
+        ui.painter().text(pos2(hdr.min.x + 2., hdr.center().y - 9.), Align2::LEFT_CENTER, "Equalizer", font_w(20., Weight::Bold), t.tx);
+        ui.painter().text(pos2(hdr.min.x + 2., hdr.center().y + 13.), Align2::LEFT_CENTER, &name, font(13.), t.tm);
 
         super::controls::switch(ui, t, "phone-eq-on", hdr.max.x, hdr.center().y, &mut eq.on);
 
         let reset_rect = Rect::from_min_size(pos2(hdr.max.x - 52. - 10. - 64., hdr.center().y - 16.), vec2(64., 32.));
+        if simple {
+            if tone != Tone::default() {
+                let hit = press(ui, "phone-eq-reset", reset_rect);
+                ui.painter().text(reset_rect.center(), Align2::CENTER_CENTER, "Reset", font_w(13., Weight::Semi), if hit.is_pointer_button_down_on() { t.tx } else { t.tm });
+                if hit.clicked() {
+                    tone = Tone::default();
+                    haptic(Haptic::Confirm);
+                }
+            }
+            ui.add_space(12.);
+            ui.scope(|ui| {
+                if !eq.on {
+                    ui.multiply_opacity(0.5);
+                }
+                (new_drag_rects[0], new_drag_rects[1]) = draw_simple(ui, t, w, &mut tone, interactive, glass);
+                let (hint, _) = ui.allocate_exact_size(vec2(w, 44.), Sense::hover());
+                let text = "Advanced controls in Settings \u{203a}";
+                let r = Rect::from_center_size(hint.center(), vec2(text_w(ui.painter(), text, font(13.)) + 24., 44.));
+                let hit = press(ui, "phone-eq-advanced", r);
+                ui.painter().text(r.center(), Align2::CENTER_CENTER, text, font(13.), if hit.is_pointer_button_down_on() { t.tx } else { t.tm });
+                advanced = hit.clicked();
+            });
+            super::scroll::set_inert(ctx, was_inert);
+            return;
+        }
         let reset_hit = if crate::glass::liquid_on() {
             super::liquid::pill_button(ui, t, "phone-eq-reset", reset_rect, "Reset", super::liquid::MaterialKind::Regular, None, t.tx, 13.)
         } else {
@@ -152,7 +163,12 @@ pub fn show(ctx: &Context, t: &Theme, app: &mut App) {
     });
 
     ctx.data_mut(|d| d.insert_temp(drag_rects_id, new_drag_rects));
-    app.eq_set(eq);
+    app.eq_set(eq, tone);
+    if advanced {
+        open = false;
+        haptic(Haptic::Tick);
+        app.show_setting(ctx, crate::settings::Tab::Sound, "Equalizer controls");
+    }
 
     // Child sheets rendered after the EQ sheet so they appear on top.
     draw_save_sheet(ctx, t, app, &mut st);
@@ -160,6 +176,23 @@ pub fn show(ctx: &Context, t: &Theme, app: &mut App) {
 
     ctx.data_mut(|d| d.insert_temp(open_id, open));
     ST.with(|s| *s.borrow_mut() = st);
+}
+
+/// The pad and the bass slider; returns the rects that own their drags.
+fn draw_simple(ui: &mut Ui, t: &Theme, w: f32, tone: &mut Tone, interactive: bool, glass: bool) -> (Rect, Rect) {
+    let was = *tone;
+    let pad = ui.add_enabled_ui(interactive, |ui| crate::eq_pad::show(ui, t, w, tone)).inner;
+    let own = pad.rect.intersect(ui.clip_rect());
+    if interactive && own.is_positive() {
+        super::scroll::keep(ui.ctx(), own);
+        super::scroll::keep_vertical(ui.ctx(), own);
+    }
+    if (was.x != 0. && tone.x == 0.) || (was.y != 0. && tone.y == 0.) {
+        haptic(Haptic::Tick);
+    }
+    let (row, _) = ui.allocate_exact_size(vec2(w, 48.), Sense::hover());
+    draw_touch_slider(ui, t, "low", row, "Bass boost", &mut tone.low, RANGE, 0.1, 1.0, interactive, glass, &|v| if v == 0. { "Off".into() } else { format!("+{v:.1} dB") });
+    (own, row.intersect(ui.clip_rect()))
 }
 
 fn paint_card(p: &egui::Painter, t: &Theme, card: Rect, glass: bool) {

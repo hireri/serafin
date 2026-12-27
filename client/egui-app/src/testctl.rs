@@ -142,6 +142,32 @@ pub fn poll(app: &mut App, ctx: &Context) {
                 "ok".into()
             }
             (Some("where"), _) => format!("on={} pos={:.1} dur={:.1} lyrics={:.0} queue={:.1}", app.phone.cinema.on, app.pl.pos, app.pl.dur(), app.im.lyrics_at(), app.im.queue_at_row()),
+            // Opens settings on a page, by its title's start.
+            (Some("settings"), Some(name)) => match crate::settings::Tab::ALL.into_iter().find(|t| t.title().to_lowercase().starts_with(name)) {
+                Some(t) => {
+                    app.setup = None;
+                    app.open_settings(ctx, t);
+                    "ok".into()
+                }
+                None => "no such page".into(),
+            },
+            (Some("find"), Some(q)) => {
+                app.settings_q = q.into();
+                "ok".into()
+            }
+            (Some("key"), Some(_)) => {
+                EVENTS.lock().unwrap().push_back(eframe::egui::Event::Key { key: eframe::egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() });
+                "ok".into()
+            }
+            (Some("mode"), Some(m)) => {
+                app.opts.mode = m.parse().unwrap_or(0);
+                "ok".into()
+            }
+            (Some("glass"), Some(v)) => {
+                app.opts.liquid_glass = v == "on";
+                crate::glass::set_liquid(v == "on");
+                "ok".into()
+            }
             (Some("png"), Some(path)) => {
                 let path = path.to_string();
                 ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Screenshot(eframe::egui::ScreenshotCallback::new(move |img| {

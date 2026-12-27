@@ -104,6 +104,76 @@ impl Eq {
     }
 }
 
+/// Where the simple equalizer's pad stands, and its bass boost. Each mode keeps its own settings; the switch is shared.
+#[derive(Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Tone {
+    /// -1 warmer, 1 brighter.
+    pub x: f32,
+    /// -1 voices back, 1 voices up.
+    pub y: f32,
+    /// Bass boost, 0..=RANGE dB.
+    pub low: f32,
+}
+
+impl Tone {
+    pub fn sanitize(&mut self) {
+        let ok = |v: f32, lo: f32| if v.is_finite() { v.clamp(lo, 1.) } else { 0. };
+        (self.x, self.y) = (ok(self.x, -1.), ok(self.y, -1.));
+        self.low = if self.low.is_finite() { self.low.clamp(0., RANGE) } else { 0. };
+    }
+
+    /// dB of the pad at a place on the scale, 0 at 31 Hz to 9 at 16 kHz: a tilt and a hump, 6 dB each at most.
+    pub fn at(&self, u: f32) -> f32 {
+        6. * (self.x * ((u - 5.) / 1.8).tanh() + self.y * (-((u - 5.) / 1.9).powi(2)).exp())
+    }
+
+    fn name(&self) -> String {
+        let x = if self.x < -0.05 { "Warmer" } else if self.x > 0.05 { "Brighter" } else { "" };
+        let y = if self.y > 0.05 { "voices up" } else if self.y < -0.05 { "voices back" } else { "" };
+        match (x, y) {
+            ("", "") => if self.low > 0. { "Bass boost" } else { "Flat" }.into(),
+            (x, "") => x.into(),
+            ("", y) => format!("V{}", &y[1..]),
+            (x, y) => format!("{x}, {y}"),
+        }
+    }
+}
+
+impl crate::settings::Opts {
+    /// Until it is chosen: simple, unless the advanced equalizer holds something, so no one's sound changes on update.
+    pub fn eq_simple(&self) -> bool {
+        self.eq_mode.unwrap_or_else(|| Eq { on: true, ..self.eq }.neutral())
+    }
+
+    pub fn set_eq_simple(&mut self, simple: bool) {
+        self.eq_mode = Some(simple);
+    }
+
+    /// The equalizer that must be playing.
+    pub fn eq_now(&self) -> Eq {
+        if !self.eq_simple() {
+            return self.eq;
+        }
+        let bands = clamp_bands(std::array::from_fn(|u| self.eq_tone.at(u as f32)));
+        Eq { on: self.eq.on, bands, bass: self.eq_tone.low, ..Eq::default() }
+    }
+
+    /// Short name of what is playing, for subtitles.
+    pub fn eq_name(&self) -> String {
+        if !self.eq.on {
+            "Off".into()
+        } else if self.eq_simple() {
+            self.eq_tone.name()
+        } else if self.eq.neutral() {
+            "Flat".into()
+        } else {
+            let user = self.eq_presets.iter().map(|p| (p.0.as_str(), p.1));
+            user.chain(PRESETS).find(|p| p.1 == self.eq.bands).map_or("Custom", |p| p.0).into()
+        }
+    }
+}
+
 pub fn clamp_bands(b: [f32; BANDS]) -> [f32; BANDS] {
     b.map(|v| if v.is_finite() { v.clamp(-RANGE, RANGE) } else { 0. })
 }
@@ -277,6 +347,28 @@ mod tests {
         d.process(&mut buf);
         let tail = &buf[buf.len() / 2..];
         (tail.iter().map(|v| v * v).sum::<f32>() / tail.len() as f32).sqrt()
+    }
+
+    #[test]
+    fn tone_fills_the_bands() {
+        let bands = |x, y| std::array::from_fn::<f32, BANDS, _>(|u| Tone { x, y, low: 0. }.at(u as f32));
+        assert_eq!(bands(0., 0.), [0.; BANDS]);
+        let warm = bands(-1., 0.);
+        assert!(warm[0] > 0. && warm[9] < 0.);
+        for (x, y) in [(1., 1.), (-1., 1.), (1., -1.), (-1., -1.)] {
+            assert!(bands(x, y).iter().all(|b| b.abs() <= RANGE));
+        }
+    }
+
+    #[test]
+    fn simple_until_the_advanced_one_holds_something() {
+        let mut o = crate::settings::Opts::default();
+        o.eq.on = false;
+        assert!(o.eq_simple());
+        o.eq.bass = 3.;
+        assert!(!o.eq_simple());
+        o.set_eq_simple(true);
+        assert!(o.eq_simple());
     }
 
     #[test]

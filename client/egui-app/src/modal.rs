@@ -1,4 +1,4 @@
-//! Dialogs drawn like the listening-party popover: same card, title, captions, field and buttons, centred in the upper third.
+//! Dialogs: a card in the middle of the window on desktop; the sheet helpers at the end are the same inside a phone sheet.
 
 use crate::gfx::*;
 use crate::party::{btn, label};
@@ -11,7 +11,9 @@ pub enum Kind {
     Danger,
 }
 
-const PAD: f32 = 14.;
+const PAD: f32 = 20.;
+/// Height of the buttons under a card.
+const BTN_H: f32 = 42.;
 
 fn popups_id() -> Id {
     Id::NULL.with("open-popups")
@@ -20,6 +22,11 @@ fn popups_id() -> Id {
 /// A popup that closes on an outside press calls this with its rect each frame it is open.
 pub fn popup(ctx: &Context, r: Rect) {
     ctx.data_mut(|d| d.get_temp_mut_or_default::<Vec<Rect>>(popups_id()).push(r));
+}
+
+/// Popups drawn so far this frame.
+pub fn popups(ctx: &Context) -> usize {
+    ctx.data(|d| d.get_temp::<Vec<Rect>>(popups_id())).map_or(0, |v| v.len())
 }
 
 /// Call first thing each frame: while a popup was open last frame, the wheel does nothing except over the popup itself,
@@ -39,6 +46,16 @@ pub struct Card<'a> {
     pub(crate) l: f32,
     pub(crate) w: f32,
     pub(crate) y: f32,
+    /// Where the title ended, so a paragraph right under it can sit closer than anything else does.
+    title_end: f32,
+}
+
+fn fill(t: &Theme, kind: Kind) -> (Color32, Color32) {
+    match kind {
+        Kind::Primary => (t.ax, t.on_ax),
+        Kind::Danger if t.dark => (Color32::from_rgb(0xff, 0x8a, 0x80), Color32::from_rgb(0x3a, 0x0a, 0x07)),
+        Kind::Danger => (Color32::from_rgb(0xc6, 0x28, 0x28), Color32::WHITE),
+    }
 }
 
 /// Shows the card; true when the user dismissed it with Esc or a click outside.
@@ -62,17 +79,18 @@ pub fn show(ctx: &Context, t: &Theme, id: &'static str, width: f32, add: impl Fn
     let scr = ctx.content_rect();
     let h = ctx.data(|d| d.get_temp::<f32>(hid)).unwrap_or(0.);
     let x0 = scr.center().x - width / 2.;
-    let rect = Rect::from_min_size(pos2(x0, scr.min.y + scr.height() * 0.2 + 6. * (1. - k)), vec2(width, h));
+    let rect = Rect::from_min_size(pos2(x0, (scr.center().y - h / 2.).max(scr.min.y + 8.).round() + 6. * (1. - k)), vec2(width, h));
     if h > 0. && ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !rect.contains(p))) {
         return true;
     }
     crate::phone::scroll::block(ctx, scr, true);
-    // Faint scrim that also keeps clicks from reaching the page beneath.
+    popup(ctx, rect);
+    let liquid = crate::glass::liquid_on();
+    // Scrim that also keeps clicks from reaching the page beneath.
     egui::Area::new(Id::NULL.with(("modal-scrim", id))).order(egui::Order::Foreground).fixed_pos(scr.min).show(ctx, |ui| {
         ui.allocate_rect(scr, egui::Sense::click_and_drag());
-        ui.painter().rect_filled(scr, 0., Color32::from_black_alpha((55. * k) as u8));
+        ui.painter().rect_filled(scr, 0., Color32::from_black_alpha((if liquid { 55. } else { 110. } * k) as u8));
     });
-    let liquid = crate::glass::liquid_on();
     let scale = if liquid && !reduced_motion() { 1.0 + 0.08 * (1.0 - k) } else { 1.0 };
     let draw_rect = if scale != 1.0 { Rect::from_center_size(rect.center(), rect.size() * scale) } else { rect };
     egui::Area::new(Id::NULL.with(("modal-card", id))).order(egui::Order::Foreground).fixed_pos(rect.min).show(ctx, |ui| {
@@ -82,10 +100,10 @@ pub fn show(ctx: &Context, t: &Theme, id: &'static str, width: f32, add: impl Fn
         if !liquid {
             shadow(&p, rect, 16., 16, 40, 102);
         }
-        crate::phone::player::paint_modal_bg(ui, draw_rect, rad(16.), t);
+        crate::phone::player::paint_modal_bg(ui, draw_rect, rad(if liquid { 34. } else { 16. }), t);
         let start = mark(ui);
         let nh = {
-            let mut c = Card { ui, t, p, l: x0 + PAD, w: width - 2. * PAD, y: rect.min.y + PAD };
+            let mut c = Card { ui, t, p, l: x0 + PAD, w: width - 2. * PAD, y: rect.min.y + PAD, title_end: f32::NAN };
             if liquid {
                 crate::liquid::with_on_glass(true, || add(&mut c));
             } else {
@@ -129,109 +147,99 @@ pub fn enter(ctx: &Context) -> bool {
 }
 
 impl Card<'_> {
-    pub fn title(&mut self, icon_uri: &'static str, text: &str) {
-        let cy = self.y + 11.;
-        icon(self.ui, icon_uri, pos2(self.l + 9., cy), 18., self.t.tx);
-        trunc(&self.p, pos2(self.l + 26., cy), self.w - 26., text, font_w(15., Weight::Bold), self.t.tx);
-        self.y += 22. + 12.;
+    pub fn title(&mut self, _icon: &'static str, text: &str) {
+        let g = self.p.layout(text.into(), font_w(21., Weight::Bold), self.t.tx, self.w);
+        let h = g.size().y;
+        self.p.galley(pos2(self.l, self.y), g, self.t.tx);
+        self.y += h + 14.;
+        self.title_end = self.y;
     }
 
     /// Wrapped paragraph; `strong` for the main message, otherwise a quieter hint.
     pub fn text(&mut self, text: &str, strong: bool) {
-        let (size, col) = if strong { (13., self.t.tm) } else { (12., self.t.tf) };
+        if self.y == self.title_end {
+            self.y -= 8.;
+        }
+        let (size, col) = if strong { (14., self.t.tm) } else { (13., self.t.tf) };
         let g = self.p.layout(text.into(), font(size), col, self.w);
         let h = g.size().y;
         self.p.galley(pos2(self.l, self.y), g, col);
-        self.y += h + 12.;
+        self.y += h + 14.;
     }
 
-    /// Captioned single-line field that takes focus as soon as the dialog opens.
+    /// Single-line field that takes focus as soon as the dialog opens. An empty `caption` takes no space.
     pub fn field(&mut self, id: &'static str, caption: &str, text: &mut String, hint: &str) {
-        label(&self.p, self.t, pos2(self.l, self.y + 6.), self.w, caption);
-        self.y += 14.;
-        let r = Rect::from_min_size(pos2(self.l, self.y), vec2(self.w, 36.));
+        if !caption.is_empty() {
+            label(&self.p, self.t, pos2(self.l, self.y + 6.), self.w, caption);
+            self.y += 14.;
+        }
+        let r = Rect::from_min_size(pos2(self.l, self.y), vec2(self.w, 46.));
         let fid = self.ui.scope_id().with(id);
         let field_bg = if crate::liquid::is_on_glass() {
             crate::liquid::SurfaceColors::glass_fill(self.t.dark as u8 as f32)
-        } else if crate::phone::player::has_backdrop(self.ui.ctx()) {
-            self.t.tx.gamma_multiply(0.08)
         } else {
-            self.t.s1
+            self.t.tx.gamma_multiply(0.1)
         };
-        self.p.rect_filled(r, rad(10.), field_bg);
+        let round = rad(if crate::glass::liquid_on() { 23. } else { 12. });
+        self.p.rect_filled(r, round, field_bg);
         let focused = self.ui.memory(|m| m.has_focus(fid));
         if focused {
-            self.p.rect_stroke(r, rad(10.), egui::Stroke::new(2., self.t.ax), egui::StrokeKind::Inside);
+            self.p.rect_stroke(r, round, egui::Stroke::new(2., self.t.ax), egui::StrokeKind::Inside);
         }
-        let inner = r.shrink2(vec2(12., 0.));
-        let te = self.ui.put(inner, egui::TextEdit::singleline(text).id(fid).frame(egui::Frame::NONE).font(font(13.)).align(Align2::LEFT_CENTER)
+        let inner = r.shrink2(vec2(18., 0.));
+        let te = self.ui.put(inner, egui::TextEdit::singleline(text).id(fid).frame(egui::Frame::NONE).font(font(15.)).align(Align2::LEFT_CENTER)
             .hint_text(egui::RichText::new(hint).color(self.t.tm)).desired_width(inner.width()));
         crate::phone::ime::bind(self.ui.ctx(), &te, text);
         if !focused {
             te.request_focus();
         }
-        self.y += 36. + 12.;
+        self.y += 46. + 14.;
     }
 
-    /// Right-aligned Cancel and confirm buttons. Returns `Some(true)` to confirm, `Some(false)` to cancel.
+    fn filled(&mut self, key: &str, r: Rect, text: &str, kind: Kind, enabled: bool) -> bool {
+        let hit = press(self.ui, key, r);
+        let (bg, fg) = fill(self.t, kind);
+        let (body, radius, scale) = if crate::glass::liquid_on() {
+            let gel = crate::liquid::PressEffect::update(self.ui, &hit, if enabled { 1.0 } else { 0.0 });
+            (gel.rect, gel.rect.height() * 0.5, gel.scale)
+        } else {
+            (r, 12., 1.)
+        };
+        let k = if !enabled { 0.45 } else if hit.hovered() { 0.88 } else { 1. };
+        self.p.rect_filled(body, rad(radius), bg.gamma_multiply(k));
+        self.p.text(body.center(), Align2::CENTER_CENTER, text, font_w(14. * scale, Weight::Semi), fg.gamma_multiply(if enabled { 1. } else { 0.45 }));
+        enabled && hit.clicked()
+    }
+
+    /// Cancel as plain text on the left, the confirm button filling the rest. Returns `Some(true)` to confirm, `Some(false)` to cancel.
     pub fn actions(&mut self, confirm: &str, kind: Kind, enabled: bool) -> Option<bool> {
-        let (t, mut out) = (self.t, None);
-        let f = font_w(13., Weight::Semi);
-        let h = |s: &str| text_w(&self.p, s, f.clone()) + 28.;
-        let (cw, ow) = (h("Cancel"), h(confirm));
-        let ok = Rect::from_min_size(pos2(self.l + self.w - ow, self.y), vec2(ow, 32.));
-        let no = Rect::from_min_size(pos2(ok.min.x - 8. - cw, self.y), vec2(cw, 32.));
-        if btn(self.ui, t, "m-cancel", no, "Cancel", false) {
+        self.y += 6.;
+        let mut out = None;
+        // Wider than its text on both sides, the text itself on the card's left edge.
+        let cw = text_w(&self.p, "Cancel", font_w(14., Weight::Semi)) + 32.;
+        let no = Rect::from_min_size(pos2(self.l - 16., self.y), vec2(cw, BTN_H));
+        let hit = press(self.ui, "m-cancel", no);
+        let scale = if crate::glass::liquid_on() { crate::liquid::PressEffect::update(self.ui, &hit, 1.0).scale } else { 1. };
+        let col = if hit.hovered() { self.t.tx } else { self.t.tm };
+        self.p.text(no.center(), Align2::CENTER_CENTER, "Cancel", font_w(14. * scale, Weight::Semi), col);
+        if hit.clicked() {
             out = Some(false);
         }
-        if crate::glass::liquid_on() {
-            let hit = press(self.ui, "m-ok", ok);
-            let gel = crate::liquid::PressEffect::update(self.ui, &hit, if enabled { 1.0 } else { 0.0 });
-            let body = gel.rect;
-            let (bg, fg) = match kind {
-                Kind::Primary => (t.tx, t.s0),
-                Kind::Danger => (Color32::from_rgb(0xc6, 0x28, 0x28), Color32::WHITE),
-            };
-            let k = if !enabled { 0.4 } else if hit.hovered() { 0.88 } else { 1. };
-            self.p.rect_filled(body, rad(body.height() * 0.5), bg.gamma_multiply(k));
-            self.p.text(body.center(), Align2::CENTER_CENTER, confirm, font_w(13. * gel.scale, Weight::Semi), fg.gamma_multiply(if enabled { 1. } else { 0.6 }));
-            if enabled && hit.clicked() {
-                out = Some(true);
-            }
-        } else {
-            let hit = press(self.ui, "m-ok", ok);
-            let (bg, fg) = match kind {
-                Kind::Primary => (t.tx, t.s0),
-                Kind::Danger => (Color32::from_rgb(0xc6, 0x28, 0x28), Color32::WHITE),
-            };
-            let k = if !enabled { 0.4 } else if hit.hovered() { 0.88 } else { 1. };
-            self.p.rect_filled(ok, rad(10.), bg.gamma_multiply(k));
-            self.p.text(ok.center(), Align2::CENTER_CENTER, confirm, f, fg.gamma_multiply(if enabled { 1. } else { 0.6 }));
-            if enabled && hit.clicked() {
-                out = Some(true);
-            }
+        let ok = Rect::from_min_max(pos2(no.max.x + 4., self.y), pos2(self.l + self.w, self.y + BTN_H));
+        if self.filled("m-ok", ok, confirm, kind, enabled) {
+            out = Some(true);
         }
-        self.y += 32.;
+        self.y += BTN_H;
         out
     }
 
-    /// One right-aligned primary button, for dialogs with nothing to cancel; true when pressed.
+    /// One full-width primary button, for dialogs with nothing to cancel; true when pressed.
     pub fn done(&mut self, label: &str) -> bool {
-        let f = font_w(13., Weight::Semi);
-        let w = text_w(&self.p, label, f.clone()) + 28.;
-        let r = Rect::from_min_size(pos2(self.l + self.w - w, self.y), vec2(w, 32.));
-        let hit = press(self.ui, "m-done", r);
-        if crate::glass::liquid_on() {
-            let gel = crate::liquid::PressEffect::update(self.ui, &hit, 1.0);
-            let body = gel.rect;
-            self.p.rect_filled(body, rad(body.height() * 0.5), self.t.tx.gamma_multiply(if hit.hovered() { 0.88 } else { 1. }));
-            self.p.text(body.center(), Align2::CENTER_CENTER, label, font_w(13. * gel.scale, Weight::Semi), self.t.s0);
-        } else {
-            self.p.rect_filled(r, rad(10.), self.t.tx.gamma_multiply(if hit.hovered() { 0.88 } else { 1. }));
-            self.p.text(r.center(), Align2::CENTER_CENTER, label, f, self.t.s0);
-        }
-        self.y += 32.;
-        hit.clicked()
+        self.y += 6.;
+        let r = Rect::from_min_size(pos2(self.l, self.y), vec2(self.w, BTN_H));
+        let hit = self.filled("m-done", r, label, Kind::Primary, true);
+        self.y += BTN_H;
+        hit
     }
 
     /// A QR code on the left with numbered steps beside it, vertically centred.
@@ -267,14 +275,14 @@ impl Card<'_> {
         } else {
             self.t.s1
         };
-        self.p.rect_filled(r, rad(10.), bg);
+        self.p.rect_filled(r, rad(12.), bg);
         self.p.galley(pos2(r.min.x + 12., r.center().y - g.size().y / 2.), g, self.t.tm);
         let b = Rect::from_center_size(pos2(r.max.x - 6. - bw / 2., r.center().y), vec2(bw, 32.));
-        self.y += h + 12.;
+        self.y += h + 14.;
         btn(self.ui, self.t, key, b, "Copy", false)
     }
 
-    /// Live status on the left (a dot, pulsing while `busy`, and its text) and a primary button on the right; true when pressed.
+    /// Live status (a dot, pulsing while `busy`, and its text) with a primary button under it; true when pressed.
     pub fn status_done(&mut self, dot: Color32, text: &str, busy: bool, label: &str) -> bool {
         let a = if busy {
             self.ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
@@ -282,10 +290,10 @@ impl Card<'_> {
         } else {
             1.
         };
-        let cy = self.y + 16.;
-        let bw = text_w(&self.p, label, font_w(13., Weight::Semi)) + 28.;
+        let cy = self.y + 8.;
         self.p.circle_filled(pos2(self.l + 5., cy), 4., dot.gamma_multiply(a));
-        trunc(&self.p, pos2(self.l + 16., cy), self.w - 16. - bw - 12., text, font(12.), self.t.tm);
+        trunc(&self.p, pos2(self.l + 16., cy), self.w - 16., text, font(13.), self.t.tm);
+        self.y += 20.;
         self.done(label)
     }
 
@@ -306,6 +314,56 @@ impl Card<'_> {
         let r = Rect::from_min_size(pos2(self.l, self.y), vec2(self.w, h));
         let mut ui = self.ui.new_child(egui::UiBuilder::new().max_rect(r));
         egui::ScrollArea::vertical().max_height(h).auto_shrink([false, false]).show(&mut ui, add);
-        self.y += h + 12.;
+        self.y += h + 14.;
+    }
+}
+
+/// What a phone sheet is about: `live` while it is being asked, the last one while the sheet slides away.
+pub fn kept<T: Clone + Send + Sync + 'static>(ctx: &Context, id: &'static str, live: Option<T>) -> Option<T> {
+    let key = Id::NULL.with(("modal-kept", id));
+    match live {
+        Some(v) => {
+            ctx.data_mut(|d| d.insert_temp(key, v.clone()));
+            Some(v)
+        }
+        None if crate::phone::sheet::visible(ctx, id) => ctx.data(|d| d.get_temp(key)),
+        None => None,
+    }
+}
+
+/// [`Card::field`] in a phone sheet; `focus` on the frame it opens. True when the keyboard's Enter submits it.
+pub fn sheet_field(ui: &mut Ui, t: &Theme, text: &mut String, hint: &str, focus: bool) -> bool {
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 48.), egui::Sense::hover());
+    let fid = ui.scope_id().with("sheet-field");
+    let round = rad(if crate::glass::liquid_on() { 24. } else { 12. });
+    ui.painter().rect_filled(r, round, t.tx.gamma_multiply(0.1));
+    if ui.memory(|m| m.has_focus(fid)) {
+        ui.painter().rect_stroke(r, round, egui::Stroke::new(2., t.ax), egui::StrokeKind::Inside);
+    }
+    let inner = r.shrink2(vec2(18., 0.));
+    let te = ui.put(inner, egui::TextEdit::singleline(text).id(fid).frame(egui::Frame::NONE).font(font(16.)).text_color(t.tx).align(Align2::LEFT_CENTER)
+        .hint_text(egui::RichText::new(hint).color(t.tm)).desired_width(inner.width()));
+    crate::phone::ime::bind(ui.ctx(), &te, text);
+    if focus {
+        te.request_focus();
+    }
+    te.lost_focus() && enter(ui.ctx())
+}
+
+/// [`Card::actions`] in a phone sheet.
+pub fn sheet_actions(ui: &mut Ui, t: &Theme, confirm: &str, kind: Kind, enabled: bool) -> Option<bool> {
+    ui.add_space(8.);
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 52.), egui::Sense::hover());
+    let cw = text_w(ui.painter(), "Cancel", font_w(15., Weight::Semi)) + 32.;
+    let no = Rect::from_min_size(pos2(r.min.x - 12., r.min.y), vec2(cw, r.height()));
+    let ok = Rect::from_min_max(pos2(no.max.x + 4., r.min.y), r.max);
+    let (bg, fg) = fill(t, kind);
+    let k = if enabled { 1. } else { 0.45 };
+    let cancel = crate::phone::sheet::button(ui, "Cancel", Color32::TRANSPARENT, t.tm, no);
+    let go = crate::phone::sheet::button(ui, confirm, bg.gamma_multiply(k), fg.gamma_multiply(k), ok);
+    if go && enabled {
+        Some(true)
+    } else {
+        cancel.then_some(false)
     }
 }

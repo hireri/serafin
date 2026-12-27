@@ -1,5 +1,5 @@
-//! Phone UI: settings. Mockup: `MAIN` (the list), `PG` (pages), `setPage` / `ovPush` / `ovBack`. The rows of every page are the desktop builders of `settings.rs`
-//! laid out narrow (`App::phone_body`); this file is the chrome: large title that folds into a sticky bar, the search field, the push navigation and the sheets.
+//! Phone UI: settings. The rows of every page are the desktop builders of `settings.rs`
+//! laid out narrow (`App::settings_body`); this file is the chrome: large title that folds into a sticky bar, the search field, the push navigation and the sheets.
 
 use super::layout::screen;
 use super::liquid::{self, MaterialKind};
@@ -7,7 +7,7 @@ use super::nav::Nav;
 use super::scroll;
 use crate::app::App;
 use crate::gfx::{font, font_w, held, icon, icon_scaled, press, rad, trunc, Weight};
-use crate::settings::{Cat, Tab};
+use crate::settings::{Tab, BADGE_INK};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, Id, Rect, ScrollArea, Ui};
 use std::cell::RefCell;
 
@@ -28,11 +28,13 @@ fn row_rad(i: usize, len: usize, r: u8) -> egui::CornerRadius {
 
 #[derive(Default)]
 struct St {
-    nav: Nav<Cat>,
+    nav: Nav<Tab>,
     q: String,
     dev: bool,
     /// A row of the list was tapped; pushed once the nav stack is back in `st`.
-    go: Option<Cat>,
+    go: Option<Tab>,
+    /// A page closes itself (a server was added).
+    up: bool,
     swipe: Option<f32>,
 }
 
@@ -51,8 +53,13 @@ pub(crate) fn set_swipe(swipe: Option<f32>) {
 }
 
 /// Pushes a settings category onto the phone settings navigation stack.
-pub fn push(cat: Cat) {
+pub fn push(cat: Tab) {
     ST.with(|s| s.borrow_mut().go = Some(cat));
+}
+
+/// Closes the open page.
+pub fn pop() {
+    ST.with(|s| s.borrow_mut().up = true);
 }
 
 /// Android back: pops a page. False when settings itself should close.
@@ -61,29 +68,42 @@ pub fn back(app: &mut App) -> bool {
     ST.with(|s| s.borrow_mut().nav.back())
 }
 
-/// (icon, title, destination) of the list: the desktop tabs in their order, then About.
-const MAIN: [&[(&str, &str, Cat)]; 2] = [
-    &[(icon!("sliders"), "General", Cat::Tab(Tab::General)), (icon!("star"), "Appearance", Cat::Tab(Tab::Appearance)), (icon!("play"), "Playback", Cat::Tab(Tab::Playback)), (icon!("lib"), "Library", Cat::Tab(Tab::Library)), (icon!("dir"), "Sources & storage", Cat::Tab(Tab::Storage)), (icon!("macct"), "Accounts & sharing", Cat::Tab(Tab::Accounts)), (icon!("lock"), "Privacy & data", Cat::Tab(Tab::Privacy))],
-    &[(icon!("qmark"), "About", Cat::About)],
-];
-
 /// Row `i` of `len` in a rounded `card`: icon, title, a quiet value and a chevron. True when tapped.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn nav_row(ui: &Ui, t: &crate::theme::Theme, card: Rect, i: usize, len: usize, ic: &'static str, title: &str, value: &str) -> bool {
-    let r = Rect::from_min_size(pos2(card.min.x, card.min.y + i as f32 * 60.), vec2(card.width(), 60.));
+    list_row(ui, t, card, i, len, (ic, None), title, "", value)
+}
+
+/// `nav_row` with a line under the title and the icon on a coloured circle.
+#[allow(clippy::too_many_arguments)]
+fn list_row(ui: &Ui, t: &crate::theme::Theme, card: Rect, i: usize, len: usize, (ic, badge): (&'static str, Option<Color32>), title: &str, sub: &str, value: &str) -> bool {
+    let h = card.height() / len as f32;
+    let r = Rect::from_min_size(pos2(card.min.x, card.min.y + i as f32 * h), vec2(card.width(), h));
     let hit = press(ui, ("settings-nav", i, title), r);
     let k = held(ui, &hit);
     let p = ui.painter();
     if k > 0.001 {
-        p.rect_filled(r, row_rad(i, len, 20), t.tx.gamma_multiply(0.08 * k));
+        p.rect_filled(r, row_rad(i, len, 16), t.tx.gamma_multiply(0.08 * k));
     }
     if i > 0 {
         p.hline((r.min.x + 64.)..=r.max.x, r.min.y, egui::Stroke::new(1., t.s2));
     }
     let tile = Rect::from_center_size(pos2(r.min.x + 16. + 18., r.center().y), vec2(36., 36.));
-    p.rect_filled(tile, rad(11.), t.s3);
-    icon(ui, ic, tile.center(), 20., t.tx);
-    trunc(p, pos2(tile.max.x + 14., r.center().y), r.width() - 64. - 40. - if value.is_empty() { 0. } else { 90. }, title, font_w(16., Weight::Medium), t.tx);
+    match badge {
+        Some(c) => {
+            p.circle_filled(tile.center(), 17., c);
+            icon(ui, ic, tile.center(), 19., BADGE_INK);
+        }
+        None => {
+            p.rect_filled(tile, rad(11.), t.s3);
+            icon(ui, ic, tile.center(), 20., t.tx);
+        }
+    }
+    let (w, dy) = (r.width() - 64. - 40. - if value.is_empty() { 0. } else { 90. }, if sub.is_empty() { 0. } else { 10. });
+    trunc(p, pos2(tile.max.x + 14., r.center().y - dy), w, title, font_w(16., Weight::Medium), t.tx);
+    if !sub.is_empty() {
+        trunc(p, pos2(tile.max.x + 14., r.center().y + 11.), w, sub, font(13.), t.tm);
+    }
     if !value.is_empty() {
         p.text(pos2(r.max.x - 40., r.center().y), Align2::RIGHT_CENTER, value, font(15.), t.tm);
     }
@@ -107,7 +127,7 @@ impl App {
         let mut st = ST.with(|s| std::mem::take(&mut *s.borrow_mut()));
         if !std::mem::replace(&mut st.dev, true) {
             if let Some(c) = std::env::var("SERAFIN_PHONE_SETTINGS").ok().filter(|c| !c.is_empty()) {
-                if let Some(c) = Tab::BAR.map(Cat::Tab).into_iter().chain([Cat::About]).find(|k| k.title().to_lowercase().starts_with(&c.to_lowercase())) {
+                if let Some(c) = Tab::ALL.into_iter().find(|k| k.title().to_lowercase().starts_with(&c.to_lowercase())) {
                     st.nav.push(c);
                 }
             }
@@ -126,11 +146,11 @@ impl App {
             }
         });
         st.nav = nav;
-        if let Some(c) = ST.with(|s| s.borrow_mut().go.take()).or_else(|| st.go.take()) {
+        if let Some(c) = ST.with(|s| s.borrow_mut().go.take()).or_else(|| st.go.take()).filter(|c| st.nav.top() != Some(c)) {
             st.nav.push(c);
             ctx.request_repaint();
         }
-        if pop {
+        if pop | ST.with(|s| std::mem::take(&mut s.borrow_mut().up)) {
             st.nav.pop();
         }
         self.phone_pick(ui);
@@ -141,7 +161,7 @@ impl App {
     }
 
     /// One screen of the push navigation: the list when `cat` is unset, else that category's page. True when its back button was pressed.
-    fn settings_screen(&mut self, ui: &mut Ui, rect: Rect, cat: Option<Cat>, st: &mut St) -> bool {
+    fn settings_screen(&mut self, ui: &mut Ui, rect: Rect, cat: Option<Tab>, st: &mut St) -> bool {
         let t = self.t;
         let ctx = ui.ctx().clone();
         let id = Id::unique(("phone-settings-page", cat));
@@ -157,10 +177,10 @@ impl App {
             ui.spacing_mut().item_spacing = vec2(0., 0.);
             let (_, virt) = ui.allocate_space(vec2(rect.width(), h));
             let mut y = virt.min.y + BAR_H;
-            let title = cat.map_or("Settings", |c| c.title());
+            let title = cat.map_or_else(|| "Settings".into(), |c| self.settings_title(&ctx, c));
             // About opens on the logo and the app's name instead.
-            if cat != Some(Cat::About) {
-                trunc(ui.painter(), pos2(x.0 + 4., y + 22.), x.1 - x.0, title, font_w(34., Weight::Bold), t.tx);
+            if cat != Some(Tab::About) {
+                trunc(ui.painter(), pos2(x.0 + 4., y + 22.), x.1 - x.0, &title, font_w(34., Weight::Bold), t.tx);
                 y += 56.;
             }
             if cat.is_none() {
@@ -168,15 +188,15 @@ impl App {
             }
             match cat {
                 None if st.q.trim().is_empty() => {
-                    for rows in MAIN {
-                        y += 16.;
-                        y = self.list_group(ui, x, y, rows, &mut go);
+                    for rows in Tab::ROOT {
+                        y += 14.;
+                        y = if rows[0] == Tab::Me { self.me_row(ui, x, y, &mut go) } else { self.list_group(ui, x, y, rows, &mut go) };
                     }
                     y += 28.;
                     ui.painter().text(pos2((x.0 + x.1) / 2., y), Align2::CENTER_CENTER, format!("Serafin {} · built in Rust", crate::update::VERSION), font(13.), t.tf);
                     y += 20.;
                 }
-                _ => y += self.phone_body(ui, x, y, cat, &st.q),
+                _ => y += self.settings_body(ui, x, y, cat, &st.q),
             }
             y += super::home::BOTTOM;
             let used = y - virt.min.y;
@@ -207,8 +227,8 @@ impl App {
         let (bx, tx) = super::layout::back_x(&ctx, bar.min.x, 42., 10.);
         if let Some(c) = cat {
             // About's own heading, the app's name, sits lower: it has to be gone first.
-            let p = if c == Cat::About { ((po.state.clamped_offset().y - 210.) / 30.).clamp(0., 1.) } else { p };
-            pt.text(pos2(tx, bar.center().y), Align2::LEFT_CENTER, c.title(), font_w(18., Weight::Bold), t.tx.gamma_multiply(p));
+            let p = if c == Tab::About { ((po.state.clamped_offset().y - 250.) / 40.).clamp(0., 1.) } else { p };
+            pt.text(pos2(tx, bar.center().y), Align2::LEFT_CENTER, self.settings_title(&ctx, c), font_w(18., Weight::Bold), t.tx.gamma_multiply(p));
         } else {
             pt.text(pos2(tx, bar.center().y), Align2::LEFT_CENTER, "Settings", font_w(18., Weight::Bold), t.tx.gamma_multiply(p));
         }
@@ -217,20 +237,34 @@ impl App {
         hit.clicked() || scroll::touch_hold_tap(ui, hit.rect).1
     }
 
-    /// Rounded group of navigation rows; returns the y below it.
-    fn list_group(&self, ui: &mut Ui, x: (f32, f32), y: f32, rows: &[(&'static str, &str, Cat)], go: &mut Option<Cat>) -> f32 {
+    /// The profile, at the top of the list; returns the y below it.
+    fn me_row(&self, ui: &mut Ui, x: (f32, f32), y: f32, go: &mut Option<Tab>) -> f32 {
         let t = self.t;
-        let card = Rect::from_min_size(pos2(x.0, y), vec2(x.1 - x.0, rows.len() as f32 * 60.));
-        ui.painter().rect_filled(card, rad(20.), t.s1);
-        for (i, (ic, title, to)) in rows.iter().enumerate() {
-            let value = match to {
-                Cat::Tab(Tab::Appearance) => ["System", "Light", "Dark"][(self.opts.mode as usize).min(2)],
-                Cat::Tab(Tab::Privacy) if self.private.is_some() => "Private",
-                Cat::About if crate::update::available() => "Update",
-                _ => "",
-            };
-            if nav_row(ui, &t, card, i, rows.len(), ic, title, value) {
-                *go = Some(*to);
+        let r = Rect::from_min_size(pos2(x.0, y), vec2(x.1 - x.0, 80.));
+        let hit = press(ui, "settings-me", r);
+        ui.painter().rect_filled(r, rad(16.), t.s1.lerp_to_gamma(t.tx, 0.08 * held(ui, &hit)));
+        let (pic, name) = (crate::profile::picture_uri(), self.profile_name());
+        self.avatar(ui, pic.as_deref(), pos2(r.min.x + 44., r.center().y), 28., name.as_deref());
+        trunc(ui.painter(), pos2(r.min.x + 86., r.center().y - 11.), r.width() - 126., name.as_deref().unwrap_or("You"), font_w(18., Weight::Semi), t.tx);
+        trunc(ui.painter(), pos2(r.min.x + 86., r.center().y + 12.), r.width() - 126., Tab::Me.hint(), font(13.), t.tm);
+        crate::settings::chev(ui.painter(), pos2(r.max.x - 26., r.center().y), t.tf);
+        if hit.clicked() || scroll::touch_hold_tap(ui, hit.rect).1 {
+            super::gesture::haptic(super::gesture::Haptic::Tick);
+            *go = Some(Tab::Me);
+        }
+        r.max.y
+    }
+
+    /// Rounded group of navigation rows; returns the y below it.
+    fn list_group(&self, ui: &mut Ui, x: (f32, f32), y: f32, rows: &[Tab], go: &mut Option<Tab>) -> f32 {
+        let t = self.t;
+        let card = Rect::from_min_size(pos2(x.0, y), vec2(x.1 - x.0, rows.len() as f32 * 64.));
+        ui.painter().rect_filled(card, rad(16.), t.s1);
+        for (i, tab) in rows.iter().enumerate() {
+            let (ic, c) = tab.badge();
+            let value = if *tab == Tab::About && crate::update::available() { "Update" } else { "" };
+            if list_row(ui, &t, card, i, rows.len(), (ic, Some(c)), tab.title(), tab.hint(), value) {
+                *go = Some(*tab);
             }
         }
         card.max.y

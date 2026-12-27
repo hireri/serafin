@@ -197,8 +197,7 @@ impl App {
             icon(ui, icon!("lock"), c, 9., t.on_ax);
         }
         if r.clicked() {
-            (self.settings_tab, self.settings_q) = (crate::settings::Tab::General, String::new());
-            self.go(Route::Settings);
+            self.open_settings(ui.ctx(), crate::settings::Tab::Me);
         }
     }
 

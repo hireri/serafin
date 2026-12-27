@@ -1,4 +1,4 @@
-//! Phone UI: bottom sheets. 1:1 with the mockup's `sheetOpen` / `sheetList` / `confirmSheet`: scrim .55, radius 28, drag the handle to dismiss.
+//! Phone UI: bottom sheets. 1:1 with the mockup's `sheetOpen` / `sheetList` / `confirmSheet`: scrim .55, radius 28, drag the top to dismiss.
 
 use super::gesture::{haptic, Haptic};
 use super::layout::{metrics, PAD, ROW_H, SHEET_R};
@@ -237,6 +237,9 @@ fn sheet_inner(
 
 /// The drag handle of the sheet at `sheet`.
 pub(super) fn handle(ui: &Ui, sheet: Rect, alpha: f32) {
+    if !crate::glass::liquid_on() {
+        return;
+    }
     let at = pos2(sheet.center().x, sheet.min.y + HANDLE_H / 2.);
     ui.painter().rect_filled(Rect::from_center_size(at, vec2(36., 4.)), 2., Color32::from_white_alpha((64. * alpha) as u8));
 }

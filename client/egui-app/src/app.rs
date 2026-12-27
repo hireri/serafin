@@ -255,6 +255,8 @@ pub struct App {
     pub settings_tab: crate::settings::Tab,
     /// Text in the settings search box.
     pub settings_q: String,
+    /// When the desktop settings window was opened.
+    pub settings_at: Option<f64>,
     /// Language or country list open on the Content tab.
     pub settings_pick: Option<crate::settings::Pick>,
     /// Proxy text fields (server, username, password), seeded from the daemon's settings once they load.
@@ -504,7 +506,7 @@ impl App {
         prefs.opts.apply_globals();
         pl.engine.set_normalize(prefs.opts.normalize);
         pl.engine.set_target(prefs.opts.target_lufs);
-        pl.engine.set_eq(prefs.opts.eq);
+        pl.engine.set_eq(prefs.opts.eq_now());
         crate::data::HIDE_EXPLICIT.store(prefs.opts.hide_explicit, std::sync::atomic::Ordering::Relaxed);
         crate::data::HIDE_VIDEO.store(prefs.opts.hide_video, std::sync::atomic::Ordering::Relaxed);
         let t = Theme::idle(true);
@@ -577,6 +579,7 @@ impl App {
             opts: prefs.opts.clone(),
             settings_tab: Default::default(),
             settings_q: String::new(),
+            settings_at: None,
             settings_pick: None,
             proxy_buf: None,
             video_on: prefs.opts.video,
@@ -884,8 +887,7 @@ impl App {
         };
         if r.double_clicked() {
             self.me_menu = None;
-            (self.settings_tab, self.settings_q) = (crate::settings::Tab::General, String::new());
-            self.go(Route::Settings);
+            self.open_settings(&ctx, crate::settings::Tab::Me);
         } else if r.clicked() {
             if self.me_menu.is_some() {
                 self.me_menu = None;
@@ -902,7 +904,7 @@ impl App {
         }
         let eqb = Rect::from_center_size(pos2(me.min.x - 6. - btn_s * 0.5, cy), vec2(btn_s, btn_s));
         self.eq_btn = eqb;
-        let eq_ink = if self.opts.eq.neutral() { t.tm } else { t.ax };
+        let eq_ink = if self.opts.eq_now().neutral() { t.tm } else { t.ax };
         let r = if liquid {
             let tint = self.eq_open.is_some().then(|| crate::liquid::SurfaceColors::glass_strong_fill(t.dark as u8 as f32));
             crate::liquid::desktop_icon_button(ui, &t, "eq", eqb, icon!("eq"), 18., crate::liquid::MaterialKind::Regular, tint, eq_ink, true)
@@ -1132,8 +1134,7 @@ impl App {
         self.me_menu = None;
         match i {
             0 | 1 | 2 => {
-                (self.settings_tab, self.settings_q) = ([crate::settings::Tab::General, crate::settings::Tab::Accounts, crate::settings::Tab::Help][i], String::new());
-                self.go(Route::Settings);
+                self.open_settings(ctx, [crate::settings::Tab::Me, crate::settings::Tab::Accounts, crate::settings::Tab::Keys][i]);
             }
             _ => self.go(Route::Import),
         }
@@ -1438,10 +1439,7 @@ impl App {
         let was = self.here();
         if l.route == Route::Settings && self.route != Route::Settings {
             // Refetch the daemon's settings each time the page opens.
-            (self.settings_pick, self.proxy_buf, self.lfm_buf, self.settings_q) = (None, None, None, String::new());
-            self.reload_custom();
-            self.data.settings.reset();
-            self.recheck_login = true;
+            self.settings_fresh();
         }
         if l.route == Route::Search && !crate::phone::is_phone() {
             self.submitted = l.query.clone();
@@ -1714,21 +1712,42 @@ impl App {
 
     /// Prompt for a playlist's name: a new one (holding `tracks`, on `source`) or a rename.
     pub(crate) fn name_modal(&mut self, ctx: &Context) {
-        let Some(ask) = self.name_ask.as_mut() else { return };
+        use crate::phone::sheet;
+        const ID: &str = "name-playlist";
+        let phone = crate::phone::is_phone();
+        let shown = if phone { crate::modal::kept(ctx, ID, self.name_ask.clone()) } else { self.name_ask.clone() };
+        let Some(mut ask) = shown else { return };
         let (t, rename) = (&self.t, ask.rename.is_some());
+        let (title, verb) = if rename { ("Rename playlist", "Rename") } else { ("New playlist", "Create") };
         let (mut go, mut cancel) = (false, false);
-        let closed = crate::modal::show(ctx, t, "name-playlist", 340., |c| {
-            c.title(icon!("pl"), if rename { "Rename playlist" } else { "New playlist" });
-            c.field("name", "Name", &mut ask.text, "Playlist name");
-            let ok = !ask.text.trim().is_empty();
-            match c.actions(if rename { "Rename" } else { "Create" }, crate::modal::Kind::Primary, ok) {
-                Some(true) => go = true,
-                Some(false) => cancel = true,
-                None => {}
-            }
-            go |= ok && crate::modal::enter(c.ui.ctx());
-        });
-        let ask = self.name_ask.clone().unwrap_or_default();
+        let mut answer = |a: Option<bool>| match a {
+            Some(true) => go = true,
+            Some(false) => cancel = true,
+            None => {}
+        };
+        let closed = if phone {
+            let (mut open, fresh) = (self.name_ask.is_some(), !sheet::visible(ctx, ID));
+            sheet::sheet(ctx, t, ID, &mut open, |ui| {
+                sheet::title(ui, t, title);
+                let enter = crate::modal::sheet_field(ui, t, &mut ask.text, "Playlist name", fresh);
+                let ok = !ask.text.trim().is_empty();
+                answer(crate::modal::sheet_actions(ui, t, verb, crate::modal::Kind::Primary, ok));
+                answer((ok && enter).then_some(true));
+            });
+            !open
+        } else {
+            crate::modal::show(ctx, t, ID, 340., |c| {
+                c.title(icon!("pl"), title);
+                c.field("name", "", &mut ask.text, "Playlist name");
+                let ok = !ask.text.trim().is_empty();
+                answer(c.actions(verb, crate::modal::Kind::Primary, ok));
+                answer((ok && crate::modal::enter(c.ui.ctx())).then_some(true));
+            })
+        };
+        // Already answered and only sliding away.
+        if self.name_ask.is_none() {
+            return;
+        }
         if go && !ask.text.trim().is_empty() {
             match &ask.rename {
                 Some(id) => self.data.rename_playlist(ctx, id, ask.text.trim().into()),
@@ -1738,9 +1757,7 @@ impl App {
                 }
             }
         }
-        if go || cancel || closed {
-            self.name_ask = None;
-        }
+        self.name_ask = (!(go || cancel || closed)).then_some(ask);
     }
 
     /// An image file dropped on the window becomes the cover of the open cover prompt, else of the page being shown when it can take one.
@@ -1758,18 +1775,38 @@ impl App {
     }
 
     pub(crate) fn delete_modal(&mut self, ctx: &Context) {
-        let Some((id, label, source)) = self.delete_ask.clone() else { return };
+        use crate::phone::sheet;
+        const ID: &str = "delete-playlist";
+        let phone = crate::phone::is_phone();
+        let shown = if phone { crate::modal::kept(ctx, ID, self.delete_ask.clone()) } else { self.delete_ask.clone() };
+        let Some((id, label, source)) = shown else { return };
         let t = &self.t;
+        // The label is the quoted title, or "This playlist" when the library doesn't have it.
+        let title = format!("Delete {}?", if label.starts_with('“') { &label } else { "this playlist" });
         let mut answer = None;
-        let closed = crate::modal::show(ctx, t, "delete-playlist", 340., |c| {
-            c.title(icon!("mtrash"), "Delete playlist?");
-            c.text(&format!("{label} will be permanently deleted from {source}. This can't be undone."), true);
-            c.text("Hold Shift to skip this prompt.", false);
-            answer = c.actions("Delete", crate::modal::Kind::Danger, true);
-            if crate::modal::enter(c.ui.ctx()) {
-                answer = Some(true);
-            }
-        });
+        let closed = if phone {
+            let mut open = self.delete_ask.is_some();
+            sheet::sheet(ctx, t, ID, &mut open, |ui| {
+                sheet::title(ui, t, &title);
+                sheet::message(ui, t, &format!("It will be deleted from {source} too. This can't be undone."), 15.);
+                answer = crate::modal::sheet_actions(ui, t, "Delete", crate::modal::Kind::Danger, true);
+            });
+            !open
+        } else {
+            crate::modal::show(ctx, t, ID, 340., |c| {
+                c.title(icon!("mtrash"), &title);
+                c.text(&format!("It will be deleted from {source}. This can't be undone."), true);
+                c.text("Hold Shift to skip this prompt.", false);
+                answer = c.actions("Delete", crate::modal::Kind::Danger, true);
+                if crate::modal::enter(c.ui.ctx()) {
+                    answer = Some(true);
+                }
+            })
+        };
+        // Already answered and only sliding away.
+        if self.delete_ask.is_none() {
+            return;
+        }
         if answer == Some(true) {
             self.delete_now(ctx, &id);
         }
@@ -2042,7 +2079,7 @@ impl App {
             self.set_immersive(ctx, !self.im.on);
         }
         // Escape closes whatever floats on top first; only then does it leave fullscreen.
-        if self.im.on && self.ctx_menu.is_none() && self.palette.is_none() && self.party_open.is_none() && self.pl_pick.is_none() && self.name_ask.is_none() && self.delete_ask.is_none() && hit(Modifiers::NONE, Key::Escape) {
+        if self.im.on && self.settings_at.is_none() && self.ctx_menu.is_none() && self.palette.is_none() && self.party_open.is_none() && self.pl_pick.is_none() && self.name_ask.is_none() && self.delete_ask.is_none() && hit(Modifiers::NONE, Key::Escape) {
             self.set_immersive(ctx, false);
         }
         if bare(Key::Space) {
@@ -2407,6 +2444,7 @@ impl eframe::App for App {
         self.playlist_picker(&ctx);
         self.name_modal(&ctx);
         self.link_modal(&ctx);
+        self.settings_window(&ctx);
         self.dropped_cover(&ctx);
         // Last, so nothing drawn above can cover the edges.
         if self.opts.custom_titlebar && !ctx.input(|i| i.viewport().maximized.unwrap_or(false) || i.viewport().fullscreen.unwrap_or(false)) {

@@ -1,0 +1,185 @@
+//! Settings on a computer: a window over the app, the list of pages with its search on the left and the open page on the right.
+
+use crate::app::App;
+use crate::gfx::*;
+use crate::settings::{Tab, BADGE_INK};
+use eframe::egui::{self, pos2, vec2, Align2, Color32, Context, Id, Key, Modifiers, Rect, ScrollArea, Sense, Ui};
+
+const SIDE: f32 = 232.;
+const HEAD: f32 = 60.;
+
+impl App {
+    pub(crate) fn settings_window(&mut self, ctx: &Context) {
+        let Some(t0) = self.settings_at else { return };
+        let t = self.t;
+        let liquid = crate::glass::liquid_on();
+        let k = if reduced_motion() { 1. } else { ease_out((((ctx.input(|i| i.time) - t0) / 0.16) as f32).min(1.)) };
+        if k < 1. {
+            ctx.request_repaint();
+        }
+        let scr = ctx.content_rect();
+        let size = vec2(840f32.min(scr.width() - 32.), 690f32.min(scr.height() - 32.)).round();
+        let rect = Rect::from_min_size((scr.center() - size / 2. + vec2(0., 8. * (1. - k))).round(), size);
+        let (route, float_id) = (self.route, Id::unique("settings-floats"));
+
+        egui::Area::new(Id::unique("settings-scrim")).order(egui::Order::Foreground).fixed_pos(scr.min).show(ctx, |ui| {
+            ui.allocate_rect(scr, Sense::click_and_drag());
+            ui.painter().rect_filled(scr, 0., Color32::from_black_alpha((if liquid { 55. } else { 110. } * k) as u8));
+        });
+        egui::Area::new(Id::unique("settings-window")).order(egui::Order::Foreground).fixed_pos(rect.min).show(ctx, |ui| {
+            ui.set_opacity(k);
+            ui.allocate_rect(rect, Sense::click_and_drag());
+            let side = rect.with_max_x(rect.min.x + SIDE);
+            if liquid {
+                crate::phone::player::paint_modal_bg(ui, rect, rad(26.), &t);
+                // One sheet of glass; what lies on it is a plain see-through fill.
+                let d = t.dark as u8 as f32;
+                let soft = crate::liquid::SurfaceColors::glass_fill(d);
+                (self.t.s1, self.t.s2, self.t.s3) = (soft, soft, crate::liquid::SurfaceColors::glass_strong_fill(d));
+            } else {
+                shadow(&ui.painter().clone().with_clip_rect(scr), rect, 16., 24, 60, 130);
+                ui.painter().rect_filled(rect, rad(16.), t.s1);
+                ui.painter().rect_filled(side, egui::CornerRadius { nw: 16, sw: 16, ne: 0, se: 0 }, t.s0);
+                ui.painter().rect_stroke(rect, rad(16.), egui::Stroke::new(1., t.edge()), egui::StrokeKind::Inside);
+            }
+            crate::liquid::with_on_glass(liquid, || {
+                ui.painter().vline(side.max.x, rect.y_range(), egui::Stroke::new(1., t.edge()));
+                self.settings_side(ui, side);
+                self.settings_pane(ui, rect.with_min_x(side.max.x + 1.));
+            });
+            self.t = t;
+        });
+
+        // Esc and a press outside go to whatever is open on top first.
+        let floats = crate::modal::popups(ctx) + self.link.is_some() as usize;
+        let was = ctx.data(|d| d.get_temp::<(usize, bool)>(float_id)).unwrap_or_default();
+        let typing = ctx.memory(|m| m.focused()).is_some();
+        ctx.data_mut(|d| d.insert_temp(float_id, (floats, typing)));
+        crate::modal::popup(ctx, rect);
+        let mut close = self.route != route;
+        if floats == 0 && was.0 == 0 && k >= 1. {
+            if !was.1 && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) && self.settings_pick.take().is_none() {
+                close = true;
+            }
+            close |= ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !rect.contains(p)));
+        }
+        if close {
+            self.settings_at = None;
+            ctx.data_mut(|d| d.remove_temp::<(usize, bool)>(float_id));
+        }
+    }
+
+    /// The search field and the list of pages.
+    fn settings_side(&mut self, ui: &mut Ui, side: Rect) {
+        let t = self.t;
+        let field = Rect::from_min_size(side.min + vec2(12., 12.), vec2(side.width() - 24., 36.));
+        let sid = Id::unique("settings-window-search");
+        ui.painter().rect_filled(field, rad(if crate::glass::liquid_on() { 18. } else { 12. }), t.s2);
+        icon(ui, icon!("search"), pos2(field.min.x + 19., field.center().y), 15., t.tm);
+        let edit = Rect::from_min_max(pos2(field.min.x + 36., field.min.y), pos2(field.max.x - 30., field.max.y));
+        let hint = egui::RichText::new("Search settings").font(font(13.)).color(t.tm);
+        ui.put(edit, egui::TextEdit::singleline(&mut self.settings_q).id(sid).frame(egui::Frame::NONE).font(font(13.)).hint_text(hint).align(Align2::LEFT_CENTER).desired_width(edit.width()));
+        if !self.settings_q.is_empty() {
+            let b = Rect::from_center_size(pos2(field.max.x - 18., field.center().y), vec2(24., 24.));
+            let hit = press(ui, "settings-window-clear", b);
+            icon(ui, icon!("x"), b.center(), 13., if hit.hovered() { t.tx } else { t.tm });
+            if hit.clicked() {
+                self.settings_q.clear();
+            }
+        }
+
+        let area = Rect::from_min_max(pos2(side.min.x, field.max.y + 8.), side.max - vec2(0., 8.));
+        let root = std::iter::successors(Some(self.settings_tab), |t| t.parent()).last().unwrap_or_default();
+        let searching = !self.settings_q.trim().is_empty();
+        let mut lui = App::region(ui, area);
+        ScrollArea::vertical().id_salt("settings-list").auto_shrink(false).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(&mut lui, |ui| {
+            ui.spacing_mut().item_spacing = vec2(0., 0.);
+            for (g, group) in Tab::ROOT.iter().enumerate() {
+                if g > 0 {
+                    ui.add_space(10.);
+                }
+                for &tab in *group {
+                    let me = tab == Tab::Me;
+                    let (r, resp) = ui.allocate_exact_size(vec2(area.width(), if me { 52. } else { 38. }), Sense::click());
+                    let r = r.shrink2(vec2(8., 1.));
+                    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                    let on = ui.ctx().calm_bool_ease(Id::unique(("settings-side", tab)), tab == root && !searching, 0.16, ease_out);
+                    let hot = ui.ctx().calm_bool_ease(Id::unique(("settings-side-hot", tab)), resp.hovered(), 0.12, ease_out);
+                    ui.painter().rect_filled(r, rad(10.), t.s3.gamma_multiply(on.max(hot * 0.5)));
+                    let x = if me {
+                        let (pic, name) = (crate::profile::picture_uri(), self.profile_name());
+                        self.avatar(ui, pic.as_deref(), pos2(r.min.x + 25., r.center().y), 17., name.as_deref());
+                        r.min.x + 52.
+                    } else {
+                        let (ic, c) = tab.badge();
+                        let at = pos2(r.min.x + 21., r.center().y);
+                        ui.painter().circle_filled(at, 13., c);
+                        icon(ui, ic, at, 14., BADGE_INK);
+                        r.min.x + 44.
+                    };
+                    let name = if me { self.profile_name().unwrap_or_else(|| "You".into()) } else { tab.title().into() };
+                    trunc(ui.painter(), pos2(x, r.center().y), r.max.x - x - 10., &name, font_w(13.5, if me { Weight::Semi } else { Weight::Medium }), t.tx);
+                    if tab == Tab::About && crate::update::available() {
+                        ui.painter().circle_filled(pos2(r.max.x - 14., r.center().y), 4., t.ax);
+                    }
+                    if resp.clicked() {
+                        (self.settings_tab, self.settings_pick) = (tab, None);
+                        self.settings_q.clear();
+                    }
+                }
+            }
+        });
+    }
+
+    /// The open page under its title.
+    fn settings_pane(&mut self, ui: &mut Ui, pane: Rect) {
+        let t = self.t;
+        let (tab, q) = (self.settings_tab, self.settings_q.trim().to_string());
+        let close = Rect::from_center_size(pos2(pane.max.x - 32., pane.min.y + 30.), vec2(36., 36.));
+        let hit = press(ui, "settings-window-close", close);
+        ui.painter().circle_filled(close.center(), 16., if hit.hovered() { t.s3 } else { t.s2 });
+        icon(ui, icon!("x"), close.center(), 15., t.tx);
+        if hit.clicked() {
+            self.settings_at = None;
+        }
+        if let (Some(which), true) = (self.settings_pick, q.is_empty()) {
+            return self.picker(ui, pane, which);
+        }
+
+        let mut x = pane.min.x + 26.;
+        if let (Some(_), true) = (tab.parent(), q.is_empty()) {
+            let b = Rect::from_center_size(pos2(pane.min.x + 34., pane.min.y + 30.), vec2(32., 32.));
+            let hit = press(ui, "settings-window-back", b);
+            if hit.hovered() {
+                ui.painter().circle_filled(b.center(), 16., t.s3);
+            }
+            icon(ui, icon!("back"), b.center(), 18., t.tx);
+            if hit.clicked() {
+                self.settings_leave();
+            }
+            x = b.max.x + 8.;
+        }
+        let title = if !q.is_empty() { "Search".into() } else if tab == Tab::Me { "Overview".into() } else { self.settings_title(ui.ctx(), tab) };
+        trunc(ui.painter(), pos2(x, pane.min.y + 30.), close.min.x - x - 12., &title, font_w(20., Weight::Bold), t.tx);
+
+        let key = if q.is_empty() { Some(tab) } else { None };
+        let area = Rect::from_min_max(pos2(pane.min.x, pane.min.y + HEAD), pane.max - vec2(0., 1.));
+        let mut lui = App::region(ui, area);
+        let id = Id::unique(("settings-window-page", key));
+        let seen = Id::unique("settings-window-seen");
+        let t1 = ui.input(|i| i.time);
+        let (was, since) = ui.data(|d| d.get_temp::<(Option<Tab>, f64)>(seen)).unwrap_or((key, 0.));
+        let since = if was == key { since } else { t1 };
+        ui.data_mut(|d| d.insert_temp(seen, (key, since)));
+        let k = if reduced_motion() { 1. } else { ease_out((((t1 - since) / 0.16) as f32).clamp(0., 1.)) };
+        if k < 1. {
+            ui.ctx().request_repaint();
+        }
+        ScrollArea::vertical().id_salt(id).auto_shrink(false).show(&mut lui, |ui| {
+            ui.multiply_opacity(0.2 + 0.8 * k);
+            let top = ui.cursor().min.y;
+            let used = self.settings_body(ui, (area.min.x + 24., area.max.x - 24.), top + 2., key, &q);
+            ui.allocate_space(vec2(area.width(), used + 26.));
+        });
+    }
+}

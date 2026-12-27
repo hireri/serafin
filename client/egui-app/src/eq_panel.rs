@@ -1,7 +1,7 @@
 //! The equalizer popup under the titlebar: a preset picker, ten faders drawn over the filters' real response, and the effects.
 
 use crate::app::App;
-use crate::eq::{Eq, BANDS, FREQS, PRESETS, RANGE};
+use crate::eq::{Eq, Tone, BANDS, FREQS, PRESETS, RANGE};
 use crate::gfx::*;
 use crate::modal;
 use crate::party::{btn, label};
@@ -10,6 +10,11 @@ use eframe::egui::{self, pos2, vec2, Align2, Context, Id, Key, Modifiers, Rect, 
 
 const W: f32 = 620.;
 const PAD: f32 = 20.;
+const SIMPLE_W: f32 = 392.;
+/// Simple mode's header with its gap, the bass row, and the link to the advanced controls with the bottom margin.
+const HEAD_H: f32 = 72.;
+const ROW_H: f32 = 44.;
+const HINT_H: f32 = 52.;
 const FADERS_H: f32 = 210.;
 /// Height of the preset strip, with its gap, between the header and the faders.
 const STRIP: f32 = 96.;
@@ -28,10 +33,12 @@ impl App {
         }
     }
 
-    pub(crate) fn eq_set(&mut self, eq: Eq) {
-        if eq != self.opts.eq {
-            self.opts.eq = eq;
-            self.pl.engine.set_eq(eq);
+    pub(crate) fn eq_set(&mut self, eq: Eq, tone: Tone) {
+        if eq != self.opts.eq || tone != self.opts.eq_tone {
+            // An edit keeps the mode it was made in: resetting the advanced one must not turn it simple underfoot.
+            self.opts.set_eq_simple(self.opts.eq_simple());
+            (self.opts.eq, self.opts.eq_tone) = (eq, tone);
+            self.pl.engine.set_eq(self.opts.eq_now());
         }
     }
 
@@ -44,8 +51,10 @@ impl App {
         let naming = self.eq_name.is_some();
         let (t, now) = (self.t, ctx.input(|i| i.time));
         let scr = ctx.content_rect();
-        let h = 56. + STRIP + FADERS_H + 30. + 16. + 3. * 40. + 14.;
-        let full_rect = crate::liquid::popover_anchor(scr, self.eq_btn, vec2(W, h));
+        let simple = self.opts.eq_simple();
+        let w = if simple { SIMPLE_W } else { W };
+        let h = if simple { HEAD_H + crate::eq_pad::height(w - 2. * PAD) + ROW_H + HINT_H } else { 56. + STRIP + FADERS_H + 30. + 16. + 3. * 40. + 14. };
+        let full_rect = crate::liquid::popover_anchor(scr, self.eq_btn, vec2(w, h));
         if open {
             let close_hit = !naming && ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !full_rect.contains(p) && !self.eq_btn.contains(p)));
             if self.palette_live() || self.ctx_menu.is_some() || close_hit || (!naming && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))) {
@@ -77,6 +86,9 @@ impl App {
             (r, 18., k, k, r)
         };
         let mut eq = self.opts.eq;
+        let mut tone = self.opts.eq_tone;
+        let mut advanced = false;
+        let name = self.opts.eq_name();
         let mut save = false;
         let mut forget = None;
         let mut picked = None;
@@ -111,10 +123,33 @@ impl App {
                     let (l, r) = (rect.min.x + PAD, rect.max.x - PAD);
                     let darkness = t.dark as u8 as f32;
 
+                    if simple {
+                        let cy = rect.min.y + 40.;
+                        p.text(pos2(l, cy - 9.), Align2::LEFT_CENTER, "Equalizer", font_w(20., Weight::Bold), t.tx);
+                        p.text(pos2(l, cy + 13.), Align2::LEFT_CENTER, &name, font(13.), t.tm);
+                        crate::settings::toggle(ui, &t, "eq-on", r, cy, &mut eq.on);
+                        if tone != Tone::default() && quiet_button(ui, &t, &p, "eq-reset", pos2(r - 74., cy), "Reset", 13.) {
+                            tone = Tone::default();
+                        }
+                        ui.set_opacity(content_alpha * if eq.on { 1. } else { 0.5 });
+                        let top = rect.min.y + HEAD_H;
+                        let pad_r = Rect::from_min_size(pos2(l, top), vec2(r - l, crate::eq_pad::height(r - l)));
+                        let mut body = ui.new_child(egui::UiBuilder::new().max_rect(pad_r));
+                        crate::eq_pad::show(&mut body, &t, pad_r.width(), &mut tone);
+                        let y = pad_r.max.y + ROW_H / 2.;
+                        p.text(pos2(l, y), Align2::LEFT_CENTER, "Bass boost", font_w(14., Weight::Medium), t.tx);
+                        hslider(ui, &t, ("eq-sl", 1, 0), l + 98., r - 72., y, &mut tone.low, 0., RANGE, 0.);
+                        let shown = if tone.low == 0. { "Off".into() } else { format!("+{:.1} dB", tone.low) };
+                        p.text(pos2(r, y), Align2::RIGHT_CENTER, shown, font(13.), t.tm);
+                        advanced = quiet_button(ui, &t, &p, "eq-advanced", pos2(rect.center().x, pad_r.max.y + ROW_H + 22.), "Advanced controls in Settings \u{203a}", 12.5);
+                        return;
+                    }
+
                     // Header: title, reset and the master switch.
                     let cy = rect.min.y + 32.;
                     icon(ui, icon!("eq"), pos2(l + 10., cy), 20., t.tx);
-                    p.text(pos2(l + 28., cy), Align2::LEFT_CENTER, "Equalizer", font_w(16., Weight::Bold), t.tx);
+                    p.text(pos2(l + 28., cy - 8.), Align2::LEFT_CENTER, "Equalizer", font_w(16., Weight::Bold), t.tx);
+                    p.text(pos2(l + 28., cy + 11.), Align2::LEFT_CENTER, &name, font(12.), t.tm);
                     crate::settings::toggle(ui, &t, "eq-on", r, cy, &mut eq.on);
                     let reset_r = Rect::from_min_size(pos2(r - if liquid { 44. } else { 40. } - 10. - 64., cy - 16.), vec2(64., 32.));
                     let reset_clicked = if liquid {
@@ -276,7 +311,11 @@ impl App {
             if save {
                 self.eq_name = Some(String::new());
             }
-            self.eq_set(eq);
+            self.eq_set(eq, tone);
+            if advanced {
+                self.eq_open = None;
+                self.show_setting(ctx, crate::settings::Tab::Sound, "Equalizer controls");
+            }
         }
         self.eq_save_dialog(ctx);
     }
@@ -312,6 +351,17 @@ impl App {
             None => self.eq_name = Some(name),
         }
     }
+}
+
+/// A muted text button centred on `c`.
+fn quiet_button(ui: &Ui, t: &Theme, p: &egui::Painter, key: &str, c: egui::Pos2, text: &str, size: f32) -> bool {
+    let r = Rect::from_center_size(c, vec2(text_w(p, text, font(size)) + 20., 28.));
+    let hit = ui.interact(r, ui.scope_id().with(key), Sense::click());
+    if hit.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    p.text(c, Align2::CENTER_CENTER, text, font(size), if hit.hovered() || hit.has_focus() { t.tx } else { t.tm });
+    hit.clicked()
 }
 
 /// Ten faders over the response curve. Drag or click a column to set it, double-click to zero it.
