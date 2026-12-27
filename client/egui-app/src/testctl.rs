@@ -184,6 +184,19 @@ pub fn poll(app: &mut App, ctx: &Context) {
                 });
                 "ok".into()
             }
+            // Linking: `code`-like secret of the group, joining one, who is known, and unlinking the first one named so.
+            (Some("newcode"), _) => crate::sync::new_code(),
+            (Some("pair"), Some(c)) => format!("{:?}", crate::sync::pair(c)),
+            (Some("group"), _) => format!("secret={} known={:?}", crate::sync::code().unwrap_or("-".into()), crate::sync::known().iter().map(|k| (k.name.clone(), k.follows())).collect::<Vec<_>>()),
+            (Some("name"), Some(n)) => {
+                crate::sync::set_device_name(n);
+                "ok".into()
+            }
+            (Some("unlink"), Some(n)) => {
+                let k = crate::sync::known().into_iter().find(|k| k.name == n);
+                k.iter().for_each(|k| crate::sync::remove(&k.dev));
+                format!("{}", k.is_some())
+            }
             (Some("palette"), _) => {
                 app.setup = None;
                 app.open_palette(ctx, crate::palette::Mode::Command);

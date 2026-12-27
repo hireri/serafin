@@ -456,7 +456,7 @@ impl App {
                     }
                     self.upsert(&dev, Some(who));
                 }
-                Msg::Bye { dev } => {
+                Msg::Bye { dev, .. } => {
                     if let Some(p) = self.devs.peers.iter_mut().find(|p| p.dev == dev) {
                         p.seen = Instant::now().checked_sub(ONLINE).unwrap_or(p.seen);
                     }
@@ -905,7 +905,7 @@ mod tests {
             Msg::Cmd { to: "d".into(), op: "seek".into(), arg: 31.5, id: 9, track: "a".into() },
             Msg::Transfer { to: "d".into(), now: now(), from: "e".into() },
             Msg::Pull { to: "d".into(), from: "e".into() },
-            Msg::Ping { dev: "d".into(), who: Who { name: "A".into(), kind: "pc".into(), playback: true, sources: vec!["yt".into()], following: "e".into(), party: true }, at: 5 },
+            Msg::Ping { dev: "d".into(), who: Who { name: "A".into(), kind: "pc".into(), playback: true, sources: vec!["yt".into()], following: "e".into(), party: true, key: String::new() }, at: 5 },
         ];
         for m in msgs {
             let a = serde_json::to_value(&m).unwrap();

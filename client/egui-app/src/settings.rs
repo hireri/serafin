@@ -450,8 +450,19 @@ impl Tab {
     }
 }
 
-/// Icons on the list's coloured circles.
-pub(crate) const BADGE_INK: Color32 = Color32::from_rgb(0x1c, 0x10, 0x0a);
+const BADGE_INK: Color32 = Color32::from_rgb(0x1c, 0x10, 0x0a);
+
+/// A page's icon, `d` across: on a coloured circle, or with glass as iOS and macOS have it, on a rounded square that is dark in
+/// the dark, with the colour in the icon.
+pub(crate) fn badge(ui: &egui::Ui, t: &crate::theme::Theme, c: egui::Pos2, d: f32, (ic, col): (&'static str, Color32)) {
+    if !crate::glass::liquid_on() {
+        ui.painter().circle_filled(c, d / 2., col);
+        return icon(ui, ic, c, d * 0.55, BADGE_INK);
+    }
+    let r = Rect::from_center_size(c, vec2(d, d));
+    ui.painter().rect_filled(r, rad(d * 0.28), if t.dark { t.s0.lerp_to_gamma(t.s1, 0.35) } else { col });
+    icon(ui, ic, c, d * 0.6, if t.dark { col } else { BADGE_INK });
+}
 
 pub const SCALES: [u8; 6] = [80, 90, 100, 110, 125, 150];
 pub const OPACITIES: [u8; 6] = [100, 95, 90, 80, 70, 60];
@@ -2220,9 +2231,10 @@ impl App {
                 }
             }
             let left = crate::settings_sync::CATEGORIES.len() - crate::sync::settings_skipped().len();
-            let what = if settings { format!("{left} of {}", crate::settings_sync::CATEGORIES.len()) } else { "Off".into() };
             if pg.narrow {
-                self.link_row(ui, pg, Tab::SyncWhat, "Settings", "", &what);
+                if let Some(v) = self.feature_row(ui, pg, Tab::SyncWhat, "Settings", &format!("Shares {left} of {} kinds", crate::settings_sync::CATEGORIES.len()), Some(settings)) {
+                    crate::sync::set_settings(v);
+                }
             }
             if let Some(cy) = self.row(ui, pg, "Playback across devices", "Play on your other devices and control them from here, listening parties included") {
                 if toggle(ui, &self.t, "sync-playback", right, cy, &mut playback) {
@@ -2240,26 +2252,90 @@ impl App {
             }
         }
         self.sec(ui, pg, "Other devices");
-        for d in self.devs.peers.iter().filter(|p| p.online()).map(|p| p.who.name.clone()).collect::<Vec<_>>() {
-            if let Some(cy) = self.row(ui, pg, &d, "") {
-                ui.painter().text(pos2(right, cy), Align2::RIGHT_CENTER, "Online", font(if pg.narrow { 15. } else { 13. }), self.t.tm);
-            }
-        }
-        if let Some(cy) = self.row(ui, pg, if st.linked { "Link another device" } else { "Link your devices" }, &desc) {
+        if let Some(cy) = self.art_row(ui, pg, (icon!("plus"), Color32::from_rgb(0xb9, 0xa6, 0x9c)), if st.linked { "Link another device" } else { "Link your devices" }, &desc) {
             if button(ui, &self.t, "sync-link", right, cy, if st.linked { "Show code" } else { "Link" }) {
                 self.link = Some(crate::link::Link::Show(crate::sync::new_code()));
             }
         }
-        // The phone's Link sheet has its own paste field.
+        self.enter_code(ui, pg);
+        // Last, as they can be many.
+        let cards = self.dev_cards();
+        for d in if st.linked { crate::sync::known() } else { vec![] } {
+            self.device_row(ui, pg, &d, cards.iter().find(|c| c.dev == d.dev));
+        }
+    }
+
+    /// The other way to link, for a computer: the phone's Link sheet has its own paste field.
+    fn enter_code(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
+        let right = pg.right();
         if crate::phone::is_phone() {
             return;
         }
-        if let Some(cy) = self.row(ui, pg, "Enter a code", "Paste a code or link from your other device") {
+        if let Some(cy) = self.art_row(ui, pg, (icon!("mlink"), Color32::from_rgb(0xb9, 0xa6, 0x9c)), "Enter a code", "Paste a code or link from your other device") {
             if button(ui, &self.t, "sync-enter", right, cy, "Enter") {
                 self.link = Some(crate::link::Link::Enter(String::new()));
             }
         }
     }
+    /// A row led by its own icon.
+    fn art_row(&self, ui: &egui::Ui, pg: &mut Page, art: (&'static str, Color32), title: &str, desc: &str) -> Option<f32> {
+        let pad = pg.pad;
+        pg.pad += 48.;
+        let row = self.row(ui, pg, title, desc);
+        pg.pad = pad;
+        if let Some(cy) = row {
+            badge(ui, &self.t, pos2(pg.x0 + if pg.narrow { 34. } else { 37. }, cy), 34., art);
+        }
+        row
+    }
+
+    /// A linked device: what it is, when it was last here, playing on it and unlinking it. `card` while it can be played on.
+    fn device_row(&mut self, ui: &mut egui::Ui, pg: &mut Page, d: &crate::sync::Known, card: Option<&crate::remote::Card>) {
+        let (t, pc) = (self.t, d.kind != "phone");
+        let what = if pc { "Computer" } else { "Phone" };
+        let sub = if !self.devs.peers.iter().any(|p| p.dev == d.dev && p.online()) {
+            let day = crate::data::day_label(d.seen, chrono::Local::now());
+            match day.as_str() {
+                "Today" | "Yesterday" => format!("{what}, last seen {}", day.to_lowercase()),
+                _ => format!("{what}, last seen on {day}"),
+            }
+        } else if card.is_some_and(|c| c.playing) {
+            format!("{what}, playing now")
+        } else {
+            format!("{what}, online now")
+        };
+        let art = if pc { (icon!("desktop"), Color32::from_rgb(0x8b, 0x7b, 0xff)) } else { (icon!("phone"), Color32::from_rgb(0x48, 0xc7, 0xd6)) };
+        let Some(cy) = self.art_row(ui, pg, art, &d.name, &sub) else { return };
+        let right = pg.right();
+        let cut = glyph_button(ui, ("dev-unlink", &d.dev), pos2(if pg.narrow { pg.x1 - 28. } else { right - 12. }, cy), if pg.narrow { 48. } else { 32. }, icon!("linkbrk"), if pg.narrow { 20. } else { 17. }, t.tm);
+        let clicked = cut.clicked() || pg.narrow && crate::phone::scroll::touch_hold_tap(ui, cut.rect).1;
+        crate::tip::Tip::tip(cut, &t, "Unlink");
+        if clicked {
+            self.link = Some(crate::link::Link::Remove(d.clone()));
+        }
+        let mut took = 48.;
+        if card.is_some_and(|c| !c.playing && !c.off) && (self.has_song() || self.pl.remote.is_some()) {
+            let go = if pg.narrow {
+                let f = font_w(15., Weight::Semi);
+                let w = text_w(ui.painter(), "Play there", f.clone());
+                let r = Rect::from_center_size(pos2(pg.x1 - 52. - w / 2. - 6., cy), vec2(w + 12., 48.));
+                took += w + 18.;
+                let hit = press(ui, ("dev-play", &d.dev), r);
+                let k = held(ui, &hit);
+                ui.painter().text(r.center(), Align2::CENTER_CENTER, "Play there", f, t.ax.gamma_multiply(1. - 0.4 * k));
+                hit.clicked() || crate::phone::scroll::touch_hold_tap(ui, r).1
+            } else {
+                button(ui, &t, &format!("dev-play-{}", d.dev), right - 40., cy, "Play there")
+            };
+            if go {
+                self.play_on(ui.ctx(), Some(d.dev.clone()));
+            }
+        }
+        if pg.narrow {
+            ui.data_mut(|m| m.insert_temp(row_id().with(("took", d.name.as_str())), took));
+        }
+    }
+
     /// Which settings the linked devices share.
     fn sync_what(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
         if !crate::sync::status().linked {
@@ -2283,6 +2359,24 @@ impl App {
                 self.gate(ui, pg, cy, name, (!settings).then_some("Needs Sync settings"));
             }
         }
+    }
+
+    /// A row for a page that is one whole feature: on the phone its switch sits right on the row, the rest of which opens the
+    /// page. The new value when it was switched. `on` is none while there is nothing to switch yet.
+    fn feature_row(&mut self, ui: &mut egui::Ui, pg: &mut Page, tab: Tab, title: &str, desc: &str, on: Option<bool>) -> Option<bool> {
+        let Some(mut v) = on.filter(|_| pg.narrow) else {
+            self.link_row(ui, pg, tab, title, desc, on.map_or("Not connected", |b| if b { "On" } else { "Off" }));
+            return None;
+        };
+        let cy = self.row(ui, pg, title, desc)?;
+        let (t, right) = (self.t, pg.right());
+        let [_, _, b, top] = ui.data(|d| d.get_temp::<[f32; 4]>(row_id())).unwrap_or_default();
+        if split_row(ui, &t, title, Rect::from_min_max(pos2(pg.x0, top), pos2(pg.x1, b)), right) {
+            self.settings_enter(tab);
+        }
+        ui.data_mut(|d| d.insert_temp(row_id().with(("took", title)), SPLIT + 10.));
+        let r = Rect::from_min_max(pos2(right - SPLIT, top), pos2(pg.x1, b));
+        crate::phone::controls::switch_in_rect(ui, &t, ("feature", title), r, right, cy, &mut v).0.then_some(v)
     }
 
     /// How the linked devices list this one.
@@ -2959,14 +3053,19 @@ impl App {
                     return;
                 }
                 self.sec(ui, pg, "Show what you play on");
-                let onoff = |b: bool| if b { "On" } else { "Off" };
                 // Signing in to Discord needs a web page of its own, which the iPhone app has none for yet.
                 if !cfg!(target_os = "ios") {
-                    self.link_row(ui, pg, Tab::Discord, "Discord", "", onoff(self.opts.discord));
+                    if let Some(v) = self.feature_row(ui, pg, Tab::Discord, "Discord", "Your song on your profile", Some(self.opts.discord)) {
+                        self.opts.discord = v;
+                    }
                 }
-                let (fm, lb) = (self.scrobbler.cfg().is_some_and(|c| c.logged_in && c.enabled), self.scrobbler.lb().is_some_and(|c| c.logged_in && c.enabled));
-                self.link_row(ui, pg, Tab::LastFm, "Last.fm", "", onoff(fm));
-                self.link_row(ui, pg, Tab::ListenBrainz, "ListenBrainz", "", onoff(lb));
+                let (fm, lb, ctx) = (self.scrobbler.cfg().filter(|c| c.logged_in).map(|c| c.enabled), self.scrobbler.lb().filter(|c| c.logged_in).map(|c| c.enabled), ui.ctx().clone());
+                if let Some(v) = self.feature_row(ui, pg, Tab::LastFm, "Last.fm", "Scrobbles what you play", fm) {
+                    self.scrobbler.set(&ctx, json!({ "enabled": v }), |c| c.enabled = v);
+                }
+                if let Some(v) = self.feature_row(ui, pg, Tab::ListenBrainz, "ListenBrainz", "Submits what you play", lb) {
+                    self.scrobbler.lb_call(&ctx, "PUT", "/listenbrainz", json!({ "enabled": v }));
+                }
             }
             Tab::Discord if cfg!(target_os = "ios") => {}
             Tab::Discord => {
@@ -3640,6 +3739,26 @@ pub(crate) fn bar_button(ui: &egui::Ui, t: &crate::theme::Theme, key: &str, r: R
 }
 
 /// Pill switch; true when clicked this frame.
+/// Room for the switch of a row that also opens a page.
+pub(crate) const SPLIT: f32 = 76.;
+
+/// The part of the row `r` left of its switch, with a line between the two; true when tapped.
+pub(crate) fn split_row(ui: &egui::Ui, t: &crate::theme::Theme, key: &str, r: Rect, right: f32) -> bool {
+    let x = right - SPLIT;
+    let open = r.with_max_x(x);
+    let hit = press(ui, ("settings-open", key), open);
+    let k = held(ui, &hit);
+    if k > 0.001 {
+        ui.data_mut(|d| d.insert_temp(row_id().with("hl_color"), t.tx.gamma_multiply(0.08 * k)));
+    }
+    ui.painter().vline(x, (r.center().y - 14.)..=(r.center().y + 14.), egui::Stroke::new(1., t.s3));
+    let tapped = hit.clicked() || crate::phone::scroll::touch_hold_tap(ui, open).1;
+    if tapped {
+        crate::phone::gesture::haptic(crate::phone::gesture::Haptic::Tick);
+    }
+    tapped
+}
+
 pub(crate) fn toggle(ui: &egui::Ui, t: &crate::theme::Theme, key: &str, right: f32, cy: f32, on: &mut bool) -> bool {
     if phone() {
         let [_, _, b, top] = ui.data(|d| d.get_temp::<[f32; 4]>(row_id())).unwrap_or_default();

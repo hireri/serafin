@@ -1026,7 +1026,7 @@ pub struct Stats {
     pub days: Vec<(String, Vec<Play>)>,
 }
 
-fn day_label(at: i64, now: chrono::DateTime<chrono::Local>) -> String {
+pub(crate) fn day_label(at: i64, now: chrono::DateTime<chrono::Local>) -> String {
     use chrono::{Datelike, TimeZone};
     let d = chrono::Local.timestamp_millis_opt(at).single().unwrap_or(now).date_naive();
     match (now.date_naive() - d).num_days() {

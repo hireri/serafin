@@ -11,6 +11,8 @@ pub enum Link {
     /// This device's code, shown as a QR and as text.
     Show(String),
     Unlink,
+    /// Another device, to be unlinked from here.
+    Remove(crate::sync::Known),
     /// A code being typed or pasted.
     Enter(String),
     /// A code that arrived through a deep link, waiting for a yes.
@@ -85,7 +87,7 @@ impl App {
     fn link_card(&mut self, ctx: &Context, linked_now: bool) -> bool {
         let Some(link) = self.link.as_mut() else { return true };
         let t = &self.t;
-        let (mut answer, mut done) = (None, false);
+        let (mut answer, mut done, mut removed) = (None, false, None);
         let closed = match link {
             Link::Show(_) if linked_now => modal::show(ctx, t, "link-show", 420., |c| {
                 c.success("Linked", "Listening history and settings are syncing now.");
@@ -109,6 +111,11 @@ impl App {
             Link::Unlink => modal::show(ctx, t, "link-unlink", 360., |c| {
                 c.title(icon!("linkbrk"), "Unlink this device?");
                 c.text("Your history and settings stay on this device. Link again with a new code to resume.", true);
+                answer = c.actions("Unlink", Kind::Danger, true);
+            }),
+            Link::Remove(d) => modal::show(ctx, t, "link-remove", 380., |c| {
+                c.title(icon!("linkbrk"), &format!("Unlink {}?", d.name));
+                c.text(&remove_text(d), true);
                 answer = c.actions("Unlink", Kind::Danger, true);
             }),
             Link::Enter(text) => modal::show(ctx, t, "link-enter", 360., |c| {
@@ -141,11 +148,24 @@ impl App {
                     crate::sync::unlink();
                     done = true;
                 }
+                Link::Remove(d) => {
+                    removed = Some(d.clone());
+                    done = true;
+                }
                 Link::Enter(code) | Link::Confirm(code) => done = pair(code),
                 _ => {}
             }
         }
+        if let Some(d) = removed {
+            self.unlink_other(&d);
+        }
         closed || answer == Some(false) || done
+    }
+
+    fn unlink_other(&mut self, d: &crate::sync::Known) {
+        crate::sync::remove(&d.dev);
+        self.devs.peers.retain(|p| p.dev != d.dev);
+        crate::toast::info(format!("Unlinked {}", d.name));
     }
 
     /// Phone: a bottom sheet that slides out before the dialog is dropped. True when it is gone.
@@ -155,6 +175,7 @@ impl App {
         let id = match link {
             Link::Show(_) => "link-show",
             Link::Unlink => "link-unlink",
+            Link::Remove(_) => "link-remove",
             Link::Enter(_) => "link-enter",
             Link::Confirm(_) => "link-confirm",
             Link::Terms => "terms",
@@ -166,6 +187,7 @@ impl App {
         }
         let mut open = true;
         let mut pairing: Option<String> = None;
+        let mut removed = None;
         match link {
             Link::Show(code) => sheet::sheet(ctx, &t, id, &mut open, |ui| {
                 if linked_now {
@@ -205,6 +227,11 @@ impl App {
                     crate::sync::unlink();
                 }
             }
+            Link::Remove(d) => {
+                if sheet::confirm_sheet(ctx, &t, id, &mut open, &format!("Unlink {}?", d.name), &remove_text(d), "Unlink") == Some(true) {
+                    removed = Some(d.clone());
+                }
+            }
             Link::Confirm(code) => {
                 if sheet::confirm_sheet(ctx, &t, id, &mut open, "Link this device?", "Your listening history and settings will sync with the device that showed this code.", "Link") == Some(true) {
                     pairing = Some(code.clone());
@@ -226,8 +253,21 @@ impl App {
         if !open {
             st.closing = true;
         }
+        if let Some(d) = removed {
+            self.unlink_other(&d);
+        }
         false
     }
+}
+
+/// What unlinking `d` does, and who else it takes along.
+fn remove_text(d: &crate::sync::Known) -> String {
+    let old: Vec<String> = crate::sync::known().into_iter().filter(|k| k.dev != d.dev && !k.follows()).map(|k| k.name).collect();
+    let mut s = "It stops syncing, and can't read anything your devices share from now on, even if it is lost or offline. What it already has stays on it.".to_string();
+    if !old.is_empty() {
+        s += &format!(" {} on an older Serafin and will need linking again.", if let [one] = &old[..] { format!("{one} is") } else { format!("{} are", old.join(" and ")) });
+    }
+    s
 }
 
 /// The terms text: `**line**` headings, paragraphs between.

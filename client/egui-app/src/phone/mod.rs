@@ -194,7 +194,7 @@ impl App {
         // The keyboard height glides; the activity pushes it and wakes a frame, else it is polled while search is open.
         let raw_ime = shell::ime(&ctx);
         #[cfg(target_os = "android")]
-        if self.phone.dock.searching && !crate::android::ime_pushed() {
+        if (self.phone.dock.searching || self.route == crate::app::Route::Settings) && !crate::android::ime_pushed() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
         let ime = motion::tick(&ctx, egui::Id::NULL.with("ime"), raw_ime, motion::P);
@@ -257,12 +257,15 @@ impl App {
         // Kept for the mini player's shadow, which lies under the dock.
         let under_dock = ui.painter().add(egui::Shape::Noop);
         crate::glass::new_layer(&ctx);
-        let (k, dk) = self.phone_dock(ui, full, lift - 170. * crate::onboarding::aside(&ctx), e, ime);
+        // Settings put their own search there; the player is back the moment they close.
+        let bare = motion::tick(&ctx, egui::Id::NULL.with("settings-bare"), (self.route == crate::app::Route::Settings && settings::bare(full)) as u8 as f32, motion::PAGE).clamp(0., 1.);
+        self.phone.dock.away = bare;
+        let (k, dk) = self.phone_dock(ui, full, lift - 170. * crate::onboarding::aside(&ctx).max(bare), e, ime);
         self.phone.anim.dock_k = dk;
         // The mini player shares the dock's capture; where it covers the dock, the overlap takes its own.
         // Sideways the player steps aside with the rail while the keyboard is up.
         let typing = layout::rail(full) && ime > 0.;
-        self.phone_mini(ui, full, typing as u8 as f32, shell::lift_for_ime(full, ime, lift) * k, under_dock);
+        self.phone_mini(ui, full, bare.max(typing as u8 as f32), shell::lift_for_ime(full, ime, lift) * k, under_dock);
         crate::glass::new_layer(&ctx);
         self.phone_player(ui, full);
         self.setup_phone(ui, full, ime);

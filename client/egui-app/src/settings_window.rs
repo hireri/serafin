@@ -2,7 +2,7 @@
 
 use crate::app::App;
 use crate::gfx::*;
-use crate::settings::{Tab, BADGE_INK};
+use crate::settings::Tab;
 use eframe::egui::{self, pos2, vec2, Align2, Color32, Context, Id, Key, Modifiers, Rect, ScrollArea, Sense, Ui};
 
 const SIDE: f32 = 232.;
@@ -129,10 +129,7 @@ impl App {
                         self.avatar(ui, pic.as_deref(), pos2(r.min.x + 25., r.center().y), 17., name.as_deref());
                         r.min.x + 52.
                     } else {
-                        let (ic, c) = tab.badge();
-                        let at = pos2(r.min.x + 21., r.center().y);
-                        ui.painter().circle_filled(at, 13., c);
-                        icon(ui, ic, at, 14., BADGE_INK);
+                        crate::settings::badge(ui, &t, pos2(r.min.x + 21., r.center().y), 26., tab.badge());
                         r.min.x + 44.
                     };
                     let name = if me { self.profile_name().unwrap_or_else(|| "You".into()) } else { tab.title().into() };

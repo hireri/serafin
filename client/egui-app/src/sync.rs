@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 use tungstenite::{stream::MaybeTlsStream, Message};
+use x25519_dalek::{PublicKey, StaticSecret};
 
 /// Plays per frame, well under the relay's 16 MiB limit even for long track lists.
 const BATCH: usize = 2000;
@@ -50,11 +51,56 @@ struct Cfg {
     /// What the other devices call this one; empty is the default name.
     #[serde(default)]
     device_name: String,
+    /// This device's own private key (hex). A new secret is handed to each device under its key, so one that was unlinked can't read it.
+    #[serde(default)]
+    own_key: String,
+    /// The other linked devices, online or not.
+    #[serde(default)]
+    known: Vec<Known>,
+    /// Unlinkings that some device has not heard of yet.
+    #[serde(default)]
+    moves: Vec<Move>,
+}
+
+/// A linked device as last heard from.
+#[derive(Serialize, Deserialize, Clone, Default)]
+pub struct Known {
+    pub dev: String,
+    pub name: String,
+    pub kind: String,
+    /// Its public key (hex), kept from the first time it was heard; empty from an older version.
+    #[serde(default)]
+    key: String,
+    /// Epoch ms, no more than ten minutes behind.
+    pub seen: i64,
+}
+
+impl Known {
+    /// Whether it follows by itself when another device is unlinked; older versions have to be linked again.
+    pub fn follows(&self) -> bool {
+        !self.key.is_empty()
+    }
+}
+
+/// The way out of a secret an unlinked device knows: one sealed note per device, delivered in the old room.
+#[derive(Serialize, Deserialize, Clone, Default)]
+struct Move {
+    old: String,
+    notes: HashMap<String, String>,
+    /// Epoch ms when it is given up.
+    until: i64,
+}
+
+/// What a note says: the secret to go on with, or none for the device that is out.
+#[derive(Serialize, Deserialize)]
+struct Note {
+    secret: Option<String>,
+    gone: String,
 }
 
 impl Default for Cfg {
     fn default() -> Self {
-        Cfg { secret: None, device: String::new(), history: true, playback: true, settings: true, settings_skipped: Vec::new(), device_name: String::new() }
+        Cfg { secret: None, device: String::new(), history: true, playback: true, settings: true, settings_skipped: Vec::new(), device_name: String::new(), own_key: String::new(), known: Vec::new(), moves: Vec::new() }
     }
 }
 
@@ -89,6 +135,9 @@ pub struct Who {
     /// A listening party can move to this device; older versions can't take one.
     #[serde(default)]
     pub party: bool,
+    /// The device's public key (hex), see [`Cfg::own_key`].
+    #[serde(default)]
+    pub key: String,
 }
 
 /// A device's playback state. `queue` is the sender's whole queue (capped), or empty when `qkey` says it is unchanged; `cur_index` is
@@ -172,7 +221,16 @@ pub(crate) enum Msg {
     },
     Now { dev: String, now: Now },
     /// The sender is closing, so the others can stop counting it as online at once.
-    Bye { dev: String },
+    Bye {
+        dev: String,
+        /// It unlinked itself and won't be back.
+        #[serde(default)]
+        left: bool,
+    },
+    /// A device was unlinked: `notes` tells each of the others, under its own key, where to go on (see [`Move`]).
+    Rekey { from: String, notes: HashMap<String, String> },
+    /// `dev` has read its note.
+    Moved { dev: String },
     /// `op` is play, pause, toggle, next, prev, seek (`arg` seconds), volume (`arg` 0..1), jump (`arg` queue index),
     /// shuffle, repeat or endless. `track` is the id of the song a `jump` means, for when the queue has moved on.
     Cmd { to: String, op: String, #[serde(default)] arg: f64, #[serde(default)] id: u64, #[serde(default)] track: String },
@@ -225,6 +283,10 @@ struct Timing {
     dead: Duration,
 }
 
+/// How long an unlinking waits for devices that are off.
+const MOVE_DAYS: i64 = 30;
+/// A connection that only waits for a device to come back.
+const SLOW: Timing = Timing { ping: Duration::from_secs(25), dead: Duration::from_secs(60) };
 const TIMING: Timing = Timing { ping: Duration::from_secs(5), dead: Duration::from_secs(15) };
 
 type Ws = tungstenite::WebSocket<MaybeTlsStream<std::net::TcpStream>>;
@@ -239,16 +301,30 @@ fn load() -> Cfg {
         if c.device.is_empty() {
             c.device = hex(&random::<8>());
         }
+        if c.own_key.is_empty() {
+            c.own_key = hex(&random::<32>());
+            // Written at once: the others keep the first key they see.
+            write(&c);
+        }
         c
     }).clone()
 }
 
-fn save(c: &Cfg) {
-    *CFG.lock().unwrap() = Some(c.clone());
+fn write(c: &Cfg) {
     let _ = std::fs::create_dir_all(backend::data_dir());
     if let Err(e) = std::fs::write(path(), serde_json::to_vec(c).unwrap_or_default()) {
         eprintln!("sync: can't save {}: {e}", path().display());
     }
+}
+
+/// Changes the settings in one step: the worker and the UI both do.
+fn edit<R>(f: impl FnOnce(&mut Cfg) -> R) -> R {
+    load();
+    let mut g = CFG.lock().unwrap();
+    let c = g.as_mut().unwrap();
+    let r = f(c);
+    write(c);
+    r
 }
 
 pub(crate) fn random<const N: usize>() -> [u8; N] {
@@ -287,6 +363,42 @@ pub(crate) fn open_bounded(key: &[u8; 32], frame: &[u8], max_plain: u64) -> Opti
 
 pub(crate) fn open(key: &[u8; 32], frame: &[u8]) -> Option<Vec<u8>> {
     open_bounded(key, frame, MAX_PLAIN)
+}
+
+fn key32(s: &str) -> Option<[u8; 32]> {
+    unhex(s)?.try_into().ok()
+}
+
+/// The key two devices share for a note about leaving `old`; it proves who wrote the note, too.
+fn note_key(mine: &str, theirs: &str, old: &str) -> Option<[u8; 32]> {
+    let dh = StaticSecret::from(key32(mine)?).diffie_hellman(&PublicKey::from(key32(theirs)?));
+    dh.was_contributory().then(|| derive("serafin-rekey", &[dh.as_bytes().as_slice(), old.as_bytes()].concat()))
+}
+
+/// Takes `gone` out of `c`: a new secret, and a note about it for every device that can read one. With nobody left there is no secret.
+fn cut(c: &mut Cfg, gone: &str) {
+    let Some(old) = c.secret.take() else { return };
+    let rest = c.known.iter().any(|k| k.dev != gone && k.follows());
+    c.secret = rest.then(|| hex(&random::<32>()));
+    let mut notes = HashMap::new();
+    for k in &c.known {
+        let note = Note { secret: c.secret.clone().filter(|_| k.dev != gone), gone: gone.into() };
+        if let Some(key) = note_key(&c.own_key, &k.key, &old) {
+            notes.insert(k.dev.clone(), hex(&seal(&key, &serde_json::to_vec(&note).unwrap_or_default())));
+        }
+    }
+    // An older version can't follow, so it is out as well.
+    c.known.retain(|k| k.dev != gone && k.follows());
+    if !notes.is_empty() {
+        c.moves.push(Move { old, notes, until: epoch_ms() + MOVE_DAYS * 86_400_000 });
+    }
+}
+
+/// This device's note from `from`, if there is one and it is genuine.
+fn read_note(c: &Cfg, old: &str, from: &str, notes: &HashMap<String, String>) -> Option<Note> {
+    let k = c.known.iter().find(|k| k.dev == from)?;
+    let plain = open(&note_key(&c.own_key, &k.key, old)?, &unhex(notes.get(&c.device)?)?)?;
+    serde_json::from_slice(&plain).ok()
 }
 
 /// Pulls the 64-hex secret out of a bare code, a pairing link or a `serafin://pair/` uri.
@@ -355,33 +467,27 @@ pub fn settings_skipped() -> Vec<String> {
 }
 
 pub fn set_category(name: &str, on: bool) {
-    let mut c = load();
-    c.settings_skipped.retain(|n| n != name);
-    if !on {
-        c.settings_skipped.push(name.into());
-    }
-    save(&c);
+    edit(|c| {
+        c.settings_skipped.retain(|n| n != name);
+        if !on {
+            c.settings_skipped.push(name.into());
+        }
+    });
     poke();
 }
 
 pub fn set_settings(on: bool) {
-    let mut c = load();
-    c.settings = on;
-    save(&c);
+    edit(|c| c.settings = on);
     poke();
 }
 
 pub fn set_history(on: bool) {
-    let mut c = load();
-    c.history = on;
-    save(&c);
+    edit(|c| c.history = on);
     poke();
 }
 
 pub fn set_playback(on: bool) {
-    let mut c = load();
-    c.playback = on;
-    save(&c);
+    edit(|c| c.playback = on);
     ping();
 }
 
@@ -391,9 +497,7 @@ pub fn custom_name() -> String {
 }
 
 pub fn set_device_name(name: &str) {
-    let mut c = load();
-    c.device_name = name.trim().into();
-    save(&c);
+    edit(|c| c.device_name = name.trim().into());
     ping();
 }
 
@@ -431,8 +535,50 @@ pub fn device_name() -> String {
     if me.is_empty() { format!("My {kind}") } else { format!("{me}’s {kind}") }
 }
 
+fn own_public() -> String {
+    key32(&load().own_key).map(|k| hex(PublicKey::from(&StaticSecret::from(k)).as_bytes())).unwrap_or_default()
+}
+
+/// The other linked devices, the last heard from first.
+pub fn known() -> Vec<Known> {
+    let mut k = load().known;
+    k.sort_by_key(|k| std::cmp::Reverse(k.seen));
+    k
+}
+
+/// Notes that `dev` was just heard from. The disk is spared the keepalives that say nothing new.
+fn remember(dev: &str, who: &Who) {
+    let now = epoch_ms();
+    let news = load().known.iter().find(|k| k.dev == dev).is_none_or(|k| k.name != who.name || k.kind != who.kind || k.key.is_empty() && !who.key.is_empty() || now - k.seen > 600_000);
+    if !news {
+        return;
+    }
+    edit(|c| {
+        let i = c.known.iter().position(|k| k.dev == dev).unwrap_or_else(|| {
+            c.known.push(Known { dev: dev.into(), ..Default::default() });
+            c.known.len() - 1
+        });
+        let k = &mut c.known[i];
+        (k.name, k.kind, k.seen) = (who.name.clone(), who.kind.clone(), now);
+        if k.key.is_empty() {
+            k.key = who.key.clone();
+        }
+        // Heard here, it has already followed.
+        for m in &mut c.moves {
+            m.notes.remove(dev);
+        }
+    });
+}
+
+/// Unlinks another device: everyone else goes on under a new secret it never learns.
+pub fn remove(dev: &str) {
+    stop();
+    edit(|c| cut(c, dev));
+    start();
+}
+
 pub fn who() -> Who {
-    Who { name: device_name(), kind: if crate::phone::is_phone() { "phone" } else { "pc" }.into(), playback: playback_on(), sources: SOURCES.lock().unwrap().clone(), following: ROLE.lock().unwrap().clone(), party: true }
+    Who { name: device_name(), kind: if crate::phone::is_phone() { "phone" } else { "pc" }.into(), playback: playback_on(), sources: SOURCES.lock().unwrap().clone(), following: ROLE.lock().unwrap().clone(), party: true, key: own_public() }
 }
 
 /// Whom this device mirrors (empty for nobody); the others hear of a change right away.
@@ -474,8 +620,14 @@ pub fn goodbye() {
     if POKE.lock().unwrap().is_none() {
         return;
     }
-    send_msg(Msg::Bye { dev: device() });
-    for _ in 0..100 {
+    say_bye(false, 100);
+}
+
+/// Sends the bye and waits up to `turns` × 20 ms for it to leave.
+fn say_bye(left: bool, turns: u32) {
+    BYE_SENT.store(false, Ordering::Relaxed);
+    send_msg(Msg::Bye { dev: device(), left });
+    for _ in 0..turns {
         // Written, not merely taken from the queue: the worker marks it once `send` returned.
         if BYE_SENT.load(Ordering::Relaxed) {
             return;
@@ -537,13 +689,11 @@ pub(crate) fn take_inbox() -> Vec<Msg> {
 
 /// The current secret, or a new one (which also starts syncing).
 pub fn new_code() -> String {
-    let mut c = load();
-    if let Some(s) = &c.secret {
-        return s.clone();
+    if let Some(s) = load().secret {
+        return s;
     }
     let s = hex(&random::<32>());
-    c.secret = Some(s.clone());
-    save(&c);
+    edit(|c| c.secret = Some(s.clone()));
     start();
     s
 }
@@ -551,18 +701,31 @@ pub fn new_code() -> String {
 pub fn pair(code: &str) -> Result<(), String> {
     let s = parse_code(code).ok_or("That is not a pairing code")?;
     stop();
-    let mut c = load();
-    c.secret = Some(s);
-    save(&c);
+    edit(|c| {
+        if c.secret.as_ref() != Some(&s) {
+            c.known.clear();
+        }
+        c.secret = Some(s);
+    });
     start();
     Ok(())
 }
 
 pub fn unlink() {
+    if status().connected {
+        say_bye(true, 25);
+    }
+    forget();
+}
+
+/// Drops the link: the secret, who else had it, and what they were still to be told.
+fn forget() {
     stop();
-    let mut c = load();
-    c.secret = None;
-    save(&c);
+    edit(|c| {
+        c.secret = None;
+        c.known.clear();
+        c.moves.clear();
+    });
 }
 
 fn stop() {
@@ -574,8 +737,57 @@ fn stop() {
     *STATUS.lock().unwrap() = Status::default();
 }
 
+/// Tells the devices still in the room of `old` what became of it, until each has read its note.
+fn courier(old: String) {
+    static BUSY: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    {
+        let mut busy = BUSY.lock().unwrap();
+        if busy.contains(&old) {
+            return;
+        }
+        busy.push(old.clone());
+    }
+    std::thread::spawn(move || {
+        let (key, url, me) = (derive("serafin-sync-key", &unhex(&old).unwrap_or_default()), relay_url(&old), device());
+        // Read anew each time: a device seen elsewhere is struck off meanwhile, and unlinking this one drops it all.
+        let notes = || load().moves.into_iter().find(|m| m.old == old && m.until > epoch_ms()).map(|m| m.notes).filter(|n| !n.is_empty());
+        let mut attempt = 0;
+        while notes().is_some() {
+            if let (Ok(mut ws), Ok(poller)) = (dial(&url), Poller::new()) {
+                attempt = 0;
+                let mut tell = true;
+                pump(&mut ws, &poller, SLOW, |ws, frame| {
+                    if let Some(m) = frame.and_then(|b| open(&key, &b)).and_then(|p| serde_json::from_slice::<Msg>(&p).ok()) {
+                        match m {
+                            Msg::Moved { dev } => edit(|c| c.moves.iter_mut().filter(|m| m.old == old).for_each(|m| drop(m.notes.remove(&dev)))),
+                            Msg::Hello { .. } => tell = true,
+                            _ => {}
+                        }
+                        return Ok(Some(Duration::ZERO));
+                    }
+                    let Some(notes) = notes() else { return Ok(None) };
+                    if std::mem::take(&mut tell) {
+                        send(ws, &key, &Msg::Rekey { from: me.clone(), notes })?;
+                    }
+                    Ok(Some(SLOW.ping))
+                });
+                let _ = ws.close(None);
+            }
+            if notes().is_some() {
+                std::thread::sleep(Duration::from_secs(5 << attempt.min(6)));
+                attempt += 1;
+            }
+        }
+        edit(|c| c.moves.retain(|m| m.old != old));
+        BUSY.lock().unwrap().retain(|o| *o != old);
+    });
+}
+
 /// Spawns the worker if a secret is saved and none runs.
 pub fn start() {
+    for m in load().moves {
+        courier(m.old);
+    }
     let mut poke = POKE.lock().unwrap();
     let c = load();
     let (Some(secret), None) = (c.secret, &*poke) else { return };
@@ -844,6 +1056,7 @@ fn handle(ws: &mut Ws, key: &[u8; 32], me: &str, gen: u64, heard: &mut HashSet<S
     match m {
         Msg::Hello { dev, have, reply, hist, who, pat, sets } => {
             heard.insert(dev.clone());
+            remember(&dev, &who);
             inbox(Msg::Ping { dev, who, at: 0 });
             // Plays only follow when something is missing, so a hello is also the "in sync" moment.
             set(gen, |s| (s.peers, s.last_sync) = (heard.len() as u32, Some(SystemTime::now())));
@@ -873,9 +1086,40 @@ fn handle(ws: &mut Ws, key: &[u8; 32], me: &str, gen: u64, heard: &mut HashSet<S
         Msg::Settings { .. } => {}
         Msg::Ping { dev, who, at } => {
             clocks.offset(&dev, at, epoch_ms());
+            remember(&dev, &who);
             inbox(Msg::Ping { dev, who, at });
         }
-        Msg::Bye { dev } => inbox(Msg::Bye { dev }),
+        Msg::Bye { dev, left } => {
+            edit(|c| {
+                if left {
+                    c.known.retain(|k| k.dev != dev);
+                } else if let Some(k) = c.known.iter_mut().find(|k| k.dev == dev) {
+                    k.seen = epoch_ms();
+                }
+            });
+            inbox(Msg::Bye { dev, left });
+        }
+        Msg::Rekey { from, notes } => {
+            let c = load();
+            let Some(old) = c.secret.clone().filter(|_| GEN.load(Ordering::Relaxed) == gen) else { return Ok(()) };
+            let Some(note) = read_note(&c, &old, &from, &notes) else { return Ok(()) };
+            send(ws, key, &Msg::Moved { dev: me.into() })?;
+            match note.secret {
+                None => {
+                    forget();
+                    crate::toast::info("Another device unlinked this one");
+                }
+                Some(s) => {
+                    stop();
+                    edit(|c| {
+                        c.known.retain(|k| k.dev != note.gone);
+                        c.secret = Some(s);
+                    });
+                    start();
+                }
+            }
+        }
+        Msg::Moved { .. } => {}
         Msg::Now { dev, mut now } if playback_on() => {
             clocks.localise(&dev, &mut now, epoch_ms());
             inbox(Msg::Now { dev, now });
@@ -934,6 +1178,32 @@ mod tests {
         *f.last_mut().unwrap() ^= 1;
         assert!(open(&key, &f).is_none());
         assert!(open(&key, b"short").is_none());
+    }
+
+    #[test]
+    fn an_unlinked_device_never_learns_the_new_secret() {
+        let new = |dev: &str| Cfg { device: dev.into(), own_key: hex(&random::<32>()), secret: Some("0a".repeat(32)), ..Default::default() };
+        let public = |c: &Cfg| hex(PublicKey::from(&StaticSecret::from(key32(&c.own_key).unwrap())).as_bytes());
+        let (mut a, mut b, mut lost) = (new("a"), new("b"), new("lost"));
+        let all: Vec<Known> = [&a, &b, &lost].map(|c| Known { dev: c.device.clone(), key: public(c), ..Default::default() }).into();
+        for c in [&mut a, &mut b, &mut lost] {
+            c.known = all.iter().filter(|k| k.dev != c.device).cloned().collect();
+        }
+        a.known.push(Known { dev: "older".into(), ..Default::default() });
+        cut(&mut a, "lost");
+        let m = &a.moves[0];
+        assert!(a.secret.is_some() && a.secret != b.secret && m.old == *b.secret.as_ref().unwrap());
+        assert_eq!(a.known.iter().map(|k| k.dev.as_str()).collect::<Vec<_>>(), ["b"]);
+        assert_eq!(read_note(&b, &m.old, "a", &m.notes).unwrap().secret, a.secret);
+        // The lost one reads that it is out, and can't read the other's note.
+        assert_eq!(read_note(&lost, &m.old, "a", &m.notes).unwrap().secret, None);
+        let stolen = HashMap::from([("lost".to_string(), m.notes["b"].clone())]);
+        assert!(read_note(&lost, &m.old, "a", &stolen).is_none());
+        // Nobody else can write one, and one can't be used again under a later secret.
+        assert!(read_note(&b, &m.old, "lost", &m.notes).is_none());
+        assert!(read_note(&b, a.secret.as_ref().unwrap(), "a", &m.notes).is_none());
+        cut(&mut a, "b");
+        assert!(a.secret.is_none() && a.known.is_empty());
     }
 
     #[test]

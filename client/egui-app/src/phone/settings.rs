@@ -7,7 +7,7 @@ use super::nav::Nav;
 use super::scroll;
 use crate::app::App;
 use crate::gfx::{font, font_w, held, icon, icon_scaled, press, rad, trunc, Weight};
-use crate::settings::{Tab, BADGE_INK};
+use crate::settings::Tab;
 use eframe::egui::{self, pos2, vec2, Align2, Color32, Id, Rect, ScrollArea, Ui};
 use std::cell::RefCell;
 
@@ -76,6 +76,11 @@ pub fn back(app: &mut App) -> bool {
     ST.with(|s| s.borrow_mut().nav.back())
 }
 
+/// Whether settings have the screen to themselves, the search field in the player's place. A sideways screen has room for both.
+pub(super) fn bare(full: Rect) -> bool {
+    crate::glass::liquid_on() && !super::layout::rail(full)
+}
+
 /// Row `i` of `len` in a rounded `card`: icon, title, a quiet value and a chevron. True when tapped.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn nav_row(ui: &Ui, t: &crate::theme::Theme, card: Rect, i: usize, len: usize, ic: &'static str, title: &str, value: &str) -> bool {
@@ -98,10 +103,7 @@ fn list_row(ui: &Ui, t: &crate::theme::Theme, card: Rect, i: usize, len: usize, 
     }
     let tile = Rect::from_center_size(pos2(r.min.x + 16. + 18., r.center().y), vec2(36., 36.));
     match badge {
-        Some(c) => {
-            p.circle_filled(tile.center(), 17., c);
-            icon(ui, ic, tile.center(), 19., BADGE_INK);
-        }
+        Some(c) => crate::settings::badge(ui, t, tile.center(), 34., (ic, c)),
         None => {
             p.rect_filled(tile, rad(11.), t.s3);
             icon(ui, ic, tile.center(), 20., t.tx);
@@ -181,18 +183,25 @@ impl App {
         let area = super::home::dev_scroll(ScrollArea::vertical().id_salt(id).auto_shrink(false).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden));
         let (area, pend) = scroll::pre(ui, id, area, false, false);
         let mut go = None;
+        // With glass the search floats at the bottom, where the player was.
+        let low = bare(full);
         let po = area.show(&mut super::layout::page_region(ui, rect), |ui| {
             ui.spacing_mut().item_spacing = vec2(0., 0.);
             let (_, virt) = ui.allocate_space(vec2(rect.width(), h));
             let mut y = virt.min.y + BAR_H + 8.;
-            if cat.is_none() {
-                y += self.search_field(ui, Rect::from_min_size(pos2(x.0, y), vec2(x.1 - x.0, 52.)), &mut st.q) + 4.;
+            if cat.is_none() && !low {
+                y += self.search_field(ui, Rect::from_min_size(pos2(x.0, y), vec2(x.1 - x.0, 52.)), &mut st.q, false) + 4.;
             }
             match cat {
                 None if st.q.trim().is_empty() => {
                     for rows in Tab::ROOT {
                         y += 14.;
-                        y = if rows[0] == Tab::Me { self.me_row(ui, x, y, &mut go) } else { self.list_group(ui, x, y, rows, &mut go) };
+                        y = if rows[0] == Tab::Me {
+                            let y = self.me_row(ui, x, y, &mut go) + 14.;
+                            self.private_row(ui, x, y)
+                        } else {
+                            self.list_group(ui, x, y, rows, &mut go)
+                        };
                     }
                     y += 28.;
                     ui.painter().text(pos2((x.0 + x.1) / 2., y), Align2::CENTER_CENTER, format!("Serafin {} · built in Rust", crate::update::VERSION), font(13.), t.tf);
@@ -214,17 +223,31 @@ impl App {
         // Sticky bar: the title sits beside the back button, and what scrolls under it fades out.
         let p = ((po.state.clamped_offset().y - 4.) / 40.).clamp(0., 1.);
         let bar = Rect::from_min_size(rect.min, vec2(rect.width(), BAR_H));
-        let pt = ui.painter();
+        let pt = &ui.painter().clone();
         let bed = super::layout::bleed(&ctx, bar);
         if crate::glass::liquid_on() {
             if p > 0.01 {
                 let scrim = Rect::from_min_max(pos2(bed.min.x, full.min.y), pos2(bar.max.x, bar.max.y + 18.));
-                crate::gfx::fade_up(pt, scrim, t.s0.gamma_multiply(0.90 * p));
+                // Solid behind the title, so what scrolls under it can't be read through it.
+                let (bed, mid) = (t.s0.gamma_multiply(0.94 * p), bar.center().y + 12.);
+                pt.rect_filled(scrim.with_max_y(mid), 0., bed);
+                crate::gfx::fade_up(pt, scrim.with_min_y(mid), bed);
             }
             crate::glass::new_layer(&ctx);
         } else {
             pt.rect_filled(bed.with_min_y(full.min.y), 0., t.s0.gamma_multiply(p));
             pt.hline(bed.x_range(), bar.max.y, egui::Stroke::new(1., t.s2.gamma_multiply(p)));
+        }
+        if cat.is_none() && low {
+            let lift = (super::layout::metrics(&ctx, full).bottom - 24.).max(0.);
+            let up = super::shell::lift_for_ime(full, super::shell::ime_now(&ctx), lift);
+            let r = Rect::from_min_size(pos2(x.0 + 4., full.max.y - lift - 14. - 52. - up), vec2(x.1 - x.0 - 8., 52.));
+            crate::gfx::fade_down(ui.painter(), Rect::from_min_max(pos2(full.min.x, r.min.y - 34.), full.max), t.s0.gamma_multiply(0.85));
+            if !scroll::inert(&ctx) {
+                scroll::block(&ctx, r.expand(6.), false);
+            }
+            ui.interact(r, id.with("search-bed"), egui::Sense::click_and_drag());
+            self.search_field(ui, r, &mut st.q, true);
         }
         let (bx, tx) = super::layout::back_x(&ctx, bar.min.x, 42., 10.);
         let title = cat.map_or_else(|| "Settings".into(), |c| self.settings_title(&ctx, c));
@@ -254,6 +277,24 @@ impl App {
         r.max.y
     }
 
+    /// Private session, switched right in the list; returns the y below it.
+    fn private_row(&mut self, ui: &mut Ui, x: (f32, f32), y: f32) -> f32 {
+        let t = self.t;
+        let r = Rect::from_min_size(pos2(x.0, y), vec2(x.1 - x.0, 64.));
+        let bed = ui.painter().add(egui::Shape::Noop);
+        crate::settings::badge(ui, &t, pos2(r.min.x + 34., r.center().y), 34., (icon!("mpriv"), Color32::from_rgb(0xff, 0x8a, 0x65)));
+        let w = r.width() - 66. - 84.;
+        trunc(ui.painter(), pos2(r.min.x + 66., r.center().y - 10.), w, "Private session", font_w(16., Weight::Medium), t.tx);
+        trunc(ui.painter(), pos2(r.min.x + 66., r.center().y + 11.), w, "Pauses history and sharing", font(13.), t.tm);
+        let mut on = self.private.is_some();
+        let (changed, hold) = super::controls::switch_in_rect(ui, &t, "settings-private", r, r.max.x - 16., r.center().y, &mut on);
+        ui.painter().set(bed, egui::Shape::rect_filled(r, crate::settings::round(16., 26.), t.s1.lerp_to_gamma(t.tx, 0.08 * hold)));
+        if changed {
+            self.private = on.then(std::time::Instant::now);
+        }
+        r.max.y
+    }
+
     /// Rounded group of navigation rows; returns the y below it.
     fn list_group(&self, ui: &mut Ui, x: (f32, f32), y: f32, rows: &[Tab], go: &mut Option<Tab>) -> f32 {
         let t = self.t;
@@ -270,13 +311,18 @@ impl App {
     }
 
     /// The "Search settings" field; returns its height.
-    fn search_field(&self, ui: &mut Ui, r: Rect, q: &mut String) -> f32 {
+    fn search_field(&self, ui: &mut Ui, r: Rect, q: &mut String, glass: bool) -> f32 {
         let t = self.t;
         let sid = Id::unique("phone-settings-search");
         let focus = ui.memory(|m| m.has_focus(sid));
         let radius = r.width().min(r.height()) * 0.5;
-        ui.painter().rect_filled(r, rad(radius), t.s2);
-        if focus {
+        let t = if glass {
+            liquid::surface_adaptive(ui.painter(), &t, sid.with("glass"), r, crate::glass::capsule((r.width(), r.height())), radius, MaterialKind::Regular, 1., None, None, true).ink_theme(&t)
+        } else {
+            ui.painter().rect_filled(r, rad(radius), t.s2);
+            t
+        };
+        if focus && !glass {
             ui.painter().rect_stroke(r, rad(radius), egui::Stroke::new(1.75, t.ax), egui::StrokeKind::Inside);
         }
         icon(ui, icon!("search"), pos2(r.min.x + 28., r.center().y), 20., t.tm);

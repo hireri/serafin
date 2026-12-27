@@ -53,6 +53,8 @@ pub struct Dock {
     pub q: String,
     /// When `q` last changed; the search runs once typing pauses.
     pub q_at: f64,
+    /// How far the dock has gone out of the way of settings, 0..1.
+    pub away: f32,
     /// The link in `q` last sent to be looked up, so it is asked for once.
     pub asked: String,
     /// Selected source chip on the search page (0 = everywhere), and the selected kind of result.
@@ -268,8 +270,8 @@ impl App {
         // Fade of the page under the dock (mockup `.dock::before`); gone while searching.
         let fade_h = mix(118., 96., c_eff);
         let fade = Rect::from_min_max(pos2(full.min.x, full.max.y - fade_h), pos2(full.max.x, full.max.y));
-        crate::gfx::fade_down(&p, Rect::from_min_max(fade.min, pos2(fade.max.x, fade.min.y + fade_h * 0.62)), t.s0.gamma_multiply((1. - kv) * 0.6));
-        p.rect_filled(Rect::from_min_max(pos2(fade.min.x, fade.min.y + fade_h * 0.62), fade.max), 0., t.s0.gamma_multiply((1. - kv) * 0.6));
+        crate::gfx::fade_down(&p, Rect::from_min_max(fade.min, pos2(fade.max.x, fade.min.y + fade_h * 0.62)), t.s0.gamma_multiply((1. - kv) * (1. - self.phone.dock.away) * 0.6));
+        p.rect_filled(Rect::from_min_max(pos2(fade.min.x, fade.min.y + fade_h * 0.62), fade.max), 0., t.s0.gamma_multiply((1. - kv) * (1. - self.phone.dock.away) * 0.6));
 
         if crate::glass::liquid_on() {
             let mut sel = self.phone.dock.tab.index();
@@ -647,6 +649,11 @@ pub(super) fn lift_for_ime(full: Rect, ime: f32, lift: f32) -> f32 {
         return 0.;
     }
     (ime - lift - DOCK_GAP + 12.).clamp(0., full.height() * 0.6)
+}
+
+/// The keyboard's height on its way up or down, as `phone_ui` last stepped it.
+pub(super) fn ime_now(ctx: &Context) -> f32 {
+    ctx.data(|d| d.get_temp::<super::motion::Spring>(Id::NULL.with("ime"))).map_or(0., |s| s.x)
 }
 
 /// Soft keyboard height in points (0 on desktop or when hidden).
