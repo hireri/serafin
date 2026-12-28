@@ -110,7 +110,7 @@ fn row_track(yt: &YouTube, row: &Value) -> Option<Track> {
     let mut t = parse::track(row, &yt.config.id)?;
     let credited = artists(column(row, 1));
     t.artist_id = credited.first().map(|a| a.1.clone());
-    t.artists = credited.into_iter().map(|a| a.0).collect();
+    (t.artists, t.artist_ids) = credited.into_iter().unzip();
     Some(t)
 }
 
@@ -150,6 +150,7 @@ fn album(yt: &YouTube, id: &str) -> Result<Page> {
             if t.artists.is_empty() {
                 t.artists = credited.iter().map(|a| a.0.clone()).collect();
                 t.artist_id = credited.first().map(|a| a.1.clone());
+                t.artist_ids = credited.iter().map(|a| a.1.clone()).collect();
             }
             t.album = Some(title.clone());
             t.album_id = Some(id.to_string());

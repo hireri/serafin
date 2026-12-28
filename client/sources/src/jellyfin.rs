@@ -285,6 +285,8 @@ impl Jellyfin {
             thumbnail: self.thumb(o),
             source: self.config.id.clone(),
             artist_id: artist_id(o),
+            // ArtistItems pairs each name in `Artists` with its id.
+            artist_ids: list(&o["ArtistItems"]).map(|a| str_of(a, "Id").unwrap_or_default()).collect(),
             album_id: str_of(o, "AlbumId"),
             disc: num(o, "ParentIndexNumber"),
             track_no: num(o, "IndexNumber"),

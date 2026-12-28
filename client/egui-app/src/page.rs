@@ -1451,22 +1451,19 @@ impl App {
             trunc(p, pos2(x, cy + 10.), w, album, font(13.), faint);
         } else if two {
             let sy = cy + 10.;
-            let known = tk.artists.first().filter(|a| !a.is_empty());
-            let first_artist = known.map_or(crate::data::UNKNOWN_ARTIST, String::as_str);
+            let names: Vec<&str> = tk.artists.iter().map(String::as_str).filter(|a| !a.is_empty()).collect();
+            let line = if names.is_empty() { crate::data::UNKNOWN_ARTIST.to_string() } else { names.join(", ") };
             let sdx = self.source_mark(ui, mixed.then_some(tk.source.as_str()), x, sy, faint);
-            let (ax0, aw) = (x + sdx, w - sdx);
-            let ar = trunc(p, pos2(ax0, sy), aw, first_artist, font(13.), Color32::TRANSPARENT);
-            let link = !dim && tk.artist_id.is_some() && known.is_some();
-            let over = link && ui.rect_contains_pointer(ar);
-            trunc(p, pos2(ax0, sy), aw, first_artist, font(13.), if over { t.tx } else { faint });
-            if over {
-                p.line_segment([ar.left_bottom() + vec2(0., -1.), ar.right_bottom() + vec2(0., -1.)], (1., t.tx));
-            }
-            if tk.artists.len() > 1 && ar.width() < aw - 8. {
-                trunc(p, pos2(ar.max.x, sy), aw - ar.width(), &format!(", {}", tk.artists[1..].join(", ")), font(13.), faint);
-            }
-            if link && press(ui, (sid, "row-artist", ix), ar).clicked() {
-                a.artist = tk.artist_id.clone();
+            let ar = trunc(p, pos2(x + sdx, sy), w - sdx, &line, font(13.), faint);
+            let links = if dim { vec![] } else { crate::player::artist_spans(p, ar, font(13.), &names, &tk.artist_ids, tk.artist_id.as_deref()) };
+            for (r, i, id) in links {
+                if ui.rect_contains_pointer(r) {
+                    trunc(p, pos2(r.min.x, sy), r.width() + 0.5, names[i], font(13.), t.tx);
+                    p.line_segment([r.left_bottom() + vec2(0., -1.), r.right_bottom() + vec2(0., -1.)], (1., t.tx));
+                }
+                if press(ui, (sid, "row-artist", ix, i), r).clicked() {
+                    a.artist = Some(id);
+                }
             }
         }
         if let Some((x, w)) = c.album {

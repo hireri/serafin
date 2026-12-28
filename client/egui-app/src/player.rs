@@ -30,6 +30,7 @@ pub struct Song {
     dur: u32,
     pub thumbnail: Option<String>,
     pub artist_id: Option<String>,
+    pub artist_ids: Vec<String>,
     pub album_id: Option<String>,
     pub(crate) explicit: bool,
     source: String,
@@ -136,6 +137,7 @@ fn song_of(t: &Track) -> Song {
         dur: t.duration_sec.unwrap_or(0),
         thumbnail: t.thumbnail.clone(),
         artist_id: t.artist_id.clone(),
+        artist_ids: t.artist_ids.clone(),
         album_id: t.album_id.clone(),
         explicit: t.explicit,
         source: t.source.clone(),
@@ -203,6 +205,7 @@ impl Song {
             thumbnail: self.thumbnail.clone(),
             source: self.source.clone(),
             artist_id: self.artist_id.clone(),
+            artist_ids: self.artist_ids.clone(),
             album_id: self.album_id.clone(),
             ..Default::default()
         }
@@ -869,6 +872,9 @@ impl Player {
             }
             s.artist_id = s.artist_id.take().or_else(|| t.artist_id.clone());
             s.album_id = s.album_id.take().or_else(|| t.album_id.clone());
+            if s.artist_ids.is_empty() {
+                s.artist_ids = t.artist_ids.clone();
+            }
         }
     }
 
@@ -2130,6 +2136,27 @@ pub(crate) fn link_hover(ctx: &egui::Context, p: &egui::Painter, resp: &egui::Re
     }
 }
 
+/// The clickable names of an artist line drawn at `line` as "A, B, C": each one's rect, place and page. `first` is the song's
+/// `artist_id`, which is all an older saved song has.
+pub(crate) fn artist_spans(p: &egui::Painter, line: Rect, font: egui::FontId, names: &[&str], ids: &[String], first: Option<&str>) -> Vec<(Rect, usize, String)> {
+    let width = |s: &str| p.layout_no_wrap(s.into(), font.clone(), Color32::WHITE).size().x;
+    let paired = ids.len() == names.len();
+    let mut x = line.min.x;
+    let mut out = vec![];
+    for (i, name) in names.iter().enumerate() {
+        if x >= line.max.x {
+            break;
+        }
+        let w = width(name);
+        let id = paired.then(|| ids[i].as_str()).filter(|id| !id.is_empty()).or(first.filter(|_| i == 0));
+        if let Some(id) = id {
+            out.push((Rect::from_min_max(pos2(x, line.min.y), pos2((x + w).min(line.max.x), line.max.y)), i, id.to_string()));
+        }
+        x += w + width(", ");
+    }
+    out
+}
+
 /// Synced-lyrics scroll: every row has its own offset, so a line change can cascade down the list (BitChord's `ScrollRun`).
 #[derive(Default)]
 struct LyrAnim {
@@ -3245,16 +3272,25 @@ impl App {
                 (title_r, artist_r)
             });
         }
-        let (mut title_click, mut artist_click) = (false, false);
+        let (mut title_click, mut artist_click) = (false, None);
         if !empty && !flying {
             let resp = ui.interact(title_r, ui.scope_id().with("pl-title"), Sense::click());
             link_hover(ui.ctx(), &p, &resp, title_r, it.tx);
             title_click = resp.clicked();
         }
-        if artist_id.is_some() && !flying {
-            let resp = ui.interact(artist_r, ui.scope_id().with("pl-artist"), Sense::click());
-            link_hover(ui.ctx(), &p, &resp, artist_r, it.tm);
-            artist_click = resp.clicked();
+        if !flying {
+            let links = match pl.song() {
+                _ if phone => artist_id.iter().map(|id| (artist_r, 0, id.clone())).collect(),
+                Some(s) => artist_spans(&p, artist_r, font(13.), &s.artist.split(", ").collect::<Vec<_>>(), &s.artist_ids, artist_id.as_deref()),
+                None => vec![],
+            };
+            for (r, i, id) in links {
+                let resp = ui.interact(r, ui.scope_id().with(("pl-artist", i)), Sense::click());
+                link_hover(ui.ctx(), &p, &resp, r, it.tm);
+                if resp.clicked() {
+                    artist_click = Some(id);
+                }
+            }
         }
         if !phone && !empty && glyph_button(ui, "fav", pos2(x1 - 52., cy), 32., if pl.liked { icon!("starf") } else { icon!("star") }, 16., if pl.liked { it.ax } else { it.tm }).clicked() {
             pl.set_like(ui.ctx());
@@ -3369,10 +3405,8 @@ impl App {
                 self.open_song(tr);
             }
         }
-        if artist_click {
-            if let Some(id) = &artist_id {
-                self.open_artist(id);
-            }
+        if let Some(id) = &artist_click {
+            self.open_artist(id);
         }
         if let Some(m) = pending_menu {
             if ph.is_some() {

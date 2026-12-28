@@ -746,15 +746,19 @@ impl App {
         let ay = cy + ts * 0.5 + subs * 0.8;
         let mark = self.pl.song().filter(|_| self.sources.multi()).map_or(0., |s| crate::live::source_mark_at(ui, &th, &s.source, &self.sources.name(&s.source), hx, ay, subs, white(0.72)));
         let artist_r = trunc(&p, pos2(hx + mark, ay), tw - mark, &artist, font(subs), white(0.72));
-        let (mut open_title, mut open_artist) = (false, false);
+        let (mut open_title, mut open_artist) = (false, None);
         if !empty {
             let resp = ui.interact(title_r, ui.scope_id().with("im-title"), Sense::click());
             link_hover(&ctx, &p, &resp, title_r, white(1.));
             open_title = resp.clicked();
-            if artist_id.is_some() {
-                let resp = ui.interact(artist_r, ui.scope_id().with("im-artist"), Sense::click());
-                link_hover(&ctx, &p, &resp, artist_r, white(0.72));
-                open_artist = resp.clicked();
+            if let Some(s) = self.pl.song() {
+                for (r, i, id) in super::artist_spans(&p, artist_r, font(subs), &s.artist.split(", ").collect::<Vec<_>>(), &s.artist_ids, artist_id.as_deref()) {
+                    let resp = ui.interact(r, ui.scope_id().with(("im-artist", i)), Sense::click());
+                    link_hover(&ctx, &p, &resp, r, white(0.72));
+                    if resp.clicked() {
+                        open_artist = Some(id);
+                    }
+                }
             }
             let icons_y = cy + 5. * s;
             if glyph_button(ui, "im-fav", pos2(hx1 - 74. * s, icons_y), 44. * s, if self.pl.liked { icon!("starf") } else { icon!("star") }, 22. * s, if self.pl.liked { th.ax } else { white(1.) }).clicked() {
@@ -1082,7 +1086,7 @@ impl App {
                 self.open_song(tr);
             }
         }
-        if let (true, Some(id)) = (open_artist, &artist_id) {
+        if let Some(id) = &open_artist {
             self.close_immersive(&ctx);
             self.open_artist(id);
         }

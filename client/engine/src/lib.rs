@@ -77,7 +77,7 @@ pub struct Engine {
     matches: Arc<matching::Matches>,
     match_gate: Gate,
     /// The YouTube Music tracks of albums whose songs were matched; `None` for an album asked about once, not yet fetched.
-    match_albums: Mutex<HashMap<String, Option<Vec<Track>>>>,
+    match_albums: Mutex<HashMap<String, Vec<Track>>>,
     address: OnceLock<Result<server::Address>>,
 }
 

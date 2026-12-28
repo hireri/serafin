@@ -157,6 +157,16 @@ pub fn on_album(tracks: Vec<Track>, want: &Wanted) -> Option<Track> {
     near.into_iter().next().filter(|n| n.0 <= 2 && clear).map(|n| n.1)
 }
 
+/// [`on_album`], taking the song off the list so that no other song of the album gets it too. A blank keeps the places.
+// ponytail: claims live as long as the fetched album, not across restarts; persist them if saved matches still collide.
+pub fn claim(tracks: &mut [Track], want: &Wanted) -> Option<Track> {
+    let found = on_album(tracks.to_vec(), want)?;
+    if let Some(t) = tracks.iter_mut().find(|t| t.id == found.id) {
+        *t = Track::default();
+    }
+    Some(found)
+}
+
 /// Whether an album in search results ("Artists · 2023") is the one the song is on.
 pub fn same_album(title: &str, by: &str, want: &Wanted) -> bool {
     let (a, b) = (core(title, ""), core(want.album.unwrap_or_default(), ""));
@@ -187,6 +197,9 @@ pub fn same_edit(hits: Vec<Track>, title: &str, artist: &str, seconds: Option<u3
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Entry {
+    /// [`RULES`] as it was when this was looked up.
+    #[serde(default)]
+    rules: u8,
     #[serde(default)]
     track: Option<Track>,
     #[serde(default)]
@@ -204,6 +217,9 @@ pub struct Matches {
     entries: Mutex<Entries>,
     saving: Mutex<bool>,
 }
+
+/// Raised when matching changes enough that saved answers are worth looking up once more.
+const RULES: u8 = 1;
 
 /// A song that wasn't found is looked for again after a day.
 const MISS_MS: u64 = 24 * 60 * 60 * 1000;
@@ -226,11 +242,11 @@ impl Matches {
     pub fn get(&self, key: &str) -> Option<Option<Track>> {
         let entries = self.entries.held();
         let e = entries.entries.get(key)?;
-        (e.track.is_some() || now_ms().saturating_sub(e.at) < MISS_MS).then(|| e.track.clone())
+        (e.rules == RULES && (e.track.is_some() || now_ms().saturating_sub(e.at) < MISS_MS)).then(|| e.track.clone())
     }
 
     pub fn put(self: &Arc<Self>, key: String, track: Option<Track>) {
-        self.entries.held().entries.insert(key, Entry { track, at: now_ms() });
+        self.entries.held().entries.insert(key, Entry { rules: RULES, track, at: now_ms() });
         // Matches come in bursts, so one save covers a couple of seconds of them.
         if !std::mem::replace(&mut *self.saving.held(), true) {
             let me = self.clone();

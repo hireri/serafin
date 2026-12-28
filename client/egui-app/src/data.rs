@@ -249,6 +249,7 @@ pub struct Item {
     pub duration_sec: Option<u32>,
     /// Browse id of the song's first artist.
     pub artist_id: Option<String>,
+    pub artist_ids: Vec<String>,
     /// Songs only: the album they sit on (`None` for singles).
     pub album: Option<String>,
     pub album_id: Option<String>,
@@ -339,6 +340,7 @@ impl Item {
             thumbnail: self.thumbnail.clone(),
             source: self.source.as_deref().filter(|s| *s != "yt").unwrap_or("youtube").into(),
             artist_id: self.artist_id.clone(),
+            artist_ids: self.artist_ids.clone(),
             album_id: self.album_id.clone(),
             explicit: self.explicit,
             ..Default::default()
@@ -368,6 +370,8 @@ pub struct Track {
     pub source: String,
     /// Browse id of the first artist (YouTube only).
     pub artist_id: Option<String>,
+    /// One per artist, in the same order ("" for one without a page).
+    pub artist_ids: Vec<String>,
     /// Browse id of the album (YouTube only).
     pub album_id: Option<String>,
     pub explicit: bool,
@@ -401,6 +405,7 @@ impl Track {
             thumbnail: self.thumbnail.clone(),
             duration_sec: self.duration_sec,
             artist_id: self.artist_id.clone(),
+            artist_ids: self.artist_ids.clone(),
             album: self.album.clone(),
             album_id: self.album_id.clone(),
             explicit: self.explicit,

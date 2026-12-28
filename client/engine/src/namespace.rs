@@ -9,12 +9,12 @@ pub fn id(raw: String, source: &str) -> String {
 }
 
 pub fn item(i: Item, source: &str) -> Item {
-    Item { id: id(i.id, source), artist_id: i.artist_id.map(|a| id(a, source)), album_id: i.album_id.map(|a| id(a, source)), source: Some(source.into()), ..i }
+    Item { id: id(i.id, source), artist_ids: ids(i.artist_ids, source), artist_id: i.artist_id.map(|a| id(a, source)), album_id: i.album_id.map(|a| id(a, source)), source: Some(source.into()), ..i }
 }
 
 pub fn track(t: Track, source: &str) -> Track {
     let name = if source == "yt" { "youtube" } else { source };
-    Track { id: id(t.id, source), artist_id: t.artist_id.map(|a| id(a, source)), album_id: t.album_id.map(|a| id(a, source)), source: name.into(), ..t }
+    Track { id: id(t.id, source), artist_ids: ids(t.artist_ids, source), artist_id: t.artist_id.map(|a| id(a, source)), album_id: t.album_id.map(|a| id(a, source)), source: name.into(), ..t }
 }
 
 pub fn section(s: Section, source: &str) -> Section {
@@ -49,8 +49,12 @@ pub fn adopt(t: &mut Track, known: &[(String, String)]) {
         }
     };
     move_over(&mut t.id);
-    t.artist_id.iter_mut().chain(&mut t.album_id).for_each(move_over);
+    t.artist_id.iter_mut().chain(&mut t.album_id).chain(&mut t.artist_ids).for_each(move_over);
     t.source = here.clone();
+}
+
+fn ids(all: Vec<String>, source: &str) -> Vec<String> {
+    all.into_iter().map(|a| if a.is_empty() { a } else { id(a, source) }).collect()
 }
 
 #[cfg(test)]
@@ -81,6 +85,7 @@ pub fn track_of(i: Item) -> Track {
         thumbnail: i.thumbnail,
         source: i.source.filter(|s| s != "yt").unwrap_or_else(|| "youtube".into()),
         artist_id: i.artist_id,
+        artist_ids: i.artist_ids,
         album_id: i.album_id,
         explicit: i.explicit,
         video: i.video,
@@ -98,6 +103,7 @@ pub fn item_of(t: Track) -> Item {
         thumbnail: t.thumbnail,
         source: Some(if t.source == "youtube" { "yt".into() } else { t.source }),
         artist_id: t.artist_id,
+        artist_ids: t.artist_ids,
         album_id: t.album_id,
         explicit: t.explicit,
         video: t.video,

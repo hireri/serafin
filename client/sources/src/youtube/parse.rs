@@ -96,6 +96,7 @@ fn explicit(renderer: &Value) -> bool {
 struct Details {
     artists: Vec<String>,
     artist_id: Option<String>,
+    artist_ids: Vec<String>,
     album: Option<String>,
     album_id: Option<String>,
     duration_sec: Option<u32>,
@@ -110,6 +111,7 @@ fn details<'a>(all: impl Iterator<Item = &'a Value>) -> Details {
             Some(ItemKind::Artist) => {
                 d.artist_id = d.artist_id.or_else(|| browse_id(run));
                 d.artists.push(t.to_string());
+                d.artist_ids.push(browse_id(run).unwrap_or_default());
             }
             Some(ItemKind::Album) => (d.album, d.album_id) = (Some(t.to_string()), browse_id(run)),
             _ => match duration(t) {
@@ -159,6 +161,7 @@ pub fn track(renderer: &Value, source: &str) -> Option<Track> {
         title,
         artists: d.artists,
         artist_id: d.artist_id,
+        artist_ids: d.artist_ids,
         album: d.album,
         album_id: d.album_id,
         duration_sec: d.duration_sec,
@@ -179,6 +182,7 @@ pub fn song_item(t: Track) -> Item {
         thumbnail: t.thumbnail,
         duration_sec: t.duration_sec,
         artist_id: t.artist_id,
+        artist_ids: t.artist_ids,
         album: t.album,
         album_id: t.album_id,
         explicit: t.explicit,

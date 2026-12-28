@@ -106,6 +106,8 @@ pub struct Track {
     pub thumbnail: Option<String>,
     pub source: String,
     pub artist_id: Option<String>,
+    /// One per artist, in the same order ("" for one without a page).
+    pub artist_ids: Vec<String>,
     pub album_id: Option<String>,
     pub explicit: bool,
     pub video: bool,
@@ -129,6 +131,8 @@ pub struct Item {
     pub banner: Option<String>,
     pub duration_sec: Option<u32>,
     pub artist_id: Option<String>,
+    /// One per artist, in the same order ("" for one without a page).
+    pub artist_ids: Vec<String>,
     pub album: Option<String>,
     pub album_id: Option<String>,
     pub explicit: bool,

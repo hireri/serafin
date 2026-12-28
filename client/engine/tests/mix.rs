@@ -81,7 +81,7 @@ fn matches_look_past_decoration_but_not_other_songs() {
 
 #[test]
 fn songs_named_in_another_script() {
-    use serafin_engine::matching::{on_album, upload};
+    use serafin_engine::matching::{claim, on_album, upload};
     let hit = |title: &str, artist: &str, secs| Track { title: title.into(), artists: vec![artist.into()], duration_sec: Some(secs), ..Default::default() };
     let want = |title: &'static str, artist: &'static str, secs| Wanted { title, artist, seconds: Some(secs), album: None, no: None };
     // Both names in one title, and a Japanese title spelled out.
@@ -94,6 +94,14 @@ fn songs_named_in_another_script() {
     assert!(on_album(album(195), &want("The Brave", "YOASOBI", 194)).is_none());
     let second = Wanted { no: Some(2), ..want("The Blessing", "YOASOBI", 194) };
     assert_eq!(on_album(album(195), &second).unwrap().title, "祝福");
+    // A track of the album goes to one song only, and the places of the others stay.
+    let mut tracks = album(210);
+    for (i, t) in tracks.iter_mut().enumerate() {
+        t.id = i.to_string();
+    }
+    assert!(claim(&mut tracks, &want("The Brave", "YOASOBI", 194)).is_some());
+    assert!(claim(&mut tracks, &want("The Brave", "YOASOBI", 194)).is_none());
+    assert_eq!(claim(&mut tracks, &want("祝福", "YOASOBI", 210)).unwrap().id, "1");
     // An upload has to name the song and the artist, and be as long.
     let of = |title: &str, by: &str, secs| upload(vec![hit(title, by, secs)], &want("Lost Song", "Band", 200)).is_some();
     assert!(of("Band - Lost Song (Official Video)", "Some Label", 201) && of("Lost Song", "Band", 200));

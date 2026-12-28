@@ -52,6 +52,10 @@ fn artists_of(o: &Value) -> Vec<String> {
     }
 }
 
+fn artist_ids_of(o: &Value) -> Vec<String> {
+    list(&o["artists"]).filter(|a| str_of(a, "name").is_some()).map(|a| str_of(a, "id").unwrap_or_default()).collect()
+}
+
 fn starred_item() -> Item {
     Item { kind: ItemKind::Playlist, id: STARRED.into(), title: "Starred songs".into(), ..Default::default() }
 }
@@ -112,6 +116,7 @@ impl Navidrome {
             id: str_of(o, "id").unwrap_or_default(),
             title: str_of(o, "title").unwrap_or_default(),
             artists: artists_of(o),
+            artist_ids: artist_ids_of(o),
             album: str_of(o, "album"),
             duration_sec: num(o, "duration"),
             thumbnail: self.cover(o),
@@ -157,6 +162,7 @@ impl Navidrome {
                     subtitle: (!artists.is_empty()).then_some(artists),
                     duration_sec: num(o, "duration"),
                     artist_id: str_of(o, "artistId"),
+                    artist_ids: artist_ids_of(o),
                     album: str_of(o, "album"),
                     album_id: str_of(o, "albumId"),
                     ..base

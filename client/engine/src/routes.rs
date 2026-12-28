@@ -468,19 +468,10 @@ impl Engine {
             let hits = self.match_gate.run(|| live.source.search(query, kind, 0)).map_err(drop)?;
             Ok(hits.into_iter().map(|i| ns::track_of(ns::item(i, "yt"))).collect())
         };
-        // A second song of an album means the rest will follow, so from then on they are read off the album's own page.
-        let album = want.album.map(|a| normalized(&format!("{a} {lead}"))).unwrap_or_default();
-        let again = !album.is_empty() && {
-            let mut albums = self.match_albums.held();
-            if albums.len() > 200 {
-                albums.clear();
-            }
-            let known = albums.contains_key(&album);
-            albums.entry(album.clone()).or_default();
-            known
-        };
-        if again {
-            if let Ok(Some(track)) = self.find_on_album(live, &album, want) {
+        // The album first, so that its songs all come from the one release. A single is named after its song.
+        let album = want.album.filter(|a| normalized(a) != normalized(want.title)).map(|a| normalized(&format!("{a} {lead}"))).unwrap_or_default();
+        if !album.is_empty() {
+            if let Some(track) = self.find_on_album(live, &album, want)? {
                 return Ok(Some(track));
             }
         }
@@ -492,32 +483,36 @@ impl Engine {
                 return Ok(Some(track));
             }
         }
-        if !again && !album.is_empty() {
-            if let Some(track) = self.find_on_album(live, &album, want)? {
-                return Ok(Some(track));
-            }
-        }
         Ok(matching::upload(search(&by_name, ItemKind::Video)?, want))
     }
 
     /// `key` is the album's place in `match_albums`, which stays locked meanwhile: the album's other songs want the same answer.
     fn find_on_album(&self, live: &Live, key: &str, want: &Wanted) -> std::result::Result<Option<Track>, ()> {
         let mut albums = self.match_albums.held();
-        let tracks = match albums.get(key) {
-            Some(Some(tracks)) => tracks.clone(),
-            _ => {
-                let hits = self.match_gate.run(|| live.source.search(key, ItemKind::Album, 0)).map_err(drop)?;
-                let album = hits.iter().find(|i| matching::same_album(&i.title, i.subtitle.as_deref().unwrap_or_default(), want));
-                let tracks = match album {
-                    Some(a) => self.match_gate.run(|| live.source.page(ItemKind::Album, &a.id)).map_err(drop)?.tracks,
-                    None => vec![],
-                };
-                let tracks: Vec<Track> = tracks.into_iter().map(|t| ns::track(t, "yt")).collect();
-                albums.insert(key.into(), Some(tracks.clone()));
-                tracks
+        if let Some(tracks) = albums.get_mut(key) {
+            return Ok(matching::claim(tracks, want));
+        }
+        let hits = self.match_gate.run(|| live.source.search(key, ItemKind::Album, 0)).map_err(drop)?;
+        let mut named: Vec<_> = hits.iter().filter(|i| matching::same_album(&i.title, i.subtitle.as_deref().unwrap_or_default(), want)).collect();
+        // "Deluxe" and "Remastered" pass as the same name, so the very name goes first and the tracklist has the last word.
+        named.sort_by_key(|i| normalized(&i.title) != normalized(want.album.unwrap_or_default()));
+        let (mut kept, mut found) = (vec![], None);
+        for a in named.into_iter().take(2) {
+            let page = self.match_gate.run(|| live.source.page(ItemKind::Album, &a.id)).map_err(drop)?;
+            let mut tracks: Vec<Track> = page.tracks.into_iter().map(|t| ns::track(t, "yt")).collect();
+            found = matching::claim(&mut tracks, want);
+            if found.is_some() || kept.is_empty() {
+                kept = tracks;
             }
-        };
-        Ok(matching::on_album(tracks, want))
+            if found.is_some() {
+                break;
+            }
+        }
+        if albums.len() > 200 {
+            albums.clear();
+        }
+        albums.insert(key.into(), kept);
+        Ok(found)
     }
 
     /// What a pasted link points at. Spotify and Apple links need no account: a public page names the song, which is
