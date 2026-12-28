@@ -1,0 +1,36 @@
+{
+  "name": "Serafin",
+  "iconURL": "https://raw.githubusercontent.com/hireri/serafin/v0.3.0-rc2/client/egui-app/assets/logo/serafin-app-icon-glass-256.png",
+  "website": "https://github.com/hireri/serafin",
+  "tintColor": "A24BFF",
+  "apps": [
+    {
+      "name": "Serafin",
+      "bundleIdentifier": "fish.aveline.serafin",
+      "developerName": "hireri",
+      "localizedDescription": "A music player for YouTube Music, Spotify, SoundCloud and local files. Alpha software, expect bugs.",
+      "iconURL": "https://raw.githubusercontent.com/hireri/serafin/v0.3.0-rc2/client/egui-app/assets/logo/serafin-app-icon-glass-256.png",
+      "tintColor": "A24BFF",
+      "category": "entertainment",
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {
+          "NSCameraUsageDescription": "To read the pairing code on your other device.",
+          "NSPhotoLibraryAddUsageDescription": "To save covers to your photos.",
+          "NSPhotoLibraryUsageDescription": "To pick your profile picture and covers."
+        }
+      },
+      "versions": [
+        {
+          "version": "0.3.0",
+          "buildVersion": "55",
+          "date": "2026-12-28T02:04:41Z",
+          "downloadURL": "https://github.com/hireri/serafin/releases/download/v0.3.0-rc2/Serafin-v0.3.0-rc2.ipa",
+          "size": 26608186,
+          "minOSVersion": "15.0",
+          "localizedDescription": "Release notes: https://github.com/hireri/serafin/releases/tag/v0.3.0-rc2"
+        }
+      ]
+    }
+  ]
+}
