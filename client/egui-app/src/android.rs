@@ -687,7 +687,12 @@ fn post(method: &str, title: &str, body: &str) {
     });
 }
 
-/// Blocks on the system picker (the activity runs on its own thread, so the UI thread may wait); `kind` is "folder" or "image".
+/// Whether the user's audio files may be read, asking first if need be. Blocks: never call on the UI thread.
+pub fn ask_audio() -> bool {
+    with_activity(|env, act| env.call_method(act, "askAudio", "()Z", &[])?.z()).unwrap_or(false)
+}
+
+/// Blocks on the system picker, which pauses the app: never call on the UI thread. `kind` is "folder" or "image".
 pub fn pick(kind: &str) -> Option<std::path::PathBuf> {
     let path: String = with_activity(|env, act| {
         let k = env.new_string(kind)?;

@@ -32,20 +32,18 @@ pub struct Nav<P> {
     fresh: bool,
     /// The next frame restarts the slide at rest (a pop that cut a page still leaving short).
     snap: bool,
-    /// Pages change at once; only a back swipe moves them.
-    pub still: bool,
 }
 
 impl<P> Default for Nav<P> {
     fn default() -> Self {
-        Nav { pages: Vec::new(), leaving: None, ghost: None, fresh: false, snap: false, still: false }
+        Nav { pages: Vec::new(), leaving: None, ghost: None, fresh: false, snap: false }
     }
 }
 
 impl<P: PartialEq> Nav<P> {
     pub fn push(&mut self, p: P) {
         self.pages.push(p);
-        (self.fresh, self.snap) = (!self.still, self.still);
+        self.fresh = true;
     }
 
     /// Pops the top page; false when the stack is empty. A page still sliding out is finished at once, so back never waits on an animation.
@@ -53,14 +51,8 @@ impl<P: PartialEq> Nav<P> {
         if self.leaving.take().is_some() {
             self.snap = true;
         }
-        let p = self.pages.pop();
-        let some = p.is_some();
-        if self.still {
-            self.snap = true;
-        } else {
-            self.leaving = p;
-        }
-        some
+        self.leaving = self.pages.pop();
+        self.leaving.is_some()
     }
 
     /// Back press: true when it was consumed by a page.
@@ -139,6 +131,9 @@ impl<P: PartialEq> Nav<P> {
         let over = ui.painter().with_clip_rect(rect);
         let moved = rect.translate(vec2(x * w, 0.));
         let cut = if x > 0.001 { corners::save(&over, moved) } else { None };
+        if x > 0.001 {
+            crate::glass::new_layer(&ctx);
+        }
         match self.leaving.as_mut() {
             Some(p) => page(ui, top, Some(p), x * w, false),
             None => page(ui, top, self.pages.last_mut(), x * w, held.is_none()),
@@ -168,6 +163,26 @@ impl<P: PartialEq> Nav<P> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The pop that ends a swipe goes on from the finger.
+    #[test]
+    fn a_released_swipe_slides_the_rest_of_the_way() {
+        let ctx = eframe::egui::Context::default();
+        let (id, mut nav, mut frame) = (Id::unique("nav-swipe"), Nav::<u8>::default(), 0.);
+        let mut run = |nav: &mut Nav<u8>, held: Option<f32>| {
+            frame += 1. / 60.;
+            let input = eframe::egui::RawInput { time: Some(frame), screen_rect: Some(Rect::from_min_size(Default::default(), vec2(400., 800.))), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| nav.show(ui, &Theme::new(30., 0.1, 0.01, true), id, Rect::from_min_size(Default::default(), vec2(400., 800.)), held, |_, _| {}));
+            out.textures_delta.clear();
+            ctx.data(|d| d.get_temp::<Spring>(id.with("x"))).map_or(0., |s| s.x)
+        };
+        nav.push(1);
+        (0..200).for_each(|_| drop(run(&mut nav, None)));
+        run(&mut nav, Some(0.4));
+        nav.pop();
+        let x = run(&mut nav, None);
+        assert!(x > 0.3 && x < 0.99, "{x}");
+    }
 
     /// Going back to a page that itself lies over another ends with it at rest, not sliding in a second time.
     #[test]

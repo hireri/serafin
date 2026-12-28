@@ -81,15 +81,12 @@ pub fn show(ctx: &Context, t: &Theme, app: &mut App) {
         None => main(ui, t, app, &mut act),
         Some(m) => {
             sheet::title(ui, t, "Custom timer");
-            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 56. + 40.), Sense::hover());
-            let c = pos2(r.center().x, r.min.y + 38.);
-            for (n, (lab, d)) in [("\u{2212}", -1i32), ("+", 1)].into_iter().enumerate() {
-                let b = Rect::from_center_size(pos2(c.x + if n == 0 { -98. } else { 98. }, c.y), vec2(56., 56.));
-                if sheet::button(ui, lab, t.s3, t.tx, b) {
-                    new_custom = Some((m as i32 + d * STEP as i32).clamp(STEP as i32, 480) as u32);
-                }
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 110.), Sense::hover());
+            ui.painter().text(pos2(r.center().x, r.min.y + 32.), Align2::CENTER_CENTER, format!("{m} min"), font_w(38., Weight::Bold), t.tx);
+            let mut v = m as f32;
+            if super::controls::slider(ui, t, "sleep-minutes", Rect::from_min_max(pos2(r.min.x + 8., r.min.y + 62.), pos2(r.max.x - 8., r.min.y + 98.)), &mut v, STEP as f32, 180., STEP as f32) {
+                new_custom = Some(v as u32);
             }
-            ui.painter().text(c, Align2::CENTER_CENTER, format!("{m} min"), font_w(38., Weight::Bold), t.tx);
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 52.), Sense::hover());
             if sheet::button(ui, "Start", t.axc, t.tx, r) {
                 act = Some(Do::Set(Sleep::minutes(m as u64)));

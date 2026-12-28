@@ -18,6 +18,23 @@ macro_rules! icon {
 }
 
 const ICONS: &[(&str, &[u8])] = &[
+    ("bytes://icons/b-sliders.svg", include_bytes!("../assets/icons/b-sliders.svg")),
+    ("bytes://icons/b-look.svg", include_bytes!("../assets/icons/b-look.svg")),
+    ("bytes://icons/b-song.svg", include_bytes!("../assets/icons/b-song.svg")),
+    ("bytes://icons/b-group.svg", include_bytes!("../assets/icons/b-group.svg")),
+    ("bytes://icons/b-play.svg", include_bytes!("../assets/icons/b-play.svg")),
+    ("bytes://icons/b-lyr.svg", include_bytes!("../assets/icons/b-lyr.svg")),
+    ("bytes://icons/b-lib.svg", include_bytes!("../assets/icons/b-lib.svg")),
+    ("bytes://icons/b-user.svg", include_bytes!("../assets/icons/b-user.svg")),
+    ("bytes://icons/b-phone.svg", include_bytes!("../assets/icons/b-phone.svg")),
+    ("bytes://icons/b-desktop.svg", include_bytes!("../assets/icons/b-desktop.svg")),
+    ("bytes://icons/b-party.svg", include_bytes!("../assets/icons/b-party.svg")),
+    ("bytes://icons/b-dir.svg", include_bytes!("../assets/icons/b-dir.svg")),
+    ("bytes://icons/b-gear.svg", include_bytes!("../assets/icons/b-gear.svg")),
+    ("bytes://icons/b-info.svg", include_bytes!("../assets/icons/b-info.svg")),
+    ("bytes://icons/b-priv.svg", include_bytes!("../assets/icons/b-priv.svg")),
+    ("bytes://icons/b-plus.svg", include_bytes!("../assets/icons/b-plus.svg")),
+    ("bytes://icons/b-link.svg", include_bytes!("../assets/icons/b-link.svg")),
     ("bytes://icons/serafin-code.svg", include_bytes!("../assets/icons/serafin-code.svg")),
     ("bytes://icons/offcover.svg", include_bytes!("../assets/icons/offcover.svg")),
     ("bytes://icons/offcover-front.svg", include_bytes!("../assets/icons/offcover-front.svg")),
@@ -910,7 +927,7 @@ pub fn squish(ui: &Ui, from: egui::layers::ShapeIdx, center: Pos2, s: f32) {
         let tf = egui::emath::TSTransform::new(center.to_vec2() * (1. - s), s);
         ui.ctx().graphics_mut(|g| {
             let list = g.entry(ui.layer_id());
-            list.transform_range(from, list.next_idx(), tf);
+            list.transform_after_rounding_range(from, list.next_idx(), tf);
         });
     }
 }

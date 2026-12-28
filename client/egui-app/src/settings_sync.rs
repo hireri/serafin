@@ -14,21 +14,21 @@ use std::time::{Duration, Instant};
 /// belongs to one device stays out: its screen, window, sound output, storage, folders and notifications, and `logo`, whose
 /// change restarts the Android app.
 pub(crate) const CATEGORIES: [(&str, &str, &[&str]); 5] = [
-    ("Appearance", "Theme, player style and visualizer", &[
+    ("Appearance", "Theme, player, visualizer", &[
         "tint", "mode", "colours", "accent", "pure_black", "stripes", "artist_banner", "viz_style", "viz_wave", "cover_style",
         "immersive_style", "sync_player_theme", "crop_videos",
     ]),
-    ("Playback", "Transitions, volume, queue, equalizer presets and parties", &[
+    ("Playback", "Transitions, volume, queue, parties", &[
         "crossfade", "gapless", "endless", "normalize", "target_lufs", "seek_step", "vol_step", "progressive_seek", "restore_queue",
         "skip_on_error", "no_dupes", "add_top", "eq_presets", "remember_modes", "party_auto_sync", "party_fallback",
     ]),
-    ("Lyrics", "Layout, following, tap to seek and romanization", &["romaji", "lyrics_best", "lyrics_center", "lyrics_follow", "lyrics_tap_seek"]),
-    ("Browsing", "Sections, filters and what artist pages show", &[
+    ("Lyrics", "Layout, seeking, romaji", &["romaji", "lyrics_best", "lyrics_center", "lyrics_follow", "lyrics_tap_seek"]),
+    ("Browsing", "Home, filters, artist pages", &[
         "hide_off", "home_layout", "hide_explicit", "hide_video", "show_bio", "show_subs", "show_monthly", "hide_recents",
         "hide_moods", "hide_top_picks", "hide_shorts", "music_only", "search_chips", "search_recents", "search_browse",
         "search_top_played", "auto_playlists",
     ]),
-    ("Sleep timer", "Fade out, extending and the automatic schedule", &["sleep_fade", "sleep_extend", "sleep_auto", "sleep_at", "sleep_wk", "sleep_at_wk"]),
+    ("Sleep timer", "Fade, extending, schedule", &["sleep_fade", "sleep_extend", "sleep_auto", "sleep_at", "sleep_wk", "sleep_at_wk"]),
 ];
 
 /// Whether `key` is shared by a device that leaves out the categories in `off`.

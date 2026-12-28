@@ -39,6 +39,29 @@ fn index_path() -> PathBuf {
     crate::backend::data_dir().join("cache").join("local.json")
 }
 
+/// The system's Music folder, read from the start until the user removes it.
+pub fn music_dir() -> Option<String> {
+    #[cfg(target_os = "android")]
+    let dir = Some(PathBuf::from("/storage/emulated/0/Music"));
+    #[cfg(target_os = "ios")]
+    let dir = crate::ios::music_folder();
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let dir = {
+        let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from)?;
+        let base = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".config"));
+        let xdg = fs::read_to_string(base.join("user-dirs.dirs")).ok().and_then(|s| {
+            let v = s.lines().find_map(|l| l.trim().strip_prefix("XDG_MUSIC_DIR="))?.trim_matches('"').to_string();
+            Some(match v.strip_prefix("$HOME") {
+                Some(rest) => home.join(rest.trim_start_matches('/')),
+                None => v.into(),
+            })
+        });
+        // XDG points a missing folder at the home folder itself, which is not one to scan.
+        Some(xdg.unwrap_or_else(|| home.join("Music"))).filter(|d| *d != home && d.is_dir())
+    };
+    dir?.to_str().map(String::from)
+}
+
 /// The folders to read; rescans when they changed.
 pub fn set_dirs(dirs: &[String]) {
     let mut d = DIRS.lock().unwrap();

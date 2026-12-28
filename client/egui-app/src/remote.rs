@@ -712,7 +712,7 @@ impl App {
         }
         let (t, now) = (self.t, ctx.input(|i| i.time));
         let k = if let Some(t0) = self.devs.open {
-            if reduced_motion() || !liquid { 1. } else { ease_out((((now - t0) / 0.14) as f32).min(1.)) }
+            if reduced_motion() { 1. } else { ease_out((((now - t0) / 0.14) as f32).min(1.)) }
         } else {
             0.
         };
@@ -816,7 +816,6 @@ impl App {
                 p.rect_stroke(non_liquid_rect, rad(16.), egui::Stroke::new(1., t.edge()), egui::StrokeKind::Inside);
                 ui.set_clip_rect(scr);
                 draw_body(ui, non_liquid_rect);
-                crate::arrive::popover(ui, non_liquid_rect, btn);
             }
         });
         if let Some(target) = pick {

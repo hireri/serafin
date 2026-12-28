@@ -356,7 +356,6 @@ mod rfd {
         pub fn set_title(self, _: &str) -> Self { self }
         pub fn add_filter(self, _: &str, _: &[&str]) -> Self { self }
         pub fn pick_file(self) -> Option<PathBuf> { crate::android::pick("image") }
-        pub fn pick_folder(self) -> Option<PathBuf> { crate::android::pick("folder") }
     }
 }
 

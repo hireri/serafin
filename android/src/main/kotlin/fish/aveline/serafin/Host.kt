@@ -656,17 +656,21 @@ class SerafinActivity : NativeActivity() {
     private var picking: java.util.concurrent.CompletableFuture<String>? = null
     private var asking: java.util.concurrent.CompletableFuture<Boolean>? = null
 
+    /** Rust, blocking on its own thread: whether the audio permission is granted, asking for it first. */
+    fun askAudio(): Boolean {
+        val perm = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_AUDIO else Manifest.permission.READ_EXTERNAL_STORAGE
+        if (checkSelfPermission(perm) == PackageManager.PERMISSION_GRANTED) return true
+        val ask = java.util.concurrent.CompletableFuture<Boolean>().also { asking = it }
+        runOnUiThread { requestPermissions(arrayOf(perm), 1) }
+        return ask.get()
+    }
+
     /**
      * Rust, blocking on its own thread: the system picker for "folder" (a path under shared storage, which needs the audio permission to read) or
      * "image" (copied into the cache, since a content URI is no path). Returns "" when cancelled.
      */
     fun pickPath(kind: String): String {
-        val perm = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_AUDIO else Manifest.permission.READ_EXTERNAL_STORAGE
-        if (kind == "folder" && checkSelfPermission(perm) != PackageManager.PERMISSION_GRANTED) {
-            val ask = java.util.concurrent.CompletableFuture<Boolean>().also { asking = it }
-            runOnUiThread { requestPermissions(arrayOf(perm), 1) }
-            if (!ask.get()) return ""
-        }
+        if (kind == "folder" && !askAudio()) return ""
         val reply = java.util.concurrent.CompletableFuture<String>().also { picking = it }
         runOnUiThread {
             val i = if (kind == "folder") Intent(Intent.ACTION_OPEN_DOCUMENT_TREE) else Intent(Intent.ACTION_GET_CONTENT).setType("image/*")

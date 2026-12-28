@@ -156,7 +156,6 @@ impl App {
             }
         });
         st.nav = nav;
-        st.nav.still = true;
         if let Some(c) = ST.with(|s| s.borrow_mut().go.take()).or_else(|| st.go.take()).filter(|c| st.nav.top() != Some(c)) {
             st.nav.push(c);
             ctx.request_repaint();
@@ -284,7 +283,7 @@ impl App {
         let t = self.t;
         let r = Rect::from_min_size(pos2(x.0, y), vec2(x.1 - x.0, 64.));
         let bed = ui.painter().add(egui::Shape::Noop);
-        crate::settings::badge(ui, &t, pos2(r.min.x + 34., r.center().y), 34., (icon!("mpriv"), Color32::from_rgb(0xff, 0x8a, 0x65)));
+        crate::settings::badge(ui, &t, pos2(r.min.x + 34., r.center().y), 34., (icon!("b-priv"), Color32::from_rgb(0xff, 0x8a, 0x65)));
         let w = r.width() - 66. - 84.;
         trunc(ui.painter(), pos2(r.min.x + 66., r.center().y - 10.), w, "Private session", font_w(16., Weight::Medium), t.tx);
         trunc(ui.painter(), pos2(r.min.x + 66., r.center().y + 11.), w, "Pauses history and sharing", font(13.), t.tm);

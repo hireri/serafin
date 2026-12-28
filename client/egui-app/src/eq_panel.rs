@@ -49,7 +49,7 @@ impl App {
             return;
         }
         let naming = self.eq_name.is_some();
-        let t = self.t;
+        let (t, now) = (self.t, ctx.input(|i| i.time));
         let scr = ctx.content_rect();
         let simple = self.opts.eq_simple();
         let w = if simple { SIMPLE_W } else { W };
@@ -77,7 +77,13 @@ impl App {
             }
             (morph.rect, morph.radius, morph.presence, morph.content_alpha, full_rect.translate(morph.content_offset))
         } else {
-            (full_rect, 18., 1., 1., full_rect)
+            let t0 = self.eq_open.unwrap();
+            let k = if reduced_motion() { 1. } else { ease_out((((now - t0) / 0.14) as f32).min(1.)) };
+            if k < 1. {
+                ctx.request_repaint();
+            }
+            let r = full_rect.translate(vec2(0., 6. * (1. - k)));
+            (r, 18., k, k, r)
         };
         let mut eq = self.opts.eq;
         let mut tone = self.opts.eq_tone;
@@ -290,9 +296,6 @@ impl App {
                     p.text(pos2(sx, y), Align2::LEFT_CENTER, "Loudness", font_w(13., Weight::Medium), t.tm);
                     crate::settings::toggle(ui, &t, "eq-loud", r, y, &mut eq.loud);
                 });
-                if !liquid {
-                    crate::arrive::popover(ui, panel_rect, self.eq_btn);
-                }
             });
         if open {
             if let Some(i) = picked {

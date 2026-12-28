@@ -1,6 +1,6 @@
 //! Settings: the pages, as titled sections of rows and blocks (cards). `settings_window.rs` shows them on a computer, `phone/settings.rs` on a phone.
 
-#[cfg(any(target_os = "android", target_os = "ios"))]
+#[cfg(target_os = "ios")]
 use crate::rfd;
 use crate::menu::Item;
 use crate::gfx::Calm;
@@ -36,6 +36,10 @@ pub(crate) fn system_colours() -> Option<[egui::Color32; 7]> {
     #[cfg(not(target_os = "android"))]
     None
 }
+
+/// What Android's folder picker answered, for the page to take up.
+#[cfg(target_os = "android")]
+static PICKED_DIR: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
 
 /// Preferences edited on this page; saved with the rest of the UI prefs.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -103,6 +107,8 @@ pub struct Opts {
     pub cache_mb: u16,
     /// Folders Local Music reads.
     pub local_dirs: Vec<String>,
+    /// The system's Music folder has been added once; removing it sticks.
+    pub local_seeded: bool,
     /// "Shuffle your library" also draws from the local music folders.
     pub shuffle_local: bool,
     /// Hide explicit songs / music-video versions from lists and search (daemon flags, filtered on arrival).
@@ -237,13 +243,15 @@ pub struct Opts {
     pub liquid_glass: bool,
     /// Phone: wrap skip, play/pause, and mode controls in circular liquid-glass buttons.
     pub player_glass_buttons: bool,
+    /// How often each of `OFTEN` is changed, decaying; this device's own.
+    pub often: std::collections::BTreeMap<String, f32>,
     /// 2: a sideways tablet opens the player docked ("Always dock"). Anything else: the touch player (1 was a layout since removed).
     pub phone_player_style: u8,
 }
 
 impl Default for Opts {
     fn default() -> Self {
-        Opts { compact: false, hide_off: false, home_layout: 0, tint: true, mode: 0, colours: Colours::Artwork, custom: false, auto_theme: true, accent: 0, spotify_direct: false, spotify_connect: false, crossfade: 0, gapless: true, endless: true, video: true, video_h: VIDEO_HEIGHTS[0], pip: true, discord: true, discord_paused: false, discord_party: true, discord_join: false, discord_type: 0, discord_status: 0, discord_link: 0, discord_link2: 0, party_auto_accept: false, party_auto_sync: true, party_fallback: true, notify_requests: true, notify_people: true, notify_ended: true, notify_background: true, cache_mb: 512, local_dirs: Vec::new(), shuffle_local: false, hide_explicit: false, hide_video: false, show_bio: true, show_subs: true, show_monthly: true, artist_banner: true, stripes: true, pure_black: false, normalize: true, independent_volume: false, font: String::new(), romaji: false, lyrics_best: true, lyrics_size: 100, lyrics_center: false, lyrics_follow: true, lyrics_tap_seek: true, reduce_motion: false, close_tray: true, start_minimized: false, autostart: false, seek_step: 5, vol_step: 5, no_dupes: true, add_top: false, keep_search: true, ui_scale: 100, opacity: 100, scroll_speed: 100, target_lufs: -14, eq: Default::default(), eq_tone: Default::default(), eq_mode: None, eq_presets: Vec::new(), remember_modes: true, sleep_fade: false, sleep_extend: true, sleep_auto: false, sleep_at: 23 * 60, sleep_wk: false, sleep_at_wk: 24 * 60 - 30, sleep_log: Vec::new(), sleep_told: 0, progressive_seek: false, image_cache: 96, hide_recents: false, hide_moods: false, hide_top_picks: false, hide_shorts: false, music_only: false, search_chips: true, search_recents: true, search_browse: true, search_top_played: true, auto_playlists: true, auto_update: true, restore_queue: true, skip_on_error: true, output: String::new(), viz_style: 1, viz_logo: true, logo: 1, viz_ambient: false, viz_wave: false, viz_fps: 60, cover_style: 0, immersive_style: 0, immersive_window: false, sync_player_theme: false, crop_videos: false, liquid_glass: true, player_glass_buttons: false, phone_player_style: 0, custom_titlebar: true }
+        Opts { compact: false, hide_off: false, home_layout: 0, tint: true, mode: 0, colours: Colours::Artwork, custom: false, auto_theme: true, accent: 0, spotify_direct: false, spotify_connect: false, crossfade: 0, gapless: true, endless: true, video: true, video_h: VIDEO_HEIGHTS[0], pip: true, discord: true, discord_paused: false, discord_party: true, discord_join: false, discord_type: 0, discord_status: 0, discord_link: 0, discord_link2: 0, party_auto_accept: false, party_auto_sync: true, party_fallback: true, notify_requests: true, notify_people: true, notify_ended: true, notify_background: true, cache_mb: 512, local_dirs: Vec::new(), local_seeded: false, shuffle_local: false, hide_explicit: false, hide_video: false, show_bio: true, show_subs: true, show_monthly: true, artist_banner: true, stripes: true, pure_black: false, normalize: true, independent_volume: false, font: String::new(), romaji: false, lyrics_best: true, lyrics_size: 100, lyrics_center: false, lyrics_follow: true, lyrics_tap_seek: true, reduce_motion: false, close_tray: true, start_minimized: false, autostart: false, seek_step: 5, vol_step: 5, no_dupes: true, add_top: false, keep_search: true, ui_scale: 100, opacity: 100, scroll_speed: 100, target_lufs: -14, eq: Default::default(), eq_tone: Default::default(), eq_mode: None, eq_presets: Vec::new(), remember_modes: true, sleep_fade: false, sleep_extend: true, sleep_auto: false, sleep_at: 23 * 60, sleep_wk: false, sleep_at_wk: 24 * 60 - 30, sleep_log: Vec::new(), sleep_told: 0, progressive_seek: false, image_cache: 96, hide_recents: false, hide_moods: false, hide_top_picks: false, hide_shorts: false, music_only: false, search_chips: true, search_recents: true, search_browse: true, search_top_played: true, auto_playlists: true, auto_update: true, restore_queue: true, skip_on_error: true, output: String::new(), viz_style: 1, viz_logo: true, logo: 1, viz_ambient: false, viz_wave: false, viz_fps: 60, cover_style: 0, immersive_style: 0, immersive_window: false, sync_player_theme: false, crop_videos: false, liquid_glass: true, player_glass_buttons: false, phone_player_style: 0, custom_titlebar: true, often: Default::default() }
     }
 }
 
@@ -398,8 +406,8 @@ impl Tab {
             Tab::Playback => "Sleep timer, queue, transitions",
             Tab::Lyrics => "Size, romaji, providers",
             Tab::Library => "Home, search, artists",
-            Tab::Accounts => "Where your music comes from",
-            Tab::Devices => "Syncing, playback on other devices",
+            Tab::Accounts => "Your music sources",
+            Tab::Devices => "Sync and playback",
             Tab::Party => "Joining, notifications",
             Tab::Storage => "Space used, local music",
             Tab::General => "Language, backup",
@@ -411,19 +419,19 @@ impl Tab {
     pub fn badge(self) -> (&'static str, Color32) {
         let c = Color32::from_rgb;
         match self {
-            Tab::Sound => (icon!("sliders"), c(0xf2, 0xc1, 0x4e)),
-            Tab::Look => (icon!("star"), c(0x8b, 0x7b, 0xff)),
-            Tab::Player => (icon!("song"), c(0xff, 0x8a, 0x65)),
-            Tab::Discord => (icon!("group"), c(0x8b, 0x7b, 0xff)),
-            Tab::Playback => (icon!("play"), c(0x5f, 0xd3, 0x8a)),
-            Tab::Lyrics => (icon!("lyr"), c(0xff, 0x6f, 0xae)),
-            Tab::Library => (icon!("lib"), c(0x48, 0xc7, 0xd6)),
-            Tab::Accounts => (icon!("macct"), c(0x5a, 0xa9, 0xff)),
-            Tab::Devices => (icon!("phone"), c(0x48, 0xc7, 0xd6)),
-            Tab::Party => (icon!("party"), c(0xff, 0x6f, 0xae)),
-            Tab::Storage => (icon!("dir"), c(0xb9, 0xa6, 0x9c)),
-            Tab::General => (icon!("gear"), c(0xc4, 0xa2, 0x7f)),
-            _ => (icon!("qmark"), c(0xb9, 0xa6, 0x9c)),
+            Tab::Sound => (icon!("b-sliders"), c(0xf2, 0xc1, 0x4e)),
+            Tab::Look => (icon!("b-look"), c(0x8b, 0x7b, 0xff)),
+            Tab::Player => (icon!("b-song"), c(0xff, 0x8a, 0x65)),
+            Tab::Discord => (icon!("b-group"), c(0x8b, 0x7b, 0xff)),
+            Tab::Playback => (icon!("b-play"), c(0x5f, 0xd3, 0x8a)),
+            Tab::Lyrics => (icon!("b-lyr"), c(0xff, 0x6f, 0xae)),
+            Tab::Library => (icon!("b-lib"), c(0x48, 0xc7, 0xd6)),
+            Tab::Accounts => (icon!("b-user"), c(0x5a, 0xa9, 0xff)),
+            Tab::Devices => (icon!("b-phone"), c(0x48, 0xc7, 0xd6)),
+            Tab::Party => (icon!("b-party"), c(0xff, 0x6f, 0xae)),
+            Tab::Storage => (icon!("b-dir"), c(0xb9, 0xa6, 0x9c)),
+            Tab::General => (icon!("b-gear"), c(0xc4, 0xa2, 0x7f)),
+            _ => (icon!("b-info"), c(0xb9, 0xa6, 0x9c)),
         }
     }
     /// The page of the window that shows this one's settings.
@@ -551,6 +559,29 @@ pub(crate) fn source_icons(ty: &str) -> (&'static str, Option<&'static str>) {
     }
 }
 
+/// Candidates for the overview's "Often changed"; the first `OFTEN_DEFAULT` are what it shows before anything is changed.
+const OFTEN: [&str; 10] = ["sleep", "quality", "theme", "crossfade", "eq", "glass", "lyrics-size", "romaji", "video", "normalize"];
+const OFTEN_DEFAULT: usize = 3;
+
+fn often_bump(scores: &mut std::collections::BTreeMap<String, f32>, id: &str) {
+    scores.values_mut().for_each(|v| *v *= 0.95);
+    *scores.entry(id.into()).or_default() += 1.;
+}
+
+/// The most changed, at most four, made up to the default ones' number with those.
+fn often_pick(scores: &std::collections::BTreeMap<String, f32>) -> Vec<&'static str> {
+    let score = |id: &str| scores.get(id).copied().unwrap_or(0.);
+    let mut out: Vec<_> = OFTEN.into_iter().filter(|id| score(id) > 0.).collect();
+    out.sort_by(|a, b| score(b).total_cmp(&score(a)));
+    out.truncate(4);
+    for id in &OFTEN[..OFTEN_DEFAULT] {
+        if out.len() < OFTEN_DEFAULT && !out.contains(id) {
+            out.push(id);
+        }
+    }
+    out
+}
+
 const ROW_H: f32 = 60.;
 
 /// Room kept free left of a row's text for its control.
@@ -628,6 +659,8 @@ pub(crate) struct Page {
     pad: f32,
     /// Where the last row's revert arrow goes: just past its title.
     mark: egui::Pos2,
+    /// Leave out every row but this one, and every heading.
+    only: Option<&'static str>,
     /// Phone layout: taller rows with wrapped descriptions, wide controls under the title, desktop-only rows left out.
     narrow: bool,
 }
@@ -783,7 +816,7 @@ impl App {
         if tab == Some(Tab::Import) {
             return self.import_phone_body(ui, (x0, x1), y);
         }
-        let mut pg = Page { x0, x1, y, q: q.trim().to_lowercase(), tab: "", head: None, card: None, rows: 0, card_rows: 0, last_row: None, pad: 0., mark: Default::default(), narrow };
+        let mut pg = Page { x0, x1, y, q: q.trim().to_lowercase(), tab: "", head: None, card: None, rows: 0, card_rows: 0, last_row: None, pad: 0., mark: Default::default(), only: None, narrow };
         for c in tab.as_ref().map_or(&Tab::ALL[..], std::slice::from_ref) {
             pg.tab = c.title();
             self.tab_body(ui, &mut pg, *c);
@@ -903,6 +936,9 @@ impl App {
 
     /// Starts a section: its title is drawn with its first row that survives the search.
     pub(crate) fn sec(&self, ui: &egui::Ui, pg: &mut Page, title: &'static str) {
+        if pg.only.is_some() {
+            return;
+        }
         self.close(ui, pg);
         pg.head = Some(title);
     }
@@ -976,7 +1012,7 @@ impl App {
     }
 
     pub(crate) fn visible(pg: &Page, title: &str, desc: &str) -> bool {
-        if pg.narrow && DESKTOP_ONLY.contains(&title) {
+        if pg.only.is_some_and(|o| o != title) || pg.narrow && DESKTOP_ONLY.contains(&title) {
             return false;
         }
         pg.q.is_empty() || title.to_lowercase().contains(&pg.q) || desc.to_lowercase().contains(&pg.q)
@@ -1019,11 +1055,21 @@ impl App {
         if pg.narrow {
             return Some(self.phone_row(ui, pg, title, desc));
         }
-        let w = (pg.x1 - pg.x0 - 40. - CONTROL_W - pg.pad).max(120.);
+        // What `segmented` took on this row last frame.
+        let wide = ui.data(|d| d.get_temp::<f32>(row_id().with(("wide", title)))).unwrap_or(0.);
+        ui.data_mut(|d| d.insert_temp(row_id().with("title"), title.to_string()));
+        let full = pg.x1 - pg.x0 - 40. - pg.pad;
+        let mut w = full - CONTROL_W.max(wide + 16.);
+        let below = wide > 0. && w < 150.;
+        if below {
+            w = full;
+        }
+        let w = w.max(120.);
         let g = (!desc.is_empty()).then(|| wrapped(p, desc, font(12.), t.tm, w, 2));
-        let h = g.as_ref().map_or(50., |g| 44. + g.size().y);
+        let text_h = g.as_ref().map_or(50., |g| 44. + g.size().y);
+        let h = text_h + if below { 38. } else { 0. };
         self.flash(ui, title, Rect::from_min_max(pos2(pg.x0, pg.y), pos2(pg.x1, pg.y + h)));
-        let ty = if g.is_none() { pg.y + h / 2. } else { pg.y + 21. };
+        let ty = if g.is_none() { pg.y + text_h / 2. } else { pg.y + 21. };
         let tr = trunc(p, pos2(pg.x0 + 20. + pg.pad, ty), w, title, font(13.), t.tx);
         pg.mark = pos2(tr.max.x + 14., tr.center().y);
         if let Some(g) = g {
@@ -1031,7 +1077,76 @@ impl App {
         }
         pg.y += h;
         ui.data_mut(|d| d.insert_temp(row_id(), [pg.x0, pg.x1, pg.y, pg.y - h]));
-        Some(pg.y - h / 2.)
+        Some(if below { pg.y - 27. } else { pg.y - h / 2. })
+    }
+
+    /// Call every frame: scores the `OFTEN` settings changed since the last look.
+    pub(crate) fn often_tick(&mut self, ctx: &egui::Context) {
+        // A slider being dragged is one change, counted when it's let go.
+        if ctx.input(|i| i.pointer.any_down()) {
+            return;
+        }
+        let o = &self.opts;
+        let quality = match &*self.data.settings.lock() {
+            State::Ready(d) => ["AUTO", "LOW", "HIGH"].iter().position(|q| *q == d.audio_quality),
+            _ => None,
+        };
+        // In `OFTEN` order. None is no value to compare: not loaded, or a timer that may just have run out.
+        let now: [Option<u32>; OFTEN.len()] = [
+            Some(self.sleep.slot() as u32).filter(|s| *s != 0),
+            quality.map(|q| q as u32),
+            Some(o.mode as u32),
+            Some(o.crossfade as u32),
+            Some(o.eq_simple() as u32),
+            Some(o.liquid_glass as u32),
+            Some(o.lyrics_size as u32),
+            Some(o.romaji as u32),
+            Some(o.video as u32),
+            Some(o.normalize as u32),
+        ];
+        let Some(seen) = self.often_seen.replace(now) else { return };
+        for (i, id) in OFTEN.iter().enumerate() {
+            // The timer is off by default, so starting one counts; the rest need an earlier value.
+            if now[i].is_some() && now[i] != seen[i] && (i == 0 || seen[i].is_some()) {
+                often_bump(&mut self.opts.often, id);
+            }
+        }
+    }
+
+    fn often_rows(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
+        // Chosen when the page opens and kept while it is drawn, so rows don't move under the pointer.
+        let (id, pass) = (egui::Id::unique("settings-often"), ui.ctx().cumulative_pass_nr());
+        let pick = ui.data(|d| d.get_temp::<(u64, Vec<&'static str>)>(id)).filter(|p| p.0 + 1 >= pass).map_or_else(|| often_pick(&self.opts.often), |p| p.1);
+        ui.data_mut(|d| d.insert_temp(id, (pass, pick.clone())));
+        for id in pick {
+            match id {
+                "sleep" => self.sleep_row(ui, pg),
+                "quality" => self.quality_row(ui, pg),
+                "theme" => self.link_row(ui, pg, Tab::Look, "Theme", "", ["System", "Light", "Dark"][(self.opts.mode as usize).min(2)]),
+                // Its own control is a whole card.
+                "crossfade" => {
+                    let v = if self.opts.crossfade == 0 { "Off".into() } else { format!("{} s", self.opts.crossfade) };
+                    self.link_row(ui, pg, Tab::Playback, "Crossfade", "", &v);
+                }
+                _ => {
+                    pg.only = Some(match id {
+                        "eq" => "Advanced equalizer",
+                        "glass" => "Liquid glass",
+                        "lyrics-size" => "Lyrics size",
+                        "romaji" => "Romanize Japanese",
+                        "video" => "Play music videos by default",
+                        _ => "Normalize volume",
+                    });
+                    match id {
+                        "eq" | "normalize" => self.playback_sound(ui, pg),
+                        "glass" => self.appearance_glass(ui, pg),
+                        "video" => self.playback_video(ui, pg),
+                        _ => self.lyrics(ui, pg),
+                    }
+                    pg.only = None;
+                }
+            }
+        }
     }
 
     /// A row that opens page `tab`, with its current `value`.
@@ -1406,12 +1521,12 @@ impl App {
             let k = ui.ctx().calm_bool_ease(id, why.is_some(), 0.2, ease_out);
             self.gate_rect(ui, card.shrink2(vec2(0., 1.)), self.card_style(pg).0, id, k, why);
         }
-        if let Some(cy) = self.row(ui, pg, "Pure black", "True black in dark mode") {
+        if let Some(cy) = self.row(ui, pg, "Pure black", "") {
             self.revert(ui, pg, |o, d| o.pure_black = d.pure_black);
             toggle(ui, &self.t, "pure-black", right, cy, &mut self.opts.pure_black);
             self.gate(ui, pg, cy, "pure-black", (self.opts.mode == 1).then_some("Needs dark mode"));
         }
-        if let Some(cy) = self.row(ui, pg, "Font", "Any installed font, or leave empty for Allo") {
+        if let Some(cy) = self.row(ui, pg, "Font", "Empty for Allo") {
             let id = ui.scope_id().with("font-buf");
             if self.revert(ui, pg, |o, d| o.font = d.font.clone()) {
                 ui.data_mut(|d| d.remove_temp::<String>(id));
@@ -1433,18 +1548,18 @@ impl App {
     fn appearance_density(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
         let right = pg.right();
         self.sec(ui, pg, "Density");
-        if let Some(cy) = self.row(ui, pg, "Row density", "Height of track rows") {
+        if let Some(cy) = self.row(ui, pg, "Row density", "") {
             self.revert(ui, pg, |o, d| o.compact = d.compact);
             let sel = segmented(ui, &self.t, "density", right, cy, &["Comfortable", "Compact"], self.opts.compact as usize);
             self.opts.compact = sel == 1;
         }
         if !crate::phone::is_phone() {
-            if let Some(cy) = self.row(ui, pg, "Striped rows", "A faint band behind every other song") {
+            if let Some(cy) = self.row(ui, pg, "Striped rows", "") {
                 self.revert(ui, pg, |o, d| o.stripes = d.stripes);
                 toggle(ui, &self.t, "stripes", right, cy, &mut self.opts.stripes);
             }
         }
-        if let Some(cy) = self.row(ui, pg, "Scroll speed", "Mouse wheel only, not touchpads") {
+        if let Some(cy) = self.row(ui, pg, "Scroll speed", "Mouse wheel only") {
             self.revert(ui, pg, |o, d| o.scroll_speed = d.scroll_speed);
             let cur = SCROLL.iter().position(|v| *v == self.opts.scroll_speed).unwrap_or(1);
             let sel = segmented(ui, &self.t, "scroll-speed", right, cy, &["Slow", "Normal", "Fast"], cur);
@@ -1453,11 +1568,11 @@ impl App {
                 set_scroll_speed(ui.ctx(), self.opts.scroll_speed);
             }
         }
-        if let Some(cy) = self.row(ui, pg, "Ambient colour", "Light from the artwork on Home, album and artist pages. Takes your accent colour when you pick one") {
+        if let Some(cy) = self.row(ui, pg, "Ambient colour", "Artwork glow behind pages") {
             self.revert(ui, pg, |o, d| o.tint = d.tint);
             toggle(ui, &self.t, "tint", right, cy, &mut self.opts.tint);
         }
-        if let Some(cy) = self.row(ui, pg, "Reduce motion", "Fewer animations and no lyrics blur") {
+        if let Some(cy) = self.row(ui, pg, "Reduce motion", "No lyrics blur either") {
             self.revert(ui, pg, |o, d| o.reduce_motion = d.reduce_motion);
             if toggle(ui, &self.t, "reduce-motion", right, cy, &mut self.opts.reduce_motion) {
                 crate::gfx::set_reduced_motion(self.opts.reduce_motion);
@@ -1469,7 +1584,7 @@ impl App {
         let right = pg.right();
         self.sec(ui, pg, "Player");
         let no_dock = (!crate::phone::layout::tablet(crate::phone::layout::screen(ui.ctx()))).then_some("Needs a tablet-sized screen");
-        if let Some(cy) = self.row(ui, pg, "Artwork", "Auto keeps videos wide. Framed floats covers clear of the edges, in the player and on pages. Cropped squares videos everywhere") {
+        if let Some(cy) = self.row(ui, pg, "Artwork", "") {
             self.revert(ui, pg, |o, d| o.cover_style = d.cover_style);
             self.opts.cover_style = segmented(ui, &self.t, "cover-style", right, cy, &["Auto", "Framed", "Cropped"], (self.opts.cover_style as usize).min(2)) as u8;
             self.opts.apply_globals();
@@ -1483,7 +1598,7 @@ impl App {
             }
         }
         if phone() {
-            if let Some(cy) = self.row(ui, pg, "Always dock", "Sideways, the player opens docked. Otherwise the screen button in the player docks it") {
+            if let Some(cy) = self.row(ui, pg, "Always dock", "Whenever held sideways") {
                 self.revert(ui, pg, |o, d| o.phone_player_style = d.phone_player_style);
                 let mut on = self.opts.phone_player_style == 2;
                 toggle(ui, &self.t, "always-dock", right, cy, &mut on);
@@ -1491,15 +1606,15 @@ impl App {
                 self.gate(ui, pg, cy, "always-dock", no_dock);
             }
         }
-        if let Some(cy) = self.row(ui, pg, "Fullscreen inside the window", "Keep the window as it is instead of using system fullscreen") {
+        if let Some(cy) = self.row(ui, pg, "Fullscreen inside the window", "") {
             self.revert(ui, pg, |o, d| o.immersive_window = d.immersive_window);
             toggle(ui, &self.t, "immersive-window", right, cy, &mut self.opts.immersive_window);
         }
-        if let Some(cy) = self.row(ui, pg, "Sync player theme", "Light player in light mode, dark in dark mode, instead of following the cover") {
+        if let Some(cy) = self.row(ui, pg, "Sync player theme", "Follows light/dark, not the cover") {
             self.revert(ui, pg, |o, d| o.sync_player_theme = d.sync_player_theme);
             toggle(ui, &self.t, "sync-player-theme", right, cy, &mut self.opts.sync_player_theme);
         }
-        if let Some(cy) = self.row(ui, pg, "Square video thumbnails", "Crop videos to square in lists and cards only") {
+        if let Some(cy) = self.row(ui, pg, "Square video thumbnails", "In lists and cards") {
             self.revert(ui, pg, |o, d| o.crop_videos = d.crop_videos);
             if toggle(ui, &self.t, "crop-videos", right, cy, &mut self.opts.crop_videos) {
                 self.opts.apply_globals();
@@ -1510,13 +1625,13 @@ impl App {
     fn appearance_glass(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
         let right = pg.right();
         self.sec(ui, pg, "Glass");
-        if let Some(cy) = self.row(ui, pg, "Liquid glass", "Refracting glass bars, popovers, and droplet controls") {
+        if let Some(cy) = self.row(ui, pg, "Liquid glass", "") {
             self.revert(ui, pg, |o, d| o.liquid_glass = d.liquid_glass);
             if toggle(ui, &self.t, "liquid-glass", right, cy, &mut self.opts.liquid_glass) {
                 self.opts.apply_globals();
             }
         }
-        if let Some(cy) = self.row(ui, pg, "Glass player buttons", "Wrap player transport and mode controls in glass circles") {
+        if let Some(cy) = self.row(ui, pg, "Glass player buttons", "") {
             self.revert(ui, pg, |o, d| o.player_glass_buttons = d.player_glass_buttons);
             toggle(ui, &self.t, "player-glass-buttons", right, cy, &mut self.opts.player_glass_buttons);
             self.gate(ui, pg, cy, "player-glass-buttons", (!self.opts.liquid_glass).then_some("Needs Liquid glass"));
@@ -1526,28 +1641,28 @@ impl App {
     fn appearance_visualizer(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
         let right = pg.right();
         self.sec(ui, pg, "Visualizer");
-        if let Some(cy) = self.row(ui, pg, "Style", "Opens from the button in the player header") {
+        if let Some(cy) = self.row(ui, pg, "Style", "") {
             self.revert(ui, pg, |o, d| o.viz_style = d.viz_style);
             // MilkDrop only appears when libprojectM is installed.
             let n = if crate::viz_pm::available() { crate::viz::STYLES.len() } else { crate::viz::STYLES.len() - 1 };
             self.opts.viz_style = dropdown(ui, &self.t, "viz-style", right, cy, &crate::viz::STYLES[..n], (self.opts.viz_style as usize).min(n - 1)) as u8;
         }
-        if let Some(cy) = self.row(ui, pg, "Pulse the logo", "The app logo beats with the bass") {
+        if let Some(cy) = self.row(ui, pg, "Pulse the logo", "Beats with the bass") {
             self.revert(ui, pg, |o, d| o.viz_logo = d.viz_logo);
             toggle(ui, &self.t, "viz-logo", right, cy, &mut self.opts.viz_logo);
         }
-        if let Some(cy) = self.row(ui, pg, "Ambient glow", "The light behind Home, album and artist pages moves with the music") {
+        if let Some(cy) = self.row(ui, pg, "Ambient glow", "Page glow moves with the music") {
             self.revert(ui, pg, |o, d| o.viz_ambient = d.viz_ambient);
             toggle(ui, &self.t, "viz-ambient", right, cy, &mut self.opts.viz_ambient);
             self.gate(ui, pg, cy, "viz-ambient", (!self.opts.tint).then_some("Needs Ambient colour"));
         }
-        if let Some(cy) = self.row(ui, pg, "Visualizer frame rate", "Lower when the window isn't focused") {
+        if let Some(cy) = self.row(ui, pg, "Visualizer frame rate", "") {
             self.revert(ui, pg, |o, d| o.viz_fps = d.viz_fps);
             let sel = segmented(ui, &self.t, "viz-fps", right, cy, &["30", "60", "Uncapped"], match self.opts.viz_fps { 0 => 2, 60.. => 1, _ => 0 });
             self.opts.viz_fps = [30, 60, 0][sel];
             crate::viz::set_fps(self.opts.viz_fps);
         }
-        if let Some(cy) = self.row(ui, pg, "Waveform progress bar", "Seek on a waveform of the track") {
+        if let Some(cy) = self.row(ui, pg, "Waveform progress bar", "") {
             self.revert(ui, pg, |o, d| o.viz_wave = d.viz_wave);
             toggle(ui, &self.t, "viz-wave", right, cy, &mut self.opts.viz_wave);
         }
@@ -1556,7 +1671,7 @@ impl App {
     fn general_interface(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
         let right = pg.right();
         self.sec(ui, pg, "Interface");
-        if let Some(cy) = self.row(ui, pg, "Interface scale", "Size of text and controls") {
+        if let Some(cy) = self.row(ui, pg, "Interface scale", "") {
             self.revert(ui, pg, |o, d| o.ui_scale = d.ui_scale);
             let labels = SCALES.map(|v| format!("{v}%"));
             let cur = SCALES.iter().position(|v| *v == self.opts.ui_scale).unwrap_or(2);
@@ -1567,14 +1682,14 @@ impl App {
             }
         }
         if !cfg!(any(target_os = "android", target_os = "ios")) {
-        if let Some(cy) = self.row(ui, pg, "Window opacity", "Lets the desktop show through the background; needs a compositor") {
+        if let Some(cy) = self.row(ui, pg, "Window opacity", "Needs a compositor") {
             self.revert(ui, pg, |o, d| o.opacity = d.opacity);
             let labels = OPACITIES.map(|v| format!("{v}%"));
             let cur = OPACITIES.iter().position(|v| *v == self.opts.opacity).unwrap_or(0);
             let sel = dropdown(ui, &self.t, "opacity", right, cy, &labels.each_ref().map(String::as_str), cur);
             self.opts.opacity = OPACITIES[sel];
         }
-        if let Some(cy) = self.row(ui, pg, "Custom title bar", "Draw the window controls inside Serafin instead of the system title bar") {
+        if let Some(cy) = self.row(ui, pg, "Custom title bar", "") {
             self.revert(ui, pg, |o, d| o.custom_titlebar = d.custom_titlebar);
             if toggle(ui, &self.t, "custom-titlebar", right, cy, &mut self.opts.custom_titlebar) {
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::Decorations(!self.opts.custom_titlebar));
@@ -1588,16 +1703,16 @@ impl App {
         // Tray and autostart mean nothing on Android: the activity owns the one window.
         if !cfg!(any(target_os = "android", target_os = "ios")) {
         self.sec(ui, pg, "Startup");
-        if let Some(cy) = self.row(ui, pg, "Keep playing in the tray", "Closing the window keeps music playing") {
+        if let Some(cy) = self.row(ui, pg, "Keep playing in the tray", "When the window closes") {
             self.revert(ui, pg, |o, d| o.close_tray = d.close_tray);
             toggle(ui, &self.t, "close-tray", right, cy, &mut self.opts.close_tray);
         }
-        if let Some(cy) = self.row(ui, pg, "Start minimized", "Open hidden in the tray") {
+        if let Some(cy) = self.row(ui, pg, "Start minimized", "Hidden in the tray") {
             self.revert(ui, pg, |o, d| o.start_minimized = d.start_minimized);
             toggle(ui, &self.t, "start-min", right, cy, &mut self.opts.start_minimized);
         }
         if cfg!(target_os = "linux") {
-            if let Some(cy) = self.row(ui, pg, "Launch on login", "Start Serafin when you sign in") {
+            if let Some(cy) = self.row(ui, pg, "Launch on login", "") {
                 self.revert(ui, pg, |o, d| o.autostart = d.autostart);
                 if toggle(ui, &self.t, "autostart", right, cy, &mut self.opts.autostart) {
                     crate::tray::set_autostart(self.opts.autostart);
@@ -1671,14 +1786,14 @@ impl App {
                 }
             }
         }
-        if let Some(cy) = self.row(ui, pg, "Advanced equalizer", "Ten bands, presets and effects. Off gives you one pad to drag") {
+        if let Some(cy) = self.row(ui, pg, "Advanced equalizer", "Ten bands, presets, effects") {
             let mut on = !self.opts.eq_simple();
             if toggle(ui, &self.t, "eq-mode", right, cy, &mut on) {
                 self.opts.set_eq_simple(!on);
                 self.pl.engine.set_eq(self.opts.eq_now());
             }
         }
-        if let Some(cy) = self.row(ui, pg, "Output device", "Uses the default if it disconnects") {
+        if let Some(cy) = self.row(ui, pg, "Output device", "") {
             self.revert(ui, pg, |o, d| o.output = d.output.clone());
             let label = if self.opts.output.is_empty() { "Default" } else { &self.opts.output };
             if picker_pill(ui, &self.t, "output-device", right, cy, label) {
@@ -1696,13 +1811,13 @@ impl App {
         }
         self.quality_row(ui, pg);
         self.sec(ui, pg, "Loudness");
-        if let Some(cy) = self.row(ui, pg, "Normalize volume", "Keeps songs at a similar volume") {
+        if let Some(cy) = self.row(ui, pg, "Normalize volume", "") {
             self.revert(ui, pg, |o, d| o.normalize = d.normalize);
             if toggle(ui, &self.t, "normalize", right, cy, &mut self.opts.normalize) {
                 self.pl.engine.set_normalize(self.opts.normalize);
             }
         }
-        if let Some(cy) = self.row(ui, pg, "Loudness target", "How loud normalized songs play") {
+        if let Some(cy) = self.row(ui, pg, "Loudness target", "") {
             self.revert(ui, pg, |o, d| o.target_lufs = d.target_lufs);
             let cur = LOUD.iter().position(|v| *v == self.opts.target_lufs).unwrap_or(1);
             let sel = segmented(ui, &self.t, "loudness", right, cy, &["Quiet", "Balanced", "Loud"], cur);
@@ -1713,7 +1828,7 @@ impl App {
             self.gate(ui, pg, cy, "loudness", (!self.opts.normalize).then_some("Needs Normalize volume"));
         }
         #[cfg(any(target_os = "android", target_os = "ios"))]
-        if let Some(cy) = self.row(ui, pg, "Independent volume", "Player slider controls app volume instead of device volume") {
+        if let Some(cy) = self.row(ui, pg, "Independent volume", "Slider leaves device volume alone") {
             self.revert(ui, pg, |o, d| o.independent_volume = d.independent_volume);
             if toggle(ui, &self.t, "independent-volume", right, cy, &mut self.opts.independent_volume) {
                 self.apply_volume();
@@ -1741,7 +1856,7 @@ impl App {
                 ui.painter().text(pos2(x, cy + 26.), Align2::CENTER_CENTER, lbl, font(11.), self.t.tf);
             }
         }
-        if let Some(cy) = self.row(ui, pg, "Gapless playback", "No gap between songs") {
+        if let Some(cy) = self.row(ui, pg, "Gapless playback", "") {
             self.revert(ui, pg, |o, d| o.gapless = d.gapless);
             if toggle(ui, &self.t, "gapless", right, cy, &mut self.opts.gapless) {
                 self.pl.engine.set_gapless(self.opts.gapless);
@@ -1755,31 +1870,31 @@ impl App {
         let d = self.daemon(ui);
         let offline = d.as_ref().err().map(|_| "The daemon isn't connected");
         self.sec(ui, pg, "Queue");
-        if let Some(cy) = self.row(ui, pg, "Start with Endless on", "Plays similar songs when the queue ends") {
+        if let Some(cy) = self.row(ui, pg, "Start with Endless on", "Similar songs after the queue") {
             self.revert(ui, pg, |o, d| o.endless = d.endless);
             toggle(ui, &self.t, "endless", right, cy, &mut self.opts.endless);
         }
-        if let Some(cy) = self.row(ui, pg, "Prevent duplicate songs", "Skip songs that are already in the queue") {
+        if let Some(cy) = self.row(ui, pg, "Prevent duplicate songs", "In the queue") {
             self.revert(ui, pg, |o, d| o.no_dupes = d.no_dupes);
             if toggle(ui, &self.t, "no-dupes", right, cy, &mut self.opts.no_dupes) {
                 self.pl.no_dupes = self.opts.no_dupes;
             }
         }
-        if let Some(cy) = self.row(ui, pg, "Remember shuffle and repeat", "Kept between sessions") {
+        if let Some(cy) = self.row(ui, pg, "Remember shuffle and repeat", "") {
             self.revert(ui, pg, |o, d| o.remember_modes = d.remember_modes);
             toggle(ui, &self.t, "remember-modes", right, cy, &mut self.opts.remember_modes);
         }
-        if let Some(cy) = self.row(ui, pg, "Restore last queue", "Pick up where you left off, paused") {
+        if let Some(cy) = self.row(ui, pg, "Restore last queue", "") {
             self.revert(ui, pg, |o, d| o.restore_queue = d.restore_queue);
             toggle(ui, &self.t, "restore-queue", right, cy, &mut self.opts.restore_queue);
         }
-        if let Some(cy) = self.row(ui, pg, "Skip songs that fail", "Move on when a song can't play") {
+        if let Some(cy) = self.row(ui, pg, "Skip songs that fail", "") {
             self.revert(ui, pg, |o, d| o.skip_on_error = d.skip_on_error);
             if toggle(ui, &self.t, "skip-on-error", right, cy, &mut self.opts.skip_on_error) {
                 self.pl.skip_on_error = self.opts.skip_on_error;
             }
         }
-        if let Some(cy) = self.row(ui, pg, "Add songs to the top of playlists", "Otherwise they go at the end") {
+        if let Some(cy) = self.row(ui, pg, "Add songs to the top of playlists", "") {
             self.revert(ui, pg, |o, d| o.add_top = d.add_top);
             if toggle(ui, &self.t, "add-top", right, cy, &mut self.opts.add_top) {
                 crate::data::ADD_TOP.store(self.opts.add_top, std::sync::atomic::Ordering::Relaxed);
@@ -1792,11 +1907,11 @@ impl App {
         let d = self.daemon(ui);
         let offline = d.as_ref().err().map(|_| "The daemon isn't connected");
         self.sec(ui, pg, "Video");
-        if let Some(cy) = self.row(ui, pg, "Play music videos by default", "Show video instead of the cover") {
+        if let Some(cy) = self.row(ui, pg, "Play music videos by default", "") {
             self.revert(ui, pg, |o, d| o.video = d.video);
             toggle(ui, &self.t, "video", right, cy, &mut self.opts.video);
         }
-        if let Some(cy) = self.row(ui, pg, "Default video quality", "Highest resolution to play") {
+        if let Some(cy) = self.row(ui, pg, "Default video quality", "") {
             self.revert(ui, pg, |o, d| o.video_h = d.video_h);
             let labels = VIDEO_HEIGHTS.map(|h| format!("{h}p"));
             let cur = VIDEO_HEIGHTS.iter().position(|h| *h == self.opts.video_h).unwrap_or(0);
@@ -1804,7 +1919,7 @@ impl App {
             self.opts.video_h = VIDEO_HEIGHTS[sel];
         }
         if crate::phone::is_phone() {
-            if let Some(cy) = self.row(ui, pg, "Picture-in-picture", "Leaving the app keeps the video in a small window") {
+            if let Some(cy) = self.row(ui, pg, "Picture-in-picture", "") {
                 self.revert(ui, pg, |o, d| o.pip = d.pip);
                 toggle(ui, &self.t, "pip", right, cy, &mut self.opts.pip);
             }
@@ -1816,17 +1931,17 @@ impl App {
         let d = self.daemon(ui);
         let offline = d.as_ref().err().map(|_| "The daemon isn't connected");
         self.sec(ui, pg, "Controls");
-        if let Some(cy) = self.row(ui, pg, "Seek step", "How far the arrow keys jump") {
+        if let Some(cy) = self.row(ui, pg, "Seek step", "Arrow keys") {
             self.revert(ui, pg, |o, d| o.seek_step = d.seek_step);
             let cur = SEEK.iter().position(|s| *s == self.opts.seek_step).unwrap_or(0);
             let d = stepper(ui, &self.t, "seek-step", right, cy, &format!("{} s", SEEK[cur]), cur > 0, cur + 1 < SEEK.len());
             self.opts.seek_step = SEEK[(cur as i32 + d) as usize];
         }
-        if let Some(cy) = self.row(ui, pg, "Progressive seek", "Each repeat jumps 5 s further, up to 60 s") {
+        if let Some(cy) = self.row(ui, pg, "Progressive seek", "Repeats jump further") {
             self.revert(ui, pg, |o, d| o.progressive_seek = d.progressive_seek);
             toggle(ui, &self.t, "progressive-seek", right, cy, &mut self.opts.progressive_seek);
         }
-        if let Some(cy) = self.row(ui, pg, "Volume step", "Ctrl with the up or down arrow") {
+        if let Some(cy) = self.row(ui, pg, "Volume step", "Ctrl + up/down") {
             self.revert(ui, pg, |o, d| o.vol_step = d.vol_step);
             let cur = VOL.iter().position(|s| *s == self.opts.vol_step).unwrap_or(0);
             let d = stepper(ui, &self.t, "vol-step", right, cy, &format!("{}%", VOL[cur]), cur > 0, cur + 1 < VOL.len());
@@ -1853,32 +1968,32 @@ impl App {
         let offline = d.as_ref().err().map(|_| "The daemon isn't connected");
         self.sec(ui, pg, "Sleep timer");
         self.sleep_row(ui, pg);
-        if let Some(cy) = self.row(ui, pg, "Fade out before sleep", "Volume drops over the last 30 s") {
+        if let Some(cy) = self.row(ui, pg, "Fade out before sleep", "Over the last 30 s") {
             self.revert(ui, pg, |o, d| o.sleep_fade = d.sleep_fade);
             toggle(ui, &self.t, "sleep-fade", right, cy, &mut self.opts.sleep_fade);
         }
-        if let Some(cy) = self.row(ui, pg, "Extend by using the app", "Play, pause, skip, seek or queue changes add 10 min, or the song's length if shorter") {
+        if let Some(cy) = self.row(ui, pg, "Extend by using the app", "Using the player adds time") {
             self.revert(ui, pg, |o, d| o.sleep_extend = d.sleep_extend);
             toggle(ui, &self.t, "sleep-extend", right, cy, &mut self.opts.sleep_extend);
         }
-        if let Some(cy) = self.row(ui, pg, "Auto sleep timer", "Pauses at bedtime when music is playing around then") {
+        if let Some(cy) = self.row(ui, pg, "Auto sleep timer", "Pauses at bedtime") {
             self.revert(ui, pg, |o, d| o.sleep_auto = d.sleep_auto);
             toggle(ui, &self.t, "sleep-auto", right, cy, &mut self.opts.sleep_auto);
         }
         let wk = self.opts.sleep_wk;
         let auto_off = (!self.opts.sleep_auto).then_some("Needs Auto sleep timer");
-        if let Some(cy) = self.row(ui, pg, if wk { "Bedtime, Sunday to Thursday" } else { "Bedtime" }, "Playback fades out and pauses then") {
+        if let Some(cy) = self.row(ui, pg, if wk { "Bedtime, Sunday to Thursday" } else { "Bedtime" }, "") {
             self.revert(ui, pg, |o, d| o.sleep_at = d.sleep_at);
             let d = stepper(ui, &self.t, "sleep-at", right, cy, &crate::sleep::hhmm(self.opts.sleep_at), true, true);
             self.opts.sleep_at = (self.opts.sleep_at as i32 + d * 15).rem_euclid(1440) as u16;
             self.gate(ui, pg, cy, "sleep-at", auto_off);
         }
-        if let Some(cy) = self.row(ui, pg, "Different time on weekends", "Friday and Saturday nights") {
+        if let Some(cy) = self.row(ui, pg, "Different time on weekends", "Fri and Sat nights") {
             self.revert(ui, pg, |o, d| o.sleep_wk = d.sleep_wk);
             toggle(ui, &self.t, "sleep-wk", right, cy, &mut self.opts.sleep_wk);
             self.gate(ui, pg, cy, "sleep-wk", auto_off);
         }
-        if let Some(cy) = self.row(ui, pg, "Bedtime, Friday and Saturday", "Playback fades out and pauses then") {
+        if let Some(cy) = self.row(ui, pg, "Bedtime, Friday and Saturday", "") {
             self.revert(ui, pg, |o, d| o.sleep_at_wk = d.sleep_at_wk);
             let d = stepper(ui, &self.t, "sleep-at-wk", right, cy, &crate::sleep::hhmm(self.opts.sleep_at_wk), true, true);
             self.opts.sleep_at_wk = (self.opts.sleep_at_wk as i32 + d * 15).rem_euclid(1440) as u16;
@@ -1910,14 +2025,22 @@ impl App {
     fn app_icon_section(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
         let phone_os = cfg!(any(target_os = "android", target_os = "ios"));
         self.sec(ui, pg, "App");
-        let desc = if phone_os { "Shown on your home screen and in the app" } else { "Shown in the title bar and the taskbar" };
-        let Some(cy) = self.row(ui, pg, "App icon", desc) else { return };
+        let Some(cy) = self.row(ui, pg, "App icon", "") else { return };
         self.revert(ui, pg, |o, d| o.logo = d.logo);
         let (t, sel, id) = (self.t, (self.opts.logo as usize).min(crate::logo3d::NAMES.len() - 1), egui::Id::NULL.with("app-icon-open"));
         let was = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
         let mut open = was | picker_pill(ui, &t, "app-icon", pg.right(), cy, crate::logo3d::NAMES[sel]);
+        // The chosen icon, just before its name.
+        let at = if phone() {
+            let [_, right, b, top] = ui.data(|d| d.get_temp::<[f32; 4]>(row_id())).unwrap_or_default();
+            pos2(right - 18. - text_w(ui.painter(), crate::logo3d::NAMES[sel], font_w(15., Weight::Medium)) - 22., (top + b) / 2.)
+        } else {
+            let pad = if crate::glass::liquid_on() { 43. } else { 18. };
+            pos2(pg.right() - text_w(ui.painter(), crate::logo3d::NAMES[sel], font_w(13., Weight::Medium)) - pad - 24., cy)
+        };
+        ui.painter().image(app_icon_texture(ui.ctx(), sel as u8).id(), Rect::from_center_size(at, vec2(28., 28.)), Rect::from_min_max(egui::Pos2::ZERO, pos2(1., 1.)), Color32::WHITE);
         let hint = if cfg!(target_os = "android") {
-            "Android closes Serafin to change its icon."
+            "Serafin closes to change its icon."
         } else if cfg!(target_os = "ios") {
             "Glass follows light and dark mode."
         } else {
@@ -1961,7 +2084,7 @@ impl App {
         self.sec(ui, pg, "Home");
         let before = self.opts.clone();
         for (key, title, desc) in [
-            ("hide-recents", "Hide recently played", "Removes the Listen again shelves"),
+            ("hide-recents", "Hide recently played", ""),
             ("hide-moods", "Hide moods and genres", ""),
             ("hide-top-picks", "Hide quick picks", ""),
             ("hide-shorts", "Hide Shorts", ""),
@@ -2005,10 +2128,10 @@ impl App {
             [&mut o.search_chips, &mut o.search_recents, &mut o.search_browse, &mut o.search_top_played].into_iter().nth(i).unwrap()
         }
         for (i, (title, desc)) in [
-            ("Filter chips", "Phone: the kind of result, above the results"),
-            ("Recent searches", "Past searches as chips, with a button to clear them"),
-            ("Browse", "Mood and genre tiles, and the charts under them"),
-            ("Most played", "Your top songs, from your history"),
+            ("Filter chips", ""),
+            ("Recent searches", ""),
+            ("Browse", "Moods, genres, charts"),
+            ("Most played", ""),
         ]
         .into_iter()
         .enumerate()
@@ -2026,8 +2149,8 @@ impl App {
         self.sec(ui, pg, "Filters");
         let mut changed = false;
         for (key, title, desc) in [
-            ("hide-explicit", "Hide explicit content", "In lists and search"),
-            ("hide-video", "Hide video songs", "In lists and search"),
+            ("hide-explicit", "Hide explicit content", ""),
+            ("hide-video", "Hide video songs", ""),
         ] {
             if let Some(cy) = self.row(ui, pg, title, desc) {
                 changed |= self.revert(ui, pg, |o, d| if key == "hide-explicit" { o.hide_explicit = d.hide_explicit } else { o.hide_video = d.hide_video });
@@ -2040,7 +2163,7 @@ impl App {
             crate::data::HIDE_VIDEO.store(self.opts.hide_video, std::sync::atomic::Ordering::Relaxed);
             self.data.refilter();
         }
-        if let Some(cy) = self.row(ui, pg, "Unavailable items", "Items from sources that are off or offline") {
+        if let Some(cy) = self.row(ui, pg, "Unavailable items", "From offline sources") {
             self.revert(ui, pg, |o, d| o.hide_off = d.hide_off);
             self.opts.hide_off = segmented(ui, &self.t, "hide-off", right, cy, &["Gray out", "Hide"], self.opts.hide_off as usize) == 1;
         }
@@ -2049,7 +2172,7 @@ impl App {
     fn lib_sidebar(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
         let right = pg.right();
         self.sec(ui, pg, "Sidebar");
-        if let Some(cy) = self.row(ui, pg, "Show auto playlists", "Liked songs, Downloads and History & stats") {
+        if let Some(cy) = self.row(ui, pg, "Show auto playlists", "Liked, Downloads, History") {
             self.revert(ui, pg, |o, d| o.auto_playlists = d.auto_playlists);
             toggle(ui, &self.t, "auto-playlists", right, cy, &mut self.opts.auto_playlists);
         }
@@ -2059,8 +2182,8 @@ impl App {
         let right = pg.right();
         self.sec(ui, pg, "Artist page");
         for (key, title, desc) in [
-            ("artist-banner", "Artist banner", "Wide picture behind the artist page header"),
-            ("show-bio", "Artist description", "Biography on artist pages"),
+            ("artist-banner", "Artist banner", ""),
+            ("show-bio", "Artist description", ""),
             ("show-subs", "Subscriber count", ""),
             ("show-monthly", "Monthly listeners", ""),
         ] {
@@ -2084,8 +2207,8 @@ impl App {
         self.sec(ui, pg, "Language & region");
         let name = |list: &[Named], code: &str| if code == SYSTEM { "System default".into() } else { list.iter().find(|n| n.code == code).map_or(code.to_string(), |n| n.name.clone()) };
         for (i, (which, title, desc, cur, list)) in [
-            (Pick::Language, "Content language", "Language for titles and shelves", &d.content_language, &d.languages),
-            (Pick::Country, "Content country", "Region for music recommendations", &d.content_country, &d.countries),
+            (Pick::Language, "Content language", "", &d.content_language, &d.languages),
+            (Pick::Country, "Content country", "", &d.content_country, &d.countries),
         ].into_iter().enumerate() {
             let Some(cy) = self.row(ui, pg, title, desc) else { continue };
             if picker_pill(ui, &self.t, ("pick", i), right, cy, &name(list, cur)) {
@@ -2098,7 +2221,7 @@ impl App {
         let right = pg.right();
         let Ok(d) = self.daemon(ui) else { return };
         self.sec(ui, pg, "Proxy");
-        if let Some(cy) = self.row(ui, pg, "Use a proxy", "For YouTube browsing, search, account and audio requests. Lyrics, covers and your own servers connect directly") {
+        if let Some(cy) = self.row(ui, pg, "Use a proxy", "YouTube only") {
             let mut on = d.proxy.enabled;
             if toggle(ui, &self.t, "proxy", right, cy, &mut on) {
                 self.put(ui, json!({ "proxy": { "enabled": on } }), |d| d.proxy.enabled = on);
@@ -2129,39 +2252,39 @@ impl App {
     fn lyrics(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
         let right = pg.right();
         self.sec(ui, pg, "Lyrics");
-        if let Some(cy) = self.row(ui, pg, "Romanize Japanese", "Latin reading under Japanese lyrics") {
+        if let Some(cy) = self.row(ui, pg, "Romanize Japanese", "") {
             self.revert(ui, pg, |o, d| o.romaji = d.romaji);
             if toggle(ui, &self.t, "romaji", right, cy, &mut self.opts.romaji) {
                 self.pl.set_romaji(self.opts.romaji);
             }
         }
-        if let Some(cy) = self.row(ui, pg, "Pick the richest lyrics", "Ask every provider and open the one with the most detail, such as word-by-word; arrows in the player switch between them") {
+        if let Some(cy) = self.row(ui, pg, "Pick the richest lyrics", "Asks every provider") {
             self.revert(ui, pg, |o, d| o.lyrics_best = d.lyrics_best);
             if toggle(ui, &self.t, "lyrics-best", right, cy, &mut self.opts.lyrics_best) {
                 self.pl.set_lyrics_best(self.opts.lyrics_best);
             }
         }
-        if let Some(cy) = self.row(ui, pg, "Lyrics size", "Text size in the player") {
+        if let Some(cy) = self.row(ui, pg, "Lyrics size", "") {
             self.revert(ui, pg, |o, d| o.lyrics_size = d.lyrics_size);
             let cur = LYR_SIZES.iter().position(|v| *v == self.opts.lyrics_size).unwrap_or(1);
             let sel = segmented(ui, &self.t, "lyrics-size", right, cy, &["Small", "Medium", "Large"], cur);
             self.opts.lyrics_size = LYR_SIZES[sel];
             self.pl.lyr_size = self.opts.lyrics_size as f32 / 100.;
         }
-        if let Some(cy) = self.row(ui, pg, "Center lyrics", "Align lines to the middle") {
+        if let Some(cy) = self.row(ui, pg, "Center lyrics", "") {
             self.revert(ui, pg, |o, d| o.lyrics_center = d.lyrics_center);
             toggle(ui, &self.t, "lyrics-center", right, cy, &mut self.opts.lyrics_center);
         }
-        if let Some(cy) = self.row(ui, pg, "Auto-scroll lyrics", "Scroll along with the song") {
+        if let Some(cy) = self.row(ui, pg, "Auto-scroll lyrics", "") {
             self.revert(ui, pg, |o, d| o.lyrics_follow = d.lyrics_follow);
             toggle(ui, &self.t, "lyrics-follow", right, cy, &mut self.opts.lyrics_follow);
         }
-        if let Some(cy) = self.row(ui, pg, "Tap to seek", "Click a line to jump to it") {
+        if let Some(cy) = self.row(ui, pg, "Tap to seek", "") {
             self.revert(ui, pg, |o, d| o.lyrics_tap_seek = d.lyrics_tap_seek);
             toggle(ui, &self.t, "lyrics-tap-seek", right, cy, &mut self.opts.lyrics_tap_seek);
         }
         let ctx = ui.ctx().clone();
-        if let Some(Ok(list)) = self.sources.list(&ctx) {
+        if let Some(Ok(list)) = self.sources.list(&ctx).filter(|_| pg.only.is_none()) {
             self.lyric_providers(ui, pg, &list);
         }
     }
@@ -2200,13 +2323,13 @@ impl App {
         self.sec(ui, pg, "History");
         // The phone has it in the list itself.
         let listed = pg.narrow && pg.q.is_empty();
-        if let Some(cy) = (!listed).then(|| self.row(ui, pg, "Private session", "Pauses Discord, YouTube and Last.fm, off after 6 h idle")).flatten() {
+        if let Some(cy) = (!listed).then(|| self.row(ui, pg, "Private session", "Pauses history and sharing")).flatten() {
             let mut on = self.private.is_some();
             if toggle(ui, &self.t, "private", right, cy, &mut on) {
                 self.private = on.then(std::time::Instant::now);
             }
         }
-        if let Some(cy) = self.row(ui, pg, "Send listening history to YouTube", "Plays show up in your YouTube Music history. Off also stops Serafin recording plays for stats and sync") {
+        if let Some(cy) = self.row(ui, pg, "Send listening history to YouTube", "Off also stops stats and sync") {
             let mut on = d.as_ref().map_or(false, |d| d.report_history);
             if toggle(ui, &self.t, "report-history", right, cy, &mut on) && d.is_ok() {
                 self.put(ui, json!({ "reportHistory": on }), |d| d.report_history = on);
@@ -2219,7 +2342,7 @@ impl App {
     fn search_history(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
         let right = pg.right();
         self.sec(ui, pg, "Your searches");
-        if let Some(cy) = self.row(ui, pg, "Remember searches", "Recent searches in the command palette") {
+        if let Some(cy) = self.row(ui, pg, "Remember searches", "") {
             self.revert(ui, pg, |o, d| o.keep_search = d.keep_search);
             if toggle(ui, &self.t, "keep-search", right, cy, &mut self.opts.keep_search) && !self.opts.keep_search {
                 self.recents.clear();
@@ -2242,7 +2365,7 @@ impl App {
             m => format!("Synced {} h ago", m / 60),
         });
         let desc = if !st.linked {
-            "Link your phone and computer once; plays and settings sync both ways".to_string()
+            "Syncs plays and settings".to_string()
         } else if st.error.as_deref().is_some_and(|e| !e.is_empty()) {
             "Can't reach the server, retrying".to_string()
         } else if st.peers == 0 {
@@ -2253,7 +2376,7 @@ impl App {
         if st.linked {
             let (mut history, settings, mut playback) = (crate::sync::history_on(), crate::sync::settings_on(), crate::sync::playback_on());
             self.sec(ui, pg, "Shared between them");
-            if let Some(cy) = self.row(ui, pg, "Sync listening history", "Send and receive plays between your devices") {
+            if let Some(cy) = self.row(ui, pg, "Sync listening history", "") {
                 if toggle(ui, &self.t, "sync-history", right, cy, &mut history) {
                     crate::sync::set_history(history);
                 }
@@ -2264,7 +2387,7 @@ impl App {
                     crate::sync::set_settings(v);
                 }
             }
-            if let Some(cy) = self.row(ui, pg, "Playback across devices", "Play on your other devices and control them from here, listening parties included") {
+            if let Some(cy) = self.row(ui, pg, "Playback across devices", "Control your other devices") {
                 if toggle(ui, &self.t, "sync-playback", right, cy, &mut playback) {
                     crate::sync::set_playback(playback);
                 }
@@ -2273,14 +2396,14 @@ impl App {
                 self.sync_what(ui, pg);
             }
             self.sec(ui, pg, "This device");
-            if let Some(cy) = self.row(ui, pg, "Unlink this device", "Stops syncing; your history and settings stay here") {
+            if let Some(cy) = self.row(ui, pg, "Unlink this device", "Your data stays here") {
                 if danger_button(ui, &self.t, "sync-unlink", right, cy, "Unlink") {
                     self.link = Some(crate::link::Link::Unlink);
                 }
             }
         }
         self.sec(ui, pg, "Other devices");
-        if let Some(cy) = self.art_row(ui, pg, (icon!("plus"), Color32::from_rgb(0xb9, 0xa6, 0x9c)), if st.linked { "Link another device" } else { "Link your devices" }, &desc) {
+        if let Some(cy) = self.art_row(ui, pg, (icon!("b-plus"), Color32::from_rgb(0xb9, 0xa6, 0x9c)), if st.linked { "Link another device" } else { "Link your devices" }, &desc) {
             if button(ui, &self.t, "sync-link", right, cy, if st.linked { "Show code" } else { "Link" }) {
                 self.link = Some(crate::link::Link::Show(crate::sync::new_code()));
             }
@@ -2299,7 +2422,7 @@ impl App {
         if crate::phone::is_phone() {
             return;
         }
-        if let Some(cy) = self.art_row(ui, pg, (icon!("mlink"), Color32::from_rgb(0xb9, 0xa6, 0x9c)), "Enter a code", "Paste a code or link from your other device") {
+        if let Some(cy) = self.art_row(ui, pg, (icon!("b-link"), Color32::from_rgb(0xb9, 0xa6, 0x9c)), "Enter a code", "Paste a code or link from your other device") {
             if button(ui, &self.t, "sync-enter", right, cy, "Enter") {
                 self.link = Some(crate::link::Link::Enter(String::new()));
             }
@@ -2332,7 +2455,7 @@ impl App {
         } else {
             format!("{what}, online now")
         };
-        let art = if pc { (icon!("desktop"), Color32::from_rgb(0x8b, 0x7b, 0xff)) } else { (icon!("phone"), Color32::from_rgb(0x48, 0xc7, 0xd6)) };
+        let art = if pc { (icon!("b-desktop"), Color32::from_rgb(0x8b, 0x7b, 0xff)) } else { (icon!("b-phone"), Color32::from_rgb(0x48, 0xc7, 0xd6)) };
         let Some(cy) = self.art_row(ui, pg, art, &d.name, &sub) else { return };
         let right = pg.right();
         let cut = glyph_button(ui, ("dev-unlink", &d.dev), pos2(if pg.narrow { pg.x1 - 28. } else { right - 12. }, cy), if pg.narrow { 48. } else { 32. }, icon!("linkbrk"), if pg.narrow { 20. } else { 17. }, t.tm);
@@ -2371,7 +2494,7 @@ impl App {
         }
         let (right, mut settings) = (pg.right(), crate::sync::settings_on());
         self.sec(ui, pg, "Shared settings");
-        if let Some(cy) = self.row(ui, pg, "Sync settings", "Share settings between your devices. Off keeps this device's settings its own") {
+        if let Some(cy) = self.row(ui, pg, "Sync settings", "") {
             if toggle(ui, &self.t, "sync-settings", right, cy, &mut settings) {
                 crate::sync::set_settings(settings);
             }
@@ -2411,7 +2534,7 @@ impl App {
     fn device_name(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
         let right = pg.right();
         self.sec(ui, pg, "This device");
-        if let Some(cy) = self.row(ui, pg, "This device's name", "How your other devices list it") {
+        if let Some(cy) = self.row(ui, pg, "This device's name", "") {
             let id = ui.scope_id().with("sync-device-name");
             let mut buf = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(crate::sync::device_name);
             if text_field(ui, &self.t, "sync-device-name", right, cy, &mut buf, false) && buf.trim() != crate::sync::device_name() {
@@ -2438,7 +2561,7 @@ impl App {
                 crate::cache::set_limit_mb(self.opts.cache_mb);
             }
         }
-        if let Some(cy) = self.row(ui, pg, "Clear audio cache", "Songs stream again when played") {
+        if let Some(cy) = self.row(ui, pg, "Clear audio cache", "") {
             if danger_button(ui, &self.t, "cache-clear", right, cy, "Clear") {
                 crate::cache::clear();
                 crate::toast::info("Audio cache cleared");
@@ -2454,7 +2577,8 @@ impl App {
         for (i, d) in self.opts.local_dirs.iter().enumerate() {
             let name = std::path::Path::new(d).file_name().and_then(|n| n.to_str()).unwrap_or(d);
             let n = songs.iter().filter(|t| std::path::Path::new(&t.id).starts_with(d)).count();
-            if let Some(cy) = self.row(ui, pg, name, &format!("{d} · {n} songs · read only")) {
+            let sub = if cfg!(any(target_os = "android", target_os = "ios")) { format!("{n} songs") } else { format!("{d} · {n} songs · read only") };
+            if let Some(cy) = self.row(ui, pg, name, &sub) {
                 if danger_button(ui, &self.t, &format!("local-remove-{i}"), right, cy, "Remove") {
                     gone = Some(i);
                 }
@@ -2464,15 +2588,33 @@ impl App {
             self.opts.local_dirs.remove(i);
             crate::local::set_dirs(&self.opts.local_dirs);
         }
-        let sub = if crate::local::scanning() { "Looking for music…".to_string() } else { if cfg!(target_os = "ios") { "Makes a Music folder under Serafin in the Files app; songs put there show up under Local Music" } else { "Songs in it show up under Local Music" }.to_string() };
-        if let Some(cy) = self.row(ui, pg, "Add a folder", &sub) {
+        let sub = if crate::local::scanning() { "Looking for music…" } else if cfg!(target_os = "ios") { "Serafin › Music in Files" } else { "Its songs join Local Music" };
+        let mut picked = None;
+        if let Some(cy) = self.row(ui, pg, "Add a folder", sub) {
             if button(ui, &self.t, "local-add", right, cy, "Add…") {
-                if let Some(dir) = rfd::FileDialog::new().set_title("Choose a music folder").pick_folder().and_then(|d| d.to_str().map(String::from)) {
-                    if !self.opts.local_dirs.contains(&dir) {
-                        self.opts.local_dirs.push(dir);
-                        crate::local::set_dirs(&self.opts.local_dirs);
-                    }
+                // Android pauses the app under its picker and waits for the UI thread to say so: waiting here for the answer hangs both.
+                #[cfg(target_os = "android")]
+                {
+                    let ctx = ui.ctx().clone();
+                    std::thread::spawn(move || {
+                        *PICKED_DIR.lock().unwrap() = crate::android::pick("folder");
+                        ctx.request_repaint();
+                    });
                 }
+                #[cfg(not(target_os = "android"))]
+                {
+                    picked = rfd::FileDialog::new().set_title("Choose a music folder").pick_folder();
+                }
+            }
+        }
+        #[cfg(target_os = "android")]
+        {
+            picked = PICKED_DIR.lock().unwrap().take();
+        }
+        if let Some(dir) = picked.and_then(|d| d.to_str().map(String::from)) {
+            if !self.opts.local_dirs.contains(&dir) {
+                self.opts.local_dirs.push(dir);
+                crate::local::set_dirs(&self.opts.local_dirs);
             }
         }
         let none = self.opts.local_dirs.is_empty().then_some("Add a folder first");
@@ -2481,7 +2623,7 @@ impl App {
             toggle(ui, &self.t, "local-shuffle", right, cy, &mut self.opts.shuffle_local);
             self.gate(ui, pg, cy, "local-shuffle", none);
         }
-        if let Some(cy) = self.row(ui, pg, "Rescan", "Picks up songs added, changed or removed") {
+        if let Some(cy) = self.row(ui, pg, "Rescan", "") {
             if button(ui, &self.t, "local-rescan", right, cy, "Rescan") {
                 crate::local::rescan();
             }
@@ -2502,7 +2644,7 @@ impl App {
                 crate::gfx::set_cover_limit(*v);
             }
         }
-        if let Some(cy) = self.row(ui, pg, "Clear saved covers", "They download again when shown") {
+        if let Some(cy) = self.row(ui, pg, "Clear saved covers", "") {
             if danger_button(ui, &self.t, "image-clear", right, cy, "Clear") {
                 crate::gfx::clear_covers(ui.ctx());
                 crate::covers::clear_disk();
@@ -2595,7 +2737,7 @@ impl App {
     fn backup(&mut self, ui: &egui::Ui, pg: &mut Page) {
         let right = pg.right();
         let path = Self::backup_path();
-        if let Some(cy) = self.row(ui, pg, "Export preferences", "Saves serafin-preferences.json in the data folder") {
+        if let Some(cy) = self.row(ui, pg, "Export preferences", "To the data folder") {
             if button(ui, &self.t, "export-opts", right, cy, "Export") {
                 match serde_json::to_string_pretty(&self.opts).map_err(|e| e.to_string()).and_then(|j| std::fs::write(&path, j).map_err(|e| e.to_string())) {
                     Ok(()) => crate::toast::info(format!("Preferences saved to {}", path.display())),
@@ -2603,7 +2745,7 @@ impl App {
                 }
             }
         }
-        if let Some(cy) = self.row(ui, pg, "Import preferences", "Replaces your settings with the exported file") {
+        if let Some(cy) = self.row(ui, pg, "Import preferences", "Replaces your settings") {
             if button(ui, &self.t, "import-opts", right, cy, "Import") {
                 match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|j| serde_json::from_str::<Opts>(&j).map_err(|e| e.to_string())) {
                     Ok(o) => {
@@ -2791,7 +2933,7 @@ impl App {
                 }
                 self.gate(ui, pg, cy, "spsrc", free);
             }
-            if let Some(cy) = self.row(ui, pg, "Spotify Connect", "Control Serafin from Spotify apps. Titles of what plays are sent to Spotify") {
+            if let Some(cy) = self.row(ui, pg, "Spotify Connect", "Sends song titles to Spotify") {
                 self.revert(ui, pg, |o, d| o.spotify_connect = d.spotify_connect);
                 toggle(ui, &self.t, "spconnect", right, cy, &mut self.opts.spotify_connect);
                 self.gate(ui, pg, cy, "spconnect", free);
@@ -2826,7 +2968,7 @@ impl App {
             }
         }
         if server {
-            if let Some(cy) = self.row(ui, pg, "Scrobble to Last.fm via", "Pick “This server” if it already scrobbles, so plays don't count twice") {
+            if let Some(cy) = self.row(ui, pg, "Scrobble to Last.fm via", "") {
                 let cur = (s.scrobble_via == "server") as usize;
                 let sel = segmented(ui, &t, "src-via", right, cy, &["Serafin", "This server"], cur);
                 if sel != cur {
@@ -2843,7 +2985,7 @@ impl App {
             }
         }
         if server {
-            if let Some(cy) = self.row(ui, pg, "Remove source", "Nothing on the server is deleted") {
+            if let Some(cy) = self.row(ui, pg, "Remove source", "") {
                 let sure = self.sources.confirm.as_deref() == Some(s.id.as_str());
                 if danger_button(ui, &t, "src-remove", right, cy, if sure { "Click again to remove" } else { "Remove" }) {
                     if sure {
@@ -2885,7 +3027,7 @@ impl App {
             text_field(ui, &t, "src-f-name", right, cy, &mut self.sources.form.name, false);
         }
         if server {
-            if let Some(cy) = self.row(ui, pg, "Does this server already scrobble?", "If it does, pick “This server” so plays don't count twice") {
+            if let Some(cy) = self.row(ui, pg, "Does this server already scrobble?", "") {
                 self.sources.form.via = segmented(ui, &t, "src-f-via", right, cy, &["Serafin", "This server"], self.sources.form.via);
             }
         }
@@ -2917,7 +3059,7 @@ impl App {
             }
             return None;
         }
-        let desc = self.discord.error().unwrap_or_else(|| "Opens Discord to approve Serafin".into());
+        let desc = self.discord.error().unwrap_or_else(|| "".into());
         if let Some(cy) = self.row(ui, pg, "Discord account", &desc) {
             if button(ui, &t, "dc-in", right, cy, "Sign in") {
                 self.opts.discord = true;
@@ -2934,23 +3076,23 @@ impl App {
         self.sec(ui, pg, "Discord");
         #[cfg(target_os = "android")]
         let off = self.discord_account(ui, pg).or(off);
-        if let Some(cy) = self.row(ui, pg, "Discord activity", "Current song on your Discord profile") {
+        if let Some(cy) = self.row(ui, pg, "Discord activity", "") {
             self.revert(ui, pg, |o, d| o.discord = d.discord);
             toggle(ui, &t, "discord", pg.right(), cy, &mut self.opts.discord);
         }
         self.discord_preview(ui, pg);
         self.sec(ui, pg, "What it shows");
-        if let Some(cy) = self.row(ui, pg, "Activity type", "Playing shows the party size on the card") {
+        if let Some(cy) = self.row(ui, pg, "Activity type", "") {
             self.revert(ui, pg, |o, d| o.discord_type = d.discord_type);
             self.opts.discord_type = segmented(ui, &t, "discord-type", pg.right(), cy, &["Listening", "Playing"], (self.opts.discord_type as usize).min(1)) as u8;
             self.gate(ui, pg, cy, "dc-type", off);
         }
-        if let Some(cy) = self.row(ui, pg, "Status text", "Shown in the member list") {
+        if let Some(cy) = self.row(ui, pg, "Status text", "In the member list") {
             self.revert(ui, pg, |o, d| o.discord_status = d.discord_status);
             self.opts.discord_status = segmented(ui, &t, "discord-status", pg.right(), cy, &["Track", "Artist", "Album", "Serafin"], (self.opts.discord_status as usize).min(3)) as u8;
             self.gate(ui, pg, cy, "dc-status", off);
         }
-        if let Some(cy) = self.row(ui, pg, "Keep activity when paused", "Show as paused instead of clearing") {
+        if let Some(cy) = self.row(ui, pg, "Keep activity when paused", "") {
             self.revert(ui, pg, |o, d| o.discord_paused = d.discord_paused);
             toggle(ui, &t, "discord-paused", pg.right(), cy, &mut self.opts.discord_paused);
             self.gate(ui, pg, cy, "dc-paused", off.or(phone.then_some("On a phone the song always clears when you pause")));
@@ -2959,25 +3101,25 @@ impl App {
         // Same list for both; the stored value is the index into `KINDS`, the screen order puts the song links first.
         const SHOW: [usize; 5] = [0, 3, 1, 2, 4];
         let names: Vec<&str> = SHOW.iter().map(|&k| crate::discord::KINDS[k]).collect();
-        if let Some(cy) = self.row(ui, pg, "First button", "Listen on source opens the song on the service it plays from; your own server's songs have none") {
+        if let Some(cy) = self.row(ui, pg, "First button", "") {
             self.revert(ui, pg, |o, d| o.discord_link = d.discord_link);
             let sel = SHOW.iter().position(|&k| k == self.opts.discord_link as usize).unwrap_or(0);
             self.opts.discord_link = SHOW[dropdown(ui, &t, "discord-link", pg.right(), cy, &names, sel)] as u8;
             self.gate(ui, pg, cy, "dc-link", off);
         }
-        if let Some(cy) = self.row(ui, pg, "Second button", "Discord shows two at most") {
+        if let Some(cy) = self.row(ui, pg, "Second button", "") {
             self.revert(ui, pg, |o, d| o.discord_link2 = d.discord_link2);
             let sel = SHOW.iter().position(|&k| k == self.opts.discord_link2 as usize).unwrap_or(0);
             self.opts.discord_link2 = SHOW[dropdown(ui, &t, "discord-link2", pg.right(), cy, &names, sel)] as u8;
             self.gate(ui, pg, cy, "dc-link2", off);
         }
         self.sec(ui, pg, "Listening parties");
-        if let Some(cy) = self.row(ui, pg, "Show listening party", "Party size instead of the progress bar") {
+        if let Some(cy) = self.row(ui, pg, "Show listening party", "") {
             self.revert(ui, pg, |o, d| o.discord_party = d.discord_party);
             toggle(ui, &t, "discord-party", pg.right(), cy, &mut self.opts.discord_party);
             self.gate(ui, pg, cy, "dc-party", off);
         }
-        if let Some(cy) = self.row(ui, pg, "Allow joining from Discord", "Join button and chat invites while you host; Discord only offers them on the Playing type") {
+        if let Some(cy) = self.row(ui, pg, "Allow joining from Discord", "Needs the Playing type") {
             self.revert(ui, pg, |o, d| o.discord_join = d.discord_join);
             toggle(ui, &t, "discord-join", pg.right(), cy, &mut self.opts.discord_join);
             self.gate(ui, pg, cy, "dc-join", off.or(phone.then_some("Discord only offers joining from Serafin on a computer")).or((!self.opts.discord_party).then_some("Needs Show listening party")).or((self.opts.discord_type == 0).then_some("Discord only offers invites on the Playing activity type")));
@@ -3071,9 +3213,7 @@ impl App {
                 // Listed a second time, where there is room for it; a search finds them on their own pages.
                 if flat {
                     self.sec(ui, pg, "Often changed");
-                    self.sleep_row(ui, pg);
-                    self.quality_row(ui, pg);
-                    self.link_row(ui, pg, Tab::Look, "Theme", "", ["System", "Light", "Dark"][(self.opts.mode as usize).min(2)]);
+                    self.often_rows(ui, pg);
                 }
                 self.privacy_history(ui, pg);
                 self.device_name(ui, pg);
@@ -3352,20 +3492,20 @@ impl App {
     /// Listening party behaviour and its notifications.
     fn party_notifications(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
         self.sec(ui, pg, "Listening party");
-        if let Some(cy) = self.row(ui, pg, "Let people in automatically", "Accept join requests without asking") {
+        if let Some(cy) = self.row(ui, pg, "Let people in automatically", "") {
             self.revert(ui, pg, |o, d| o.party_auto_accept = d.party_auto_accept);
             toggle(ui, &self.t, "party-auto", pg.right(), cy, &mut self.opts.party_auto_accept);
         }
-        if let Some(cy) = self.row(ui, pg, "Stay in sync automatically", "Jump back when you drift from the host") {
+        if let Some(cy) = self.row(ui, pg, "Stay in sync automatically", "") {
             self.revert(ui, pg, |o, d| o.party_auto_sync = d.party_auto_sync);
             toggle(ui, &self.t, "party-sync", pg.right(), cy, &mut self.opts.party_auto_sync);
         }
-        if let Some(cy) = self.row(ui, pg, "Fill in unavailable songs", "Songs are shared as YouTube matches. Other sources cover any that fail") {
+        if let Some(cy) = self.row(ui, pg, "Fill in unavailable songs", "From your other sources") {
             self.revert(ui, pg, |o, d| o.party_fallback = d.party_fallback);
             toggle(ui, &self.t, "party-fallback", pg.right(), cy, &mut self.opts.party_fallback);
         }
         self.sec(ui, pg, "Notify me about");
-        if let Some(cy) = self.row(ui, pg, "Join requests", "Requests and the host's replies") {
+        if let Some(cy) = self.row(ui, pg, "Join requests", "") {
             self.revert(ui, pg, |o, d| o.notify_requests = d.notify_requests);
             toggle(ui, &self.t, "notify-requests", pg.right(), cy, &mut self.opts.notify_requests);
         }
@@ -3373,12 +3513,12 @@ impl App {
             self.revert(ui, pg, |o, d| o.notify_people = d.notify_people);
             toggle(ui, &self.t, "notify-people", pg.right(), cy, &mut self.opts.notify_people);
         }
-        if let Some(cy) = self.row(ui, pg, "The party ending", "When you're removed or the party closes") {
+        if let Some(cy) = self.row(ui, pg, "The party ending", "") {
             self.revert(ui, pg, |o, d| o.notify_ended = d.notify_ended);
             toggle(ui, &self.t, "notify-ended", pg.right(), cy, &mut self.opts.notify_ended);
         }
         let silent = !(self.opts.notify_requests || self.opts.notify_people || self.opts.notify_ended);
-        if let Some(cy) = self.row(ui, pg, "Only when Serafin is in the background", "Not while the window is in front") {
+        if let Some(cy) = self.row(ui, pg, "Only when Serafin is in the background", "") {
             self.revert(ui, pg, |o, d| o.notify_background = d.notify_background);
             toggle(ui, &self.t, "notify-background", pg.right(), cy, &mut self.opts.notify_background);
             self.gate(ui, pg, cy, "notify-background", silent.then_some("Needs a party notification turned on"));
@@ -3396,7 +3536,7 @@ impl App {
         if !c.logged_in {
             if self.scrobbler.waiting() {
                 self.scrobbler.poll_login(&ctx, false);
-                if let Some(cy) = self.row(ui, pg, "Waiting for approval", "Approve Serafin on the Last.fm page") {
+                if let Some(cy) = self.row(ui, pg, "Waiting for approval", "Approve on Last.fm") {
                     if button(ui, &t, "lfm-done", right, cy, "I've approved it") {
                         self.scrobbler.poll_login(&ctx, true);
                     }
@@ -3407,7 +3547,7 @@ impl App {
                     }
                 }
             } else {
-                if let Some(cy) = self.row(ui, pg, "Sign in", "Opens Last.fm in your browser") {
+                if let Some(cy) = self.row(ui, pg, "Sign in", "") {
                     if button(ui, &t, "lfm-sign-in", right, cy, "Sign in") {
                         if c.configured {
                             self.scrobbler.start_login(&ctx);
@@ -3418,7 +3558,7 @@ impl App {
                 }
                 let mut buf = self.lfm_buf.take().unwrap_or_default();
                 for (i, (key, title, pw)) in [("lfm-key", "API key", false), ("lfm-secret", "API secret", true)].into_iter().enumerate() {
-                    if let Some(cy) = self.row(ui, pg, title, if i == 0 { "Use your own Last.fm API account" } else { "" }) {
+                    if let Some(cy) = self.row(ui, pg, title, if i == 0 { "Your own Last.fm API account" } else { "" }) {
                         text_field(ui, &t, key, right, cy, &mut buf[i], pw);
                     }
                 }
@@ -3450,9 +3590,9 @@ impl App {
             }
         }
         let toggles: [(&str, &str, &str, bool); 3] = [
-            ("enabled", "Scrobble songs", "Adds plays to your Last.fm profile", c.enabled),
-            ("nowPlaying", "Send now playing", "Current song on your Last.fm profile", c.now_playing),
-            ("sendLikes", "Send likes", "Love on Last.fm when you like it here", c.send_likes),
+            ("enabled", "Scrobble songs", "", c.enabled),
+            ("nowPlaying", "Send now playing", "", c.now_playing),
+            ("sendLikes", "Send likes", "", c.send_likes),
         ];
         for (i, (key, title, d, on)) in toggles.into_iter().enumerate() {
             let Some(cy) = self.row(ui, pg, title, d) else { continue };
@@ -3468,7 +3608,7 @@ impl App {
         }
         // The play timer is shared with ListenBrainz.
         let idle = (!c.enabled && !self.scrobbler.lb().is_some_and(|l| l.logged_in && l.enabled)).then_some("Needs Scrobble songs");
-        if let Some(cy) = self.row(ui, pg, "Scrobble after", "How much of a song must play") {
+        if let Some(cy) = self.row(ui, pg, "Scrobble after", "") {
             const PCT: [f32; 4] = [0.3, 0.5, 0.7, 0.9];
             let cur = PCT.iter().position(|p| (p - c.delay_percent).abs() < 0.01).unwrap_or(usize::MAX);
             let sel = segmented(ui, &t, "lfm-pct", right, cy, &["30%", "50%", "70%", "90%"], cur);
@@ -3477,7 +3617,7 @@ impl App {
             }
             self.gate(ui, pg, cy, "lfm-pct", idle);
         }
-        if let Some(cy) = self.row(ui, pg, "Or after at most", "Long songs count once this much has played") {
+        if let Some(cy) = self.row(ui, pg, "Or after at most", "For long songs") {
             const SECS: [u32; 4] = [60, 120, 180, 240];
             let cur = SECS.iter().position(|s| *s == c.delay_seconds).unwrap_or(usize::MAX);
             let sel = segmented(ui, &t, "lfm-secs", right, cy, &["1 min", "2 min", "3 min", "4 min"], cur);
@@ -3486,7 +3626,7 @@ impl App {
             }
             self.gate(ui, pg, cy, "lfm-secs", idle);
         }
-        if let Some(cy) = self.row(ui, pg, "Minimum song length", "Shorter songs are never scrobbled") {
+        if let Some(cy) = self.row(ui, pg, "Minimum song length", "") {
             const MIN: [u32; 4] = [0, 30, 60, 120];
             let cur = MIN.iter().position(|s| *s == c.min_duration).unwrap_or(usize::MAX);
             let sel = segmented(ui, &t, "lfm-min", right, cy, &["Any", "30 s", "1 min", "2 min"], cur);
@@ -3506,12 +3646,12 @@ impl App {
         if !c.logged_in {
             if self.scrobbler.lb_waiting() {
                 self.scrobbler.poll_lb_login(&ctx);
-                if let Some(cy) = self.row(ui, pg, "Waiting for approval", "Approve Serafin on the MetaBrainz page") {
+                if let Some(cy) = self.row(ui, pg, "Waiting for approval", "Approve on MetaBrainz") {
                     if button(ui, &t, "lb-cancel", right, cy, "Cancel") {
                         self.scrobbler.cancel_lb_login(&ctx);
                     }
                 }
-            } else if let Some(cy) = self.row(ui, pg, "Sign in", "Opens MetaBrainz in your browser") {
+            } else if let Some(cy) = self.row(ui, pg, "Sign in", "") {
                 if button(ui, &t, "lb-sign-in", right, cy, "Sign in") {
                     if c.configured {
                         self.scrobbler.start_lb_login(&ctx);
@@ -3527,7 +3667,7 @@ impl App {
                 self.scrobbler.lb_call(&ctx, "DELETE", "/listenbrainz/login", json!({}));
             }
         }
-        let toggles = [("enabled", "lb-enabled", "Scrobble songs", "Adds plays to your ListenBrainz profile", c.enabled), ("nowPlaying", "lb-now", "Send now playing", "Current song on your ListenBrainz profile", c.now_playing)];
+        let toggles = [("enabled", "lb-enabled", "Scrobble songs", "", c.enabled), ("nowPlaying", "lb-now", "Send now playing", "", c.now_playing)];
         for (key, id, title, d, on) in toggles {
             let Some(cy) = self.row(ui, pg, title, d) else { continue };
             let mut v = on;
@@ -3570,7 +3710,7 @@ impl App {
 
     fn auto_update_row(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
         let right = pg.right();
-        if let Some(cy) = self.row(ui, pg, "Check automatically", "Checks GitHub when Serafin starts") {
+        if let Some(cy) = self.row(ui, pg, "Check automatically", "") {
             self.revert(ui, pg, |o, d| o.auto_update = d.auto_update);
             toggle(ui, &self.t, "auto-update", right, cy, &mut self.opts.auto_update);
         }
@@ -3579,12 +3719,12 @@ impl App {
     #[allow(unused_variables)]
     fn about_reset(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
         let right = pg.right();
-        if let Some(cy) = self.row(ui, pg, "Run setup again", "Accounts, your name and picture. Nothing is signed out") {
+        if let Some(cy) = self.row(ui, pg, "Run setup again", "") {
             if button(ui, &self.t, "setup-again", right, cy, "Start") {
                 self.setup_again(ui.ctx());
             }
         }
-        if let Some(cy) = self.row(ui, pg, "Reset preferences", "Keeps your sign-ins and proxy") {
+        if let Some(cy) = self.row(ui, pg, "Reset preferences", "Keeps sign-ins and proxy") {
             let id = ui.scope_id().with("reset-armed");
             let armed = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
             if danger_button(ui, &self.t, "reset-opts", right, cy, if armed { "Click again to confirm" } else { "Reset" }) {
@@ -3669,6 +3809,8 @@ impl App {
         #[cfg(target_os = "android")]
         let old_logo = self.opts.logo;
         self.opts = o;
+        // Not a change made here (a synced or restored one): not to be counted by `often_tick`.
+        self.often_seen = None;
         self.apply_volume();
         if swap {
             self.set_output(ctx);
@@ -3901,6 +4043,17 @@ fn segmented(ui: &egui::Ui, t: &crate::theme::Theme, key: &str, right: f32, cy: 
         crate::phone::controls::segmented(ui, t, ("settings", key), under(ui, 48.), opts, &mut s);
         return s;
     }
+    // Remembered so the row's text keeps clear of it.
+    let [_, _, b, top] = ui.data(|d| d.get_temp::<[f32; 4]>(row_id())).unwrap_or_default();
+    if cy > top && cy < b {
+        let pad = if crate::glass::liquid_on() { 26. } else { 28. };
+        let took = opts.iter().map(|o| text_w(ui.painter(), o, font_w(13., Weight::Medium)) + pad).sum::<f32>() + 4.;
+        let id = row_id().with(("wide", row_title(ui).as_str()));
+        if ui.data(|d| d.get_temp::<f32>(id)) != Some(took) {
+            ui.data_mut(|d| d.insert_temp(id, took));
+            ui.ctx().request_repaint();
+        }
+    }
     if crate::glass::liquid_on() {
         return crate::liquid::segmented_desktop(ui, t, ("settings", key), right, cy, opts, sel);
     }
@@ -4122,6 +4275,21 @@ mod proxy_tests {
         assert_eq!(daemon(false, "HTTP", "", "").proxy_url(), None);
         assert_eq!(daemon(true, "HTTP", "", "").proxy_url().as_deref(), Some("http://proxy.example:1080"));
         assert_eq!(daemon(true, "SOCKS", "us@er", "p:ss").proxy_url().as_deref(), Some("socks5://us@er:p:ss@proxy.example:1080"));
+    }
+}
+
+#[cfg(test)]
+mod often_tests {
+    #[test]
+    fn most_changed_lead_and_unused_fall_back_to_the_defaults() {
+        let mut s = Default::default();
+        assert_eq!(super::often_pick(&s), ["sleep", "quality", "theme"]);
+        super::often_bump(&mut s, "romaji");
+        assert_eq!(super::often_pick(&s), ["romaji", "sleep", "quality"]);
+        for id in ["glass", "glass", "video", "theme", "eq"] {
+            super::often_bump(&mut s, id);
+        }
+        assert_eq!(super::often_pick(&s), ["glass", "eq", "theme", "video"]);
     }
 }
 

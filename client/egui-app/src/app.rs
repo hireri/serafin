@@ -251,6 +251,8 @@ pub struct App {
     pub float: bool,
     vol_wheel_at: f64,
     pub opts: Opts,
+    /// The `OFTEN` settings as last looked at (see `often_tick`).
+    pub(crate) often_seen: Option<[Option<u32>; 10]>,
     /// Category shown on the Settings page.
     pub settings_tab: crate::settings::Tab,
     /// Text in the settings search box.
@@ -461,6 +463,9 @@ impl App {
         let setup = crate::onboarding::Setup::start(saved_prefs.as_ref().is_none_or(|p| !p.onboarded));
         let mut prefs = saved_prefs.unwrap_or_default();
         prefs.opts.sanitize();
+        if !std::mem::replace(&mut prefs.opts.local_seeded, true) && prefs.opts.local_dirs.is_empty() {
+            prefs.opts.local_dirs.extend(crate::local::music_dir());
+        }
         let volume = prefs.volume.clamp(0., 1.);
         let mut pl = Player::new(audio::Engine::on(crate::tray::wake, &prefs.opts.output));
         let media = Media::new(crate::tray::wake, os_window(cc));
@@ -579,6 +584,7 @@ impl App {
             opts: prefs.opts.clone(),
             settings_tab: Default::default(),
             settings_q: String::new(),
+            often_seen: None,
             settings_at: None,
             settings_pick: None,
             proxy_buf: None,
@@ -1044,7 +1050,7 @@ impl App {
         }
         let (t, now) = (self.t, ctx.input(|i| i.time));
         let k = if let Some(t0) = self.me_menu {
-            if reduced_motion() || !liquid { 1. } else { ease_out((((now - t0) / 0.14) as f32).min(1.)) }
+            if reduced_motion() { 1. } else { ease_out((((now - t0) / 0.14) as f32).min(1.)) }
         } else {
             0.
         };
@@ -1125,7 +1131,6 @@ impl App {
                 p.rect_stroke(non_liquid_rect, rad(14.), egui::Stroke::new(1., t.edge()), egui::StrokeKind::Inside);
                 ui.set_clip_rect(scr);
                 draw_body(ui, non_liquid_rect);
-                crate::arrive::popover(ui, non_liquid_rect, self.me_btn);
             }
         });
         if open && private != self.private.is_some() {
@@ -1871,6 +1876,7 @@ impl App {
         self.syncplay_tick(ctx);
         self.connect_tick(ctx);
         self.settings_sync_tick(ctx);
+        self.often_tick(ctx);
         self.remote_tick(ctx);
         let mut cmds = crate::tray::take_cmds();
         if let Some(t) = &mut self.private {

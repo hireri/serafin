@@ -1,10 +1,10 @@
-//! How menus, popovers and dialogs come and go while liquid glass, which has a motion of its own, is off: out of what opened
-//! them, and back a little quicker. One place does it for all of them: a popup says where it is after drawing itself, and what it
-//! drew is scaled and faded as shapes, so nothing is laid out again. One that stops drawing is played out from its last picture,
+//! How the settings window comes and goes while liquid glass, which has a motion of its own, is off: it grows in, and shrinks
+//! back a little quicker. It says where it is after drawing itself, and what it drew is scaled and faded as shapes, so nothing
+//! is laid out again. One that stops drawing is played out from its last picture,
 //! which takes no clicks: the app under it is live at once.
 
 use crate::phone::motion::{Spring, PAGE, SNAPPY};
-use eframe::egui::{emath::TSTransform, epaint::{shape_transform::adjust_colors, ClippedShape}, layers::ShapeIdx, Context, LayerId, Pos2, Rect, Ui, Vec2, ViewportId};
+use eframe::egui::{emath::TSTransform, epaint::{shape_transform::adjust_colors, ClippedShape}, layers::ShapeIdx, Context, LayerId, Pos2, Ui, Vec2, ViewportId};
 use std::cell::RefCell;
 
 struct Popup {
@@ -46,11 +46,6 @@ pub fn popup(ui: &Ui, from: ShapeIdx, origin: Pos2, small: f32) {
     });
 }
 
-/// [`popup`] for one that is all there is on its layer and hangs from `button`.
-pub fn popover(ui: &Ui, rect: Rect, button: Rect) {
-    popup(ui, ShapeIdx(0), rect.clamp(button.center()), 0.92);
-}
-
 /// Once a frame, after everything is drawn.
 pub fn finish(ctx: &Context) {
     if ctx.viewport_id() != ViewportId::ROOT {
@@ -85,7 +80,7 @@ pub fn finish(ctx: &Context) {
                 if k < 1. {
                     let end = list.next_idx();
                     let s = p.small + (1. - p.small) * k;
-                    list.transform_range(ShapeIdx(p.from.min(end.0)), end, TSTransform::new(p.origin.to_vec2() * (1. - s), s));
+                    list.transform_after_rounding_range(ShapeIdx(p.from.min(end.0)), end, TSTransform::new(p.origin.to_vec2() * (1. - s), s));
                     // Solid well before it is full size, so the growth reads as the thing itself moving.
                     let a = (k * 1.5).min(1.);
                     for i in 0..end.0 {

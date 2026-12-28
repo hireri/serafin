@@ -62,6 +62,17 @@ impl App {
     fn local_overview(&mut self, ui: &mut egui::Ui, card: Rect) {
         let t = self.t;
         let p = ui.painter().clone();
+        #[cfg(target_os = "android")]
+        if !self.opts.local_dirs.is_empty() {
+            static ASKED: std::sync::Once = std::sync::Once::new();
+            ASKED.call_once(|| {
+                std::thread::spawn(|| {
+                    if crate::android::ask_audio() {
+                        crate::local::rescan();
+                    }
+                });
+            });
+        }
         let songs = crate::local::list();
         let ix = crate::local::index();
         let sub = match (crate::local::scanning(), songs.len()) {
