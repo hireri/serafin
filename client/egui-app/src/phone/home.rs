@@ -1,6 +1,7 @@
 //! Phone Home: tiles, shelves, the endless mosaic of mixes and "Jump back in" rows, on the desktop's home feed (`App::home_prep`).
 //! Also the touch building blocks the other phone pages share: free horizontal strips, swipe-to-queue song rows, chip rows.
 
+use crate::gfx::Hold as _;
 use super::liquid::{self, MaterialKind, PressEffect};
 use crate::app::{App, Route};
 use crate::backend;
@@ -14,6 +15,11 @@ use eframe::egui::{self, pos2, vec2, Align2, Color32, CornerRadius, Id, Rect, Sc
 pub const TOP: f32 = 52.;
 /// Room under the content for the floating dock and mini player.
 pub const BOTTOM: f32 = 170.;
+
+/// `BOTTOM`, and the keyboard while it is up, so the last row can be scrolled clear of it.
+pub fn bottom(ctx: &eframe::egui::Context) -> f32 {
+    BOTTOM + super::shell::ime_now(ctx)
+}
 pub const PAD: f32 = 16.;
 const CARD: f32 = 148.;
 pub const CHIP_H: f32 = 38.;
@@ -349,10 +355,10 @@ impl App {
         squish(ui, from, center, 1. - 0.04 * k);
         crate::onboarding::settle(ui, from, row);
         // Holding the row is the same as its menu (egui reports a long press as a secondary click).
-        if tap.long_touched() {
+        if tap.menu_hold() {
             crate::phone::gesture::haptic(crate::phone::gesture::Haptic::Heavy);
         }
-        let opens = m.clicked() || tap.secondary_clicked();
+        let opens = m.clicked() || tap.menu_click();
         if opens || up.is_some() {
             let mut s = super::lift::Spot::new(&tr.id, "song", &it.title, row);
             (s.url, s.explicit, s.art, s.glass) = (it.thumbnail.clone(), it.explicit, art_at, row.expand2(vec2(6., 0.)));
@@ -628,7 +634,7 @@ impl App {
                 }
                 _ => self.home_bones(ui, rect),
             }
-            ui.add_space(BOTTOM);
+            ui.add_space(bottom(ui.ctx()));
         });
         super::scroll::post(ui.ctx(), pend, &po);
         let _ = po;

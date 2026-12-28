@@ -104,11 +104,12 @@ pub fn slider(ui: &Ui, t: &Theme, id: impl Hash + Debug, rect: Rect, v: &mut f32
     let hit = ui.interact(touch, key(ui, &id, "rng"), Sense::click_and_drag());
     let (l, r) = (rect.min.x + 13., rect.max.x - 13.);
     let was = *v;
-    if let (true, Some(pos)) = (hit.dragged() || hit.is_pointer_button_down_on(), hit.interact_pointer_pos()) {
+    let held = super::scroll::slider_held(&hit);
+    if let (true, Some(pos)) = (held, hit.interact_pointer_pos()) {
         let f = ((pos.x - l) / (r - l)).clamp(0., 1.);
         *v = (min + ((max - min) * f / step).round() * step).clamp(min, max);
     }
-    let press_k = ui.ctx().calm_bool_ease(key(ui, &id, "prs"), hit.dragged() || hit.is_pointer_button_down_on(), 0.12, ease_out);
+    let press_k = ui.ctx().calm_bool_ease(key(ui, &id, "prs"), held, 0.12, ease_out);
     let x = l + (r - l) * ((*v - min) / (max - min)).clamp(0., 1.);
     let cy = rect.center().y;
     let p = ui.painter();

@@ -254,7 +254,7 @@ fn ios_glide(v: &mut f32, dt: f32) -> f32 {
 }
 
 /// `UIScrollView`'s give past an end: pulled `x` past it, a list `view` long shows this much.
-fn ios_give(x: f32, view: f32) -> f32 {
+pub(crate) fn ios_give(x: f32, view: f32) -> f32 {
     x.signum() * view * (1. - 1. / (x.abs() * 0.55 / view + 1.))
 }
 
@@ -407,6 +407,19 @@ pub fn keep(ctx: &Context, r: Rect) {
     });
 }
 
+/// A list inside a list: the vertical drags that start in `r` are its own, sideways ones are still a back swipe. Call after
+/// the outer list's [`pre`], every frame.
+pub(crate) fn claim(ctx: &Context, r: Rect, id: Id) {
+    if !super::is_phone() || inert(ctx) || !pan(ctx).origin.is_some_and(|o| r.contains(o)) {
+        return;
+    }
+    ctx.data_mut(|d| {
+        let mut f: Frames = d.get_temp(key()).unwrap_or_default();
+        f.cur.claim = Some(id);
+        d.insert_temp(key(), f);
+    });
+}
+
 /// Touches starting inside `r` belong to a vertical drag handle, so page scrolling, flings and back swipes ignore them.
 pub fn keep_vertical(ctx: &Context, r: Rect) {
     if (!cfg!(test) && !super::is_phone()) || inert(ctx) || !r.is_positive() {
@@ -502,6 +515,11 @@ pub fn axis(ctx: &Context) -> Option<Axis> {
     }
 }
 
+/// Whether a horizontal slider still has its finger. A touch that locked vertical is a scroll: the slider lets go for the rest of it.
+pub fn slider_held(r: &eframe::egui::Response) -> bool {
+    (r.dragged() || r.is_pointer_button_down_on()) && axis(&r.ctx) != Some(Axis::Vertical)
+}
+
 /// The finger's vertical movement this frame, but only once the touch is locked vertical: widgets that scroll from a drag read this
 /// instead of `drag_delta().y`, which also moves on a sideways swipe.
 pub fn dy(ctx: &Context) -> f32 {
@@ -576,8 +594,11 @@ pub fn page_scroll(ctx: &Context) -> PageScroll {
 
 #[derive(Clone, Copy, Default)]
 struct Fling {
-    /// Past `max` while the end of the list gives under a finger.
+    /// Past an end while an iOS list gives under a finger.
     off: f32,
+    /// How far the finger has pulled an Android list past an end, in view heights: positive at the top. And how fast that changes.
+    stretch: f32,
+    stretch_v: f32,
     /// The furthest the area scrolled last frame.
     max: f32,
     fling: Spline,
@@ -601,6 +622,53 @@ pub struct Pending {
 }
 
 /// Android's fling ends where the list does. One released from the give past the bottom keeps that give, to spring back.
+/// One frame of an Android list: the finger's `dy`, the fling and the spring at the ends. True while something still moves.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn android_step(off: &mut f32, stretch: &mut f32, stretch_v: &mut f32, fling: &mut Spline, dy: f32, held: bool, freeze: bool, max: f32, view: f32, dt: f32) -> bool {
+    let mut moving = false;
+    if held {
+        *stretch_v = 0.;
+    }
+    if dy != 0. && !freeze && max > 0.5 {
+        // What is already pulled goes back before the list moves again.
+        let mut d = dy;
+        if *stretch * d < 0. {
+            let to = *stretch + d / view;
+            (*stretch, d) = if to * *stretch > 0. { (to, 0.) } else { (0., to * view) };
+        }
+        let to = *off - d;
+        *off = to.clamp(0., max);
+        *stretch = (*stretch + (*off - to) / view).clamp(-1., 1.);
+    }
+    if !freeze && fling.v != 0. {
+        let (from, v) = (*off, fling.v);
+        *off += fling.step(dt);
+        stop_at_ends(off, fling, from, max);
+        if fling.v == 0. && max > 0.5 && (*off <= 0. || *off >= max) {
+            *stretch_v = -v / view; // the speed it hit the end with goes into the pull
+        }
+        moving = true;
+    }
+    if !held && (*stretch != 0. || *stretch_v != 0.) {
+        unstretch(stretch, stretch_v, dt);
+        moving = true;
+    }
+    moving
+}
+
+/// `EdgeEffect`'s spring back (AOSP): 24.657 rad/s, damped 0.98.
+fn unstretch(x: &mut f32, v: &mut f32, dt: f32) {
+    const W: f32 = 24.657;
+    let step = dt / 4.;
+    for _ in 0..4 {
+        *v += (-W * W * *x - 2. * 0.98 * W * *v) * step;
+        *x += *v * step;
+    }
+    if x.abs() < 0.0005 && v.abs() < 0.01 {
+        (*x, *v) = (0., 0.);
+    }
+}
+
 fn stop_at_ends(off: &mut f32, fling: &mut Spline, from: f32, max: f32) {
     let to = off.clamp(from.min(0.), from.max(max.max(0.)));
     if to != *off {
@@ -656,23 +724,12 @@ pub fn pre(ui: &Ui, id: impl std::hash::Hash + std::fmt::Debug, area: ScrollArea
         } else if (!freeze || st.off < 0.) && ios_settle(&mut st.off, &mut st.fling.v, max, dt) {
             ctx.request_repaint();
         }
-    } else if !freeze {
-        use super::home::band;
-        if dy != 0. {
-            st.off = band(band(st.off, st.max, true) - dy, st.max, false).max(0.);
-        }
-        if st.fling.v != 0. {
-            let from = st.off;
-            st.off += st.fling.step(dt);
-            stop_at_ends(&mut st.off, &mut st.fling, from, st.max);
-            ctx.request_repaint();
-        }
-        // Let go past the end: back to it.
+    } else {
+        // Android's: the list stops at its ends and what is pulled past them is kept apart, to spring back as `EdgeEffect` does.
+        // One too short to scroll does neither.
+        let (max, view) = (st.max.max(0.), st.rect.map_or(1., |r| r.height()).max(1.));
         let held = p.down && !p.up && inside && owner == Some(sid);
-        let past = st.off - st.max;
-        if !held && st.max > 0. && past > 0. {
-            st.fling = Spline::default();
-            st.off = if past > 0.2 { st.off - past * (1. - (-14. * dt).exp()) } else { st.max };
+        if android_step(&mut st.off, &mut st.stretch, &mut st.stretch_v, &mut st.fling, dy, held, freeze, max, view, dt) {
             ctx.request_repaint();
         }
     }
@@ -692,7 +749,12 @@ pub fn post<R>(ctx: &Context, mut pend: Pending, out: &ScrollAreaOutput<R>) {
         }
     }
     // Content that just changed height is not being pulled past its end.
-    let over = if max > 0. && (max - pend.st.max).abs() < 1. { pend.st.off - pend.st.off.clamp(0., max) } else { 0. };
+    let mut over = if max > 0. && (max - pend.st.max).abs() < 1. { pend.st.off - pend.st.off.clamp(0., max) } else { 0. };
+    if pend.st.stretch != 0. {
+        // An Android list's offset stays at its end; the pull past it is shown the way an iOS list gives.
+        let view = out.inner_rect.height().max(1.);
+        over = -ios_give(pend.st.stretch * view, view);
+    }
     if over != 0. {
         let (layer, start) = pend.from;
         let lift = TSTransform::from_translation(vec2(0., -over));
@@ -805,6 +867,16 @@ pub fn pull_refresh(ui: &Ui, id: impl std::hash::Hash + std::fmt::Debug, refresh
 mod tests {
     use super::*;
     use eframe::egui::pos2;
+
+    #[test]
+    fn an_android_stretch_springs_back_without_bouncing_through() {
+        let (mut x, mut v) = (0.4, 0.);
+        for _ in 0..120 {
+            unstretch(&mut x, &mut v, 1. / 120.);
+            assert!(x > -0.01);
+        }
+        assert_eq!((x, v), (0., 0.));
+    }
 
     #[test]
     fn a_fling_travels_as_far_as_androids() {
@@ -1034,6 +1106,15 @@ mod tests {
             let to = from - vec2(0., 30.);
             step(vec![Event::PointerMoved(to), button(to, false), Event::PointerGone]);
             assert_eq!(step(vec![]), (0, false), "flick from {from:?}");
+        }
+        // The thumb slides it on and back off.
+        for (from, dx, want) in [(pos2(299., 324.), 30., true), (pos2(321., 324.), -30., false)] {
+            step(vec![Event::PointerMoved(from), button(from, true)]);
+            for i in 1..=3 {
+                step(vec![Event::PointerMoved(from + vec2(dx * i as f32 / 3., 0.))]);
+            }
+            step(vec![button(from + vec2(dx, 0.), false)]);
+            assert_eq!(step(vec![]), (0, want), "thumb slide from {from:?}");
         }
         // Taps still work.
         for at in [pos2(270., 224.), pos2(310., 324.)] {

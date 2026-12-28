@@ -1,6 +1,7 @@
 //! Full-window view of a page's cover or artist picture: it grows out of the hero over a darkening scrim.
 //! Click or Esc sends it back; right-click offers to copy or save it.
 
+use crate::gfx::Hold as _;
 use crate::app::{App, Route};
 use crate::gfx::*;
 use crate::menu::{show_sized, Item};
@@ -261,7 +262,7 @@ impl App {
                 dismiss = r.clicked() && !btn_hit && !over_btn;
             } else {
                 dismiss = r.clicked();
-                right = r.interact_pointer_pos().filter(|p| r.secondary_clicked() && rect.contains(*p));
+                right = r.interact_pointer_pos().filter(|p| r.menu_click() && rect.contains(*p));
             }
         });
 

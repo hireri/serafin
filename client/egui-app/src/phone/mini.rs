@@ -292,6 +292,11 @@ pub(crate) fn slid<R>(ui: &mut Ui, column: Rect, pad: f32, dx: f32, draw: impl F
     out
 }
 
+/// Where a [`marquee`] `run` keeps how far it has moved and how far apart its two copies are (zeros: it fits).
+pub(crate) fn marquee_at(run: &str) -> Id {
+    Id::NULL.with(("marquee-at", run))
+}
+
 /// One line of the player's title or artist in `max` points: too long, it scrolls round after a pause, fading out past
 /// both ends (`pad`: the room left of it). `run` names the line so a new text starts from its beginning; `None` holds it
 /// still. `explicit` puts the "E" mark after the text. Returns the visible text's rect.
@@ -309,7 +314,13 @@ pub(crate) fn marquee(ui: &mut Ui, pos: Pos2, max: f32, pad: f32, text: &str, fo
             icon(ui, icon!("explicit"), pos2(x + size.x + 5. + s / 2., pos.y), s, tint);
         }
     };
+    let put = |ui: &Ui, at: (f32, f32)| {
+        if let Some(run) = run {
+            ui.data_mut(|d| d.insert_temp(marquee_at(run), at));
+        }
+    };
     if full <= max {
+        put(ui, (0., 0.));
         draw(ui, pos.x);
         return rect;
     }
@@ -328,6 +339,7 @@ pub(crate) fn marquee(ui: &mut Ui, pos: Pos2, max: f32, pad: f32, text: &str, fo
             ui.ctx().request_repaint_after(std::time::Duration::from_secs_f32((1. / px).max(1. / 60.)));
         }
     }
+    put(ui, (off, full + GAP));
     let (ctx, layer, clip) = (ui.ctx().clone(), ui.layer_id(), ui.clip_rect());
     let window = Rect::from_min_max(pos2(pos.x - pad, rect.min.y - 4.), pos2(pos.x + max, rect.max.y + 4.));
     ui.set_clip_rect(window.intersect(clip));

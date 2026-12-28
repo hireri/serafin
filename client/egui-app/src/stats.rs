@@ -2,6 +2,7 @@
 //! each source's share and the plays by hour, the top artists and songs as rails, and the plays by day. All from the
 //! daemon's play log (every source); the range and source chips scope all of it.
 
+use crate::gfx::Hold as _;
 use crate::app::App;
 use crate::data::{Bar, Item, Log, Range, State, Stats, Track};
 use crate::gfx::*;
@@ -468,7 +469,7 @@ impl App {
                     if hit.clicked() {
                         play = Some((recent.clone(), n));
                     }
-                    if let (true, Some(pos)) = (hit.secondary_clicked(), hit.interact_pointer_pos()) {
+                    if let (true, Some(pos)) = (hit.menu_click(), hit.interact_pointer_pos()) {
                         menu = Some((pos, Target::Track(pl.track.clone())));
                     }
                     n += 1;

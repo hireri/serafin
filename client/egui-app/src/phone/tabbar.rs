@@ -511,8 +511,9 @@ pub(crate) fn search_bubble_themed(ui: &mut Ui, t: &Theme, r: Rect, id: Id, inte
     let k = if crate::gfx::reduced_motion() { 0. } else { rest };
     let (sx, sy) = (1. + 0.040 * press * k, 1. + 0.030 * press * k);
     let body = Rect::from_center_size(r.center(), r.size() * vec2(sx, sy));
-    // Grown into the bar, it swells as a bar does; `rest` fades one press into the other.
-    let body = body.expand2((super::liquid::swell(&ctx, id, r).size() - r.size()) * 0.5 * (1. - rest));
+    // Grown into the bar, it is pressed as the other search bars are; `rest` fades one press into the other.
+    let bar = (rest < 0.99).then(|| super::liquid::bar_press(&ctx, super::shell::search_edit_id(), r));
+    let body = bar.map_or(body, |b| body.expand2((b.rect.size() - r.size()) * 0.5 * (1. - rest)));
     let bd = super::liquid::backdrop(&ctx, id, t.dark, true);
     let darkness = bd.darkness;
     let ink_t = bd.ink_theme(t);
@@ -532,6 +533,7 @@ pub(crate) fn search_bubble_themed(ui: &mut Ui, t: &Theme, r: Rect, id: Id, inte
             .glow(body.center() + glow_at, glow * k * lerp(0.5, 0.2, darkness)),
         crate::glass::id_key(id),
     );
+    let spec = bar.map_or(spec, |b| b.apply(spec, darkness));
     crate::glass::glass(&p, body, body.height() * 0.5, t.s2.gamma_multiply(0.22), t.edge(), spec);
     let ink = ink_t.tx.gamma_multiply(lerp(1.0, 0.72, rest) * alpha);
     let icon_px = 24. * (body.height() / 64.0).clamp(0.84, 1.0) * (1. + 0.03 * press * k);

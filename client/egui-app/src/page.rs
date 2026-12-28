@@ -1,5 +1,6 @@
 //! Centre panel: album page (header wash, actions, virtualized track list).
 
+use crate::gfx::Hold as _;
 use crate::app::{App, Route};
 use crate::data::{Item, Section, State, Track};
 use crate::gfx::*;
@@ -669,7 +670,7 @@ impl App {
         let t = self.t;
         let p = ui.painter().clone();
         let wash_hit = ui.interact(full, ui.scope_id().with("wash"), egui::Sense::click());
-        if let (true, Some(it), Some(pos)) = (wash_hit.secondary_clicked(), page_item, wash_hit.interact_pointer_pos()) {
+        if let (true, Some(it), Some(pos)) = (wash_hit.menu_click(), page_item, wash_hit.interact_pointer_pos()) {
             self.ctx_menu = Some((pos, Target::Item(it.clone())));
         }
 
@@ -697,7 +698,7 @@ impl App {
             if hit.clicked() {
                 self.open_viewer(ui.ctx(), url, title, art, ar);
             }
-            if let (true, Some(it), Some(pos)) = (hit.secondary_clicked(), page_item, hit.interact_pointer_pos()) {
+            if let (true, Some(it), Some(pos)) = (hit.menu_click(), page_item, hit.interact_pointer_pos()) {
                 self.ctx_menu = Some((pos, Target::Item(it.clone())));
             }
         }
@@ -1375,7 +1376,7 @@ impl App {
                 }
             }
         }
-        if let (true, Some(pos)) = (hit.secondary_clicked(), hit.interact_pointer_pos()) {
+        if let (true, Some(pos)) = (hit.menu_click(), hit.interact_pointer_pos()) {
             a.menu = Some((pos, ix));
         }
         let pending = tk.resolving;

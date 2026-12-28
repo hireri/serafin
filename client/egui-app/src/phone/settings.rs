@@ -2,7 +2,7 @@
 //! laid out narrow (`App::settings_body`); this file is the chrome: large title that folds into a sticky bar, the search field, the push navigation and the sheets.
 
 use super::layout::screen;
-use super::liquid::{self, MaterialKind};
+use super::liquid::{self, MaterialKind, Tuning};
 use super::nav::Nav;
 use super::scroll;
 use crate::app::App;
@@ -190,7 +190,7 @@ impl App {
             let (_, virt) = ui.allocate_space(vec2(rect.width(), h));
             let mut y = virt.min.y + BAR_H + 8.;
             if cat.is_none() && !low {
-                y += self.search_field(ui, Rect::from_min_size(pos2(x.0, y), vec2(x.1 - x.0, 52.)), &mut st.q, false) + 4.;
+                y += self.search_field(ui, Rect::from_min_size(pos2(x.0, y), vec2(x.1 - x.0, 52.)), &mut st.q) + 4.;
             }
             match cat {
                 None if st.q.trim().is_empty() => {
@@ -209,7 +209,7 @@ impl App {
                 }
                 _ => y += self.settings_body(ui, x, y, cat, &st.q),
             }
-            y += super::home::BOTTOM;
+            y += super::home::bottom(ui.ctx());
             let used = y - virt.min.y;
             if (used - h).abs() > 0.5 {
                 ui.ctx().data_mut(|d| d.insert_temp(hid, used.max(rect.height())));
@@ -248,7 +248,7 @@ impl App {
                 scroll::block(&ctx, r.expand(6.), false);
             }
             ui.interact(r, id.with("search-bed"), egui::Sense::click_and_drag());
-            self.search_field(ui, r, &mut st.q, true);
+            self.search_field(ui, r, &mut st.q);
         }
         let (bx, tx) = super::layout::back_x(&ctx, bar.min.x, 42., 10.);
         let title = cat.map_or_else(|| "Settings".into(), |c| self.settings_title(&ctx, c));
@@ -312,32 +312,38 @@ impl App {
     }
 
     /// The "Search settings" field; returns its height.
-    fn search_field(&self, ui: &mut Ui, r: Rect, q: &mut String, glass: bool) -> f32 {
-        let t = self.t;
+    fn search_field(&self, ui: &mut Ui, r: Rect, q: &mut String) -> f32 {
         let sid = Id::unique("phone-settings-search");
-        let focus = ui.memory(|m| m.has_focus(sid));
-        let radius = r.width().min(r.height()) * 0.5;
-        let bed = liquid::swell(ui.ctx(), sid, r);
-        let t = if glass {
-            liquid::surface_adaptive(ui.painter(), &t, sid.with("glass"), bed, crate::glass::capsule((bed.width(), bed.height())), bed.height() * 0.5, MaterialKind::Regular, 1., None, None, true).ink_theme(&t)
-        } else {
-            ui.painter().rect_filled(bed, rad(radius), t.s2);
-            t
-        };
-        if focus && !glass {
-            ui.painter().rect_stroke(bed, rad(radius), egui::Stroke::new(1.75, t.ax), egui::StrokeKind::Inside);
-        }
-        icon(ui, icon!("search"), pos2(r.min.x + 28., r.center().y), 20., t.tm);
-        let edit = Rect::from_min_max(pos2(r.min.x + 50., r.min.y), pos2(r.max.x - 48., r.max.y));
-        let hint = egui::RichText::new("Search settings").font(font(16.)).color(t.tf);
-        let te = ui.put(edit, egui::TextEdit::singleline(&mut *q).id(sid).frame(egui::Frame::NONE).font(font(16.)).hint_text(hint).align(Align2::LEFT_CENTER).desired_width(edit.width()));
-        super::ime::bind(ui.ctx(), &te, q);
-        if !q.is_empty() {
+        let open = ui.memory(|m| m.has_focus(sid)) || !q.is_empty();
+        // The close button parts from the bar like a drop as typing starts, and merges back.
+        let dt = liquid::dt(ui.ctx());
+        // Flat, the field keeps its width and clears from inside.
+        let liquid = crate::glass::liquid_on();
+        let split = liquid::spring(ui.ctx(), sid.with("split"), (open && liquid) as u8 as f32, Tuning::new(0.42, 0.86), dt).clamp(0., 1.);
+        let (_, button) = liquid::split_bar(ui, &self.t, sid, r, split, |ui, t| {
+            let end = r.max.x - split * (r.height() + 10.);
+            icon(ui, icon!("search"), pos2(r.min.x + 28., r.center().y), 20., t.tm);
+            let edit = Rect::from_min_max(pos2(r.min.x + 50., r.min.y), pos2(end - if liquid { 16. } else { 48. }, r.max.y));
+            let hint = egui::RichText::new("Search settings").font(font(16.)).color(t.tf);
+            let te = ui.put(edit, egui::TextEdit::singleline(&mut *q).id(sid).frame(egui::Frame::NONE).font(font(16.)).hint_text(hint).align(Align2::LEFT_CENTER).desired_width(edit.width()));
+            super::ime::bind(ui.ctx(), &te, q);
+        });
+        if !liquid && !q.is_empty() {
             let b = Rect::from_center_size(pos2(r.max.x - 26., r.center().y), vec2(40., 40.));
-            let (hit, pe) = liquid::plain_press_button(ui, &t, "settings-search-clear", b, 20., Color32::TRANSPARENT, true);
-            icon_scaled(ui, icon!("x"), pe.rect.center(), 18., pe.scale, t.tm.lerp_to_gamma(t.tx, pe.amount.clamp(0., 1.)));
+            let (hit, pe) = liquid::plain_press_button(ui, &self.t, "settings-search-clear", b, 20., Color32::TRANSPARENT, true);
+            icon_scaled(ui, icon!("x"), pe.rect.center(), 18., pe.scale, self.t.tm.lerp_to_gamma(self.t.tx, pe.amount.clamp(0., 1.)));
             if hit.clicked() || scroll::touch_hold_tap(ui, hit.rect).1 {
                 q.clear();
+            }
+        }
+        if split > 0.01 {
+            icon(ui, icon!("x"), button.center(), 22., self.t.tx.gamma_multiply(split));
+        }
+        if split > 0.5 && open {
+            let hit = press(ui, "settings-search-close", button);
+            if hit.clicked() || scroll::touch_hold_tap(ui, button).1 {
+                q.clear();
+                ui.memory_mut(|m| m.surrender_focus(sid));
             }
         }
         r.height()

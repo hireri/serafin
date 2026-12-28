@@ -685,7 +685,7 @@ impl App {
         let p = ui.painter().clone();
         let mut menu = None;
         let cover_hit = ui.interact(art, ui.scope_id().with("im-cover"), Sense::click());
-        if let (true, Some(pos), Some(song)) = (cover_hit.secondary_clicked(), cover_hit.interact_pointer_pos(), self.pl.song()) {
+        if let (true, Some(pos), Some(song)) = (cover_hit.menu_click(), cover_hit.interact_pointer_pos(), self.pl.song()) {
             menu = Some((None, (pos, Target::Track(song.track()))));
         }
 
@@ -1016,7 +1016,7 @@ impl App {
             let i = hs.iter().position(|h| *h == self.video_h).unwrap_or(0);
             if live && hit.clicked() {
                 self.video_h = hs[(i + 1) % hs.len()];
-            } else if live && hit.secondary_clicked() {
+            } else if live && hit.menu_click() {
                 self.video_h = hs[(i + hs.len() - 1) % hs.len()];
             }
             p.rect_filled(Rect::from_min_size(pill.min + vec2(3. + mk * 85., 3.) * s, vec2(85., 38.) * s), rad(19. * s), white(0.92));
@@ -1051,7 +1051,7 @@ impl App {
         right -= step;
         if self.opts.viz_style > 0 {
             let r = disc(ui, &th, "im-viz", pos2(right, top), icon!("viz"), self.im.viz, s).tip(&th, "Visualizer");
-            if let (true, Some(pos)) = (r.secondary_clicked(), r.interact_pointer_pos()) {
+            if let (true, Some(pos)) = (r.menu_click(), r.interact_pointer_pos()) {
                 self.ctx_menu = Some((pos, Target::VizStyle));
             }
             if r.clicked() {
@@ -1283,7 +1283,7 @@ impl App {
             } else if glyph_button(ui, ("im-qm", i), end, 32. * s, icon!("more"), 16. * s, white(0.7)).clicked() {
                 menu = Some((end + vec2(-200., 16.), target()));
             }
-            if let (true, Some(pos)) = (resp.secondary_clicked(), resp.interact_pointer_pos()) {
+            if let (true, Some(pos)) = (resp.menu_click(), resp.interact_pointer_pos()) {
                 menu = Some((pos, target()));
             }
             if resp.clicked() && i != cur && !crate::phone::player::caught(&ctx) {

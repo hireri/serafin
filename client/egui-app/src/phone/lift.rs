@@ -2,6 +2,7 @@
 //! top of the sheet when glass is off. Dismissing the menu flies it back. A row moves as one; a card, whose text is under its
 //! cover, sends only the cover.
 
+use crate::gfx::Hold as _;
 use super::layout::{PAD, SHEET_R};
 use super::liquid::{self, MaterialKind};
 use super::sheet;
@@ -131,7 +132,7 @@ impl App {
             return false;
         }
         let away = up(ui.ctx(), r.id).is_some();
-        let opens = (r.secondary_clicked() || r.long_touched()) && it.source.as_deref() != Some(crate::local::SOURCE);
+        let opens = (r.menu_click() || r.menu_hold()) && it.source.as_deref() != Some(crate::local::SOURCE);
         if opens || away {
             let mut s = Spot::new(&it.id, &it.r#type, &it.title, cell);
             (s.url, s.art, s.glass, s.corners) = (it.thumbnail.clone(), Some(art), art, corners);

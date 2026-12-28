@@ -2,7 +2,7 @@
 //! (`App::detail_head`, `detail_playable`, `Data::detail`); only the layout differs: the picture edge to edge at the top, a tray of
 //! actions, swipe-to-queue song rows and the page's shelves, all in colours taken from the cover.
 
-use super::home::{dev_scroll, visible_rows, BOTTOM, PAD, TOP};
+use super::home::{dev_scroll, visible_rows, PAD, TOP};
 use super::liquid::{self, MaterialKind, PressEffect};
 use crate::app::{App, Route};
 use crate::data::{Detail, Item, Section, State, Track};
@@ -141,15 +141,12 @@ impl App {
         let (_, r) = ui.allocate_space(vec2(rect.width(), 46.));
         let field = Rect::from_min_max(pos2(rect.min.x + PAD, r.min.y), pos2(rect.max.x - PAD, r.max.y));
         let sid = egui::Id::unique(("phone-detail-find", page));
-        let bed = super::liquid::swell(ui.ctx(), sid, field);
-        ui.painter().rect_filled(bed, rad(23.), t.s2);
-        if ui.memory(|m| m.has_focus(sid)) {
-            ui.painter().rect_stroke(bed, rad(23.), egui::Stroke::new(1.75, t.ax), egui::StrokeKind::Inside);
-        }
-        icon(ui, icon!("search"), pos2(field.min.x + 26., field.center().y), 20., t.tm);
-        let edit = Rect::from_min_max(pos2(field.min.x + 46., field.min.y), pos2(field.max.x - 46., field.max.y));
-        let te = ui.put(edit, egui::TextEdit::singleline(&mut tools.query).id(sid).frame(egui::Frame::NONE).align(Align2::LEFT_CENTER).font(font(16.)).hint_text(egui::RichText::new("Find in this list").color(t.tm)).desired_width(edit.width()));
-        super::ime::bind(ui.ctx(), &te, &mut tools.query);
+        super::liquid::search_bar(ui, &t, sid, field, |ui, t| {
+            icon(ui, icon!("search"), pos2(field.min.x + 26., field.center().y), 20., t.tm);
+            let edit = Rect::from_min_max(pos2(field.min.x + 46., field.min.y), pos2(field.max.x - 46., field.max.y));
+            let te = ui.put(edit, egui::TextEdit::singleline(&mut tools.query).id(sid).frame(egui::Frame::NONE).align(Align2::LEFT_CENTER).font(font(16.)).hint_text(egui::RichText::new("Find in this list").color(t.tm)).desired_width(edit.width()));
+            super::ime::bind(ui.ctx(), &te, &mut tools.query);
+        });
         if tools.grab {
             ui.memory_mut(|m| m.request_focus(sid));
             tools.grab = false;
@@ -262,7 +259,7 @@ impl App {
             if let Some((p, h, _)) = &loaded {
                 self.detail_body(ui, right, vp, kind, id, p, h);
             }
-            ui.add_space(BOTTOM);
+            ui.add_space(super::home::bottom(ui.ctx()));
         });
         let off = if two { 0. } else { po.state.clamped_offset().y };
         super::scroll::post(ui.ctx(), pend, &po);
@@ -318,7 +315,7 @@ impl App {
                 ui.add_space(BAR_H);
                 let (_, r) = ui.allocate_space(vec2(rect.width(), 80.));
                 trunc(ui.painter(), pos2(rect.min.x + PAD, r.center().y), rect.width() - 2. * PAD, "Pick a song", font(13.), self.t.tf);
-                ui.add_space(BOTTOM);
+                ui.add_space(super::home::bottom(ui.ctx()));
             });
             super::scroll::post(ui.ctx(), pend, &po);
             self.pinned_back_bar(ui, rect);
@@ -360,7 +357,7 @@ impl App {
                 self.detail_actions(ui, rect, one, None, None, None);
                 self.track_block(ui, rect, vp, one, "tracks", Some(by.map_or("", |b| b.0)));
             }
-            ui.add_space(BOTTOM);
+            ui.add_space(super::home::bottom(ui.ctx()));
         });
         let off = po.state.clamped_offset().y;
         super::scroll::post(ui.ctx(), pend, &po);
@@ -1024,7 +1021,7 @@ impl App {
                     }
                 }
             }
-            ui.add_space(BOTTOM);
+            ui.add_space(super::home::bottom(ui.ctx()));
         });
         super::scroll::post(ui.ctx(), pend, &po);
     }

@@ -69,7 +69,12 @@ pub fn show(ctx: &Context, t: &Theme, app: &mut App) {
 
     let drag_rects_id = Id::NULL.with("phone-eq-drag-rects");
     let drag_rects = ctx.data(|d| d.get_temp::<[Rect; 4]>(drag_rects_id)).unwrap_or([Rect::NOTHING; 4]);
-    let freeze = ctx.input(|i| i.pointer.press_origin()).is_some_and(|o| drag_rects.iter().any(|r| r.contains(o)));
+    // Decided at the press: pulled down, the controls slide under the finger's starting point, which must not stop the sheet.
+    let freeze_id = Id::NULL.with("phone-eq-freeze");
+    if let Some(o) = ctx.input(|i| i.pointer.press_origin().filter(|_| i.pointer.any_pressed())) {
+        ctx.data_mut(|d| d.insert_temp(freeze_id, drag_rects.iter().any(|r| r.contains(o))));
+    }
+    let freeze = ctx.input(|i| i.pointer.any_down()) && ctx.data(|d| d.get_temp::<bool>(freeze_id)).unwrap_or(false);
     let mut new_drag_rects = [Rect::NOTHING; 4];
 
     let sheet_open = open;
@@ -812,7 +817,8 @@ fn draw_touch_slider(ui: &mut Ui, t: &Theme, key: &str, row: Rect, name: &str, v
 
     if interactive && ui.is_enabled() {
         let (pressed, down, origin, latest_pos, now) = ctx.input(|i| (i.pointer.any_pressed(), i.pointer.any_down(), i.pointer.press_origin(), i.pointer.latest_pos(), i.time));
-        if !down {
+        // Locked vertical, the touch is a scroll: let go for the rest of it.
+        if !down || super::scroll::axis(&ctx) == Some(super::scroll::Axis::Vertical) {
             st.active = false;
         }
         if pressed {

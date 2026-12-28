@@ -10,6 +10,8 @@
 	<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
 	<key>CFBundleShortVersionString</key><string>0.0.1</string>
 	<key>CFBundleVersion</key><string>1</string>
+	<!-- Where Discord's sign-in page comes back to (`discord_phone`). -->
+	<key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>fish.aveline.serafin</string><key>CFBundleURLSchemes</key><array><string>serafin</string></array></dict></array>
 	<key>LSRequiresIPhoneOS</key><true/>
 	<key>MinimumOSVersion</key><string>15.0</string>
 	<key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>

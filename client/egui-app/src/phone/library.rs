@@ -1,7 +1,8 @@
 //! Phone Library: Local Music and Downloads cards, a search field with the sort button, filter chips and the list of
 //! playlists, albums and artists. Same model as the desktop sidebar (`App::sync_library` / `lib_order`).
 
-use super::home::{BOTTOM, CHIP_H, PAD, TOP};
+use crate::gfx::Hold as _;
+use super::home::{CHIP_H, PAD, TOP};
 use super::liquid;
 use super::sheet;
 use crate::app::{App, Route};
@@ -81,15 +82,12 @@ impl App {
             let (_, r) = ui.allocate_space(vec2(w, 46.));
             let field = Rect::from_min_max(pos2(rect.min.x + PAD, r.min.y), pos2(rect.max.x - PAD - 46. - 8., r.max.y));
             let sid = egui::Id::NULL.with("phone-lib-search");
-            let bed = super::liquid::swell(ui.ctx(), sid, field);
-            ui.painter().rect_filled(bed, rad(23.), t.s2);
-            if ui.memory(|m| m.has_focus(sid)) {
-                ui.painter().rect_stroke(bed, rad(23.), egui::Stroke::new(1.75, t.ax), egui::StrokeKind::Inside);
-            }
-            icon(ui, icon!("search"), pos2(field.min.x + 26., field.center().y), 20., t.tm);
-            let edit = Rect::from_min_max(pos2(field.min.x + 46., field.min.y), pos2(field.max.x - 14., field.max.y));
-            let te = ui.put(edit, egui::TextEdit::singleline(&mut self.lib_search).id(sid).frame(egui::Frame::NONE).align(Align2::LEFT_CENTER).font(font(16.)).hint_text(egui::RichText::new("Search your library").color(t.tm)).desired_width(edit.width()));
-            super::ime::bind(ui.ctx(), &te, &mut self.lib_search);
+            super::liquid::search_bar(ui, &t, sid, field, |ui, t| {
+                icon(ui, icon!("search"), pos2(field.min.x + 26., field.center().y), 20., t.tm);
+                let edit = Rect::from_min_max(pos2(field.min.x + 46., field.min.y), pos2(field.max.x - 14., field.max.y));
+                let te = ui.put(edit, egui::TextEdit::singleline(&mut self.lib_search).id(sid).frame(egui::Frame::NONE).align(Align2::LEFT_CENTER).font(font(16.)).hint_text(egui::RichText::new("Search your library").color(t.tm)).desired_width(edit.width()));
+                super::ime::bind(ui.ctx(), &te, &mut self.lib_search);
+            });
             let sq = Rect::from_min_size(pos2(rect.max.x - PAD - 46., r.min.y), vec2(46., 46.));
             let (hit, pe) = liquid::plain_press_button(ui, &t, "lib-sort", sq, 23., t.s2, false);
             icon_scaled(ui, icon!("que"), pe.rect.center(), 21., pe.scale, t.tx);
@@ -154,10 +152,10 @@ impl App {
                     trunc(ui.painter(), pos2(x, sy), (tx + tw - x).max(0.), &it.sub, font(13.), t.tm.gamma_multiply(dim));
                 }
                 squish(ui, from, row.center(), 1. - 0.02 * k);
-                if hit.long_touched() && !offline {
+                if hit.menu_hold() && !offline {
                     super::gesture::haptic(super::gesture::Haptic::Heavy);
                 }
-                let opens = !offline && (hit.secondary_clicked() || hit.long_touched());
+                let opens = !offline && (hit.menu_click() || hit.menu_hold());
                 if opens || away {
                     let mut s = super::lift::Spot::new(&it.id, &it.item().r#type, &it.title, row);
                     (s.url, s.thumb, s.badge, s.gray) = (it.thumb.clone(), true, badge, off);
@@ -179,7 +177,7 @@ impl App {
                     self.ctx_menu = Some((pos, crate::menu::Target::Item(it.item())));
                 }
             }
-            ui.add_space(BOTTOM);
+            ui.add_space(super::home::bottom(ui.ctx()));
         });
         super::scroll::post(ui.ctx(), pend, &po);
         let items: Vec<sheet::Item> = SORTS.iter().map(|(_, l)| sheet::Item::new(l)).collect();

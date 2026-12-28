@@ -473,13 +473,81 @@ pub fn surface_adaptive(
 
 // ---------- PressEffect & Thumb motion ----------
 
-/// How native glass answers a finger on a bar: `rect` grows while pressed. Reads the pointer itself, so it works for a bar
-/// whose touches go to the text field inside it.
-pub fn swell(ctx: &egui::Context, id: egui::Id, rect: Rect) -> Rect {
-    let on_it = ctx.input(|i| i.pointer.primary_down() && i.pointer.press_origin().is_some_and(|o| rect.contains(o)));
-    let held = on_it && !scroll::is_dragging(ctx) && !reduced_motion();
-    let k = spring(ctx, id.with("swell"), held as u8 as f32, Tuning::new(0.30, 0.74), dt(ctx));
-    rect.expand2(vec2(6., 3.) * k)
+/// How native glass answers a finger on a bar: the whole of it grows and lights up under the finger. Without glass a bar is
+/// flat and stays still. Reads the pointer
+/// itself, so it works for a bar whose touches go to the text field inside it. Draw the glass at `rect` with this as its
+/// press, and the contents inside [`scaled`]. Any number of calls in a frame agree.
+pub fn bar_press(ctx: &egui::Context, id: egui::Id, rect: Rect) -> PressEffect {
+    let (key, pass) = (id.with("bar press"), ctx.cumulative_pass_nr());
+    if let Some((_, pe)) = ctx.data(|d| d.get_temp::<(u64, PressEffect)>(key)).filter(|p| p.0 == pass) {
+        return pe;
+    }
+    let (down, origin, pos) = ctx.input(|i| (i.pointer.primary_down(), i.pointer.press_origin(), i.pointer.interact_pos()));
+    let held = glass::liquid_on() && down && origin.is_some_and(|o| rect.contains(o)) && !scroll::is_dragging(ctx);
+    let dt = dt(ctx);
+    let amount = spring(ctx, key.with("amount"), held as u8 as f32, Tuning::new(0.30, 0.74), dt);
+    let glow = spring(ctx, key.with("glow"), held as u8 as f32, Tuning::new(if held { 0.16 } else { 0.5 }, 1.0), dt);
+    // The light stays where the finger left as it fades.
+    let mut at = ctx.data(|d| d.get_temp::<Pos2>(key.with("at"))).unwrap_or(rect.center());
+    if let Some(p) = pos.filter(|_| held) {
+        at = rect.clamp(p);
+        ctx.data_mut(|d| d.insert_temp(key.with("at"), at));
+    }
+    let scale = if reduced_motion() { 1. } else { 1. + 0.04 * amount };
+    let pe = PressEffect { rect: Rect::from_center_size(rect.center(), rect.size() * scale), scale, amount, hover: 0., bend: 0., glow: (glow > 0.01).then_some((at, glow)), drop: None };
+    ctx.data_mut(|d| d.insert_temp(key, (pass, pe)));
+    pe
+}
+
+/// What `add` paints, scaled about `center`: how a bar's contents grow with it.
+pub fn scaled<R>(ui: &mut Ui, center: Pos2, scale: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let layer = ui.layer_id();
+    let start = ui.ctx().graphics_mut(|g| g.entry(layer).next_idx());
+    let out = add(ui);
+    if scale != 1. {
+        ui.ctx().graphics_mut(|g| {
+            let list = g.entry(layer);
+            let end = list.next_idx();
+            list.transform_range(start, end, egui::emath::TSTransform::new(center.to_vec2() * (1. - scale), scale));
+        });
+    }
+    out
+}
+
+/// The glass of a search field, pressed as [`bar_press`] says, with `add` drawing the icon and text on it.
+pub fn search_bar<R>(ui: &mut Ui, t: &Theme, id: egui::Id, rect: Rect, add: impl FnOnce(&mut Ui, &Theme) -> R) -> R {
+    split_bar(ui, t, id, rect, 0., add).0
+}
+
+/// [`search_bar`] with a round close button that parts from its right end like a drop, `split` of the way (0..1), and
+/// merges back. `rect` is the two together; the second value is the button's rect.
+pub fn split_bar<R>(ui: &mut Ui, t: &Theme, id: egui::Id, rect: Rect, split: f32, add: impl FnOnce(&mut Ui, &Theme) -> R) -> (R, Rect) {
+    let h = rect.height();
+    let body = rect.with_max_x(rect.max.x - split.max(0.) * (h + 10.));
+    let button = Rect::from_center_size(pos2(rect.max.x - h * 0.5, rect.center().y), vec2(h, h));
+    let mut pe = bar_press(ui.ctx(), id, body);
+    let at = pe.rect;
+    let mut glass_rect = at;
+    if split > 0.001 {
+        let b = bar_press(ui.ctx(), id.with("button"), button);
+        let r = h * 0.5 * egui::lerp(0.8..=1.0, split.min(1.)) * b.scale;
+        // The pull between the two exists only while they are close, as rust-glass's drops have it.
+        let step = |a: f32, z: f32| smoothstep(a, z, split);
+        let fuse = 22. * step(0., 0.25) * (1. - step(0.6, 1.));
+        glass_rect = at.union(Rect::from_center_size(button.center(), vec2(r * 2., r * 2.)));
+        pe.drop = Some((button.center(), r, fuse, at.max.x - glass_rect.min.x));
+        pe.glow = b.glow.or(pe.glow);
+    }
+    if !glass::liquid_on() {
+        let round = rad(rect.height() * 0.5);
+        ui.painter().rect_filled(rect, round, t.s2);
+        if ui.memory(|m| m.has_focus(id)) {
+            ui.painter().rect_stroke(rect, round, Stroke::new(1.75, t.ax), egui::StrokeKind::Inside);
+        }
+        return (add(ui, t), button);
+    }
+    let ink = surface_adaptive(ui.painter(), t, id.with("glass"), glass_rect, glass::capsule((at.width(), at.height())), at.height() * 0.5, MaterialKind::Regular, 1., Some(&pe), None, true).ink_theme(t);
+    (scaled(ui, body.center(), pe.scale, |ui| add(ui, &ink)), button)
 }
 
 #[derive(Clone, Copy, Default)]
@@ -501,6 +569,8 @@ pub struct PressEffect {
     pub hover: f32,
     pub bend: f32,
     pub glow: Option<(Pos2, f32)>,
+    /// See [`glass::Spec::drop`].
+    pub drop: Option<(Pos2, f32, f32, f32)>,
 }
 
 impl PressEffect {
@@ -571,6 +641,7 @@ impl PressEffect {
         let stretch = vec2(p.x.abs() * 0.55 - p.y.abs() * 0.22, p.y.abs() * 0.55 - p.x.abs() * 0.22);
         let rect = Rect::from_center_size(rest.center() + p * 0.5, (size + Vec2::splat(grow) + stretch).max(Vec2::splat(4.0)));
         PressEffect {
+            drop: None,
             rect: if motion > 0.0 && (shaped || held) { rect } else { rest },
             scale: if motion > 0.0 { 1.0 + grow.max(0.0) / size.y.max(1.0) * 0.45 } else { 1.0 },
             amount: s.press.value,
@@ -590,6 +661,7 @@ impl PressEffect {
             .bend(self.bend)
             .refract_mul(1.0 + 0.25 * press)
             .shadow_mul(1.0 + 0.35 * press);
+        spec.drop = self.drop;
         if let Some((pos, s)) = self.glow {
             spec = spec.glow(pos, s * lerp(0.5, 0.25, darkness));
         }
@@ -1113,10 +1185,13 @@ pub fn switch(ui: &Ui, t: &Theme, id: impl Hash + Debug, hit_rect: Rect, right: 
     let dragged = drag_target_held(&ctx, uid, &r, held && on_track && !cancelled, ox, d.pos.value, x0, x1, 5.0);
 
     let before = *on;
-    if released && !cancelled && !scroll_took {
+    // A sideways drag is the thumb's own, so a locked axis alone cancels nothing; a slant that ends up mostly vertical is a scroll.
+    let slanted = scroll::axis(&ctx).is_some() && (py - origin.y).abs() > (px - origin.x).abs();
+    if released && !cancelled && !scroll::inert(&ctx) && !slanted {
         let moved = (px - origin.x).abs() > 4.0;
         if on_track && moved {
-            *on = d.pos.value > mid;
+            // From the finger's travel, not the sprung thumb, which lags a quick slide.
+            *on = if before { x1 } else { x0 } + (px - origin.x) > mid;
         } else if !moved {
             *on = !before;
         }
@@ -1337,7 +1412,7 @@ pub fn slider(ui: &Ui, t: &Theme, id: impl Hash + Debug, rect: Rect, v: &mut f32
         d.pos.set(to_x(*v));
     }
     let mut grab: Grab = ctx.data(|m| m.get_temp(grab_id)).unwrap_or_default();
-    let held = r.dragged() || r.is_pointer_button_down_on();
+    let held = scroll::slider_held(&r);
     let pointer = r.interact_pointer_pos().or_else(|| if held { ctx.input(|i| i.pointer.latest_pos()) } else { None });
 
     let mut over = 0.0;

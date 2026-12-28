@@ -1,5 +1,6 @@
 //! Player sidebar's info cards below the controls: "About the artist" and "Credits".
 
+use crate::gfx::Hold as _;
 use crate::app::App;
 use crate::data::{State, Track};
 use crate::gfx::*;
@@ -97,7 +98,7 @@ impl App {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
             artist_click = hit.clicked();
-            if hit.secondary_clicked() {
+            if hit.menu_click() {
                 menu = info.map(|d| (hit.interact_pointer_pos().unwrap_or(av.center()), d.item.clone()));
             }
         }

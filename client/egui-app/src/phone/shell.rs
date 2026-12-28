@@ -449,7 +449,8 @@ impl App {
         let edit_id = search_edit_id();
         let a = if rail { 0. } else { ((kv - 0.30) / 0.45).clamp(0., 1.) };
         if a > 0.01 {
-            self.phone_search_edit(ui, sb, &sb_t, a);
+            let k = super::liquid::bar_press(&ctx, edit_id, sb).scale;
+            super::liquid::scaled(ui, sb.center(), k, |ui| self.phone_search_edit(ui, sb, &sb_t, a));
         } else if searching && self.phone.dock.focus {
             ctx.request_repaint();
         } else if !searching && ctx.memory(|m| m.has_focus(edit_id)) {
@@ -524,10 +525,10 @@ impl App {
     pub(super) fn phone_search_field(&mut self, ui: &mut Ui, page: Rect) {
         let t = self.t;
         let field = Rect::from_min_size(page.min + vec2(0., 8.), vec2((page.width() - 80.).min(640.), 52.));
-        let bed = super::liquid::swell(ui.ctx(), search_edit_id(), field);
-        let ft = super::liquid::surface_adaptive(ui.painter(), &t, search_edit_id().with("glass"), bed, crate::glass::rounded((bed.width(), bed.height()), bed.height() / 2.), bed.height() / 2., super::liquid::MaterialKind::Regular, 1., None, None, true).ink_theme(&t);
-        icon(ui, icon!("search"), pos2(field.min.x + 26., field.center().y), 22., ft.tm);
-        self.phone_search_edit(ui, field, &ft, 1.);
+        super::liquid::search_bar(ui, &t, search_edit_id(), field, |ui, t| {
+            icon(ui, icon!("search"), pos2(field.min.x + 26., field.center().y), 22., t.tm);
+            self.phone_search_edit(ui, field, t, 1.);
+        });
     }
 
     /// The sideways dock: the tabs in a column at the left with the search circle under them, stepping aside for the
@@ -640,7 +641,7 @@ impl App {
     }
 }
 
-fn search_edit_id() -> Id {
+pub(super) fn search_edit_id() -> Id {
     Id::NULL.with("phone-search-edit")
 }
 

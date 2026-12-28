@@ -107,6 +107,9 @@ uniform float u_thick;
 // Frost and clear (how far the tint setting is past the middle), solid (reduce transparency), increase contrast.
 uniform vec4 u_look;
 uniform float u_blur;
+// A circle fused to the body (center, radius, how hard the two pull), and the body's width; no radius, no circle.
+uniform vec4 u_drop;
+uniform float u_body;
 uniform float u_pass;
 
 mediump float luma(mediump vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
@@ -128,6 +131,20 @@ vec3 squircle(vec2 p, vec2 h, vec2 r_in, float n) {
     vec2 e = q - r;
     if (e.x > e.y) return vec3(e.x, s.x, 0.0);
     return vec3(e.y, 0.0, s.y);
+}
+
+// The element's outline: a squircle filling it, or a shorter one and a circle that part and merge like drops.
+vec3 shape(vec2 p, vec2 h, vec2 r, float n) {
+    if (u_drop.z <= 0.0) return squircle(p - h, h, r, n);
+    vec2 b = vec2(u_body * 0.5, h.y);
+    vec3 a = squircle(p - b, b, r, n);
+    vec2 q = p - u_drop.xy;
+    float l = length(q);
+    vec3 c = vec3(l - u_drop.z, q / max(l, 1e-4));
+    float k = max(u_drop.w, 0.001);
+    float t = clamp(0.5 + 0.5 * (c.x - a.x) / k, 0.0, 1.0);
+    vec2 nn = mix(c.yz, a.yz, t);
+    return vec3(mix(c.x, a.x, t) - k * t * (1.0 - t), nn / max(length(nn), 1e-4));
 }
 
 float bevel(float t) {
@@ -201,7 +218,7 @@ void main() {
     vec2 radius = mix(vec2(mn), min(vec2(mn * 1.16), h), k);
     float power = u_pow > 0.0 ? u_pow : mix(2.0, 2.18, k);
     if (u_rad.x > 0.0) radius = u_rad;
-    vec3 sd = squircle(p - h, h, radius, power);
+    vec3 sd = shape(p, h, radius, power);
     float d = sd.x;
     vec2 n = sd.yz;
     float cov = 1.0 - smoothstep(-0.72, 0.72, d);
@@ -377,7 +394,7 @@ void main() {
     // Shadow under the glass, tinted by the light that crossed the body (glass.wgsl `shade`). y is up here.
     mediump vec4 under = vec4(0.0);
     if (cov < 1.0 && shadow_a > 0.001) {
-        float ds = squircle(p + vec2(0.0, shadow_y) - h, h, radius, power).x;
+        float ds = shape(p + vec2(0.0, shadow_y), h, radius, power).x;
         mediump float soft = 1.0 / (1.0 + exp(ds / (shadow_radius * 0.38)));
         mediump float contact = exp(-max(d, 0.0) / (1.2 * u_ppp)) * min(dark_edge, 0.3) * 0.30;
         mediump float sa = clamp(shadow_a * soft + contact * presence, 0.0, 1.0);
@@ -577,12 +594,12 @@ void main() {
 "#;
 
 const UNIFORMS_FROST: [&str; 9] = ["u_px", "u_origin", "u_cpx", "u_tpx", "u_r", "u_a", "u_ppp", "u_tex", "u_pass"];
-const UNIFORMS_GLASS: [&str; 33] = [
+const UNIFORMS_GLASS: [&str; 35] = [
     "u_px", "u_origin", "u_pad", "u_cmin", "u_reg", "u_tpx", "u_a", "u_ppp", "u_kind", "u_light", "u_bend", "u_bright", "u_tex",
     "u_pow", "u_dark", "u_veil", "u_rad", "u_glow_pos", "u_glow", "u_glow_radius",
     "u_mask_center", "u_mask_half", "u_mask_rad", "u_mask_pow", "u_mask_feather",
     "u_tint", "u_tint_follow", "u_refract_mul", "u_shadow_mul", "u_pass", "u_thick",
-    "u_look", "u_blur",
+    "u_look", "u_blur", "u_drop", "u_body",
 ];
 const UNIFORMS_MASK: [&str; 4] = ["u_px", "u_origin", "u_rad", "u_pow"];
 
@@ -671,6 +688,8 @@ pub struct Spec {
     pub shadow_mul: f32,
     /// Optional adaptive backdrop probe key.
     pub stat_key: Option<u64>,
+    /// A circle fused to the right of the body: center, radius, pull, and the body's width, in points.
+    pub drop: Option<(egui::Pos2, f32, f32, f32)>,
 }
 
 /// Converts an `egui::Id` to a `u64` key for [`Spec::stat_key`] and [`stat`].
@@ -696,6 +715,7 @@ impl Spec {
             refract_mul: 1.,
             shadow_mul: 1.,
             stat_key: None,
+            drop: None,
         }
     }
     pub fn blob(presence: f32) -> Self {
@@ -1486,6 +1506,9 @@ fn emit(painter: &egui::Painter, rect: Rect, radius: f32, opacity: f32, spec: Op
                 let [frost, clear, solid, contrast, blur, bend] = *LOOK.lock().unwrap();
                 gl.uniform_4_f32(u[31].as_ref(), frost, clear, solid, contrast);
                 gl.uniform_1_f32(u[32].as_ref(), blur);
+                let (at, r, fuse, body) = s.drop.map_or((egui::Pos2::ZERO, 0., 0., 0.), |d| (d.0, d.1, d.2, d.3));
+                gl.uniform_4_f32(u[33].as_ref(), (at.x - rect.min.x) * ppp, (rect.max.y - at.y) * ppp, r * ppp, fuse * ppp);
+                gl.uniform_1_f32(u[34].as_ref(), body * ppp);
                 gl.uniform_1_f32(u[27].as_ref(), s.refract_mul * bend);
                 gl.uniform_1_f32(u[28].as_ref(), s.shadow_mul);
             } else {

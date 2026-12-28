@@ -29,8 +29,8 @@ mod local;
 mod local_page;
 mod remux;
 mod discord;
-// Android's side of `discord`; built everywhere so the PC build checks and tests it.
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+// The phones' side of `discord`; built everywhere so the PC build checks and tests it.
+#[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
 mod discord_phone;
 #[allow(dead_code)]
 mod discord_web;

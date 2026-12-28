@@ -1,5 +1,6 @@
 //! Left sidebar: page nav, library header/search/filters and a virtualized item list.
 
+use crate::gfx::Hold as _;
 use crate::gfx::Calm;
 use crate::app::{App, Route};
 use crate::gfx::*;
@@ -477,7 +478,7 @@ impl App {
                                 open_item = Some(if offline { (Route::Downloads, "", String::new()) } else { (it.route(), it.endpoint(), it.id.clone()) });
                             }
                         }
-                        if let (true, false, Some(pos)) = (hit.secondary_clicked(), offline, hit.interact_pointer_pos()) {
+                        if let (true, false, Some(pos)) = (hit.menu_click(), offline, hit.interact_pointer_pos()) {
                             menu_at = Some((pos, Target::Item(it.item())));
                         }
                         let tp = ui.painter().clone();

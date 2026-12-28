@@ -358,6 +358,7 @@ impl Runner {
         crate::toast::init(&self.ctx);
         crate::tray::set_ctx(Some(self.ctx.clone()));
         watch_keyboard(window.scale_factor());
+        files::watch_links();
         println!("ios: a screen of {fps} Hz");
         window.request_redraw();
         self.shown = Some(Shown { window, surface, painter, batch, input, info: Default::default() });

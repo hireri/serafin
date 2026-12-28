@@ -491,10 +491,13 @@ impl App {
         }
         cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
         #[cfg(target_os = "android")]
-        cc.egui_ctx.options_mut(|o| o.input_options.max_click_duration = crate::android::long_press_secs());
+        let hold = crate::android::long_press_secs();
         // `UILongPressGestureRecognizer`'s.
         #[cfg(target_os = "ios")]
-        cc.egui_ctx.options_mut(|o| o.input_options.max_click_duration = 0.5);
+        let hold = 0.5;
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        let hold = 0.8;
+        cc.egui_ctx.on_end_pass("holds", std::sync::Arc::new(move |ctx| crate::gfx::arm_holds(ctx, hold)));
         crate::settings::set_scale(&cc.egui_ctx, prefs.opts.ui_scale);
         crate::settings::set_scroll_speed(&cc.egui_ctx, prefs.opts.scroll_speed);
         if prefs.opts.custom_titlebar {

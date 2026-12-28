@@ -1,6 +1,7 @@
 //! Right sidebar: blurred-cover backdrop, cover/lyrics/queue switcher and transport.
 //! Laid out at a fixed 308px from the slot's left edge, so closing just slides it out behind the clip.
 
+use crate::gfx::Hold as _;
 use crate::gfx::Calm;
 use crate::tip::Tip;
 use crate::app::{App, PlayerView};
@@ -2120,6 +2121,7 @@ pub(crate) fn bar_hit_grad(
     cached: &[(f32, f32)],
     pad: f32,
 ) -> Option<f32> {
+    crate::phone::scroll::keep(ui.ctx(), rect.expand2(vec2(0., pad)));
     let resp = ui.interact(rect.expand2(vec2(0., pad)), ui.scope_id().with(key), Sense::click_and_drag());
     let base = rect.height().max(4.);
     let h = if grow { base + 2. * ui.ctx().calm_bool_ease(ui.scope_id().with((key, "h")), resp.hovered(), 0.12, ease_out) } else { base };
@@ -2129,7 +2131,7 @@ pub(crate) fn bar_hit_grad(
         paint_capsule_slice(ui.painter(), r, r.left() + r.width() * a, r.left() + r.width() * b, &|x| fill_at(x).gamma_multiply(0.35));
     }
     paint_capsule_slice(ui.painter(), r, r.min.x, r.min.x + r.width() * frac, &fill_at);
-    resp.is_pointer_button_down_on().then(|| resp.interact_pointer_pos().map(|p| ((p.x - rect.min.x) / rect.width()).clamp(0., 1.))).flatten()
+    crate::phone::scroll::slider_held(&resp).then(|| resp.interact_pointer_pos().map(|p| ((p.x - rect.min.x) / rect.width()).clamp(0., 1.))).flatten()
 }
 
 pub(crate) fn bar(ui: &egui::Ui, key: &str, rect: Rect, track: Color32, fill: Color32, frac: f32, grow: bool, cached: &[(f32, f32)]) -> Option<f32> {
@@ -2139,6 +2141,7 @@ pub(crate) fn bar(ui: &egui::Ui, key: &str, rect: Rect, track: Color32, fill: Co
 /// [`bar`] that a press up to `pad` above or below grabs (a phone needs a taller target).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn bar_hit(ui: &egui::Ui, key: &str, rect: Rect, track: Color32, fill: Color32, frac: f32, grow: bool, cached: &[(f32, f32)], pad: f32) -> Option<f32> {
+    crate::phone::scroll::keep(ui.ctx(), rect.expand2(vec2(0., pad)));
     let resp = ui.interact(rect.expand2(vec2(0., pad)), ui.scope_id().with(key), Sense::click_and_drag());
     let base = rect.height().max(4.);
     let h = if grow { base + 2. * ui.ctx().calm_bool_ease(ui.scope_id().with((key, "h")), resp.hovered(), 0.12, ease_out) } else { base };
@@ -2148,7 +2151,7 @@ pub(crate) fn bar_hit(ui: &egui::Ui, key: &str, rect: Rect, track: Color32, fill
         paint_capsule_slice(ui.painter(), r, r.left() + r.width() * a, r.left() + r.width() * b, &|_| fill.gamma_multiply(0.35));
     }
     paint_capsule_slice(ui.painter(), r, r.min.x, r.min.x + r.width() * frac, &|_| fill);
-    resp.is_pointer_button_down_on().then(|| resp.interact_pointer_pos().map(|p| ((p.x - rect.min.x) / rect.width()).clamp(0., 1.))).flatten()
+    crate::phone::scroll::slider_held(&resp).then(|| resp.interact_pointer_pos().map(|p| ((p.x - rect.min.x) / rect.width()).clamp(0., 1.))).flatten()
 }
 
 /// Hover affordance for a text link: pointing hand and a 1px underline in the text colour.
@@ -2825,7 +2828,7 @@ impl App {
         let mut menu_btn = None;
         if va < 0.5 {
             let hit = ui.interact(cr, ui.scope_id().with("pl-cover"), Sense::click());
-            if let (true, Some(pos), Some(s)) = (hit.secondary_clicked(), hit.interact_pointer_pos(), self.pl.song()) {
+            if let (true, Some(pos), Some(s)) = (hit.menu_click(), hit.interact_pointer_pos(), self.pl.song()) {
                 pending_menu = Some((pos, Target::Track(s.track())));
             }
         }
@@ -3186,7 +3189,7 @@ impl App {
             let on = view == PlayerView::Viz;
             let hit = if desk_liquid {
                 let r = glass_circle_button(ui, &lt, "viz", at, 32., icon!("viz"), 16., it.tx, on.then_some(glass_active_tint(&lt)), ui.opacity(), true);
-                if let (true, Some(pos)) = (r.secondary_clicked(), r.interact_pointer_pos()) {
+                if let (true, Some(pos)) = (r.menu_click(), r.interact_pointer_pos()) {
                     self.ctx_menu = Some((pos, crate::menu::Target::VizStyle));
                 }
                 r.clicked()
@@ -3197,7 +3200,7 @@ impl App {
                 }
                 !phone && {
                     let r = glyph_button(ui, "viz", at, 32., icon!("viz"), 16., if on { it.s1 } else if va < 0.5 { it.tx } else { it.tm });
-                    if let (true, Some(pos)) = (r.secondary_clicked(), r.interact_pointer_pos()) {
+                    if let (true, Some(pos)) = (r.menu_click(), r.interact_pointer_pos()) {
                         self.ctx_menu = Some((pos, crate::menu::Target::VizStyle));
                     }
                     r.clicked()
@@ -3228,7 +3231,7 @@ impl App {
             let mut devs_ink = if desk_liquid || va < 0.5 { it.tx } else { it.tm };
             if desk_liquid {
                 let body = Rect::from_center_size(at, vec2(32., 32.));
-                let gel = crate::liquid::PressEffect { rect: body, scale: 1.0, amount: 0.0, hover: 0.0, bend: 0.0, glow: None };
+                let gel = crate::liquid::PressEffect { rect: body, scale: 1.0, amount: 0.0, hover: 0.0, bend: 0.0, glow: None, drop: None };
                 if let Some(bd) = paint_glass_capsule(ui, &lt, ui.scope_id().with("pl-devs-glass"), body, crate::liquid::MaterialKind::Clear, ui.opacity(), &gel, mirror.is_some().then_some(glass_active_tint(&lt)), true) {
                     if mirror.is_none() {
                         devs_ink = bd.adapt_ink(&lt, devs_ink);
@@ -3306,11 +3309,21 @@ impl App {
             title_click = resp.clicked();
         }
         if !flying {
-            let links = match pl.song() {
-                _ if phone => artist_id.iter().map(|id| (artist_r, 0, id.clone())).collect(),
-                Some(s) => artist_spans(&p, artist_r, font(13.), &s.artist.split(", ").collect::<Vec<_>>(), &s.artist_ids, artist_id.as_deref()),
-                None => vec![],
-            };
+            // A phone's long credit scrolls, so its names are where the two copies of the line have got to.
+            let (off, apart) = ui.data(|d| d.get_temp::<(f32, f32)>(crate::phone::mini::marquee_at("artist"))).filter(|_| phone).unwrap_or_default();
+            let mut links = vec![];
+            if let Some(s) = pl.song() {
+                let names: Vec<&str> = s.artist.split(", ").collect();
+                for copy in 0..=(apart > 0.) as usize {
+                    let line = artist_r.translate(vec2(copy as f32 * apart - off, 0.)).with_max_x(artist_r.max.x);
+                    for (r, i, id) in artist_spans(&p, line, font(if phone { 14. } else { 13. }), &names, &s.artist_ids, artist_id.as_deref()) {
+                        let r = r.with_min_x(r.min.x.max(artist_r.min.x));
+                        if r.width() > 0. {
+                            links.push((if phone { r.expand2(vec2(0., 8.)) } else { r }, (copy, i), id));
+                        }
+                    }
+                }
+            }
             for (r, i, id) in links {
                 let resp = ui.interact(r, ui.scope_id().with(("pl-artist", i)), Sense::click());
                 link_hover(ui.ctx(), &p, &resp, r, it.tm);
@@ -3578,7 +3591,7 @@ impl App {
                 crate::tip::tip(&resp, &th, w, false);
             }
             let play = resp.clicked();
-            let menu = resp.interact_pointer_pos().filter(|_| resp.secondary_clicked());
+            let menu = resp.interact_pointer_pos().filter(|_| resp.menu_click());
             let cy = r.center().y;
             let mut gone = false;
             if removable {
@@ -3854,8 +3867,9 @@ impl App {
             let seed = tag.map_or(1, |t| { use std::hash::{Hash, Hasher}; let mut h = std::collections::hash_map::DefaultHasher::new(); t.hash(&mut h); h.finish() });
             let r = Rect::from_center_size(pos2(scrub.center().x, scrub.min.y + 2.), vec2(w, 18.));
             crate::viz::waveform(ui.painter(), r, pl.frac(), &lv, &env, seed, fill, track);
+            crate::phone::scroll::keep(ui.ctx(), r.expand2(vec2(0., 4. + pad - 6.)));
             let resp = ui.interact(r.expand2(vec2(0., 4. + pad - 6.)), ui.scope_id().with("scrub-wave"), Sense::click_and_drag());
-            resp.is_pointer_button_down_on().then(|| resp.interact_pointer_pos().map(|q| ((q.x - r.min.x) / r.width()).clamp(0., 1.))).flatten()
+            crate::phone::scroll::slider_held(&resp).then(|| resp.interact_pointer_pos().map(|q| ((q.x - r.min.x) / r.width()).clamp(0., 1.))).flatten()
         } else {
             bar_hit(ui, "scrub", Rect::from_min_size(scrub.min, vec2(w, h)), track, fill, pl.frac(), true, &pl.engine.cached(dur), pad)
         };
@@ -4322,7 +4336,7 @@ impl App {
             let i = hs.iter().position(|h| *h == self.video_h).unwrap_or(0);
             if r.clicked() {
                 self.video_h = hs[(i + 1) % hs.len()];
-            } else if r.secondary_clicked() {
+            } else if r.menu_click() {
                 self.video_h = hs[(i + hs.len() - 1) % hs.len()];
             }
         }

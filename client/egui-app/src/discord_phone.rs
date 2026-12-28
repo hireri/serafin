@@ -1,4 +1,4 @@
-// Discord presence on Android, where there is no desktop client to talk to: the user signs in once and each song is sent as a
+// Discord presence on a phone, where there is no desktop client to talk to: the user signs in once and each song is sent as a
 // headless session (see `discord_web`). A session exists only while a song plays, so pausing takes the activity away.
 
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use crate::discord::{field, profile, Profile, APP_ID, GAP, JUMP_SECS};
 use crate::discord_web::{self as web, Fail, Login};
 
-/// Has to be listed under OAuth2 redirects in the developer portal and as a link in the Android manifest.
+/// Has to be listed under OAuth2 redirects in the developer portal and as a link in the Android manifest and the iOS Info.plist.
 const REDIRECT: &str = "serafin://discord";
 /// Discord drops a session after 20 minutes, so a longer song is sent again before that.
 const RENEW: Duration = Duration::from_secs(15 * 60);
@@ -82,7 +82,7 @@ fn activity(title: &str, artist: &str, album: &str, cover: Option<&str>, kind: u
         _ => ("Serafin", 2),
     };
     let mut a = json!({
-        "application_id": APP_ID, "platform": "android", "name": field(name), "type": if kind == 1 { 0 } else { 2 },
+        "application_id": APP_ID, "platform": if cfg!(target_os = "ios") { "ios" } else { "android" }, "name": field(name), "type": if kind == 1 { 0 } else { 2 },
         "status_display_type": line, "details": field(title),
     });
     if !artist.is_empty() {

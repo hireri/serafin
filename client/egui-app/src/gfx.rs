@@ -863,7 +863,7 @@ fn icon_label(uri: &str) -> Option<&'static str> {
 /// Android's own toast naming an icon-only button that is held. A long touch is not a click, so nothing else happens.
 pub fn hold_hint(resp: &Response, uri: &str) {
     #[cfg(target_os = "android")]
-    if let Some(label) = resp.long_touched().then(|| icon_label(uri)).flatten() {
+    if let Some(label) = resp.menu_hold().then(|| icon_label(uri)).flatten() {
         crate::android::system_toast(label);
     }
     #[cfg(not(target_os = "android"))]
@@ -906,6 +906,50 @@ pub fn press(ui: &Ui, key: impl std::hash::Hash + std::fmt::Debug, rect: Rect) -
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     resp
+}
+
+fn holds_key() -> egui::Id {
+    egui::Id::NULL.with("holds")
+}
+
+/// A hold on `r` does something. Ask through this, not `Response` itself: see [`arm_holds`].
+pub trait Hold {
+    fn menu_click(&self) -> bool;
+    fn menu_hold(&self) -> bool;
+}
+
+impl Hold for Response {
+    fn menu_click(&self) -> bool {
+        listen(self);
+        self.secondary_clicked()
+    }
+    fn menu_hold(&self) -> bool {
+        listen(self);
+        self.long_touched()
+    }
+}
+
+fn listen(r: &Response) {
+    let (pass, at) = (r.ctx.cumulative_pass_nr(), (r.layer_id, r.interact_rect));
+    r.ctx.data_mut(|d| {
+        let v = d.get_temp_mut_or_default::<(u64, Vec<(egui::LayerId, Rect)>)>(holds_key());
+        if v.0 != pass {
+            *v = (pass, Vec::new());
+        }
+        v.1.push(at);
+    });
+}
+
+/// egui drops the click of any press that outlasts the long press delay, whether or not anything listens for one. So the
+/// delay only applies to a press that began on something that does; anywhere else a finger may rest as long as it likes.
+/// Call at the end of each pass; `secs` is the platform's long press delay.
+pub fn arm_holds(ctx: &egui::Context, secs: f64) {
+    let origin = ctx.input(|i| i.pointer.press_origin());
+    let listening = origin.is_none_or(|o| {
+        let layer = ctx.layer_id_at(o);
+        ctx.data(|d| d.get_temp::<(u64, Vec<(egui::LayerId, Rect)>)>(holds_key())).is_some_and(|v| v.0 == ctx.cumulative_pass_nr() && v.1.iter().any(|(l, r)| Some(*l) == layer && r.contains(o)))
+    });
+    ctx.options_mut(|o| o.input_options.max_click_duration = if listening { secs } else { f64::INFINITY });
 }
 
 /// 0..1, easing in while a finger rests on `resp`; a drag (scroll, swipe) lets go.
@@ -3171,5 +3215,36 @@ mod motion_tests {
         d.show(Some("c".into()), 10.5);
         assert_eq!(layers(&mut d, 10.5), [("a".into(), 1.), ("b".into(), 0.5), ("c".into(), 0.)]);
         assert_eq!(layers(&mut d, 11.5), [("c".into(), 1.)]);
+    }
+}
+
+#[cfg(test)]
+mod hold_tests {
+    use super::*;
+    use eframe::egui::{pos2, vec2};
+
+    #[test]
+    fn a_long_press_is_only_a_hold_where_something_listens() {
+        let rect = Rect::from_min_size(pos2(0., 0.), vec2(100., 100.));
+        for listens in [false, true] {
+            let ctx = egui::Context::default();
+            let mut clicked = false;
+            let at = pos2(50., 50.);
+            let button = |down| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: down, modifiers: Default::default() };
+            let frames = [(0.0, vec![egui::Event::PointerMoved(at)]), (0.1, vec![button(true)]), (0.2, vec![]), (2.0, vec![]), (2.1, vec![button(false)])];
+            for (time, events) in frames {
+                let input = egui::RawInput { time: Some(time), events, screen_rect: Some(rect), ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| {
+                    let r = press(ui, "b", rect);
+                    if listens {
+                        r.menu_hold();
+                    }
+                    clicked |= r.clicked();
+                    arm_holds(ui.ctx(), 0.5);
+                });
+                out.textures_delta.clear();
+            }
+            assert_eq!(clicked, !listens);
+        }
     }
 }

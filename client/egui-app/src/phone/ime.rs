@@ -124,7 +124,7 @@ mod imp {
     pub fn bind(ctx: &Context, te: &Response, text: &mut String) -> bool {
         let mut guard = SYNC.lock().unwrap();
         let st = guard.get_or_insert_with(Default::default);
-        if te.long_touched() {
+        if crate::gfx::Hold::menu_hold(te) {
             te.request_focus();
             st.menu = true;
             ctx.request_repaint();

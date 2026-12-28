@@ -347,6 +347,8 @@ pub enum Tab {
     Player,
     Visualizer,
     Lists,
+    /// The look of liquid glass, where there is a say in it: iOS has its own.
+    Glass,
     Sleep,
     Search,
     Artist,
@@ -366,8 +368,8 @@ impl Tab {
         &[Tab::Me], &[Tab::Sound, Tab::Look, Tab::Player, Tab::Playback, Tab::Lyrics, Tab::Library], &[Tab::Accounts, Tab::Discord, Tab::Devices, Tab::Party], &[Tab::Storage, Tab::General], &[Tab::About],
     ];
     /// Every page a search looks through.
-    pub const ALL: [Tab; 22] = [
-        Tab::Me, Tab::Discord, Tab::LastFm, Tab::ListenBrainz, Tab::Sound, Tab::Look, Tab::Player, Tab::Visualizer, Tab::Lists, Tab::Playback, Tab::Sleep, Tab::Lyrics, Tab::Library, Tab::Search,
+    pub const ALL: [Tab; 23] = [
+        Tab::Me, Tab::Discord, Tab::LastFm, Tab::ListenBrainz, Tab::Sound, Tab::Look, Tab::Player, Tab::Visualizer, Tab::Lists, Tab::Glass, Tab::Playback, Tab::Sleep, Tab::Lyrics, Tab::Library, Tab::Search,
         Tab::Artist, Tab::Accounts, Tab::Devices, Tab::SyncWhat, Tab::Party, Tab::Storage, Tab::General, Tab::About,
     ];
     pub fn title(self) -> &'static str {
@@ -391,6 +393,7 @@ impl Tab {
             Tab::Player => "Player",
             Tab::Visualizer => "Visualizer",
             Tab::Lists => "Lists & motion",
+            Tab::Glass => "Glass look",
             Tab::Sleep => "Sleep timer",
             Tab::Search => "Search page",
             Tab::Artist => "Artist page",
@@ -451,7 +454,7 @@ impl Tab {
     pub fn parent(self) -> Option<Tab> {
         Some(match self {
             Tab::Discord | Tab::LastFm | Tab::ListenBrainz => Tab::Me,
-            Tab::Player | Tab::Visualizer | Tab::Lists => Tab::Look,
+            Tab::Player | Tab::Visualizer | Tab::Lists | Tab::Glass => Tab::Look,
             Tab::Sleep => Tab::Playback,
             Tab::Search | Tab::Artist => Tab::Library,
             Tab::Source | Tab::AddSource | Tab::Import => Tab::Accounts,
@@ -1629,44 +1632,203 @@ impl App {
     fn appearance_glass(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
         let right = pg.right();
         self.sec(ui, pg, "Glass");
-        if let Some(cy) = self.row(ui, pg, "Liquid glass", "") {
-            self.revert(ui, pg, |o, d| o.liquid_glass = d.liquid_glass);
-            if toggle(ui, &self.t, "liquid-glass", right, cy, &mut self.opts.liquid_glass) {
+        // A phone keeps the sliders a page further in, beside the switch; a window has the room for them here.
+        if phone() && pg.narrow && !cfg!(target_os = "ios") {
+            if let Some(v) = self.feature_row(ui, pg, Tab::Glass, "Liquid glass", "", Some(self.opts.liquid_glass)) {
+                self.opts.liquid_glass = v;
                 self.opts.apply_globals();
             }
-        }
-        if phone() {
-            let fixed = if cfg!(target_os = "ios") {
-                Some("Follows the system's glass and accessibility settings")
-            } else {
-                (!self.opts.liquid_glass).then_some("Needs Liquid glass")
-            };
-            for (key, name, how) in [("glass-tint", "Tint", "Clear to tinted"), ("glass-blur", "Blur", ""), ("glass-bend", "Refraction", "How far the edges bend what's behind")] {
-                let Some(cy) = self.row(ui, pg, name, how) else { continue };
-                let of = |o: &Opts| match key {
-                    "glass-tint" => o.glass_tint,
-                    "glass-blur" => o.glass_blur,
-                    _ => o.glass_bend,
-                };
-                let put = |o: &mut Opts, v: u8| match key {
-                    "glass-tint" => o.glass_tint = v,
-                    "glass-blur" => o.glass_blur = v,
-                    _ => o.glass_bend = v,
-                };
-                self.revert(ui, pg, |o, d| put(o, of(d)));
-                let mut v = of(&self.opts).min(12);
-                slider(ui, &self.t, key, right - 160., right, cy, &mut v);
-                if v != of(&self.opts) {
-                    put(&mut self.opts, v);
+        } else {
+            if let Some(cy) = self.row(ui, pg, "Liquid glass", "") {
+                self.revert(ui, pg, |o, d| o.liquid_glass = d.liquid_glass);
+                if toggle(ui, &self.t, "liquid-glass", right, cy, &mut self.opts.liquid_glass) {
+                    self.opts.apply_globals();
                 }
-                self.opts.apply_globals();
-                self.gate(ui, pg, cy, key, fixed);
+            }
+            if !cfg!(target_os = "ios") {
+                self.glass_sliders(ui, pg);
             }
         }
         if let Some(cy) = self.row(ui, pg, "Glass player buttons", "") {
             self.revert(ui, pg, |o, d| o.player_glass_buttons = d.player_glass_buttons);
             toggle(ui, &self.t, "player-glass-buttons", right, cy, &mut self.opts.player_glass_buttons);
             self.gate(ui, pg, cy, "player-glass-buttons", (!self.opts.liquid_glass).then_some("Needs Liquid glass"));
+        }
+    }
+    /// The phone's page for the sliders, with a pane to try them on where the page itself is all there is to see.
+    fn glass_look(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
+        // A window has the sliders on Appearance itself.
+        if cfg!(target_os = "ios") || !pg.narrow {
+            return;
+        }
+        // The switch again, so it can be compared from here; a search already has it from Appearance.
+        if pg.q.is_empty() {
+            let right = pg.right();
+            if let Some(cy) = self.row(ui, pg, "Liquid glass", "") {
+                self.revert(ui, pg, |o, d| o.liquid_glass = d.liquid_glass);
+                if toggle(ui, &self.t, "liquid-glass", right, cy, &mut self.opts.liquid_glass) {
+                    self.opts.apply_globals();
+                }
+            }
+        }
+        // Bare on the page, as far from the sliders as from its sides.
+        self.close(ui, pg);
+        let margin = (pg.x0 - ui.max_rect().min.x).max(16.);
+        let area = Rect::from_min_size(pos2(pg.x0, pg.y + 4.), vec2(pg.x1 - pg.x0, 340.));
+        pg.y = area.max.y + margin;
+        if ui.is_rect_visible(area) {
+            self.glass_preview(ui, area);
+        }
+        self.glass_sliders(ui, pg);
+    }
+
+    /// A page to scroll under the app's own bottom bar, so the glass is tried on what it will sit on. The bar answers a
+    /// press as the real one does.
+    fn glass_preview(&self, ui: &mut egui::Ui, area: Rect) {
+        const ROUND: f32 = 26.;
+        const PAD: f32 = 16.;
+        let t = self.t;
+        let ctx = ui.ctx().clone();
+        let id = egui::Id::NULL.with("glass-preview");
+        // A vertical drag in here moves the sample, not the settings page.
+        crate::phone::scroll::claim(&ctx, area, id);
+        let w = area.width() - 2. * PAD;
+        let art = w.min(230.);
+        let tall = ctx.data(|d| d.get_temp::<f32>(id.with("tall"))).unwrap_or(area.height());
+        let max = (tall - area.height()).max(0.);
+        use crate::phone::scroll::{android_step, axis, ios_give, velocity, Axis, Spline};
+        let (mut off, mut stretch, mut stretch_v, mut fling) = ctx.data(|d| d.get_temp::<(f32, f32, f32, Spline)>(id)).unwrap_or_default();
+        let (origin, down, released, delta, dt) = ctx.input(|i| (i.pointer.press_origin(), i.pointer.primary_down(), i.pointer.primary_released(), i.pointer.delta().y, i.stable_dt.min(0.05)));
+        let held = down && origin.is_some_and(|o| area.contains(o) && ui.clip_rect().contains(o)) && axis(&ctx) != Some(Axis::Horizontal);
+        if held {
+            fling = Spline::default();
+        } else if released && ctx.data(|d| d.get_temp::<bool>(id.with("held"))).unwrap_or(false) {
+            fling = Spline::new(-velocity(&ctx).y);
+        }
+        // Pulled and let go as the pages themselves are.
+        if android_step(&mut off, &mut stretch, &mut stretch_v, &mut fling, if held { delta } else { 0. }, held, false, max, area.height(), dt) {
+            ctx.request_repaint();
+        }
+        off = off.min(max);
+        ctx.data_mut(|d| {
+            d.insert_temp(id, (off, stretch, stretch_v, fling));
+            d.insert_temp(id.with("held"), held);
+        });
+        let off = off - ios_give(stretch * area.height(), area.height());
+
+        let mut page = ui.new_child(egui::UiBuilder::new().max_rect(area));
+        page.set_clip_rect(area.intersect(ui.clip_rect()));
+        let p = page.painter().clone();
+        p.rect_filled(area, rad(ROUND), t.s1);
+        let now = self.pl.song();
+        let (title, artist) = now.map_or(("Liquid glass", "Serafin"), |s| (s.title.as_str(), s.artist_line()));
+        let top = area.min.y + PAD - off;
+        let cover = Rect::from_min_size(pos2(area.center().x - art / 2., top), vec2(art, art));
+        p.rect_filled(cover, rad(14.), t.ax.gamma_multiply(0.6));
+        let url = now.and_then(|s| s.thumbnail.as_deref()).or_else(|| self.pl.played.iter().find_map(|s| s.thumbnail.as_deref()));
+        if let Some(url) = url {
+            crate::gfx::paint_cover(&page, url, cover, rad(14.), Color32::WHITE);
+        }
+        let (x, mut y) = (area.min.x + PAD, cover.max.y + 28.);
+        trunc(&p, pos2(x, y), w, title, font_w(22., Weight::Bold), t.tx);
+        y += 28.;
+        for text in ["Glass bends and blurs whatever is behind it. Drag this page to watch it pass under the player.", "Tint sets how solid it looks, blur how much shows through, and refraction how far the edges bend."] {
+            let galley = p.layout(text.into(), font(14.), t.tm, w);
+            let h = galley.size().y;
+            p.galley(pos2(x, y), galley, t.tm);
+            y += h + 14.;
+        }
+        // A strip of covers running off the side, as the app's shelves do.
+        const TILE: f32 = 104.;
+        y += 4.;
+        let queued = (0..8).filter_map(|i| self.pl.upcoming(i)).filter_map(|s| s.thumbnail);
+        let mut shelf: Vec<String> = Vec::new();
+        for more in queued.chain(self.pl.played.iter().filter_map(|s| s.thumbnail.clone())) {
+            if url != Some(more.as_str()) && !shelf.contains(&more) {
+                shelf.push(more);
+            }
+        }
+        for i in 0..(area.width() / (TILE + 10.)).ceil() as usize {
+            let r = Rect::from_min_size(pos2(x + i as f32 * (TILE + 10.), y), vec2(TILE, TILE));
+            p.rect_filled(r, rad(12.), [t.ax.gamma_multiply(0.6), t.s3, t.ax.gamma_multiply(0.3)][i % 3]);
+            if let Some(more) = shelf.get(i) {
+                crate::gfx::paint_cover(&page, more, r, rad(12.), Color32::WHITE);
+            }
+        }
+        // Scrolled to the end, the bar rests below the last row instead of on it.
+        ctx.data_mut(|d| d.insert_temp(id.with("tall"), y + TILE + 80. + off - area.min.y));
+
+        // Round the corners off whatever has scrolled into them.
+        let mut corners = egui::Mesh::default();
+        for (corner, sx, sy) in [(area.left_top(), 1., 1.), (area.right_top(), -1., 1.), (area.left_bottom(), 1., -1.), (area.right_bottom(), -1., -1.)] {
+            let first = corners.vertices.len() as u32;
+            corners.colored_vertex(corner, t.s0);
+            for i in 0..=8 {
+                let (sin, cos) = (i as f32 / 8. * std::f32::consts::FRAC_PI_2).sin_cos();
+                corners.colored_vertex(corner + vec2(sx * ROUND * (1. - cos), sy * ROUND * (1. - sin)), t.s0);
+                if i > 0 {
+                    corners.add_triangle(first, first + i, first + i + 1);
+                }
+            }
+        }
+        p.add(corners);
+        p.rect_stroke(area, rad(ROUND), egui::Stroke::new(1.5, t.s0), egui::StrokeKind::Outside);
+
+        crate::glass::new_layer(&ctx);
+        let inner = area.shrink(12.);
+        let dot = Rect::from_min_max(pos2(inner.max.x - 56., inner.max.y - 56.), inner.max);
+        let liquid = crate::glass::liquid_on();
+        let pill = Rect::from_min_max(pos2(inner.min.x, dot.min.y), pos2(dot.min.x - 8., inner.max.y));
+        let glass = |ui: &mut egui::Ui, name: &str, r: Rect, add: &dyn Fn(&mut egui::Ui, &crate::theme::Theme)| {
+            if !liquid {
+                let (p, rd) = (ui.painter().clone(), rad(r.height() / 2.));
+                crate::gfx::shadow(&p, r, rd, 6, 24, 110);
+                p.rect_filled(r, rd, t.s2);
+                p.rect_stroke(r, rd, egui::Stroke::new(1., t.tx.gamma_multiply(0.09)), egui::StrokeKind::Inside);
+                return add(ui, &t);
+            }
+            let pe = crate::liquid::bar_press(ui.ctx(), id.with(name), r);
+            let ink = crate::liquid::surface_adaptive(ui.painter(), &t, id.with(name), pe.rect, crate::glass::capsule((pe.rect.width(), pe.rect.height())), pe.rect.height() * 0.5, crate::liquid::MaterialKind::Regular, 1., Some(&pe), None, true).ink_theme(&t);
+            crate::liquid::scaled(ui, r.center(), pe.scale, |ui| add(ui, &ink));
+        };
+        glass(&mut page, "pill", pill, &|ui, ink| {
+            let p = ui.painter().clone();
+            let thumb = Rect::from_center_size(pos2(pill.min.x + 28., pill.center().y), vec2(40., 40.));
+            p.rect_filled(thumb, rad(20.), t.s3);
+            if let Some(url) = url {
+                crate::gfx::paint_cover(ui, url, thumb, rad(20.), Color32::WHITE);
+            }
+            let (x, w) = (thumb.max.x + 10., (pill.max.x - thumb.max.x - 54.).max(0.));
+            trunc(&p, pos2(x, pill.center().y - 9.), w, title, font_w(14., Weight::Semi), ink.tx);
+            trunc(&p, pos2(x, pill.center().y + 10.), w, artist, font(12.), ink.tm);
+            icon(ui, icon!("play"), pos2(pill.max.x - 28., pill.center().y), 20., ink.tx);
+        });
+        glass(&mut page, "dot", dot, &|ui, ink| icon(ui, icon!("search"), dot.center(), 24., ink.tx));
+    }
+
+    fn glass_sliders(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
+        let right = pg.right();
+        let off = (!self.opts.liquid_glass).then_some("Needs Liquid glass");
+        for (key, name, how) in [("glass-tint", "Tint", "Clear to tinted"), ("glass-blur", "Blur", ""), ("glass-bend", "Refraction", "")] {
+            let Some(cy) = self.row(ui, pg, name, how) else { continue };
+            let of = |o: &Opts| match key {
+                "glass-tint" => o.glass_tint,
+                "glass-blur" => o.glass_blur,
+                _ => o.glass_bend,
+            };
+            let put = |o: &mut Opts, v: u8| match key {
+                "glass-tint" => o.glass_tint = v,
+                "glass-blur" => o.glass_blur = v,
+                _ => o.glass_bend = v,
+            };
+            self.revert(ui, pg, |o, d| put(o, of(d)));
+            let mut v = of(&self.opts).min(12);
+            slider(ui, &self.t, key, right - 160., right, cy, &mut v);
+            if v != of(&self.opts) {
+                put(&mut self.opts, v);
+            }
+            self.opts.apply_globals();
+            self.gate(ui, pg, cy, key, off);
         }
     }
     #[allow(unused_variables)]
@@ -3079,7 +3241,7 @@ impl App {
     }
 
     /// The sign-in row; returns why the rest can't be used while signed out.
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     fn discord_account(&mut self, ui: &mut egui::Ui, pg: &mut Page) -> Option<&'static str> {
         let (t, right) = (self.t, pg.right());
         if self.discord.signed_in() {
@@ -3103,10 +3265,10 @@ impl App {
 
     fn discord_settings(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
         let t = self.t;
-        let phone = cfg!(target_os = "android");
+        let phone = cfg!(any(target_os = "android", target_os = "ios"));
         let off = (!self.opts.discord).then_some("Discord activity is off");
         self.sec(ui, pg, "Discord");
-        #[cfg(target_os = "android")]
+        #[cfg(any(target_os = "android", target_os = "ios"))]
         let off = self.discord_account(ui, pg).or(off);
         if let Some(cy) = self.row(ui, pg, "Discord activity", "") {
             self.revert(ui, pg, |o, d| o.discord = d.discord);
@@ -3253,11 +3415,8 @@ impl App {
                     return;
                 }
                 self.sec(ui, pg, "Show what you play on");
-                // Signing in to Discord needs a web page of its own, which the iPhone app has none for yet.
-                if !cfg!(target_os = "ios") {
-                    if let Some(v) = self.feature_row(ui, pg, Tab::Discord, "Discord", "Your song on your profile", Some(self.opts.discord)) {
-                        self.opts.discord = v;
-                    }
+                if let Some(v) = self.feature_row(ui, pg, Tab::Discord, "Discord", "Your song on your profile", Some(self.opts.discord)) {
+                    self.opts.discord = v;
                 }
                 let (fm, lb, ctx) = (self.scrobbler.cfg().filter(|c| c.logged_in).map(|c| c.enabled), self.scrobbler.lb().filter(|c| c.logged_in).map(|c| c.enabled), ui.ctx().clone());
                 if let Some(v) = self.feature_row(ui, pg, Tab::LastFm, "Last.fm", "Scrobbles what you play", fm) {
@@ -3267,7 +3426,6 @@ impl App {
                     self.scrobbler.lb_call(&ctx, "PUT", "/listenbrainz", json!({ "enabled": v }));
                 }
             }
-            Tab::Discord if cfg!(target_os = "ios") => {}
             Tab::Discord => {
                 self.discord_settings(ui, pg);
                 if flat {
@@ -3302,6 +3460,7 @@ impl App {
                 }
             }
             Tab::Visualizer => self.appearance_visualizer(ui, pg),
+            Tab::Glass => self.glass_look(ui, pg),
             Tab::Lists => self.appearance_density(ui, pg),
             Tab::Playback => {
                 if pg.narrow && pg.q.is_empty() {

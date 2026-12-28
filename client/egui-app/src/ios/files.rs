@@ -137,6 +137,35 @@ pub fn open_url(url: &str) {
     }
 }
 
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[name = "SerafinDelegate"]
+    struct Delegate;
+
+    impl Delegate {
+        #[unsafe(method(application:openURL:options:))]
+        fn open(&self, _app: &AnyObject, url: &AnyObject, _options: &AnyObject) -> Bool {
+            let link: Option<Retained<NSString>> = unsafe { msg_send![url, absoluteString] };
+            let Some(link) = link.map(|l| l.to_string()).filter(|l| l.starts_with("serafin://discord")) else { return Bool::NO };
+            crate::discord_phone::set_link(link);
+            super::wake_ui();
+            Bool::YES
+        }
+    }
+);
+
+/// Takes the links iOS hands the app. winit leaves the app without a delegate, for exactly this. UI thread.
+// ponytail: set after launch, so a link that launches the app is missed; a Discord sign-in doesn't outlive the app anyway.
+pub fn watch_links() {
+    unsafe {
+        let app: Obj = msg_send![class!(UIApplication), sharedApplication];
+        let delegate: Retained<Delegate> = msg_send![Delegate::class(), new];
+        let _: () = msg_send![&*app, setDelegate: &*delegate];
+        // Held weakly by the application.
+        std::mem::forget(delegate);
+    }
+}
+
 /// iOS may give the app's folder another path when the app is updated. The old and new name in it, once, when that happened.
 pub fn moved_home(data: &Path) -> Option<(String, String)> {
     let now = PathBuf::from(std::env::var_os("HOME")?).file_name()?.to_str()?.to_owned();

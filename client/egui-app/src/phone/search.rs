@@ -2,7 +2,7 @@
 //! One chip row picks the kind of result (All shows a top result and a short run of each kind, a chip shows one kind in full and
 //! pages on); a second row, only with several providers, narrows by source. Recent searches show while nothing is typed.
 
-use super::home::{cover_at, BOTTOM, PAD, TOP};
+use super::home::{cover_at, PAD, TOP};
 use super::liquid::{self, PressEffect};
 use crate::app::App;
 use crate::data::{Item, State, Track};
@@ -126,7 +126,7 @@ impl App {
             }
             if q.is_empty() {
                 self.phone_idle(ui, rect);
-                ui.add_space(BOTTOM);
+                ui.add_space(super::home::bottom(ui.ctx()));
                 return;
             }
             ui.add_space(8.);
@@ -157,7 +157,7 @@ impl App {
                     ctx.data_mut(|d| d.insert_temp(pages_id, pages + 1));
                     ctx.request_repaint();
                 }
-                ui.add_space(BOTTOM);
+                ui.add_space(super::home::bottom(ui.ctx()));
                 return;
             }
 
@@ -190,7 +190,7 @@ impl App {
                 let wait = [&songs, &videos, &albums, &artists, &playlists].iter().find_map(|r| r.as_ref().err().filter(|m| !m.is_empty()));
                 note(ui, wait.map_or("Nothing found", |m| m.as_str()));
             }
-            ui.add_space(BOTTOM);
+            ui.add_space(super::home::bottom(ui.ctx()));
         });
         super::scroll::post(ui.ctx(), pend, &po);
         if names.len() > 1 {

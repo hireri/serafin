@@ -1,14 +1,14 @@
 // Discord Rich Presence over the local Discord client's IPC socket (no OAuth: the desktop client is already signed in).
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use std::sync::mpsc::{channel, Receiver};
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use discord_rich_presence::{
     activity::{Activity, ActivityType, Assets, Button, Party, Secrets, StatusDisplayType, Timestamps},
     DiscordIpc, DiscordIpcClient,
@@ -16,14 +16,14 @@ use discord_rich_presence::{
 
 pub(crate) const APP_ID: &str = "1572980024091345097";
 /// How long to wait before trying to reach Discord again after it was unavailable.
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 const RETRY: Duration = Duration::from_secs(15);
 /// Drift beyond this (vs. extrapolated position) counts as a seek.
 pub(crate) const JUMP_SECS: f32 = 1.5;
 /// Discord applies at most 5 activity updates per 20 s and silently drops the rest, so a burst of skips could leave a stale song up.
 pub(crate) const GAP: Duration = Duration::from_secs(4);
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[derive(PartialEq)]
 struct Shown {
     cover: Option<String>,
@@ -58,7 +58,7 @@ pub(crate) fn profile(user: &serde_json::Value) -> Option<Profile> {
     Some(Profile { name, avatar })
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub struct Discord {
     profile: Arc<Mutex<Option<Profile>>>,
     client: DiscordIpcClient,
@@ -84,7 +84,7 @@ pub(crate) fn field(s: &str) -> String {
 
 /// Second connection that only listens: the presence client can't read without blocking, and Discord sends ACTIVITY_JOIN to whichever connection subscribed.
 /// Runs for the life of the app, reconnecting after Discord restarts.
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn listen(tx: std::sync::mpsc::Sender<String>, ctx: eframe::egui::Context, me: Arc<Mutex<Option<Profile>>>) {
     use serde_json::json;
     loop {
@@ -163,7 +163,7 @@ fn register_launch() {
     }
 }
 
-#[cfg(not(any(target_os = "linux", windows, target_os = "android")))]
+#[cfg(not(any(target_os = "linux", windows, target_os = "android", target_os = "ios")))]
 fn register_launch() {}
 
 /// First artist of a joined credit.
@@ -227,7 +227,7 @@ pub fn status_text<'a>(status: u8, title: &'a str, artist: &'a str, album: &'a s
     }
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 impl Discord {
     pub fn new() -> Self {
         #[cfg(any(target_os = "linux", windows))]
@@ -400,14 +400,14 @@ impl Discord {
 }
 
 /// Discord's IPC is a desktop socket; a phone signs in instead.
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 pub use crate::discord_phone::Discord;
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     #[test]
     fn field_limits() {
         assert_eq!(field("A"), "A ");
