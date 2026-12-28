@@ -282,6 +282,10 @@ pub fn set_reduced_motion(on: bool) {
 /// True when motion should be skipped: the preference, or `METROLIST_REDUCE_MOTION` set.
 pub fn reduced_motion() -> bool {
     static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    #[cfg(target_os = "ios")]
+    if crate::ios::system_still() {
+        return true;
+    }
     REDUCED.load(std::sync::atomic::Ordering::Relaxed) || *ENV.get_or_init(|| std::env::var_os("METROLIST_REDUCE_MOTION").is_some_and(|v| !v.is_empty() && v != "0"))
 }
 

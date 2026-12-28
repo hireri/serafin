@@ -524,7 +524,8 @@ impl App {
     pub(super) fn phone_search_field(&mut self, ui: &mut Ui, page: Rect) {
         let t = self.t;
         let field = Rect::from_min_size(page.min + vec2(0., 8.), vec2((page.width() - 80.).min(640.), 52.));
-        let ft = super::liquid::surface_adaptive(ui.painter(), &t, search_edit_id().with("glass"), field, crate::glass::rounded((field.width(), field.height()), 26.), 26., super::liquid::MaterialKind::Regular, 1., None, None, true).ink_theme(&t);
+        let bed = super::liquid::swell(ui.ctx(), search_edit_id(), field);
+        let ft = super::liquid::surface_adaptive(ui.painter(), &t, search_edit_id().with("glass"), bed, crate::glass::rounded((bed.width(), bed.height()), bed.height() / 2.), bed.height() / 2., super::liquid::MaterialKind::Regular, 1., None, None, true).ink_theme(&t);
         icon(ui, icon!("search"), pos2(field.min.x + 26., field.center().y), 22., ft.tm);
         self.phone_search_edit(ui, field, &ft, 1.);
     }

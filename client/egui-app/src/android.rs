@@ -956,6 +956,15 @@ pub fn ime_set(text: &str, start: i32, end: i32) {
     ime_call("imeSet", text, start, end);
 }
 
+pub fn ime_place(at: [i32; 4]) {
+    call_activity("imePlace", "(IIII)V", &at.map(jni::objects::JValue::Int));
+}
+
+/// Opens the system's press-and-hold menu (Paste, Autofill) on the focused field.
+pub fn ime_menu() {
+    call_activity("imeMenu", "()V", &[]);
+}
+
 pub fn ime_close() {
     call_activity("imeClose", "()V", &[]);
 }

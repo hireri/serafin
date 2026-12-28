@@ -317,14 +317,15 @@ impl App {
         let sid = Id::unique("phone-settings-search");
         let focus = ui.memory(|m| m.has_focus(sid));
         let radius = r.width().min(r.height()) * 0.5;
+        let bed = liquid::swell(ui.ctx(), sid, r);
         let t = if glass {
-            liquid::surface_adaptive(ui.painter(), &t, sid.with("glass"), r, crate::glass::capsule((r.width(), r.height())), radius, MaterialKind::Regular, 1., None, None, true).ink_theme(&t)
+            liquid::surface_adaptive(ui.painter(), &t, sid.with("glass"), bed, crate::glass::capsule((bed.width(), bed.height())), bed.height() * 0.5, MaterialKind::Regular, 1., None, None, true).ink_theme(&t)
         } else {
-            ui.painter().rect_filled(r, rad(radius), t.s2);
+            ui.painter().rect_filled(bed, rad(radius), t.s2);
             t
         };
         if focus && !glass {
-            ui.painter().rect_stroke(r, rad(radius), egui::Stroke::new(1.75, t.ax), egui::StrokeKind::Inside);
+            ui.painter().rect_stroke(bed, rad(radius), egui::Stroke::new(1.75, t.ax), egui::StrokeKind::Inside);
         }
         icon(ui, icon!("search"), pos2(r.min.x + 28., r.center().y), 20., t.tm);
         let edit = Rect::from_min_max(pos2(r.min.x + 50., r.min.y), pos2(r.max.x - 48., r.max.y));

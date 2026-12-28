@@ -292,7 +292,7 @@ impl App {
         if !self.pl.mirror(ctx, dev, now) {
             // Not the queue held here: ask for it rather than show the wrong one.
             if self.devs.resync_at.is_none_or(|t| t.elapsed() >= RESYNC) {
-                sync::send_msg(Msg::Cmd { to: dev.into(), op: "resync".into(), arg: 0., id: 0, track: String::new() });
+                sync::send_msg(Msg::Cmd { to: dev.into(), op: "resync".into(), arg: 0., id: 0, track: String::new(), queue: vec![] });
                 self.devs.resync_at = Some(Instant::now());
             }
             return false;
@@ -374,7 +374,7 @@ impl App {
     }
 
     /// A command from another device, applied as if it were done here. `id` is told back in the next `Now`.
-    fn on_cmd(&mut self, ctx: &Context, op: &str, arg: f64, id: u64, track: &str) {
+    fn on_cmd(&mut self, ctx: &Context, op: &str, arg: f64, id: u64, track: &str, queue: &[Track]) {
         if self.pl.remote.is_some() {
             return;
         }
@@ -395,6 +395,7 @@ impl App {
             "shuffle" => self.pl.toggle_shuffle(),
             "repeat" => self.pl.toggle_repeat(),
             "endless" => self.pl.toggle_endless(),
+            "queue" => self.pl.apply_upcoming(track, queue),
             _ => {}
         }
     }
@@ -465,7 +466,7 @@ impl App {
                     self.upsert(&dev, None).now = Some(now.clone());
                     self.on_now(ctx, &dev, now);
                 }
-                Msg::Cmd { op, arg, id, track, .. } => self.on_cmd(ctx, &op, arg, id, &track),
+                Msg::Cmd { op, arg, id, track, queue, .. } => self.on_cmd(ctx, &op, arg, id, &track, &queue),
                 Msg::Transfer { now, .. } => self.on_transfer(ctx, now),
                 Msg::Pull { from, .. } if self.pl.remote.is_none() && self.pl.song().is_some() => self.play_on(ctx, Some(from)),
                 Msg::Party { dev, to, seat } => self.on_party(ctx, &dev, &to, seat.map(|s| *s)),
@@ -501,7 +502,7 @@ impl App {
         if let Some(m) = self.devs.moving.as_mut().filter(|m| m.playing && !self.pl.playing && self.pl.remote.is_none()) {
             // Paused while the other device was still loading: it must not start after all.
             m.playing = false;
-            sync::send_msg(Msg::Cmd { to: m.dev.clone(), op: "pause".into(), arg: 0., id: 0, track: String::new() });
+            sync::send_msg(Msg::Cmd { to: m.dev.clone(), op: "pause".into(), arg: 0., id: 0, track: String::new(), queue: vec![] });
         }
         if let Some(m) = &self.devs.moving {
             let back = m.dev == sync::device() && self.pl.remote.is_some();
@@ -685,7 +686,7 @@ impl App {
             return ctx.request_repaint_after(left);
         }
         if let Some(to) = self.pl.remote.clone() {
-            sync::send_msg(Msg::Cmd { to, op: "volume".into(), arg: self.volume as f64, id: 0, track: String::new() });
+            sync::send_msg(Msg::Cmd { to, op: "volume".into(), arg: self.volume as f64, id: 0, track: String::new(), queue: vec![] });
         }
         (self.devs.vol_seen, self.devs.vol_at) = (self.volume, Some(Instant::now()));
     }
@@ -902,7 +903,7 @@ mod tests {
     fn frames_round_trip() {
         let msgs = [
             Msg::Now { dev: "d".into(), now: now() },
-            Msg::Cmd { to: "d".into(), op: "seek".into(), arg: 31.5, id: 9, track: "a".into() },
+            Msg::Cmd { to: "d".into(), op: "seek".into(), arg: 31.5, id: 9, track: "a".into(), queue: vec![Track::default()] },
             Msg::Transfer { to: "d".into(), now: now(), from: "e".into() },
             Msg::Pull { to: "d".into(), from: "e".into() },
             Msg::Ping { dev: "d".into(), who: Who { name: "A".into(), kind: "pc".into(), playback: true, sources: vec!["yt".into()], following: "e".into(), party: true, key: String::new() }, at: 5 },

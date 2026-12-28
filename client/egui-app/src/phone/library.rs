@@ -81,9 +81,10 @@ impl App {
             let (_, r) = ui.allocate_space(vec2(w, 46.));
             let field = Rect::from_min_max(pos2(rect.min.x + PAD, r.min.y), pos2(rect.max.x - PAD - 46. - 8., r.max.y));
             let sid = egui::Id::NULL.with("phone-lib-search");
-            ui.painter().rect_filled(field, rad(23.), t.s2);
+            let bed = super::liquid::swell(ui.ctx(), sid, field);
+            ui.painter().rect_filled(bed, rad(23.), t.s2);
             if ui.memory(|m| m.has_focus(sid)) {
-                ui.painter().rect_stroke(field, rad(23.), egui::Stroke::new(1.75, t.ax), egui::StrokeKind::Inside);
+                ui.painter().rect_stroke(bed, rad(23.), egui::Stroke::new(1.75, t.ax), egui::StrokeKind::Inside);
             }
             icon(ui, icon!("search"), pos2(field.min.x + 26., field.center().y), 20., t.tm);
             let edit = Rect::from_min_max(pos2(field.min.x + 46., field.min.y), pos2(field.max.x - 14., field.max.y));

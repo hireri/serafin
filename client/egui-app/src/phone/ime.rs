@@ -1,16 +1,19 @@
-//! Native text input on Android. A focused egui text field is mirrored into the activity's hidden EditText (`ImeView`), so the
-//! keyboard talks to a real InputConnection: cursor dragging on the space bar, swipe-to-select on delete, paste, composing and
-//! suggestions all work. Edits come back as (text, selection) and are written into the field's `String` and cursor.
-//! Off Android every function here does nothing.
+//! Native text input on phones. A focused egui text field is mirrored into an unseen system field laid over it (`ImeView` on
+//! Android, a `UITextField` on iOS), so the keyboard and the press-and-hold menu (Paste, AutoFill) are the system's own.
+//! Edits come back as (text, selection) and are written into the field's `String` and cursor.
+//! Off phones every function here does nothing.
 
 use eframe::egui::{Context, Response};
+/// iOS's system field (`ios/text.rs`) reports here, as Android's does over JNI.
+#[cfg(target_os = "ios")]
+pub(crate) use imp::{ACTION, INCOMING};
 
 /// Call right after showing a `TextEdit` for `text`. True when the keyboard changed the text this frame (`te.changed()` does not
 /// see that, since it happens after the field was laid out).
 pub fn bind(ctx: &Context, te: &Response, text: &mut String) -> bool {
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     return imp::bind(ctx, te, text);
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         let _ = (ctx, te, text);
         false
@@ -19,21 +22,21 @@ pub fn bind(ctx: &Context, te: &Response, text: &mut String) -> bool {
 
 /// Call at the start of each frame: turns the keyboard's action key into Enter and its back dismissal into losing focus.
 pub fn pump(ctx: &Context) {
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     imp::pump(ctx);
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let _ = ctx;
 }
 
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 mod imp {
     use super::*;
     use eframe::egui::{self, text::{CCursor, CCursorRange}, text_edit::TextEditState, Id};
     use std::sync::{atomic::{AtomicBool, AtomicI32, Ordering}, Mutex};
 
     const NONE: i32 = i32::MIN;
-    static INCOMING: Mutex<Option<(String, i32, i32)>> = Mutex::new(None);
-    static ACTION: AtomicI32 = AtomicI32::new(NONE);
+    pub(crate) static INCOMING: Mutex<Option<(String, i32, i32)>> = Mutex::new(None);
+    pub(crate) static ACTION: AtomicI32 = AtomicI32::new(NONE);
     /// The keyboard has been seen on screen for the field that has focus now.
     static SHOWN: AtomicBool = AtomicBool::new(false);
 
@@ -42,21 +45,27 @@ mod imp {
         field: Option<Id>,
         /// What the keyboard's field was last known to hold.
         sent: (String, i32, i32),
+        /// Where the system field was last put, in pixels.
+        at: [i32; 4],
+        /// A long press is waiting for the system field to take over before it can open the menu.
+        menu: bool,
     }
     static SYNC: Mutex<Option<Sync>> = Mutex::new(None);
 
+    #[cfg(target_os = "android")]
     #[no_mangle]
     pub extern "system" fn Java_fish_aveline_serafin_Ime_nativeState(mut env: jni::JNIEnv, _class: jni::objects::JClass, text: jni::objects::JString, start: jni::sys::jint, end: jni::sys::jint) {
         if let Ok(t) = env.get_string(&text) {
             *INCOMING.lock().unwrap() = Some((t.into(), start, end));
-            crate::android::wake_ui();
+            crate::host::wake_ui();
         }
     }
 
+    #[cfg(target_os = "android")]
     #[no_mangle]
     pub extern "system" fn Java_fish_aveline_serafin_Ime_nativeAction(_env: jni::JNIEnv, _class: jni::objects::JClass, code: jni::sys::jint) {
         ACTION.store(code, Ordering::Relaxed);
-        crate::android::wake_ui();
+        crate::host::wake_ui();
     }
 
     fn utf16_of(text: &str, chars: usize) -> i32 {
@@ -84,10 +93,15 @@ mod imp {
     }
 
     pub fn pump(ctx: &Context) {
+        // A field that left the screen never says it lost focus, and its system field would keep the keyboard up.
+        if ctx.memory(|m| m.focused()).is_none() && SYNC.lock().unwrap().as_mut().and_then(|s| s.field.take()).is_some() {
+            SHOWN.store(false, Ordering::Relaxed);
+            crate::host::ime_close();
+        }
         // The keyboard was lowered some other way (the back gesture is handled by the keyboard itself, which tells the app
         // nothing): the field must let go too, or tapping it again would find it already focused and never bring the keyboard up.
         if SYNC.lock().unwrap().as_ref().is_some_and(|s| s.field.is_some()) {
-            if crate::android::ime_px() > 0. {
+            if crate::host::ime_px() > 0. {
                 SHOWN.store(true, Ordering::Relaxed);
             } else if SHOWN.swap(false, Ordering::Relaxed) {
                 drop_focus(ctx);
@@ -110,6 +124,13 @@ mod imp {
     pub fn bind(ctx: &Context, te: &Response, text: &mut String) -> bool {
         let mut guard = SYNC.lock().unwrap();
         let st = guard.get_or_insert_with(Default::default);
+        if te.long_touched() {
+            te.request_focus();
+            st.menu = true;
+            ctx.request_repaint();
+        }
+        let r = te.rect * ctx.pixels_per_point();
+        let at = [r.min.x, r.min.y, r.width(), r.height()].map(|v| v.round() as i32);
         if !te.has_focus() {
             if st.field == Some(te.id) {
                 st.field = None;
@@ -117,7 +138,7 @@ mod imp {
                 // Focus gone to another field: that one takes the keyboard over, and closing it here would make it flinch
                 // away, which `pump` reads as the user dismissing it.
                 if ctx.memory(|m| m.focused()).is_none() {
-                    crate::android::ime_close();
+                    crate::host::ime_close();
                 }
             }
             return false;
@@ -131,8 +152,17 @@ mod imp {
             SHOWN.store(false, Ordering::Relaxed);
             INCOMING.lock().unwrap().take();
             st.sent = (text.clone(), s, e);
-            crate::android::ime_open(text, s, e);
+            st.at = at;
+            crate::host::ime_open(text, s, e);
+            crate::host::ime_place(at);
             return false;
+        }
+        if st.at != at {
+            st.at = at;
+            crate::host::ime_place(at);
+        }
+        if std::mem::take(&mut st.menu) {
+            crate::host::ime_menu();
         }
         let incoming = INCOMING.lock().unwrap().take();
         if let Some((t, s2, e2)) = incoming.filter(|i| *i != st.sent) {
@@ -146,7 +176,7 @@ mod imp {
         }
         if (text.as_str(), s, e) != (st.sent.0.as_str(), st.sent.1, st.sent.2) {
             st.sent = (text.clone(), s, e);
-            crate::android::ime_set(text, s, e);
+            crate::host::ime_set(text, s, e);
         }
         false
     }

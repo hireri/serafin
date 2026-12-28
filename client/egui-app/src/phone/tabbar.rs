@@ -511,6 +511,8 @@ pub(crate) fn search_bubble_themed(ui: &mut Ui, t: &Theme, r: Rect, id: Id, inte
     let k = if crate::gfx::reduced_motion() { 0. } else { rest };
     let (sx, sy) = (1. + 0.040 * press * k, 1. + 0.030 * press * k);
     let body = Rect::from_center_size(r.center(), r.size() * vec2(sx, sy));
+    // Grown into the bar, it swells as a bar does; `rest` fades one press into the other.
+    let body = body.expand2((super::liquid::swell(&ctx, id, r).size() - r.size()) * 0.5 * (1. - rest));
     let bd = super::liquid::backdrop(&ctx, id, t.dark, true);
     let darkness = bd.darkness;
     let ink_t = bd.ink_theme(t);

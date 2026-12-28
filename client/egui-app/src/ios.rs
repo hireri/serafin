@@ -14,8 +14,12 @@ use winit::{application::ApplicationHandler, event::WindowEvent, event_loop::{Ac
 mod batch;
 mod camera;
 mod files;
+mod look;
+mod text;
 mod glyphs;
 pub use glyphs::rasterizer;
+pub use look::{follow_system_look, system_still};
+pub use text::{ime_close, ime_menu, ime_open, ime_place, ime_set};
 pub use files::{ask_to_notify, device, documents_url, moved_home, music_folder, notify, open_url, pick_image};
 pub use camera::{open_app_settings, poll_scan, stop_scan};
 pub use system::{airplay, copy_image, haptic, outputs, save_image, set_app_icon, set_awake, set_liked, set_playing, set_system_volume, system_volume, take_cmds};
@@ -395,6 +399,11 @@ impl Runner {
         if let Some(ime) = &mut out.platform_output.ime {
             ime.should_interrupt_composition = false;
         }
+        // The system field has the keyboard while it is up, and winit's view must not take it back. That also keeps it up
+        // when the egui field scrolls out of sight, where egui stops asking for one.
+        if text::open() {
+            out.platform_output.ime = None;
+        }
         s.input.handle_platform_output(&s.window, out.platform_output);
         let prims = self.ctx.tessellate(out.shapes, out.pixels_per_point);
         unsafe {
@@ -470,6 +479,10 @@ impl ApplicationHandler<Instant> for Runner {
             WindowEvent::RedrawRequested => return self.draw(),
             WindowEvent::Occluded(hidden) => {
                 self.background = *hidden;
+                // Back from the Settings app, perhaps.
+                if !*hidden {
+                    follow_system_look();
+                }
                 if *hidden {
                     unsafe { s.surface.hurry(false) };
                     unsafe { s.surface.gl.finish() };

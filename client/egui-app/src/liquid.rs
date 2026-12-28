@@ -473,6 +473,15 @@ pub fn surface_adaptive(
 
 // ---------- PressEffect & Thumb motion ----------
 
+/// How native glass answers a finger on a bar: `rect` grows while pressed. Reads the pointer itself, so it works for a bar
+/// whose touches go to the text field inside it.
+pub fn swell(ctx: &egui::Context, id: egui::Id, rect: Rect) -> Rect {
+    let on_it = ctx.input(|i| i.pointer.primary_down() && i.pointer.press_origin().is_some_and(|o| rect.contains(o)));
+    let held = on_it && !scroll::is_dragging(ctx) && !reduced_motion();
+    let k = spring(ctx, id.with("swell"), held as u8 as f32, Tuning::new(0.30, 0.74), dt(ctx));
+    rect.expand2(vec2(6., 3.) * k)
+}
+
 #[derive(Clone, Copy, Default)]
 struct PressState {
     press: Spring,

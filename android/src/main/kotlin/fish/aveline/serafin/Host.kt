@@ -605,6 +605,22 @@ class SerafinActivity : NativeActivity() {
         getSystemService(android.view.inputmethod.InputMethodManager::class.java).showSoftInput(v, 0)
     }
 
+    /** Rust: where the focused field is, in pixels, so that the system's menu opens on it. */
+    fun imePlace(x: Int, y: Int, w: Int, h: Int) = runOnUiThread {
+        imeView?.layoutParams = android.widget.FrameLayout.LayoutParams(w, h).apply { leftMargin = x; topMargin = y }
+    }
+
+    /** Rust: the field was held. The view gets no real touches (the window's input is native), so it is given a long press of its own. */
+    fun imeMenu() = runOnUiThread {
+        val v = imeView ?: return@runOnUiThread
+        v.post {
+            val down = android.os.SystemClock.uptimeMillis()
+            fun send(action: Int) = android.view.MotionEvent.obtain(down, android.os.SystemClock.uptimeMillis(), action, v.width / 2f, v.height / 2f, 0).let { v.dispatchTouchEvent(it); it.recycle() }
+            send(android.view.MotionEvent.ACTION_DOWN)
+            v.postDelayed({ send(android.view.MotionEvent.ACTION_UP) }, android.view.ViewConfiguration.getLongPressTimeout() + 50L)
+        }
+    }
+
     /** Rust: the field's text or selection changed on its side. */
     fun imeSet(text: String, start: Int, end: Int) = runOnUiThread { imeView?.set(text, start, end) }
 

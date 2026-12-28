@@ -232,8 +232,9 @@ pub(crate) enum Msg {
     /// `dev` has read its note.
     Moved { dev: String },
     /// `op` is play, pause, toggle, next, prev, seek (`arg` seconds), volume (`arg` 0..1), jump (`arg` queue index),
-    /// shuffle, repeat or endless. `track` is the id of the song a `jump` means, for when the queue has moved on.
-    Cmd { to: String, op: String, #[serde(default)] arg: f64, #[serde(default)] id: u64, #[serde(default)] track: String },
+    /// shuffle, repeat, endless or queue. `track` is the id of the song a `jump` means, for when the queue has moved on.
+    /// `queue` is the new list of upcoming songs for `queue`, whose `track` is the id of the song it follows.
+    Cmd { to: String, op: String, #[serde(default)] arg: f64, #[serde(default)] id: u64, #[serde(default)] track: String, #[serde(default, skip_serializing_if = "Vec::is_empty")] queue: Vec<Track> },
     Transfer { to: String, now: Now, #[serde(default)] from: String },
     /// Asks the playing device to `Transfer` its queue to `from`.
     Pull { to: String, from: String },
@@ -1125,7 +1126,7 @@ fn handle(ws: &mut Ws, key: &[u8; 32], me: &str, gen: u64, heard: &mut HashSet<S
             clocks.localise(&dev, &mut now, epoch_ms());
             inbox(Msg::Now { dev, now });
         }
-        Msg::Cmd { to, op, arg, id, track } if playback_on() && to == me => inbox(Msg::Cmd { to, op, arg, id, track }),
+        Msg::Cmd { to, op, arg, id, track, queue } if playback_on() && to == me => inbox(Msg::Cmd { to, op, arg, id, track, queue }),
         Msg::Transfer { to, mut now, from } if playback_on() && to == me => {
             clocks.localise(&from, &mut now, epoch_ms());
             inbox(Msg::Transfer { to, now, from });
@@ -1307,7 +1308,7 @@ mod tests {
         let t0 = Instant::now();
         let now = t0 + STALE * 2;
         let state = |qkey, songs: usize, pos_ms| Msg::Now { dev: "a".into(), now: Now { qkey, pos_ms, queue: vec![Track::default(); songs], ..Default::default() } };
-        let cmd = |op: &str| Msg::Cmd { to: "b".into(), op: op.into(), arg: 0., id: 0, track: String::new() };
+        let cmd = |op: &str| Msg::Cmd { to: "b".into(), op: op.into(), arg: 0., id: 0, track: String::new(), queue: vec![] };
         let profile = |name: &str| Msg::Profile { name: name.into(), avatar: None, at: 0 };
         let kept = |mut q: Vec<(Instant, Msg)>| {
             prune(&mut q, now);

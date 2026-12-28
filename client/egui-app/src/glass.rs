@@ -104,6 +104,9 @@ uniform float u_tint_follow;
 uniform float u_refract_mul;
 uniform float u_shadow_mul;
 uniform float u_thick;
+// Frost and clear (how far the tint setting is past the middle), solid (reduce transparency), increase contrast.
+uniform vec4 u_look;
+uniform float u_blur;
 uniform float u_pass;
 
 mediump float luma(mediump vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
@@ -348,6 +351,16 @@ void main() {
         shadow_y = 5.0 * u_ppp;
         shadow_tint = 0.95;
     }
+    // The user's settings, on the surfaces only (paint.rs `glass`). At their defaults this changes nothing.
+    if (kind == 0 || kind == 3 || kind == 4) {
+        float solid = max(u_look.z * 0.9, u_look.x * 0.72);
+        face_lo *= 1.0 - 0.05 * u_look.y;
+        face_hi = mix(face_hi, 1.0, 0.25 * u_look.y);
+        face_lo = mix(face_lo, mix(0.97, 0.13, D), solid);
+        face_hi = mix(face_hi, mix(1.0, 0.18, D), solid);
+        blur0 = blur0 * u_blur * (1.0 + 1.5 * u_look.x) * (1.0 - 0.62 * u_look.y) + 12.0 * u_ppp * u_look.z;
+        rim = mix(rim, 1.0, 0.5 * u_look.w);
+    }
     float op = presence;
     shadow_a *= u_shadow_mul;
 
@@ -564,11 +577,12 @@ void main() {
 "#;
 
 const UNIFORMS_FROST: [&str; 9] = ["u_px", "u_origin", "u_cpx", "u_tpx", "u_r", "u_a", "u_ppp", "u_tex", "u_pass"];
-const UNIFORMS_GLASS: [&str; 31] = [
+const UNIFORMS_GLASS: [&str; 33] = [
     "u_px", "u_origin", "u_pad", "u_cmin", "u_reg", "u_tpx", "u_a", "u_ppp", "u_kind", "u_light", "u_bend", "u_bright", "u_tex",
     "u_pow", "u_dark", "u_veil", "u_rad", "u_glow_pos", "u_glow", "u_glow_radius",
     "u_mask_center", "u_mask_half", "u_mask_rad", "u_mask_pow", "u_mask_feather",
     "u_tint", "u_tint_follow", "u_refract_mul", "u_shadow_mul", "u_pass", "u_thick",
+    "u_look", "u_blur",
 ];
 const UNIFORMS_MASK: [&str; 4] = ["u_px", "u_origin", "u_rad", "u_pow"];
 
@@ -1469,7 +1483,10 @@ fn emit(painter: &egui::Painter, rect: Rect, radius: f32, opacity: f32, spec: Op
                 };
                 gl.uniform_4_f32(u[25].as_ref(), tint_rgba[0], tint_rgba[1], tint_rgba[2], tint_rgba[3]);
                 gl.uniform_1_f32(u[26].as_ref(), tint_follow);
-                gl.uniform_1_f32(u[27].as_ref(), s.refract_mul);
+                let [frost, clear, solid, contrast, blur, bend] = *LOOK.lock().unwrap();
+                gl.uniform_4_f32(u[31].as_ref(), frost, clear, solid, contrast);
+                gl.uniform_1_f32(u[32].as_ref(), blur);
+                gl.uniform_1_f32(u[27].as_ref(), s.refract_mul * bend);
                 gl.uniform_1_f32(u[28].as_ref(), s.shadow_mul);
             } else {
                 gl.uniform_2_f32(u[0].as_ref(), w as f32, h as f32);
@@ -1510,6 +1527,15 @@ fn emit(painter: &egui::Painter, rect: Rect, radius: f32, opacity: f32, spec: Op
 
 /// Draws one glass element: rust-glass `Painter::glass` when liquid glass is on, else a solid filled shape with `tint`
 /// and `edge` (no blur).
+static LOOK: std::sync::Mutex<[f32; 6]> = std::sync::Mutex::new([0., 0., 0., 0., 1., 1.]);
+
+/// How the surfaces look: `tint` 0 (clear) to 1 (tinted) with 0.5 as designed, `blur` and `bend` as multipliers, and the
+/// system's reduce transparency and increase contrast.
+pub fn set_look(tint: f32, blur: f32, bend: f32, solid: bool, contrast: bool) {
+    let t = tint.clamp(0., 1.) * 2. - 1.;
+    *LOOK.lock().unwrap() = [t.max(0.), (-t).max(0.), solid as u8 as f32, contrast as u8 as f32, blur, bend];
+}
+
 pub fn glass(painter: &egui::Painter, rect: Rect, radius: f32, tint: egui::Color32, edge: egui::Color32, spec: Spec) {
     if liquid_on() {
         emit(painter, rect, radius, spec.presence, Some(spec));
