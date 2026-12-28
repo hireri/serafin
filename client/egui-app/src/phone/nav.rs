@@ -32,18 +32,20 @@ pub struct Nav<P> {
     fresh: bool,
     /// The next frame restarts the slide at rest (a pop that cut a page still leaving short).
     snap: bool,
+    /// Pages change at once; only a back swipe moves them.
+    pub still: bool,
 }
 
 impl<P> Default for Nav<P> {
     fn default() -> Self {
-        Nav { pages: Vec::new(), leaving: None, ghost: None, fresh: false, snap: false }
+        Nav { pages: Vec::new(), leaving: None, ghost: None, fresh: false, snap: false, still: false }
     }
 }
 
 impl<P: PartialEq> Nav<P> {
     pub fn push(&mut self, p: P) {
         self.pages.push(p);
-        self.fresh = true;
+        (self.fresh, self.snap) = (!self.still, self.still);
     }
 
     /// Pops the top page; false when the stack is empty. A page still sliding out is finished at once, so back never waits on an animation.
@@ -51,8 +53,14 @@ impl<P: PartialEq> Nav<P> {
         if self.leaving.take().is_some() {
             self.snap = true;
         }
-        self.leaving = self.pages.pop();
-        self.leaving.is_some()
+        let p = self.pages.pop();
+        let some = p.is_some();
+        if self.still {
+            self.snap = true;
+        } else {
+            self.leaving = p;
+        }
+        some
     }
 
     /// Back press: true when it was consumed by a page.

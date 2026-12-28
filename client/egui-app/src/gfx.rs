@@ -863,8 +863,7 @@ pub fn glass_button(ui: &Ui, t: &Theme, key: impl std::hash::Hash + std::fmt::De
 /// Hit-tested tonal button: press shows `s3`, hover `s2`, otherwise `base`; a selected `base` is lifted toward the text colour instead. Commits on release.
 pub fn tonal(ui: &Ui, t: &Theme, key: impl std::hash::Hash + std::fmt::Debug, rect: Rect, r: f32, base: Option<Color32>) -> Response {
     let resp = ui.interact(rect, ui.scope_id().with(key), Sense::click());
-    // Comes in at once and goes out softly, so a pointer crossing a list leaves a trail rather than a flicker.
-    let hot = ui.ctx().calm_bool_ease(resp.id.with("hot"), resp.hovered(), if resp.hovered() { 0.07 } else { 0.18 }, ease_out);
+    let hot = resp.hovered() as u8 as f32;
     let down = held(ui, &resp);
     let fill = match base {
         Some(b) => Some(b.lerp_to_gamma(t.tx, 0.09 * hot + 0.07 * down)),
@@ -916,24 +915,10 @@ pub fn squish(ui: &Ui, from: egui::layers::ShapeIdx, center: Pos2, s: f32) {
     }
 }
 
-/// Moves everything painted since `from` by `by`, kept inside `clip`.
-pub fn shift(ui: &Ui, from: egui::layers::ShapeIdx, by: egui::Vec2, clip: Rect) {
-    if by.length_sq() > 0.01 {
-        ui.ctx().graphics_mut(|g| {
-            let list = g.entry(ui.layer_id());
-            let end = list.next_idx();
-            list.transform_range(from, end, egui::emath::TSTransform::from_translation(by));
-            for i in from.0..end.0 {
-                list.mutate_shape(egui::layers::ShapeIdx(i), |c| c.clip_rect = c.clip_rect.intersect(clip));
-            }
-        });
-    }
-}
-
 /// How big the star button `id` shows its glyph: a star that was just given jumps a little, one taken back does not.
 fn starred(ui: &Ui, id: egui::Id, uri: &str) -> f32 {
     let on = uri == icon!("starf");
-    if !on && uri != icon!("star") {
+    if crate::glass::liquid_on() || !on && uri != icon!("star") {
         return 1.;
     }
     let id = id.with("starred");

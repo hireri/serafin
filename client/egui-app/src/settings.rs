@@ -394,7 +394,7 @@ impl Tab {
         match self {
             Tab::Me => "Profile and sharing",
             Tab::Sound => "Equalizer, output, quality",
-            Tab::Look => "Theme, player, visualizer",
+            Tab::Look => "Theme, liquid glass, player",
             Tab::Playback => "Sleep timer, queue, transitions",
             Tab::Lyrics => "Size, romaji, providers",
             Tab::Library => "Home, search, artists",
@@ -454,13 +454,36 @@ const BADGE_INK: Color32 = Color32::from_rgb(0x1c, 0x10, 0x0a);
 
 /// A page's icon, `d` across: on a coloured circle, or with glass as iOS and macOS have it, on a rounded square that is dark in
 /// the dark, with the colour in the icon.
+/// A rounded square running from `top` to `bottom`, with a hairline of light that is strongest along its upper edge.
+fn tile(p: &egui::Painter, r: Rect, radius: f32, top: Color32, bottom: Color32, light: f32) {
+    use egui::epaint::{tessellator::path::rounded_rectangle, PathShape, PathStroke, Vertex, WHITE_UV};
+    let outline = |by: f32| {
+        let mut pts = vec![];
+        rounded_rectangle(&mut pts, egui::epaint::RoundedRect::new(r.shrink(by), radius - by));
+        pts
+    };
+    let (pts, body) = (outline(0.), outline(0.6));
+    let y = move |q: egui::Pos2| ((q.y - r.min.y) / r.height()).clamp(0., 1.);
+    let mut m = egui::Mesh::default();
+    m.vertices.extend(body.iter().map(|&q| Vertex { pos: q, uv: WHITE_UV, color: top.lerp_to_gamma(bottom, y(q)) }));
+    m.indices.extend((2..body.len() as u32).flat_map(|i| [0, i - 1, i]));
+    p.add(m);
+    // Opaque and smooth, unlike the mesh's edge, which stays under it.
+    let rim = PathStroke::new_uv(1., move |_, q| {
+        let k = y(q);
+        top.lerp_to_gamma(bottom, k).lerp_to_gamma(Color32::WHITE, light * ((1. - 3. * k).max(0.) + 0.35 * (3. * k - 2.).max(0.)))
+    });
+    p.add(PathShape { points: pts, closed: true, fill: Color32::TRANSPARENT, stroke: rim.inside() });
+}
+
 pub(crate) fn badge(ui: &egui::Ui, t: &crate::theme::Theme, c: egui::Pos2, d: f32, (ic, col): (&'static str, Color32)) {
     if !crate::glass::liquid_on() {
         ui.painter().circle_filled(c, d / 2., col);
         return icon(ui, ic, c, d * 0.55, BADGE_INK);
     }
     let r = Rect::from_center_size(c, vec2(d, d));
-    ui.painter().rect_filled(r, rad(d * 0.28), if t.dark { t.s0.lerp_to_gamma(t.s1, 0.35) } else { col });
+    let shade = |k: f32| if t.dark { t.s0.lerp_to_gamma(Color32::WHITE, k) } else { col.lerp_to_gamma(Color32::WHITE, k * 2.5) };
+    tile(ui.painter(), r, d * 0.28, shade(0.1), shade(0.02), if t.dark { 0.2 } else { 0.5 });
     icon(ui, ic, c, d * 0.6, if t.dark { col } else { BADGE_INK });
 }
 
@@ -990,7 +1013,7 @@ impl App {
         let (p, t) = (ui.painter(), self.t);
         self.settle_row(ui, pg, false);
         if !self.begin_card(ui, pg) {
-            p.hline((pg.x0 + if pg.narrow { 16. } else { 20. })..=(pg.x1 - if pg.narrow { 0. } else { 20. }), pg.y, egui::Stroke::new(1., if pg.narrow { t.s2 } else { t.s3.gamma_multiply(0.6) }));
+            p.hline((pg.x0 + if pg.narrow { 16. } else { 20. })..=(pg.x1 - if pg.narrow { 16. } else { 20. }), pg.y, egui::Stroke::new(1., if pg.narrow { t.s2 } else { t.s3.gamma_multiply(0.6) }));
         }
         pg.rows += 1;
         if pg.narrow {
@@ -1353,7 +1376,7 @@ impl App {
             const SOURCES: [Colours; 4] = [Colours::Accent, Colours::Artwork, Colours::Custom, Colours::System];
             let n = if system_colours().is_some() { 4 } else { 3 };
             let cur = SOURCES[..n].iter().position(|c| *c == self.opts.colours).unwrap_or(1);
-            let sel = dropdown(ui, &self.t, "colours", right, cy, &["Accent", "Artwork", "Custom", "System"][..n], cur);
+            let sel = segmented(ui, &self.t, "colours", right, cy, &["Accent", "Artwork", "Custom", "System"][..n], cur);
             if sel != cur {
                 self.opts.colours = SOURCES[sel];
                 self.reload_custom();
@@ -1412,7 +1435,7 @@ impl App {
         self.sec(ui, pg, "Density");
         if let Some(cy) = self.row(ui, pg, "Row density", "Height of track rows") {
             self.revert(ui, pg, |o, d| o.compact = d.compact);
-            let sel = dropdown(ui, &self.t, "density", right, cy, &["Comfortable", "Compact"], self.opts.compact as usize);
+            let sel = segmented(ui, &self.t, "density", right, cy, &["Comfortable", "Compact"], self.opts.compact as usize);
             self.opts.compact = sel == 1;
         }
         if !crate::phone::is_phone() {
@@ -1424,7 +1447,7 @@ impl App {
         if let Some(cy) = self.row(ui, pg, "Scroll speed", "Mouse wheel only, not touchpads") {
             self.revert(ui, pg, |o, d| o.scroll_speed = d.scroll_speed);
             let cur = SCROLL.iter().position(|v| *v == self.opts.scroll_speed).unwrap_or(1);
-            let sel = dropdown(ui, &self.t, "scroll-speed", right, cy, &["Slow", "Normal", "Fast"], cur);
+            let sel = segmented(ui, &self.t, "scroll-speed", right, cy, &["Slow", "Normal", "Fast"], cur);
             if SCROLL[sel] != self.opts.scroll_speed {
                 self.opts.scroll_speed = SCROLL[sel];
                 set_scroll_speed(ui.ctx(), self.opts.scroll_speed);
@@ -1448,13 +1471,13 @@ impl App {
         let no_dock = (!crate::phone::layout::tablet(crate::phone::layout::screen(ui.ctx()))).then_some("Needs a tablet-sized screen");
         if let Some(cy) = self.row(ui, pg, "Artwork", "Auto keeps videos wide. Framed floats covers clear of the edges, in the player and on pages. Cropped squares videos everywhere") {
             self.revert(ui, pg, |o, d| o.cover_style = d.cover_style);
-            self.opts.cover_style = dropdown(ui, &self.t, "cover-style", right, cy, &["Auto", "Framed", "Cropped"], (self.opts.cover_style as usize).min(2)) as u8;
+            self.opts.cover_style = segmented(ui, &self.t, "cover-style", right, cy, &["Auto", "Framed", "Cropped"], (self.opts.cover_style as usize).min(2)) as u8;
             self.opts.apply_globals();
         }
         let (name, how) = if phone() { ("Docked player", "How the player looks on a tablet propped up to be watched") } else { ("Fullscreen player", "Opens from the player header, or with F") };
         if let Some(cy) = self.row(ui, pg, name, how) {
             self.revert(ui, pg, |o, d| o.immersive_style = d.immersive_style);
-            self.opts.immersive_style = dropdown(ui, &self.t, "immersive-style", right, cy, &["Apple Music", "YouTube Music"], (self.opts.immersive_style as usize).min(1)) as u8;
+            self.opts.immersive_style = segmented(ui, &self.t, "immersive-style", right, cy, &["Apple Music", "YouTube Music"], (self.opts.immersive_style as usize).min(1)) as u8;
             if phone() {
                 self.gate(ui, pg, cy, "immersive-style", no_dock);
             }
@@ -1483,6 +1506,9 @@ impl App {
             }
             self.gate(ui, pg, cy, "crop-videos", (self.opts.cover_style == 2).then_some("Artwork is set to Cropped, which squares these too"));
         }
+    }
+    fn appearance_glass(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
+        let right = pg.right();
         self.sec(ui, pg, "Glass");
         if let Some(cy) = self.row(ui, pg, "Liquid glass", "Refracting glass bars, popovers, and droplet controls") {
             self.revert(ui, pg, |o, d| o.liquid_glass = d.liquid_glass);
@@ -1517,7 +1543,7 @@ impl App {
         }
         if let Some(cy) = self.row(ui, pg, "Visualizer frame rate", "Lower when the window isn't focused") {
             self.revert(ui, pg, |o, d| o.viz_fps = d.viz_fps);
-            let sel = dropdown(ui, &self.t, "viz-fps", right, cy, &["30", "60", "Uncapped"], match self.opts.viz_fps { 0 => 2, 60.. => 1, _ => 0 });
+            let sel = segmented(ui, &self.t, "viz-fps", right, cy, &["30", "60", "Uncapped"], match self.opts.viz_fps { 0 => 2, 60.. => 1, _ => 0 });
             self.opts.viz_fps = [30, 60, 0][sel];
             crate::viz::set_fps(self.opts.viz_fps);
         }
@@ -1625,7 +1651,7 @@ impl App {
         if let Some(cy) = self.row(ui, pg, "Audio quality", "") {
             const Q: [&str; 3] = ["AUTO", "LOW", "HIGH"];
             let cur = d.as_ref().ok().and_then(|d| Q.iter().position(|q| *q == d.audio_quality)).unwrap_or(0);
-            let sel = dropdown(ui, &self.t, "aq", right, cy, &["Auto", "Low", "High"], cur);
+            let sel = segmented(ui, &self.t, "aq", right, cy, &["Auto", "Low", "High"], cur);
             if let (Ok(_), true) = (&d, sel != cur) {
                 self.put(ui, json!({ "audioQuality": Q[sel] }), |d| d.audio_quality = Q[sel].into());
             }
@@ -1679,7 +1705,7 @@ impl App {
         if let Some(cy) = self.row(ui, pg, "Loudness target", "How loud normalized songs play") {
             self.revert(ui, pg, |o, d| o.target_lufs = d.target_lufs);
             let cur = LOUD.iter().position(|v| *v == self.opts.target_lufs).unwrap_or(1);
-            let sel = dropdown(ui, &self.t, "loudness", right, cy, &["Quiet", "Balanced", "Loud"], cur);
+            let sel = segmented(ui, &self.t, "loudness", right, cy, &["Quiet", "Balanced", "Loud"], cur);
             if LOUD[sel] != self.opts.target_lufs {
                 self.opts.target_lufs = LOUD[sel];
                 self.pl.engine.set_target(LOUD[sel]);
@@ -1774,7 +1800,7 @@ impl App {
             self.revert(ui, pg, |o, d| o.video_h = d.video_h);
             let labels = VIDEO_HEIGHTS.map(|h| format!("{h}p"));
             let cur = VIDEO_HEIGHTS.iter().position(|h| *h == self.opts.video_h).unwrap_or(0);
-            let sel = dropdown(ui, &self.t, "video-h", right, cy, &labels.each_ref().map(String::as_str), cur);
+            let sel = segmented(ui, &self.t, "video-h", right, cy, &labels.each_ref().map(String::as_str), cur);
             self.opts.video_h = VIDEO_HEIGHTS[sel];
         }
         if crate::phone::is_phone() {
@@ -1811,7 +1837,7 @@ impl App {
         let right = pg.right();
         if let Some(cy) = self.row(ui, pg, "Sleep timer", &self.sleep.describe()) {
             const SLEEP: [&str; 5] = ["Off", "15 min", "30 min", "60 min", "End of song"];
-            let sel = dropdown(ui, &self.t, "sleep", right, cy, &SLEEP, self.sleep.slot());
+            let sel = segmented(ui, &self.t, "sleep", right, cy, &SLEEP, self.sleep.slot());
             if sel != self.sleep.slot() {
                 let song = self.pl.song().map(|s| (s.title.as_str(), s.artist.as_str()));
                 if let Some(n) = crate::sleep::Sleep::pick(sel, song) {
@@ -1963,7 +1989,7 @@ impl App {
                 self.data.home.reset();
             }
             let cur = self.opts.home_layout as usize;
-            let sel = dropdown(ui, &self.t, "home-layout", right, cy, &["Mixed shelves", "One section per source"], cur);
+            let sel = segmented(ui, &self.t, "home-layout", right, cy, &["Mixed shelves", "One section per source"], cur);
             if sel != cur {
                 self.opts.home_layout = sel as u8;
                 self.data.home.reset();
@@ -2016,7 +2042,7 @@ impl App {
         }
         if let Some(cy) = self.row(ui, pg, "Unavailable items", "Items from sources that are off or offline") {
             self.revert(ui, pg, |o, d| o.hide_off = d.hide_off);
-            self.opts.hide_off = dropdown(ui, &self.t, "hide-off", right, cy, &["Gray out", "Hide"], self.opts.hide_off as usize) == 1;
+            self.opts.hide_off = segmented(ui, &self.t, "hide-off", right, cy, &["Gray out", "Hide"], self.opts.hide_off as usize) == 1;
         }
     }
     #[allow(unused_variables)]
@@ -2081,7 +2107,7 @@ impl App {
         if let Some(cy) = self.row(ui, pg, "Proxy type", "") {
             const KINDS: [&str; 2] = ["HTTP", "SOCKS"];
             let cur = KINDS.iter().position(|k| *k == d.proxy.r#type).unwrap_or(0);
-            let sel = dropdown(ui, &self.t, "proxy-type", right, cy, &KINDS, cur);
+            let sel = segmented(ui, &self.t, "proxy-type", right, cy, &KINDS, cur);
             if sel != cur {
                 self.put(ui, json!({ "proxy": { "type": KINDS[sel] } }), |d| d.proxy.r#type = KINDS[sel].into());
             }
@@ -2118,7 +2144,7 @@ impl App {
         if let Some(cy) = self.row(ui, pg, "Lyrics size", "Text size in the player") {
             self.revert(ui, pg, |o, d| o.lyrics_size = d.lyrics_size);
             let cur = LYR_SIZES.iter().position(|v| *v == self.opts.lyrics_size).unwrap_or(1);
-            let sel = dropdown(ui, &self.t, "lyrics-size", right, cy, &["Small", "Medium", "Large"], cur);
+            let sel = segmented(ui, &self.t, "lyrics-size", right, cy, &["Small", "Medium", "Large"], cur);
             self.opts.lyrics_size = LYR_SIZES[sel];
             self.pl.lyr_size = self.opts.lyrics_size as f32 / 100.;
         }
@@ -2279,26 +2305,6 @@ impl App {
             }
         }
     }
-    /// Rows that open under the one above them: uncovered from the top while what follows makes way, and the same way back.
-    fn unfold(&mut self, ui: &mut egui::Ui, pg: &mut Page, key: &str, open: bool, body: impl FnOnce(&mut Self, &mut egui::Ui, &mut Page)) {
-        let k = ui.ctx().calm_bool_ease(egui::Id::unique(("settings-unfold", key)), open, if open { 0.26 } else { 0.18 }, ease_out_soft);
-        if k <= 0.001 {
-            return;
-        }
-        let (top, clip, hid) = (pg.y, ui.clip_rect(), egui::Id::unique(("settings-unfold-h", key)));
-        // Its height is known once it has been laid out; the first frame shows nothing yet.
-        let h = ui.data(|d| d.get_temp::<f32>(hid)).unwrap_or(0.);
-        if k < 1. {
-            ui.set_clip_rect(clip.intersect(Rect::everything_above(top + h * k)));
-        }
-        body(self, ui, pg);
-        ui.data_mut(|d| d.insert_temp(hid, pg.y - top));
-        if k < 1. {
-            ui.set_clip_rect(clip);
-            pg.y = top + (pg.y - top) * k;
-        }
-    }
-
     /// A row led by its own icon.
     fn art_row(&self, ui: &egui::Ui, pg: &mut Page, art: (&'static str, Color32), title: &str, desc: &str) -> Option<f32> {
         let pad = pg.pad;
@@ -2426,7 +2432,7 @@ impl App {
             self.revert(ui, pg, |o, d| o.cache_mb = d.cache_mb);
             const CACHE: [u16; 5] = [0, 256, 512, 1024, 2048];
             let labels = ["Off", "256 MB", "512 MB", "1 GB", "2 GB"];
-            let sel = dropdown(ui, &self.t, "cache-mb", right, cy, &labels, CACHE.iter().position(|m| *m == self.opts.cache_mb).unwrap_or(usize::MAX));
+            let sel = segmented(ui, &self.t, "cache-mb", right, cy, &labels, CACHE.iter().position(|m| *m == self.opts.cache_mb).unwrap_or(usize::MAX));
             if CACHE.get(sel).is_some_and(|m| *m != self.opts.cache_mb) {
                 self.opts.cache_mb = CACHE[sel];
                 crate::cache::set_limit_mb(self.opts.cache_mb);
@@ -2490,7 +2496,7 @@ impl App {
         if let Some(cy) = self.row(ui, pg, "Covers to keep", &format!("{n} loaded now, {:.0} MB of memory", bytes as f64 / (1 << 20) as f64)) {
             self.revert(ui, pg, |o, d| o.image_cache = d.image_cache);
             let labels = ["48", "96", "192", "384"];
-            let sel = dropdown(ui, &self.t, "image-cache", right, cy, &labels, IMAGE_CACHE.iter().position(|m| *m == self.opts.image_cache).unwrap_or(usize::MAX));
+            let sel = segmented(ui, &self.t, "image-cache", right, cy, &labels, IMAGE_CACHE.iter().position(|m| *m == self.opts.image_cache).unwrap_or(usize::MAX));
             if let Some(v) = IMAGE_CACHE.get(sel).filter(|v| **v != self.opts.image_cache) {
                 self.opts.image_cache = *v;
                 crate::gfx::set_cover_limit(*v);
@@ -2690,12 +2696,11 @@ impl App {
         }).collect();
         let shown = (!pg.narrow && self.settings_tab == Tab::Source).then(|| self.sources.open.clone()).flatten();
         let act = self.ranked(ui, pg, "src", &items, |app, ui, pg, i| {
-            let id = list[i].id.as_str();
-            app.unfold(ui, pg, id, shown.as_deref() == Some(id), |app, ui, pg| {
+            if shown.as_deref() == Some(list[i].id.as_str()) {
                 pg.pad += 34.;
                 app.source_details(ui, pg, &list[i]);
                 pg.pad -= 34.;
-            });
+            }
         });
         // Rows change places by their height, which an open one does not have.
         if shown.is_some() && (act.dragging || act.clicked.is_some_and(|i| shown.as_deref() == Some(list[i].id.as_str()))) {
@@ -2716,8 +2721,9 @@ impl App {
         self.info(ui, pg, "A song that is on several plays from the highest one.");
         self.sec(ui, pg, "Your own server");
         self.link_row(ui, pg, Tab::AddSource, "Add a server", "Navidrome or Jellyfin", "");
-        let add = !pg.narrow && self.settings_tab == Tab::AddSource;
-        self.unfold(ui, pg, "add-source", add, |app, ui, pg| app.add_source(ui, pg));
+        if !pg.narrow && self.settings_tab == Tab::AddSource {
+            self.add_source(ui, pg);
+        }
         // The sign-in cards are laid out by `accounts_panel` with 16px of inset, so give it a rect 16px wider each side.
         if pg.q.is_empty() {
             self.close(ui, pg);
@@ -2776,7 +2782,7 @@ impl App {
                     self.pl.restream(ui.ctx());
                 }
                 let cur = (self.opts.spotify_direct && crate::spotify::premium()) as usize;
-                let sel = dropdown(ui, &self.t, "spsrc", right, cy, &["YouTube Music", "Spotify"], cur);
+                let sel = segmented(ui, &self.t, "spsrc", right, cy, &["YouTube Music", "Spotify"], cur);
                 if sel != cur {
                     self.opts.spotify_direct = sel == 1;
                     crate::spotify::set_direct(sel == 1);
@@ -2822,7 +2828,7 @@ impl App {
         if server {
             if let Some(cy) = self.row(ui, pg, "Scrobble to Last.fm via", "Pick “This server” if it already scrobbles, so plays don't count twice") {
                 let cur = (s.scrobble_via == "server") as usize;
-                let sel = dropdown(ui, &t, "src-via", right, cy, &["Serafin", "This server"], cur);
+                let sel = segmented(ui, &t, "src-via", right, cy, &["Serafin", "This server"], cur);
                 if sel != cur {
                     let via = ["serafin", "server"][sel];
                     self.sources.patch(&ctx, &s.id, json!({ "scrobbleVia": via }), false, |s| s.scrobble_via = via.into());
@@ -2861,7 +2867,7 @@ impl App {
         self.sec(ui, pg, "Server");
         let kind = self.sources.form.kind;
         if let Some(cy) = self.row(ui, pg, "Type", "") {
-            let sel = dropdown(ui, &t, "src-kind", right, cy, &["Navidrome", "Jellyfin"], kind);
+            let sel = segmented(ui, &t, "src-kind", right, cy, &["Navidrome", "Jellyfin"], kind);
             if sel != kind {
                 self.sources.form.kind = sel;
                 self.sources.clear_msg();
@@ -2880,7 +2886,7 @@ impl App {
         }
         if server {
             if let Some(cy) = self.row(ui, pg, "Does this server already scrobble?", "If it does, pick “This server” so plays don't count twice") {
-                self.sources.form.via = dropdown(ui, &t, "src-f-via", right, cy, &["Serafin", "This server"], self.sources.form.via);
+                self.sources.form.via = segmented(ui, &t, "src-f-via", right, cy, &["Serafin", "This server"], self.sources.form.via);
             }
         }
         let f = &self.sources.form;
@@ -2936,12 +2942,12 @@ impl App {
         self.sec(ui, pg, "What it shows");
         if let Some(cy) = self.row(ui, pg, "Activity type", "Playing shows the party size on the card") {
             self.revert(ui, pg, |o, d| o.discord_type = d.discord_type);
-            self.opts.discord_type = dropdown(ui, &t, "discord-type", pg.right(), cy, &["Listening", "Playing"], (self.opts.discord_type as usize).min(1)) as u8;
+            self.opts.discord_type = segmented(ui, &t, "discord-type", pg.right(), cy, &["Listening", "Playing"], (self.opts.discord_type as usize).min(1)) as u8;
             self.gate(ui, pg, cy, "dc-type", off);
         }
-        if let Some(cy) = self.row(ui, pg, "Status text", "Shown next to your name in the member list") {
+        if let Some(cy) = self.row(ui, pg, "Status text", "Shown in the member list") {
             self.revert(ui, pg, |o, d| o.discord_status = d.discord_status);
-            self.opts.discord_status = dropdown(ui, &t, "discord-status", pg.right(), cy, &["Track", "Artist", "Album", "Serafin"], (self.opts.discord_status as usize).min(3)) as u8;
+            self.opts.discord_status = segmented(ui, &t, "discord-status", pg.right(), cy, &["Track", "Artist", "Album", "Serafin"], (self.opts.discord_status as usize).min(3)) as u8;
             self.gate(ui, pg, cy, "dc-status", off);
         }
         if let Some(cy) = self.row(ui, pg, "Keep activity when paused", "Show as paused instead of clearing") {
@@ -3102,6 +3108,7 @@ impl App {
             Tab::Sound => self.playback_sound(ui, pg),
             Tab::Look => {
                 self.appearance_theme(ui, pg);
+                self.appearance_glass(ui, pg);
                 if !pg.narrow {
                     if flat {
                         self.appearance_density(ui, pg);
@@ -3110,7 +3117,7 @@ impl App {
                     return self.general_interface(ui, pg);
                 }
                 self.sec(ui, pg, "More");
-                self.link_row(ui, pg, Tab::Player, "Player", "Artwork, fullscreen, liquid glass", "");
+                self.link_row(ui, pg, Tab::Player, "Player", "Artwork, fullscreen", "");
                 self.link_row(ui, pg, Tab::Visualizer, "Visualizer", "", crate::viz::STYLES[(self.opts.viz_style as usize).min(crate::viz::STYLES.len() - 1)]);
                 self.link_row(ui, pg, Tab::Lists, "Lists & motion", "Row density, ambient colour", "");
                 self.app_icon_section(ui, pg);
@@ -3464,7 +3471,7 @@ impl App {
         if let Some(cy) = self.row(ui, pg, "Scrobble after", "How much of a song must play") {
             const PCT: [f32; 4] = [0.3, 0.5, 0.7, 0.9];
             let cur = PCT.iter().position(|p| (p - c.delay_percent).abs() < 0.01).unwrap_or(usize::MAX);
-            let sel = dropdown(ui, &t, "lfm-pct", right, cy, &["30%", "50%", "70%", "90%"], cur);
+            let sel = segmented(ui, &t, "lfm-pct", right, cy, &["30%", "50%", "70%", "90%"], cur);
             if sel != cur && sel < PCT.len() {
                 self.scrobbler.set(&ctx, json!({ "delayPercent": PCT[sel] }), |c| c.delay_percent = PCT[sel]);
             }
@@ -3473,7 +3480,7 @@ impl App {
         if let Some(cy) = self.row(ui, pg, "Or after at most", "Long songs count once this much has played") {
             const SECS: [u32; 4] = [60, 120, 180, 240];
             let cur = SECS.iter().position(|s| *s == c.delay_seconds).unwrap_or(usize::MAX);
-            let sel = dropdown(ui, &t, "lfm-secs", right, cy, &["1 min", "2 min", "3 min", "4 min"], cur);
+            let sel = segmented(ui, &t, "lfm-secs", right, cy, &["1 min", "2 min", "3 min", "4 min"], cur);
             if sel != cur && sel < SECS.len() {
                 self.scrobbler.set(&ctx, json!({ "delaySeconds": SECS[sel] }), |c| c.delay_seconds = SECS[sel]);
             }
@@ -3482,7 +3489,7 @@ impl App {
         if let Some(cy) = self.row(ui, pg, "Minimum song length", "Shorter songs are never scrobbled") {
             const MIN: [u32; 4] = [0, 30, 60, 120];
             let cur = MIN.iter().position(|s| *s == c.min_duration).unwrap_or(usize::MAX);
-            let sel = dropdown(ui, &t, "lfm-min", right, cy, &["Any", "30 s", "1 min", "2 min"], cur);
+            let sel = segmented(ui, &t, "lfm-min", right, cy, &["Any", "30 s", "1 min", "2 min"], cur);
             if sel != cur && sel < MIN.len() {
                 self.scrobbler.set(&ctx, json!({ "minDuration": MIN[sel] }), |c| c.min_duration = MIN[sel]);
             }
@@ -3880,6 +3887,42 @@ fn dropdown(ui: &egui::Ui, t: &crate::theme::Theme, key: &'static str, right: f3
         open = false;
     }
     ui.data_mut(|d| d.insert_temp(id, open));
+    out
+}
+
+/// Two-or-more option control; returns the selected index.
+fn segmented(ui: &egui::Ui, t: &crate::theme::Theme, key: &str, right: f32, cy: f32, opts: &[&str], sel: usize) -> usize {
+    if phone() {
+        // Past four options the labels no longer fit a phone-wide track.
+        if opts.len() > 4 {
+            return sheet_pick(ui, t, key, opts, sel.min(opts.len() - 1));
+        }
+        let mut s = sel;
+        crate::phone::controls::segmented(ui, t, ("settings", key), under(ui, 48.), opts, &mut s);
+        return s;
+    }
+    if crate::glass::liquid_on() {
+        return crate::liquid::segmented_desktop(ui, t, ("settings", key), right, cy, opts, sel);
+    }
+    let p = ui.painter();
+    let ws: Vec<f32> = opts.iter().map(|o| text_w(p, o, font_w(13., Weight::Medium)) + 28.).collect();
+    let total: f32 = ws.iter().sum::<f32>() + 4.;
+    let track = Rect::from_min_size(pos2(right - total, cy - 16.), vec2(total, 32.));
+    p.rect_filled(track, rad(8.), t.s1);
+    let (mut x, mut out) = (track.min.x + 2., sel);
+    for (i, o) in opts.iter().enumerate() {
+        let r = Rect::from_min_size(pos2(x, track.min.y + 2.), vec2(ws[i], 28.));
+        let hit = press(ui, ("settings", key, i), r);
+        let k = ui.ctx().calm_bool_ease(ui.scope_id().with(("settings-seg", key, i)), i == sel, 0.18, ease_out);
+        let h = ui.ctx().calm_bool_ease(ui.scope_id().with(("settings-seg-hot", key, i)), hit.hovered(), 0.12, ease_out);
+        p.rect_filled(r, rad(6.), t.s2.gamma_multiply(h * (1. - k)));
+        p.rect_filled(r, rad(6.), t.axc.gamma_multiply(k));
+        p.text(r.center(), Align2::CENTER_CENTER, o, font_w(13., Weight::Medium), t.tm.lerp_to_gamma(t.tx, k));
+        if hit.clicked() {
+            out = i;
+        }
+        x += ws[i];
+    }
     out
 }
 

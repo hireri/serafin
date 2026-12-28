@@ -99,7 +99,7 @@ fn list_row(ui: &Ui, t: &crate::theme::Theme, card: Rect, i: usize, len: usize, 
         p.rect_filled(r, row_rad(i, len, if crate::glass::liquid_on() { 26 } else { 16 }), t.tx.gamma_multiply(0.08 * k));
     }
     if i > 0 {
-        p.hline((r.min.x + 64.)..=r.max.x, r.min.y, egui::Stroke::new(1., t.s2));
+        p.hline((r.min.x + 64.)..=(r.max.x - 16.), r.min.y, egui::Stroke::new(1., t.s2));
     }
     let tile = Rect::from_center_size(pos2(r.min.x + 16. + 18., r.center().y), vec2(36., 36.));
     match badge {
@@ -156,6 +156,7 @@ impl App {
             }
         });
         st.nav = nav;
+        st.nav.still = true;
         if let Some(c) = ST.with(|s| s.borrow_mut().go.take()).or_else(|| st.go.take()).filter(|c| st.nav.top() != Some(c)) {
             st.nav.push(c);
             ctx.request_repaint();
@@ -240,8 +241,9 @@ impl App {
         }
         if cat.is_none() && low {
             let lift = (super::layout::metrics(&ctx, full).bottom - 24.).max(0.);
-            let up = super::shell::lift_for_ime(full, super::shell::ime_now(&ctx), lift);
-            let r = Rect::from_min_size(pos2(x.0 + 4., full.max.y - lift - 14. - 52. - up), vec2(x.1 - x.0 - 8., 52.));
+            // Right above the keyboard, or where the dock was.
+            let up = (lift + 14.).max(super::shell::ime_now(&ctx) + 12.);
+            let r = Rect::from_min_size(pos2(x.0 + 4., full.max.y - up - 52.), vec2(x.1 - x.0 - 8., 52.));
             crate::gfx::fade_down(ui.painter(), Rect::from_min_max(pos2(full.min.x, r.min.y - 34.), full.max), t.s0.gamma_multiply(0.85));
             if !scroll::inert(&ctx) {
                 scroll::block(&ctx, r.expand(6.), false);

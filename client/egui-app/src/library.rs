@@ -246,18 +246,12 @@ impl App {
 
         // Page nav: 3 rows, icon slot fixed 26px from the row's left edge.
         let auto = self.opts.auto_playlists;
-        // One highlight that travels between the pages, and fades where none of them is open.
-        let (nav_slot, nav_top) = (p.add(egui::Shape::Noop), y);
         for (i, (label, ic, icf, route)) in NAV.iter().enumerate().filter(|(_, n)| auto || !matches!(n.3, Route::History)) {
             let row = Rect::from_min_size(pos2(x0, y), vec2(x1 - x0, 38.));
             let on = self.route == *route;
             let col = if on { t.tx } else { t.tm };
             let ic_col = if on && liquid { t.ax } else { col };
-            if on {
-                let at = crate::phone::motion::tick(ui.ctx(), egui::Id::unique("lib-nav-at"), y - nav_top, crate::phone::motion::PAGE);
-                ui.data_mut(|d| d.insert_temp(egui::Id::unique("lib-nav-y"), at));
-            }
-            let resp = tonal(ui, &t, ("nav", i), row, row_rad, on.then_some(egui::Color32::TRANSPARENT));
+            let resp = tonal(ui, &t, ("nav", i), row, row_rad, on.then_some(sel_fill));
             if !self.lib_open {
                 crate::tip::tip(&resp, &base_t, label, false);
             }
@@ -273,9 +267,6 @@ impl App {
             }
             y += 39.;
         }
-        let nav_k = ui.ctx().calm_bool_ease(egui::Id::unique("lib-nav-on"), NAV.iter().any(|n| n.3 == self.route), 0.16, ease_out);
-        let nav_at = ui.data(|d| d.get_temp::<f32>(egui::Id::unique("lib-nav-y"))).unwrap_or(0.);
-        p.set(nav_slot, egui::Shape::rect_filled(Rect::from_min_size(pos2(x0, nav_top + nav_at), vec2(x1 - x0, 38.)), rad(row_rad), sel_fill.gamma_multiply(nav_k)));
         y += 5. + 8.;
 
         // Header: collapse button keeps its position; title fades.
