@@ -1,11 +1,19 @@
 name: release
+# A tag run can only read caches saved by itself or on the default branch. So main builds what a release would whenever
+# the dependencies change (nothing is published), and tags only read. Path filters don't apply to tag pushes.
 on:
   push:
     tags: ["v*"]
+    branches: [main]
+    paths: [client/Cargo.lock, gradle/libs.versions.toml, "resolver/**", android/build.sh, scripts/butterchurn-presets.txt, .github/workflows/release.yml]
   workflow_dispatch:
 
 permissions:
   contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref == 'refs/heads/main' }}
 
 jobs:
   build:
@@ -26,7 +34,9 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-        with: { workspaces: client }
+        with:
+          workspaces: client
+          save-if: ${{ !startsWith(github.ref, 'refs/tags/') }}
       - name: Linux libraries
         if: runner.os == 'Linux'
         run: |
@@ -45,11 +55,20 @@ jobs:
         # seconds later, so retry instead of losing the release.
         run: |
           ./gradlew :daemon:installDist || { sleep 15; ./gradlew :daemon:installDist; }
-      - name: Kotlin/Native compiler
-        uses: actions/cache@v4
-        with: { path: ~/.konan, key: "konan-${{ matrix.name }}-${{ hashFiles('resolver/build.gradle.kts') }}" }
+      - name: Cached YouTube resolver
+        id: resolver
+        uses: actions/cache/restore@v4
+        with:
+          path: resolver/build/out
+          key: resolver-${{ matrix.name }}-${{ hashFiles('resolver/*.sh', 'resolver/*.kts', 'resolver/*.properties', 'resolver/src/**', 'gradle/libs.versions.toml') }}
       - name: YouTube resolver
+        if: steps.resolver.outputs.cache-hit != 'true'
         run: resolver/build.sh
+      - uses: actions/cache/save@v4
+        if: steps.resolver.outputs.cache-hit != 'true' && !startsWith(github.ref, 'refs/tags/')
+        with:
+          path: resolver/build/out
+          key: ${{ steps.resolver.outputs.cache-primary-key }}
       - name: Bundled JRE
         run: |
           lib=daemon/build/install/daemon/lib
@@ -82,8 +101,15 @@ jobs:
         run: sed -i "0,/^version = .*/s//version = \"${GITHUB_REF_NAME#v}\"/" client/egui-app/Cargo.toml
       - name: Client
         run: cargo build --release --manifest-path client/Cargo.toml --workspace ${{ matrix.cargo_flags }}
+      - name: Cached MilkDrop
+        id: pm
+        uses: actions/cache/restore@v4
+        with:
+          path: pm-out
+          # bump v1 when the build flags below change
+          key: milkdrop-v1-${{ matrix.name }}-${{ hashFiles('scripts/butterchurn-presets.txt') }}
       - name: MilkDrop (projectM + presets)
-        # The app loads projectM and the presets from next to the executable (viz_pm.rs).
+        if: steps.pm.outputs.cache-hit != 'true'
         run: |
           [ "$RUNNER_OS" = Linux ] && sudo apt-get install -y cmake libgl-dev
           git clone --depth 1 --branch v4.1.4 --recurse-submodules --shallow-submodules https://github.com/projectM-visualizer/projectm.git pm-src
@@ -102,22 +128,29 @@ jobs:
           fi
           cmake -S pm-src -B pm-build "${extra[@]}" -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DENABLE_PLAYLIST=OFF -DBUILD_TESTING=OFF -DBUILD_EXAMPLES=OFF
           cmake --build pm-build --config Release --parallel
-          mkdir -p dist
+          mkdir -p pm-out
           if [ "$RUNNER_OS" = Windows ]; then
-            cp "$(find pm-build -name projectM-4.dll | head -1)" dist/
+            cp "$(find pm-build -name projectM-4.dll | head -1)" pm-out/
           else
-            cp -a pm-build/src/libprojectM/libprojectM-4.so* dist/
+            cp -a pm-build/src/libprojectM/libprojectM-4.so* pm-out/
           fi
           git clone --depth 1 https://github.com/jberg/butterchurn-presets.git presets-src
           git clone --depth 1 https://github.com/projectM-visualizer/presets-milkdrop-texture-pack.git textures-src
-          mkdir -p dist/presets dist/textures
+          mkdir -p pm-out/presets pm-out/textures
           # The set Feishin plays (butterchurn base + extra + md1), not the 10k-preset pack: most of that is goop or strobing.
-          while IFS= read -r n; do cp "presets-src/presets/milkdrop/${n%$'\r'}.milk" dist/presets/; done < scripts/butterchurn-presets.txt # Windows checks the list out with CRLF
-          cp -r textures-src/textures/. dist/textures/
+          while IFS= read -r n; do cp "presets-src/presets/milkdrop/${n%$'\r'}.milk" pm-out/presets/; done < scripts/butterchurn-presets.txt # Windows checks the list out with CRLF
+          cp -r textures-src/textures/. pm-out/textures/
+      - uses: actions/cache/save@v4
+        if: steps.pm.outputs.cache-hit != 'true' && !startsWith(github.ref, 'refs/tags/')
+        with:
+          path: pm-out
+          key: ${{ steps.pm.outputs.cache-primary-key }}
       - name: Package
+        # The app loads projectM and the presets from next to the executable (viz_pm.rs).
         run: |
           pkg=serafin-desktop-${{ github.ref_name }}-${{ matrix.name }}
           mkdir -p "dist/daemon"
+          cp -a pm-out/. dist/
           cp -r daemon/build/install/daemon/. dist/daemon/
           cp client/target/release/serafin* dist/
           cp resolver/build/out/serafin-resolver* dist/
@@ -165,7 +198,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with: { targets: aarch64-linux-android }
       - uses: Swatinem/rust-cache@v2
-        with: { workspaces: client, key: android }
+        with:
+          workspaces: client
+          key: android
+          save-if: ${{ !startsWith(github.ref, 'refs/tags/') }}
       - uses: taiki-e/install-action@v2
         with: { tool: cargo-ndk }
       - name: Last.fm key
@@ -186,16 +222,33 @@ jobs:
       - name: Version from tag
         if: startsWith(github.ref, 'refs/tags/v')
         run: sed -i "0,/^version = .*/s//version = \"${GITHUB_REF_NAME#v}\"/" client/egui-app/Cargo.toml
+      - name: Cached MilkDrop
+        id: pm
+        uses: actions/cache/restore@v4
+        with: # android/build.sh skips projectM when both are there
+          path: |
+            android/build/projectm/assets
+            android/src/main/jniLibs/arm64-v8a/libprojectM-4.so
+          key: milkdrop-android-${{ hashFiles('android/build.sh', 'scripts/butterchurn-presets.txt') }}
       - name: APK
         run: |
           VARIANT=release android/build.sh
           cp android/build/outputs/apk/release/android-release.apk "Serafin-${{ github.ref_name }}-arm64.apk"
+      - uses: actions/cache/save@v4
+        if: steps.pm.outputs.cache-hit != 'true' && !startsWith(github.ref, 'refs/tags/')
+        with:
+          path: |
+            android/build/projectm/assets
+            android/src/main/jniLibs/arm64-v8a/libprojectM-4.so
+          key: ${{ steps.pm.outputs.cache-primary-key }}
       - uses: actions/upload-artifact@v4
         with:
           name: android
           path: Serafin-*.apk
 
+  # Macs are scarce, so nothing but the altstore job waits for this one, and cache warm-ups on main skip it.
   ios:
+    if: github.event_name != 'push' || startsWith(github.ref, 'refs/tags/')
     runs-on: macos-26 # Xcode 26, see ios.yml
     timeout-minutes: 60
     env:
@@ -205,12 +258,12 @@ jobs:
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: "21" }
       - uses: gradle/actions/setup-gradle@v4
-      - uses: actions/cache@v4
-        with: { path: ~/.konan, key: "konan-${{ hashFiles('ios/youtube/build.gradle.kts') }}" }
       - uses: dtolnay/rust-toolchain@stable
         with: { targets: aarch64-apple-ios }
       - uses: Swatinem/rust-cache@v2
-        with: { workspaces: ios }
+        with:
+          workspaces: ios
+          save-if: ${{ !startsWith(github.ref, 'refs/tags/') }}
       - name: Xcode
         run: |
           sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
@@ -250,7 +303,7 @@ jobs:
           path: Serafin-*.ipa
 
   release:
-    needs: [build, android, ios]
+    needs: [build, android]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     steps:
@@ -261,9 +314,21 @@ jobs:
           files: out/*
           generate_release_notes: true
           prerelease: ${{ contains(github.ref_name, '-') }} # v1.2.3-anything is a prerelease
+
+  # Adds the IPA to the published release once a Mac has got to it. If the ios job fails, "Re-run failed jobs" finishes it.
+  altstore:
+    needs: [release, ios]
+    runs-on: ubuntu-latest
+    steps:
       - uses: actions/checkout@v4
         with: { path: repo }
-      # After the release, so the address it lists already works.
+      - uses: actions/download-artifact@v4
+        with: { name: ios, path: out }
+      - name: Attach the IPA
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" out/*.ipa --clobber -R "$GITHUB_REPOSITORY"
+      # After the upload, so the address it lists already works.
       - name: AltStore source
         working-directory: repo
         run: |

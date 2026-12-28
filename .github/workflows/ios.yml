@@ -1,9 +1,9 @@
 name: ios
 # The iPhone test app in ios/, started and photographed in the simulator. The app for a real iPhone is built on Linux by
 # ios/build.sh; only InnerTubeX's library for it has to come from a Mac, so that is made here too.
+# Run by hand: Mac runners are scarce.
 on:
-  push:
-    branches: [ios-test]
+  workflow_dispatch:
 
 permissions:
   contents: read

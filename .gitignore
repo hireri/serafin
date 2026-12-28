@@ -16,3 +16,11 @@ local.properties
 .DS_Store
 daemon/src/main/resources/lastfm.properties
 android/src/main/jniLibs/
+
+# Design prototypes, planning notes and tool state stay local
+client/design/
+SETTINGS_ROADMAP.md
+.impeccable/
+.gemini/
+.test-review/
+.claude/
