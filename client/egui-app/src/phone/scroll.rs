@@ -763,15 +763,18 @@ pub fn post<R>(ctx: &Context, mut pend: Pending, out: &ScrollAreaOutput<R>) {
     if over != 0. {
         let (layer, start) = pend.from;
         let lift = TSTransform::from_translation(vec2(0., -over));
-        ctx.graphics_mut(|g| {
+        let end = ctx.graphics_mut(|g| {
             let list = g.entry(layer);
-            for i in start..list.next_idx().0 {
+            let end = list.next_idx().0;
+            for i in start..end {
                 list.mutate_shape(ShapeIdx(i), |s| {
                     s.shape.transform(lift);
                     s.clip_rect = s.clip_rect.translate(lift.translation).intersect(out.inner_rect);
                 });
             }
+            end
         });
+        crate::glass::transform_want(ctx, layer, start..end, lift);
     } else {
         if (shown - pend.st.off).abs() > 0.5 {
             pend.st.fling = Spline::default(); // an end of the list: the fling stops there

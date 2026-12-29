@@ -759,7 +759,9 @@ impl App {
         if rise < 1. && !search {
             let s = 0.97 + 0.03 * rise;
             let pivot = vec2(boxr.center().x, boxr.min.y);
-            ctx.transform_layer_shapes_after_rounding(box_layer, TSTransform::new(pivot * (1. - s) + vec2(0., -8. * (1. - rise)), s));
+            let tf = TSTransform::new(pivot * (1. - s) + vec2(0., -8. * (1. - rise)), s);
+            ctx.transform_layer_shapes_after_rounding(box_layer, tf);
+            crate::glass::transform_want(ctx, box_layer, 0..usize::MAX, tf);
         }
 
         if enter && live && run.is_none() {

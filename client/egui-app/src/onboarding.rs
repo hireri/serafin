@@ -311,16 +311,20 @@ pub fn settle(ui: &Ui, from: egui::layers::ShapeIdx, r: Rect) {
     let s = 1. + out;
     let tf = egui::emath::TSTransform::new(c.to_vec2() * (1. - s) + v * out, s);
     let (alpha, clip) = ((k / 0.3).min(1.), ui.clip_rect());
-    ui.ctx().graphics_mut(|g| {
-        let list = g.entry(ui.layer_id());
-        for i in from.0..list.next_idx().0 {
+    let layer = ui.layer_id();
+    let end = ui.ctx().graphics_mut(|g| {
+        let list = g.entry(layer);
+        let end = list.next_idx().0;
+        for i in from.0..end {
             list.mutate_shape(egui::layers::ShapeIdx(i), |s| {
                 s.transform(tf);
                 s.clip_rect = s.clip_rect.intersect(clip);
                 egui::epaint::shape_transform::adjust_colors(&mut s.shape, move |c| *c = c.gamma_multiply(alpha));
             });
         }
+        end
     });
+    crate::glass::transform_want(ui.ctx(), layer, from.0..end, tf);
 }
 
 /// How far what frames the page still is from its place, 1 being out of sight: the phone's dock, the desktop's sidebar and bars.

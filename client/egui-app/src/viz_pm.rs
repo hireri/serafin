@@ -116,6 +116,8 @@ struct Gpu {
     worker: Option<Option<viz_thread::Worker>>,
     /// Preset to switch to at the next frame.
     request: Option<PathBuf>,
+    /// Reusable PCM buffer shared with the paint callback to avoid per-frame allocations.
+    pcm: Vec<f32>,
     last_used: Option<Instant>,
     teardown: bool,
 }
@@ -235,6 +237,12 @@ pub fn paint(ui: &Ui, rect: Rect, pcm: &[f32], opacity: f32, radius: f32) {
     {
         let mut g = st.lock().unwrap();
         g.last_used = Some(Instant::now());
+        if opacity > 0.01 {
+            g.pcm.clear();
+            g.pcm.extend_from_slice(pcm);
+        } else {
+            g.pcm.clear();
+        }
         if !deck.started || resp.clicked() || now - deck.since > PRESET_SECS {
             deck.cur = if deck.started { (deck.cur + 1 + pcg(now.to_bits()) as usize % deck.list.len().max(2).saturating_sub(1)) % deck.list.len() } else { pcg(now.to_bits()) as usize % deck.list.len() };
             (deck.since, deck.started) = (now, true);
@@ -245,8 +253,7 @@ pub fn paint(ui: &Ui, rect: Rect, pcm: &[f32], opacity: f32, radius: f32) {
     // Presets are stepped per frame, so a fixed rate keeps their speed the same whatever the frame rate setting or focus.
     let fps = 30;
     let gl_shared = viz_gl::shared(ctx);
-    let pcm = pcm.to_vec();
-    let cb = egui_glow::CallbackFn::new(move |info, gp| run(&st, &gl_shared, &pcm, (radius, opacity, fps), &info, gp));
+    let cb = egui_glow::CallbackFn::new(move |info, gp| run(&st, &gl_shared, (radius, opacity, fps), &info, gp));
     p.add(egui::PaintCallback { rect, callback: Arc::new(cb) });
     // The preset's name shows for a few seconds after each change.
     let shown = ((4. - (now - deck.since)) / 1.).clamp(0., 1.) as f32;
@@ -328,7 +335,7 @@ pub(crate) unsafe fn start(l: &Lib, fps: i32) -> Handle {
 // projectM 4.1 always draws its final image to the default framebuffer at the window origin, so it can't be pointed at
 // an offscreen target: the pixels there are saved first, projectM draws, the result is copied out, and the saved pixels
 // go back before egui carries on.
-fn run(st: &Arc<Mutex<Gpu>>, gl_shared: &viz_gl::Shared, pcm: &[f32], (radius, opacity, fps): (f32, f32, i32), info: &egui::PaintCallbackInfo, gp: &egui_glow::Painter) {
+fn run(st: &Arc<Mutex<Gpu>>, gl_shared: &viz_gl::Shared, (radius, opacity, fps): (f32, f32, i32), info: &egui::PaintCallbackInfo, gp: &egui_glow::Painter) {
     let Some(l) = lib() else { return };
     let gl = gp.gl();
     let mut s = st.lock().unwrap();
@@ -358,7 +365,7 @@ fn run(st: &Arc<Mutex<Gpu>>, gl_shared: &viz_gl::Shared, pcm: &[f32], (radius, o
         if worker.dead() {
             s.worker = Some(None);
         } else {
-            worker.send(want, pcm, s.request.take(), fps);
+            worker.send(want, &s.pcm, s.request.take(), fps);
             worker.show(|tex, fade| viz_gl::run_blit(gl_shared, info, gp, tex, radius, opacity * fade));
             return;
         }
@@ -422,7 +429,9 @@ fn run(st: &Arc<Mutex<Gpu>>, gl_shared: &viz_gl::Shared, pcm: &[f32], (radius, o
         }
         if i.last.elapsed() >= Duration::from_micros(1_000_000 / fps as u64 - 500) {
             i.last = Instant::now();
-            (l.pcm_add)(i.h, pcm.as_ptr(), pcm.len() as u32, MONO);
+            if !s.pcm.is_empty() {
+                (l.pcm_add)(i.h, s.pcm.as_ptr(), s.pcm.len() as u32, MONO);
+            }
             grab(gl, i.save, w, h);
             gl.disable(glow::SCISSOR_TEST);
             (l.render)(i.h);

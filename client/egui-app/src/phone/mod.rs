@@ -241,9 +241,20 @@ impl App {
         if self.ctx_menu.is_none() {
             ctx.data_mut(|d| d.remove::<crate::theme::Theme>(player::menu_theme_id()));
         }
-        self.phone_content(ui, page, swipe);
-        self.phone_dock_scroll(&ctx);
         let e0 = self.phone.anim.e();
+        let player_opaque = self.pl.song().is_some()
+            && e0 > 0.999
+            && self.phone.anim.p.to > 0.999
+            && !self.phone.anim.dragging()
+            && self.phone.anim.p.settled()
+            && !self.phone.dock.searching
+            && self.phone.dock.slide.is_none()
+            && self.phone.dock.ghost.is_none()
+            && !layout::rail(full);
+        if !player_opaque {
+            self.phone_content(ui, page, swipe);
+            self.phone_dock_scroll(&ctx);
+        }
         if e0 > 0.01 {
             scroll::block(&ctx, full, false);
         }

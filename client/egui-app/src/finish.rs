@@ -16,41 +16,158 @@ pub fn snap_rounds(ctx: &egui::Context) {
     let ppp = ctx.pixels_per_point();
     let mut layers: Vec<LayerId> = ctx.memory(|m| m.layer_ids().collect());
     layers.push(LayerId::background());
-    let layers: Vec<(LayerId, Option<TSTransform>)> = layers.into_iter().map(|id| (id, ctx.layer_transform_to_global(id))).collect();
+    let see_active = alpha() < 1.;
+    let layers: Vec<(LayerId, Option<TSTransform>)> = layers
+        .into_iter()
+        .map(|id| (id, if see_active { ctx.layer_transform_to_global(id) } else { None }))
+        .collect();
     // Everything that needs the context is fetched here: `graphics_mut` holds its lock.
-    let see = (alpha() < 1.).then(|| (mesh_cache(ctx), ctx.viewport_rect(), SOLID.lock().unwrap().clone()));
+    let see = see_active.then(|| (mesh_cache(ctx), ctx.viewport_rect(), SOLID.lock().unwrap().clone(), alpha()));
+    let mut tess = see_active.then(|| egui::epaint::Tessellator::new(ppp, Default::default(), [1, 1], Vec::new()));
     let snap = |v: f32| (v * 64.).round() / 64.;
     ctx.graphics_mut(|g| {
         for (id, to_global) in layers {
             let Some(list) = g.get_mut(id) else { continue };
             // The solid areas are part of the page's own layer; popups over them are see-through like anywhere else.
             let on_page = id.order == Order::Background;
-            for i in 0..list.next_idx().0 {
-                list.mutate_shape(egui::layers::ShapeIdx(i), |c| {
-                    let clip = c.clip_rect;
-                    each_shape(&mut c.shape, &mut |shape| {
-                        if let Shape::Rect(s) = shape {
-                            let cr = s.corner_radius;
-                            let r = cr.nw.max(cr.ne).max(cr.sw).max(cr.se);
-                            if r != 0 && f32::from(r) * 2. + 0.5 >= s.rect.size().min_elem() {
-                                // The tessellator's own pixel rounding would undo the snap at a fractional scale, so do it first.
-                                if s.round_to_pixels != Some(false) {
-                                    s.rect = s.rect.round_to_pixels(ppp);
-                                    s.round_to_pixels = Some(false);
+            let count = list.next_idx().0;
+            let Some((prog, screen, solid, a)) = &see else {
+                for i in 0..count {
+                    list.mutate_shape(egui::layers::ShapeIdx(i), |c| {
+                        each_shape(&mut c.shape, &mut |shape| snap_rect(shape, ppp, &snap));
+                    });
+                }
+                continue;
+            };
+            let tess = tess.as_mut().unwrap();
+            let layer_solid: &[Rect] = if on_page { solid } else { &[] };
+            let mut pending: Option<(egui::layers::ShapeIdx, Rect, Rect, Mesh)> = None;
+            let flush = |list: &mut egui::layers::PaintList, pending: &mut Option<(egui::layers::ShapeIdx, Rect, Rect, Mesh)>| {
+                if let Some((idx, _raw_clip, clip, mesh)) = pending.take() {
+                    if !mesh.is_empty() {
+                        list.mutate_shape(idx, |c| {
+                            c.shape = mesh_shape(prog.clone(), clip, mesh, *a, true);
+                        });
+                    }
+                }
+            };
+            for i in 0..count {
+                let idx = egui::layers::ShapeIdx(i);
+                let mut need_flush_first = false;
+                let mut started_new: Option<(Rect, Rect, Mesh)> = None;
+                let mut is_vec = false;
+                list.mutate_shape(idx, |c| {
+                    let raw_clip = c.clip_rect;
+                    let clip = raw_clip.intersect(*screen);
+                    match &mut c.shape {
+                        Shape::Vec(_) => {
+                            need_flush_first = true;
+                            is_vec = true;
+                        }
+                        Shape::Noop => {}
+                        shape => {
+                            snap_rect(shape, ppp, &snap);
+                            let mut try_batch = false;
+                            if let Some((_, p_raw, _, ref mut p_mesh)) = pending {
+                                if p_raw == raw_clip {
+                                    if see_through_into(shape, clip, to_global, layer_solid, tess, p_mesh) {
+                                        return;
+                                    }
+                                    need_flush_first = true;
+                                } else {
+                                    need_flush_first = true;
+                                    try_batch = true;
                                 }
-                                // Size is snapped rather than `max`, so a circle stays exactly as wide as it is tall.
-                                let (min, size) = (s.rect.min, s.rect.size());
-                                s.rect = Rect::from_min_size(pos2(snap(min.x), snap(min.y)), vec2(snap(size.x), snap(size.y)));
+                            } else {
+                                try_batch = true;
+                            }
+                            if try_batch {
+                                let mut m = Mesh::default();
+                                if see_through_into(shape, clip, to_global, layer_solid, tess, &mut m) {
+                                    started_new = Some((raw_clip, clip, m));
+                                }
                             }
                         }
-                        if let Some((prog, screen, solid)) = &see {
-                            see_through(shape, clip.intersect(*screen), to_global, if on_page { solid } else { &[] }, prog, ppp);
-                        }
-                    });
+                    }
                 });
+                if need_flush_first {
+                    flush(list, &mut pending);
+                }
+                if let Some((raw_clip, clip, m)) = started_new {
+                    pending = Some((idx, raw_clip, clip, m));
+                }
+                if is_vec {
+                    list.mutate_shape(idx, |c| {
+                        let clip = c.clip_rect.intersect(*screen);
+                        snap_and_batch_vec(&mut c.shape, clip, to_global, layer_solid, prog, *a, ppp, &snap, tess);
+                    });
+                }
             }
+            flush(list, &mut pending);
         }
     });
+}
+
+fn snap_rect(shape: &mut Shape, ppp: f32, snap: &impl Fn(f32) -> f32) {
+    if let Shape::Rect(s) = shape {
+        let cr = s.corner_radius;
+        let r = cr.nw.max(cr.ne).max(cr.sw).max(cr.se);
+        if r != 0 && f32::from(r) * 2. + 0.5 >= s.rect.size().min_elem() {
+            // The tessellator's own pixel rounding would undo the snap at a fractional scale, so do it first.
+            if s.round_to_pixels != Some(false) {
+                s.rect = s.rect.round_to_pixels(ppp);
+                s.round_to_pixels = Some(false);
+            }
+            // Size is snapped rather than `max`, so a circle stays exactly as wide as it is tall.
+            let (min, size) = (s.rect.min, s.rect.size());
+            s.rect = Rect::from_min_size(pos2(snap(min.x), snap(min.y)), vec2(snap(size.x), snap(size.y)));
+        }
+    }
+}
+
+fn snap_and_batch_vec(
+    shape: &mut Shape,
+    clip: Rect,
+    to_global: Option<TSTransform>,
+    solid: &[Rect],
+    prog: &MeshCache,
+    a: f32,
+    ppp: f32,
+    snap: &impl Fn(f32) -> f32,
+    tess: &mut egui::epaint::Tessellator,
+) {
+    let Shape::Vec(v) = shape else { return };
+    let mut batch: Option<(usize, Mesh)> = None;
+    let flush = |v: &mut Vec<Shape>, batch: &mut Option<(usize, Mesh)>| {
+        if let Some((start, mesh)) = batch.take() {
+            if !mesh.is_empty() {
+                v[start] = mesh_shape(prog.clone(), clip, mesh, a, true);
+            }
+        }
+    };
+    for k in 0..v.len() {
+        if matches!(v[k], Shape::Vec(_)) {
+            flush(v, &mut batch);
+            snap_and_batch_vec(&mut v[k], clip, to_global, solid, prog, a, ppp, snap, tess);
+            continue;
+        }
+        if matches!(v[k], Shape::Noop) {
+            continue;
+        }
+        snap_rect(&mut v[k], ppp, snap);
+        if let Some((_, ref mut mesh)) = batch {
+            if see_through_into(&mut v[k], clip, to_global, solid, tess, mesh) {
+                continue;
+            }
+            flush(v, &mut batch);
+        } else {
+            let mut m = Mesh::default();
+            if see_through_into(&mut v[k], clip, to_global, solid, tess, &mut m) {
+                batch = Some((k, m));
+            }
+        }
+    }
+    flush(v, &mut batch);
 }
 
 fn each_shape(shape: &mut Shape, f: &mut impl FnMut(&mut Shape)) {
@@ -60,27 +177,34 @@ fn each_shape(shape: &mut Shape, f: &mut impl FnMut(&mut Shape)) {
     }
 }
 
-/// Redraws a surface-coloured rect, line or large circle (small ones are toggle and slider thumbs) with its alpha at the window
-/// opacity, unless it sits on solid content.
-fn see_through(shape: &mut Shape, clip: Rect, to_global: Option<TSTransform>, solid: &[Rect], prog: &MeshCache, ppp: f32) {
+/// If `shape` is a surface-coloured rect, line or large circle (small ones are toggle and slider thumbs) not sitting on solid
+/// content, tessellates it into `mesh`, replaces `shape` with `Shape::Noop`, and returns `true`.
+fn see_through_into(
+    shape: &mut Shape,
+    clip: Rect,
+    to_global: Option<TSTransform>,
+    solid: &[Rect],
+    tess: &mut egui::epaint::Tessellator,
+    mesh: &mut Mesh,
+) -> bool {
     let rect = match shape {
         Shape::Rect(s) if s.brush.is_none() && s.blur_width == 0. && is_surface(s.fill) => s.rect,
         Shape::Circle(c) if c.radius > 11. && is_surface(c.fill) => Rect::from_center_size(c.center, vec2(c.radius, c.radius) * 2.),
         Shape::LineSegment { points, stroke } if is_surface(stroke.color) => Rect::from_two_pos(points[0], points[1]),
-        _ => return,
+        _ => return false,
     };
     // Judged by what shows of it: a card scrolled half out of the player has its centre outside.
     let centre = to_global.map_or(rect, |t| t * rect).intersect(clip).center();
     if !clip.is_positive() || solid.iter().any(|r| r.contains(centre)) {
-        return;
+        return false;
     }
-    let mut mesh = Mesh::default();
-    egui::epaint::Tessellator::new(ppp, Default::default(), [1, 1], Vec::new()).tessellate_shape(std::mem::replace(shape, Shape::Noop), &mut mesh);
+    let start = mesh.vertices.len();
+    tess.tessellate_shape(std::mem::replace(shape, Shape::Noop), mesh);
     // A layer's transform moves a callback's rect, not the vertices inside it.
     if let Some(t) = to_global {
-        mesh.vertices.iter_mut().for_each(|v| v.pos = t * v.pos);
+        mesh.vertices[start..].iter_mut().for_each(|v| v.pos = t * v.pos);
     }
-    *shape = mesh_shape(prog.clone(), clip, mesh, alpha(), true);
+    true
 }
 
 // Window opacity: colours are painted as if the window were opaque (liquid glass samples them), while the framebuffer's

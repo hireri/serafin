@@ -157,6 +157,15 @@ void main() {
 struct Program {
     prog: glow::Program,
     vao: glow::VertexArray,
+    u_mode: Option<glow::UniformLocation>,
+    u_px: Option<glow::UniformLocation>,
+    u_ppp: Option<glow::UniformLocation>,
+    u_b: Option<glow::UniformLocation>,
+    u_pk: Option<glow::UniformLocation>,
+    u_col: Option<glow::UniformLocation>,
+    u_p: Option<glow::UniformLocation>,
+    u_tex: Option<glow::UniformLocation>,
+    u_tex2: Option<glow::UniformLocation>,
 }
 
 #[derive(Default)]
@@ -228,7 +237,20 @@ fn build(gl: &glow::Context) -> Result<Program, String> {
         if !ok {
             return Err(gl.get_program_info_log(prog));
         }
-        Ok(Program { prog, vao: gl.create_vertex_array()? })
+        let loc = |n: &str| gl.get_uniform_location(prog, n);
+        Ok(Program {
+            prog,
+            vao: gl.create_vertex_array()?,
+            u_mode: loc("u_mode"),
+            u_px: loc("u_px"),
+            u_ppp: loc("u_ppp"),
+            u_b: loc("u_b"),
+            u_pk: loc("u_pk"),
+            u_col: loc("u_col"),
+            u_p: loc("u_p"),
+            u_tex: loc("u_tex"),
+            u_tex2: loc("u_tex2"),
+        })
     }
 }
 
@@ -275,23 +297,25 @@ fn run_at(sh: &Shared, p: &Params, gl: &glow::Context, ppp: f32, at: [i32; 4]) {
         gl.bind_vertex_array(Some(pr.vao));
         gl.enable(glow::BLEND);
         gl.blend_func_separate(glow::ONE, glow::ONE_MINUS_SRC_ALPHA, glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
-        let loc = |n: &str| gl.get_uniform_location(pr.prog, n);
-        gl.uniform_1_i32(loc("u_mode").as_ref(), p.mode);
-        gl.uniform_2_f32(loc("u_px").as_ref(), width as f32, height as f32);
-        gl.uniform_1_f32(loc("u_ppp").as_ref(), ppp);
-        gl.uniform_1_f32_slice(loc("u_b").as_ref(), &p.bands);
-        gl.uniform_1_f32_slice(loc("u_pk").as_ref(), &p.peaks);
-        gl.uniform_4_f32(loc("u_col").as_ref(), (r * un).min(1.), (g * un).min(1.), (b * un).min(1.), a);
-        gl.uniform_4_f32(loc("u_p").as_ref(), p.p[0], p.p[1], p.p[2], 0.);
+        gl.uniform_1_i32(pr.u_mode.as_ref(), p.mode);
+        gl.uniform_2_f32(pr.u_px.as_ref(), width as f32, height as f32);
+        gl.uniform_1_f32(pr.u_ppp.as_ref(), ppp);
+        // `BLIT` and `EASE` never read `u_b` or `u_pk`.
+        if p.mode != BLIT && p.mode != EASE {
+            gl.uniform_1_f32_slice(pr.u_b.as_ref(), &p.bands);
+            gl.uniform_1_f32_slice(pr.u_pk.as_ref(), &p.peaks);
+        }
+        gl.uniform_4_f32(pr.u_col.as_ref(), (r * un).min(1.), (g * un).min(1.), (b * un).min(1.), a);
+        gl.uniform_4_f32(pr.u_p.as_ref(), p.p[0], p.p[1], p.p[2], 0.);
         if let Some(tex) = p.raw_tex {
             gl.active_texture(glow::TEXTURE0);
             gl.bind_texture(glow::TEXTURE_2D, Some(tex));
-            gl.uniform_1_i32(loc("u_tex").as_ref(), 0);
+            gl.uniform_1_i32(pr.u_tex.as_ref(), 0);
         }
         if let Some(tex) = p.raw_tex2 {
             gl.active_texture(glow::TEXTURE1);
             gl.bind_texture(glow::TEXTURE_2D, Some(tex));
-            gl.uniform_1_i32(loc("u_tex2").as_ref(), 1);
+            gl.uniform_1_i32(pr.u_tex2.as_ref(), 1);
             gl.active_texture(glow::TEXTURE0);
         }
         gl.draw_arrays(glow::TRIANGLES, 0, 3);

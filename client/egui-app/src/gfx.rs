@@ -976,10 +976,14 @@ pub fn mark(ui: &Ui) -> egui::layers::ShapeIdx {
 pub fn squish(ui: &Ui, from: egui::layers::ShapeIdx, center: Pos2, s: f32) {
     if s != 1. {
         let tf = egui::emath::TSTransform::new(center.to_vec2() * (1. - s), s);
-        ui.ctx().graphics_mut(|g| {
-            let list = g.entry(ui.layer_id());
-            list.transform_after_rounding_range(from, list.next_idx(), tf);
+        let layer = ui.layer_id();
+        let end = ui.ctx().graphics_mut(|g| {
+            let list = g.entry(layer);
+            let end = list.next_idx();
+            list.transform_after_rounding_range(from, end, tf);
+            end
         });
+        crate::glass::transform_want(ui.ctx(), layer, from.0..end.0, tf);
     }
 }
 
@@ -1915,6 +1919,57 @@ pub fn ambient_image(w: u32, h: u32, rgba: &[u8]) -> Option<ColorImage> {
     Some(ColorImage::from_rgba_premultiplied([tw, th], soft.as_raw()))
 }
 
+/// Same ambient light image as [`ambient_image`], computed directly from tightly packed YUV420p planes
+/// (BT.709 limited range) without materializing an RGBA copy of the frame.
+#[cfg_attr(any(target_os = "android", not(feature = "video")), allow(dead_code))]
+pub fn ambient_image_yuv420(w: u32, h: u32, yuv: &[u8]) -> Option<ColorImage> {
+    let (w, h) = (w as usize, h as usize);
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let y_len = w * h;
+    let (uv_w, uv_h) = (w.div_ceil(2), h.div_ceil(2));
+    let uv_len = uv_w * uv_h;
+    if yuv.len() < y_len + 2 * uv_len {
+        return None;
+    }
+    let (y_plane, rest) = yuv.split_at(y_len);
+    let (u_plane, v_plane) = rest.split_at(uv_len);
+    let (cw, ch) = (GLOW_W, ((GLOW_W * h) as f32 / w as f32).round().clamp(8., 96.) as usize);
+    let (tw, th) = (cw + 2 * GLOW_PAD, ch + 2 * GLOW_PAD);
+    let mut buf = image::RgbaImage::new(tw as u32, th as u32);
+    for y in 0..ch {
+        let (y0, y1) = (y * h / ch, ((y + 1) * h / ch).max(y * h / ch + 1));
+        for x in 0..cw {
+            let (x0, x1) = (x * w / cw, ((x + 1) * w / cw).max(x * w / cw + 1));
+            let (mut sy_sum, mut su_sum, mut sv_sum, mut n) = (0u32, 0u32, 0u32, 0u32);
+            for sy in (y0..y1).step_by(((y1 - y0) / 4).max(1)) {
+                let uy = (sy / 2) * uv_w;
+                let yy = sy * w;
+                for sx in (x0..x1).step_by(((x1 - x0) / 4).max(1)) {
+                    let uv = uy + sx / 2;
+                    sy_sum += y_plane[yy + sx] as u32;
+                    su_sum += u_plane[uv] as u32;
+                    sv_sum += v_plane[uv] as u32;
+                    n += 1;
+                }
+            }
+            let nf = n as f32;
+            let yc = 298. * (sy_sum as f32 / nf - 16.);
+            let d = su_sum as f32 / nf - 128.;
+            let e = sv_sum as f32 / nf - 128.;
+            let r = ((yc + 459. * e) / 256.).clamp(0., 255.);
+            let g = ((yc - 55. * d - 136. * e) / 256.).clamp(0., 255.);
+            let b = ((yc + 541. * d) / 256.).clamp(0., 255.);
+            let grey = 0.3 * r + 0.59 * g + 0.11 * b;
+            let c = |v: f32| ((grey + (v - grey) * 1.8) * 1.15).clamp(0., 255.) as u8;
+            buf.put_pixel((x + GLOW_PAD) as u32, (y + GLOW_PAD) as u32, image::Rgba([c(r), c(g), c(b), 255]));
+        }
+    }
+    let soft = image::imageops::blur(&buf, 4.5);
+    Some(ColorImage::from_rgba_premultiplied([tw, th], soft.as_raw()))
+}
+
 /// [`ambient_image`] of the cover at `url`, decoded once from the bytes of the one loaded for a `size` slot; `None` until it is there.
 pub fn ambient_cover(ctx: &Context, url: &str, size: egui::Vec2) -> Option<TextureId> {
     let cache = egui::Id::NULL.with("ambient-covers");
@@ -2352,15 +2407,46 @@ pub fn fill_anchor(r: Rect) -> Rect {
     Rect::from_center_size(r.center(), egui::Vec2::splat(r.width().max(r.height())))
 }
 
-/// Paints the blurred backdrop texture over `y0..y1` of `card` with alpha rising 0 -> 1, so whatever is beneath dissolves into it.
-/// UVs match [`backdrop_uv`] for the same `anchor`.
-pub fn fade_blur(painter: &Painter, tex: TextureId, card: Rect, anchor: Rect, y0: f32, y1: f32, alpha: f32) {
-    fade_blur_under(painter, tex, card, anchor, y0, y1, y1, alpha, 0.);
+/// Paints the composed backdrop `layers` over `y0..y1` of `card` with alpha rising 0 -> `alpha`, matching the exact
+/// blended backdrop behind the list during crossfades and blur <-> colour-mesh transitions.
+#[allow(clippy::too_many_arguments)]
+pub fn fade_blur_stack(painter: &Painter, layers: &[Layer], fallback: Color32, card: Rect, anchor: Rect, y0: f32, y1: f32, alpha: f32) {
+    const ROWS: usize = 6;
+    let uv = backdrop_uv(anchor, Rect::from_x_y_ranges(card.x_range(), y0.min(y1)..=y0.max(y1)));
+    let (vy0, vy1) = if y0 <= y1 { (uv.min.y, uv.max.y) } else { (uv.max.y, uv.min.y) };
+    let plain = TextureId::default();
+    for &l in layers {
+        let is_plain = l.tex == plain;
+        let mut m = if is_plain { egui::Mesh::default() } else { egui::Mesh::with_texture(l.tex) };
+        for i in 0..ROWS {
+            let f = i as f32 / (ROWS - 1) as f32;
+            let k = f * f * (3. - 2. * f) * alpha;
+            let a = k * l.share(k);
+            let y = y0 + (y1 - y0) * f;
+            let c = if is_plain { fallback.gamma_multiply(a) } else { Color32::WHITE.gamma_multiply(a) };
+            if is_plain {
+                for x in [card.min.x, card.max.x] {
+                    m.colored_vertex(egui::pos2(x, y), c);
+                }
+            } else {
+                let v = vy0 + (vy1 - vy0) * f;
+                for (x, u) in [(card.min.x, uv.min.x), (card.max.x, uv.max.x)] {
+                    m.vertices.push(egui::epaint::Vertex { pos: egui::pos2(x, y), uv: egui::pos2(u, v), color: c });
+                }
+            }
+            if i > 0 {
+                let b = (i * 2) as u32;
+                m.indices.extend([b - 2, b - 1, b + 1, b - 2, b + 1, b]);
+            }
+        }
+        painter.add(m);
+    }
 }
 
 /// [`fade_blur`] for a layer that a second fade of share `over` is painted on top of: its alpha is cut so the two stacked fades
 /// cover the cover as strongly as one (`1 - (1 - a1)(1 - a2) = a`) instead of compounding.
 /// From `y1` the layer holds its full alpha down to `hold` (pass `y1` for no hold).
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub fn fade_blur_under(painter: &Painter, tex: TextureId, card: Rect, anchor: Rect, y0: f32, y1: f32, hold: f32, alpha: f32, over: f32) {
     const ROWS: usize = 6;

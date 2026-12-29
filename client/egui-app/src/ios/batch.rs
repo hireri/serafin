@@ -9,6 +9,7 @@ pub struct Batch {
     vao: glow::VertexArray,
     vertices: glow::Buffer,
     indices: glow::Buffer,
+    program: Option<glow::Program>,
     v: Vec<Vertex>,
     i: Vec<u32>,
     /// To read a picture's one size and to draw its next.
@@ -18,7 +19,16 @@ pub struct Batch {
 
 impl Batch {
     pub unsafe fn new(gl: &glow::Context) -> Result<Batch, String> {
-        Ok(Batch { vao: gl.create_vertex_array()?, vertices: gl.create_buffer()?, indices: gl.create_buffer()?, v: vec![], i: vec![], from: gl.create_framebuffer()?, to: gl.create_framebuffer()? })
+        Ok(Batch {
+            vao: gl.create_vertex_array()?,
+            vertices: gl.create_buffer()?,
+            indices: gl.create_buffer()?,
+            program: None,
+            v: vec![],
+            i: vec![],
+            from: gl.create_framebuffer()?,
+            to: gl.create_framebuffer()?,
+        })
     }
 
     /// What `Painter::set_texture` does, but the graphics chip makes the smaller sizes of a new picture: iOS's `glGenerateMipmap`
@@ -39,7 +49,7 @@ impl Batch {
             gl.tex_image_2d(glow::TEXTURE_2D, l, glow::RGBA8 as i32, side(w, l), side(h, l), 0, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(None));
         }
         gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR_MIPMAP_LINEAR as i32);
-        let prev = std::num::NonZeroU32::new(gl.get_parameter_i32(glow::FRAMEBUFFER_BINDING) as u32).map(glow::NativeFramebuffer);
+        let prev = super::current_fbo();
         gl.disable(glow::SCISSOR_TEST);
         gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(self.from));
         gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(self.to));
@@ -59,7 +69,19 @@ impl Batch {
         let gl = painter.gl().clone();
         // With nothing to draw it still sets its shader, blending and viewport, and leaves them set.
         painter.paint_primitives(size, scale, &[]);
-        let Some(program) = std::num::NonZeroU32::new(gl.get_parameter_i32(glow::CURRENT_PROGRAM) as u32).map(glow::NativeProgram) else { return };
+        if self.program.is_none() {
+            let Some(program) = std::num::NonZeroU32::new(gl.get_parameter_i32(glow::CURRENT_PROGRAM) as u32).map(glow::NativeProgram) else { return };
+            gl.bind_vertex_array(Some(self.vao));
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.vertices));
+            gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(self.indices));
+            for (name, n, kind, at) in [("a_pos", 2, glow::FLOAT, offset_of!(Vertex, pos)), ("a_tc", 2, glow::FLOAT, offset_of!(Vertex, uv)), ("a_srgba", 4, glow::UNSIGNED_BYTE, offset_of!(Vertex, color))] {
+                if let Some(place) = gl.get_attrib_location(program, name) {
+                    gl.enable_vertex_attrib_array(place);
+                    gl.vertex_attrib_pointer_f32(place, n, kind, false, size_of::<Vertex>() as i32, at as i32);
+                }
+            }
+            self.program = Some(program);
+        }
         (self.v.clear(), self.i.clear());
         for p in prims {
             if let Primitive::Mesh(m) = &p.primitive {
@@ -73,12 +95,6 @@ impl Batch {
         gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytemuck::cast_slice(&self.v), glow::STREAM_DRAW);
         gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(self.indices));
         gl.buffer_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, bytemuck::cast_slice(&self.i), glow::STREAM_DRAW);
-        for (name, n, kind, at) in [("a_pos", 2, glow::FLOAT, offset_of!(Vertex, pos)), ("a_tc", 2, glow::FLOAT, offset_of!(Vertex, uv)), ("a_srgba", 4, glow::UNSIGNED_BYTE, offset_of!(Vertex, color))] {
-            if let Some(place) = gl.get_attrib_location(program, name) {
-                gl.enable_vertex_attrib_array(place);
-                gl.vertex_attrib_pointer_f32(place, n, kind, false, size_of::<Vertex>() as i32, at as i32);
-            }
-        }
         gl.enable(glow::SCISSOR_TEST);
         let mut from = 0;
         for p in prims {

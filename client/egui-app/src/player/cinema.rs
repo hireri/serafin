@@ -116,7 +116,7 @@ impl App {
         #[cfg(feature = "video")]
         {
             let want = Some(vid).filter(|v| !v.is_empty() && self.video_on && shape.is_some_and(|a| a > 1.2) && self.sources.can("yt", "video"));
-            if let Some((tex, a)) = self.video_frame(&ctx, want.as_deref(), self.video_h, false) {
+            if let Some((tex, a)) = self.video_frame(ui.painter(), want.as_deref(), self.video_h, false) {
                 ui.painter().rect_filled(r, 0., Color32::BLACK);
                 egui::Image::new(sized(tex.id(), 1.)).fit_to_exact_size(r.size()).paint_at(ui, fit(r, a));
             }

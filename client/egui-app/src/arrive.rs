@@ -67,7 +67,7 @@ pub fn finish(ctx: &Context) {
             if !live && k < 0.01 {
                 return false;
             }
-            ctx.graphics_mut(|g| {
+            let tf_want = ctx.graphics_mut(|g| {
                 let list = g.entry(p.layer);
                 if live {
                     p.last.clear();
@@ -80,14 +80,22 @@ pub fn finish(ctx: &Context) {
                 if k < 1. {
                     let end = list.next_idx();
                     let s = p.small + (1. - p.small) * k;
-                    list.transform_after_rounding_range(ShapeIdx(p.from.min(end.0)), end, TSTransform::new(p.origin.to_vec2() * (1. - s), s));
+                    let from = p.from.min(end.0);
+                    let tf = TSTransform::new(p.origin.to_vec2() * (1. - s), s);
+                    list.transform_after_rounding_range(ShapeIdx(from), end, tf);
                     // Solid well before it is full size, so the growth reads as the thing itself moving.
                     let a = (k * 1.5).min(1.);
                     for i in 0..end.0 {
                         list.mutate_shape(ShapeIdx(i), |c| adjust_colors(&mut c.shape, move |col| *col = col.gamma_multiply(a)));
                     }
+                    Some((from..end.0, tf))
+                } else {
+                    None
                 }
             });
+            if let Some((range, tf)) = tf_want {
+                crate::glass::transform_want(ctx, p.layer, range, tf);
+            }
             true
         });
         if moving {

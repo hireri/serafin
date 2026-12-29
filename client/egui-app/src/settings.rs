@@ -1770,10 +1770,12 @@ impl App {
         p.add(corners);
         p.rect_stroke(area, rad(ROUND), egui::Stroke::new(1.5, t.s0), egui::StrokeKind::Outside);
 
-        crate::glass::new_layer(&ctx);
+        let liquid = crate::glass::liquid_on();
+        if liquid {
+            crate::glass::new_layer(&ctx);
+        }
         let inner = area.shrink(12.);
         let dot = Rect::from_min_max(pos2(inner.max.x - 56., inner.max.y - 56.), inner.max);
-        let liquid = crate::glass::liquid_on();
         let pill = Rect::from_min_max(pos2(inner.min.x, dot.min.y), pos2(dot.min.x - 8., inner.max.y));
         let glass = |ui: &mut egui::Ui, name: &str, r: Rect, add: &dyn Fn(&mut egui::Ui, &crate::theme::Theme)| {
             if !liquid {

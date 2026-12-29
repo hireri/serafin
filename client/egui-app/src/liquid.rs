@@ -505,11 +505,14 @@ pub fn scaled<R>(ui: &mut Ui, center: Pos2, scale: f32, add: impl FnOnce(&mut Ui
     let start = ui.ctx().graphics_mut(|g| g.entry(layer).next_idx());
     let out = add(ui);
     if scale != 1. {
-        ui.ctx().graphics_mut(|g| {
+        let tf = egui::emath::TSTransform::new(center.to_vec2() * (1. - scale), scale);
+        let end = ui.ctx().graphics_mut(|g| {
             let list = g.entry(layer);
             let end = list.next_idx();
-            list.transform_range(start, end, egui::emath::TSTransform::new(center.to_vec2() * (1. - scale), scale));
+            list.transform_range(start, end, tf);
+            end
         });
+        glass::transform_want(ui.ctx(), layer, start.0..end.0, tf);
     }
     out
 }

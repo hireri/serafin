@@ -284,7 +284,7 @@ impl App {
         {
             let ctx = ui.ctx().clone();
             let want = self.song_has_video(&ctx);
-            if let Some((tex, a, vf)) = self.active_video(&ctx, want, false) {
+            if let Some((tex, a, vf)) = self.active_video(ui.painter(), want, false) {
                 if whole {
                     let vr = Rect::from_center_size(cr.center(), vec2(cr.width(), cr.width() / a));
                     ui.painter().rect_filled(cr, corners, Color32::BLACK.gamma_multiply(vf));

@@ -2566,7 +2566,7 @@ fn lyrics_idle(ui: &egui::Ui, id: egui::Id, can: bool, auto: bool) -> f32 {
 
 /// Where and how the queue view draws; shared by the desktop card and the phone player.
 #[derive(Clone, Copy)]
-pub(crate) struct QueueSlot {
+pub(crate) struct QueueSlot<'a> {
     pub body: Rect,
     pub below: Rect,
     pub op: f32,
@@ -2574,7 +2574,7 @@ pub(crate) struct QueueSlot {
     /// The card rect and the square the backdrop is anchored to (for the fading list edges).
     pub c: Rect,
     pub square: Rect,
-    pub blur: Option<egui::TextureId>,
+    pub blur: Option<(&'a [crate::gfx::Layer], Color32)>,
     /// 1 when the header holds the playing song, so a skip can slide songs through it at `ident_top`.
     pub va: f32,
     pub ident_top: f32,
@@ -2752,10 +2752,13 @@ impl App {
         let scale = pause_scale(ui.ctx(), ui.scope_id().with("pl-shrink"), !self.pl.playing);
         // A video's thumbnail is wide: with videos on, the video itself plays in the floating rect (paced by the audio playhead).
         let videos = self.sources.can("yt", "video");
+        #[cfg(feature = "video")]
         let want_vid = (open > 0.5 || ph.is_some()) && !self.im.on && (video.is_some() && videos && self.video_on || self.song_has_video(ui.ctx()));
+        #[cfg(not(feature = "video"))]
+        let want_vid = (open > 0.5 || ph.is_some()) && !self.im.on && video.is_some() && videos && self.video_on;
         let want = want_vid.then(|| self.pl.song().map(|s| s.vid.clone())).flatten().filter(|v| !v.is_empty());
         #[cfg(feature = "video")]
-        let active_vid = if self.im.on { None } else { self.active_video(ui.ctx(), want_vid, false) };
+        let active_vid = if self.im.on { None } else { self.active_video(ui.painter(), want_vid, false) };
         #[cfg(not(feature = "video"))]
         let active_vid: Option<(egui::TextureHandle, f32, f32)> = { let _ = &want; None };
         let frame = active_vid.as_ref().map(|(t, a, _)| (t.clone(), *a));
@@ -2793,8 +2796,6 @@ impl App {
         let mk = ease_in_out(ctx.calm_value(ui_id.with("pl-mesh"), listy as u8 as f32, if reduced_motion() { 0. } else { ART_FADE }));
         let meshes: Vec<_> = covers.iter().map(|(u, a)| (u.as_deref().and_then(|u| self.g.card_mesh(u, force)), *a * mk)).filter(|_| mk > 0.).collect();
         let grounds: Vec<_> = blurs.iter().copied().chain(meshes.iter().map(|(m, a)| (m.as_ref().map(|m| m.0), *a))).collect();
-        // What the lists' ends dissolve into.
-        let edge = if listy { url.as_deref().and_then(|u| self.g.card_mesh(u, force)).map(|m| m.0) } else { blur };
 
         // Ink follows the backdrop on screen (the shown cover, not one still loading). MilkDrop paints over it: light ink.
         let milk = view == PlayerView::Viz && self.opts.viz_style.max(1) == crate::viz::MILKDROP;
@@ -2924,9 +2925,9 @@ impl App {
         if fl > 0. && ph.is_none() {
             shadow(ui.painter(), cr, 12., 8, 28, (90. * fl * (1. - va)) as u8);
         }
-        // On the phone a cropped cover has no edge of its own. One hairline for them all, which comes in as the cover is framed
-        // or shrinks into the header or the mini pill, as an album's does on its way home.
-        let hairline = ph.map_or(1., |_| fl.max(va).max(1. - flight));
+        // A cropped cover dissolves into the backdrop and has no edge of its own. One hairline for them all, which comes in as
+        // the cover is framed or shrinks into the header or the mini pill, as an album's does on its way home.
+        let hairline = fl.max(va).max(1. - flight);
         // Dissolves the cover's lower half into the backdrop already painted behind it; composited as one stack so track
         // transitions never double-fade or snap, and eased across the full open animation so it never pops in at the end.
         let dis = (1. - va * 2.).max(0.) * ph.map_or(1., |p| ease_in_out(p.e.clamp(0., 1.)));
@@ -2956,7 +2957,7 @@ impl App {
         } else {
             crate::gfx::paint_covers(ui, &stack_covers, vid, cr, cr_corners, tint, fade);
         }
-        if url.is_some() {
+        if url.is_some() && hairline > 0.001 {
             crate::gfx::glint(ui, cr, cr_corners, tint.gamma_multiply(hairline));
         }
         #[cfg(feature = "video")]
@@ -2969,16 +2970,6 @@ impl App {
         if let Some(u) = self.pl.next_song().and_then(|s| s.thumbnail.as_deref()) {
             preload_cover(ui.ctx(), u, square.size());
             let _ = self.g.card_backdrop(ui.ctx(), u, force);
-        }
-        if liquid_card && !framed && dis > 0. {
-            // The cover ends in the solid backdrop, which thins out to the glass below it.
-            let r = Rect::from_min_max(pos2(c.min.x, cr.max.y), pos2(c.max.x, (cr.max.y + 170.).min(c.max.y - 20.)));
-            let all = backdrop_uv(square, c);
-            let v = |y: f32| lerp(all.min.y..=all.max.y, (y - c.min.y) / c.height());
-            let uv = Rect::from_min_max(pos2(all.min.x, v(r.min.y)), pos2(all.max.x, v(r.max.y)));
-            for l in layers.into_iter().filter(|l| r.is_positive() && l.tex != plain) {
-                ui.painter().add(crate::gfx::faded(l.tex, r, uv, |m| Color32::WHITE.gamma_multiply(m * dis * l.share(m * dis))));
-            }
         }
         if let (Some(p), false) = (ph, framed) {
             // Keeps the status bar readable over a bright full-bleed cover, easing smoothly across the open animation.
@@ -3090,10 +3081,10 @@ impl App {
         // Spread across the width like the mode row below, so resizing the player keeps them evenly spaced.
         let tr_x = [x0 + w * 0.15, x0 + w * 0.5, x0 + w * 0.85];
         let buffering = pl.buffering();
-        if crate::glass::liquid_on() {
+        let glass_buttons = self.opts.player_glass_buttons && crate::glass::liquid_on();
+        if glass_buttons || (ph.is_none() && crate::glass::liquid_on()) {
             crate::glass::new_layer(ui.ctx());
         }
-        let glass_buttons = self.opts.player_glass_buttons && crate::glass::liquid_on();
         if glass_buttons {
             let alpha = ui.opacity();
             let side_sz = s(44., 64.);
@@ -3622,8 +3613,14 @@ impl App {
                     crate::viz::draw(&p, viz_style, area, &lv, it.tx.gamma_multiply(op));
                 }
             }
-            PlayerView::Lyrics => self.lyrics_view(ui, body, below, it, op, 1., false, edge.map(|b| (b, c, square))),
-            PlayerView::Queue => self.queue_view(ui, &QueueSlot { body, below, op, it, c, square, blur: edge, va, ident_top, phone }, &mut pending_menu, &mut pending_save),
+            PlayerView::Lyrics => {
+                let edge = layers.iter().any(|l| l.tex != plain).then_some((layers.as_slice(), t.s1, c, square));
+                self.lyrics_view(ui, body, below, it, op, 1., false, edge);
+            }
+            PlayerView::Queue => {
+                let edge = layers.iter().any(|l| l.tex != plain).then_some((layers.as_slice(), t.s1));
+                self.queue_view(ui, &QueueSlot { body, below, op, it, c, square, blur: edge, va, ident_top, phone }, &mut pending_menu, &mut pending_save);
+            }
         }
         if !empty {
             // The info cards take the app theme; over a bright backdrop they need the card's light one.
@@ -3689,7 +3686,7 @@ impl App {
     }
 
     /// The queue (Next up / History tabs, reorder, remove, autoplay) in `q.body`. Rows and headings keep their desktop sizes.
-    pub(crate) fn queue_view(&mut self, ui: &mut egui::Ui, q: &QueueSlot, pending_menu: &mut Option<(egui::Pos2, Target)>, pending_save: &mut Option<(egui::Pos2, Vec<Track>)>) {
+    pub(crate) fn queue_view(&mut self, ui: &mut egui::Ui, q: &QueueSlot<'_>, pending_menu: &mut Option<(egui::Pos2, Target)>, pending_save: &mut Option<(egui::Pos2, Vec<Track>)>) {
         let QueueSlot { body, below, op, it, c, square, blur, va, ident_top, phone } = *q;
         let (x0, x1) = (body.min.x, body.max.x);
         let w = x1 - x0;
@@ -4108,12 +4105,12 @@ impl App {
         if blur.is_some() && fades_itself() {
             let (above, below) = (pl.qscroll > 0.5, pl.qscroll < max_scroll - 0.5);
             fade_edges(ui, painted, list, [if above { 32. } else { 0. }, if below { 40. } else { 0. }]);
-        } else if let Some(tex) = blur {
+        } else if let Some((layers, fallback)) = blur {
             if pl.qscroll > 0.5 {
-                fade_blur(&lp, tex, c, square, list.min.y + 32., list.min.y, op);
+                fade_blur_stack(&lp, layers, fallback, c, square, list.min.y + 32., list.min.y, op);
             }
             if pl.qscroll < max_scroll - 0.5 {
-                fade_blur(&lp, tex, c, square, list.max.y - 40., list.max.y, op);
+                fade_blur_stack(&lp, layers, fallback, c, square, list.max.y - 40., list.max.y, op);
             }
         }
         if save {
@@ -4178,7 +4175,7 @@ impl App {
     }
 
     /// Synced lyrics in `body`; `size` scales the text, `full` (the fullscreen view) holds the playing line mid-column with no footer, and `fade` is the (backdrop, card, anchor) the edges dissolve into.
-    pub(crate) fn lyrics_view(&mut self, ui: &mut egui::Ui, body: Rect, below: Rect, it: Theme, op: f32, size: f32, full: bool, fade: Option<(egui::TextureId, Rect, Rect)>) {
+    pub(crate) fn lyrics_view(&mut self, ui: &mut egui::Ui, body: Rect, below: Rect, it: Theme, op: f32, size: f32, full: bool, fade: Option<(&[crate::gfx::Layer], Color32, Rect, Rect)>) {
         let (x0, x1) = (body.min.x, body.max.x);
         let w = x1 - x0;
         let p = ui.painter().clone();
@@ -4458,11 +4455,11 @@ impl App {
                 // Over a cover there is no backdrop to dissolve into, so the lines themselves fade at the edges.
                 let d = area.height() * 0.12;
                 crate::gfx::fade_content(ui, first, area.expand2(vec2(GLOW_ROOM, 0.)), [d, d, 0., 0.], [1.; 4]);
-            } else if let Some((tex, c, anchor)) = fade {
-                        let depth = if full { area.height() * 0.18 } else { 28. };
+            } else if let Some((layers, fallback, c, anchor)) = fade {
+                let depth = if full { area.height() * 0.18 } else { 28. };
                 let fp = p.with_clip_rect(below.intersect(p.clip_rect()));
-                fade_blur(&fp, tex, c, anchor, area.min.y + depth, area.min.y, 1.);
-                fade_blur(&fp, tex, c, anchor, area.max.y - depth, area.max.y, 1.);
+                fade_blur_stack(&fp, layers, fallback, c, anchor, area.min.y + depth, area.min.y, 1.);
+                fade_blur_stack(&fp, layers, fallback, c, anchor, area.max.y - depth, area.max.y, 1.);
             }
             if let Some(r) = btn {
                 // A bigger target than the pill, so a near miss doesn't seek to the line behind it.

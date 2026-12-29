@@ -620,9 +620,12 @@ impl App {
         let song_wide = is_wide(url.as_deref().and_then(thumb_aspect)).is_some();
         let thumb_wide = is_wide(self.im.art.top().and_then(thumb_aspect));
         let videos = self.sources.can("yt", "video") && cfg!(feature = "video");
-        let want_vid = self.im.on && self.song_has_video(&ctx);
         #[cfg(feature = "video")]
-        let active_vid = self.active_video(&ctx, want_vid, youtube);
+        let want_vid = self.im.on && self.song_has_video(&ctx);
+        #[cfg(not(feature = "video"))]
+        let want_vid = false;
+        #[cfg(feature = "video")]
+        let active_vid = self.active_video(&p, want_vid, youtube);
         #[cfg(not(feature = "video"))]
         let active_vid: Option<(egui::TextureHandle, f32, f32)> = { let _ = want_vid; None };
         let frame = active_vid.as_ref().map(|(t, a, _)| (t.clone(), *a));
@@ -856,7 +859,8 @@ impl App {
                 touch_scroll(ui, body, "im-lyr-drag");
                 let mut region = App::region(ui, clip);
                 region.set_opacity(t * la);
-                let edge = cur.filter(|_| !youtube && vk == 0.).map(|tex| (tex, full, fill_anchor(full)));
+                let edge_layers = cur.filter(|_| !youtube && vk == 0.).map(|tex| crate::gfx::stack([(tex, 1.)]));
+                let edge = edge_layers.as_deref().map(|ls| (ls, Color32::TRANSPARENT, full, fill_anchor(full)));
                 self.im.swap_lyrics(&mut self.pl);
                 self.lyrics_view(&mut region, body, clip, th, t * la, size, true, edge);
                 self.im.swap_lyrics(&mut self.pl);

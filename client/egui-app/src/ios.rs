@@ -87,11 +87,20 @@ type Obj = Retained<AnyObject>;
 
 /// iOS has no framebuffer 0. Whoever binds 0 means the screen, so they get the canvas that is copied there.
 static CANVAS: AtomicU32 = AtomicU32::new(0);
+static DRAW_FBO: AtomicU32 = AtomicU32::new(0);
 static BIND: OnceLock<unsafe extern "system" fn(u32, u32)> = OnceLock::new();
 unsafe extern "system" fn bind_framebuffer(target: u32, fbo: u32) {
-    if let Some(f) = BIND.get() {
-        f(target, if fbo == 0 { CANVAS.load(Relaxed) } else { fbo });
+    let real = if fbo == 0 { CANVAS.load(Relaxed) } else { fbo };
+    if target == glow::FRAMEBUFFER || target == glow::DRAW_FRAMEBUFFER {
+        DRAW_FBO.store(real, Relaxed);
     }
+    if let Some(f) = BIND.get() {
+        f(target, real);
+    }
+}
+
+pub(crate) fn current_fbo() -> Option<glow::Framebuffer> {
+    std::num::NonZeroU32::new(DRAW_FBO.load(Relaxed)).map(glow::NativeFramebuffer)
 }
 
 unsafe fn gl_symbol(name: &CStr) -> *const c_void {
