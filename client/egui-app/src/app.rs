@@ -9,7 +9,7 @@ use crate::tip::Tip;
 use crate::audio;
 use crate::gfx::*;
 use crate::library::{LibItem, LibSort, LibView};
-use crate::data::{Data, Item, RadioSeed, State, Track};
+use crate::data::{Data, Item, Origin, RadioSeed, State, Track};
 use std::sync::Arc;
 use crate::media::{Cmd, Media};
 use crate::player::Player;
@@ -363,6 +363,7 @@ pub(crate) struct Prefs {
     /// The queue, current index and playhead, kept only while `opts.restore_queue` is on.
     queue: Vec<crate::data::Track>,
     queue_cur: usize,
+    queue_from: Option<Origin>,
     played: Vec<Track>,
     queue_pos: f32,
     /// Lyrics provider chosen per song (`data::song_key`).
@@ -373,7 +374,7 @@ pub(crate) struct Prefs {
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { onboarded: true, lib_open: true, player_open: true, lib_w: LIB_OPEN, player_w: PLAYER_W, lib_sort: LibSort::Recents, lib_view: LibView::List, view: PlayerView::Art, volume: if cfg!(any(target_os = "android", target_os = "ios")) { 1.0 } else { 0.7 }, opts: Opts::default(), recents: Vec::new(), pin_flipped: Vec::new(), lib_played: Vec::new(), shuffle: false, repeat: 0, guest: String::new(), me: Default::default(), party: None, queue: Vec::new(), queue_cur: 0, played: Vec::new(), queue_pos: 0., lyr_pick: Default::default(), tone: None }
+        Prefs { onboarded: true, lib_open: true, player_open: true, lib_w: LIB_OPEN, player_w: PLAYER_W, lib_sort: LibSort::Recents, lib_view: LibView::List, view: PlayerView::Art, volume: if cfg!(any(target_os = "android", target_os = "ios")) { 1.0 } else { 0.7 }, opts: Opts::default(), recents: Vec::new(), pin_flipped: Vec::new(), lib_played: Vec::new(), shuffle: false, repeat: 0, guest: String::new(), me: Default::default(), party: None, queue: Vec::new(), queue_cur: 0, queue_from: None, played: Vec::new(), queue_pos: 0., lyr_pick: Default::default(), tone: None }
     }
 }
 
@@ -478,6 +479,7 @@ impl App {
         if prefs.opts.restore_queue {
             pl.restore(&prefs.queue, prefs.queue_cur, prefs.queue_pos);
             pl.restore_played(&prefs.played);
+            pl.from = prefs.queue_from.clone();
         }
         if prefs.opts.remember_modes {
             (pl.shuffle, pl.repeat) = (prefs.shuffle, prefs.repeat);
@@ -1516,6 +1518,69 @@ impl App {
         self.open(Route::Artist, Some(("artists", id.to_string())));
     }
 
+    /// What playing from the open page is called; `None` where there is nothing to name (the home feed, a single's own page).
+    pub(crate) fn origin_here(&self, ctx: &Context) -> Option<Origin> {
+        if crate::phone::is_phone() && self.phone.dock.searching {
+            return Some(Origin::new("search", "", "search"));
+        }
+        let name = |id: &str| self.data.detail(ctx, "artists", id).ready().map(|d| d.item.title.clone());
+        Some(match (self.route, &self.sel) {
+            (Route::Album | Route::Artist, Some((kind, id))) if *kind != "song" => Origin::new(kind, id.clone(), self.data.detail(ctx, kind, id).ready()?.item.title.clone()),
+            (Route::Discography, Some((_, id))) => Origin::new("discography", id.clone(), format!("{}'s releases", name(id)?)),
+            (Route::LibraryTracks, Some((_, id))) => Origin::new("library", id.clone(), format!("liked songs by {}", name(id)?)),
+            (Route::Local, Some((kind @ "local-album", id))) => Origin::new(kind, id.clone(), crate::local::index().albums.iter().find(|a| a.id == *id)?.title.clone()),
+            (Route::Local, Some((kind @ "local-artist", id))) => Origin::new(kind, id.clone(), id.clone()),
+            (Route::Local, _) => Origin::new("local-songs", "", "Local Music"),
+            (Route::Downloads, _) => Origin::new("downloads", "", "Offline listening"),
+            (Route::History, _) => Origin::new("history", "", "History"),
+            (Route::Search, _) => Origin::new("search", "", "search"),
+            (Route::Shelf, Some((_, title))) => Origin::new("shelf", title.clone(), title.clone()),
+            _ => return None,
+        })
+    }
+
+    /// Whether the open page is what's playing: its queue, or on a page with nothing to name, one of its songs.
+    pub(crate) fn page_playing(&self, ctx: &Context, tracks: &[Track]) -> bool {
+        match self.origin_here(ctx) {
+            Some(here) => self.pl.playing_from() == Some(&here),
+            None => tracks.iter().any(|x| self.pl.is_current(x)),
+        }
+    }
+
+    /// Follows the player's top row: to the party, or to the page the queue was started from.
+    pub(crate) fn open_from(&mut self, ctx: &Context) {
+        match self.pl.from_label().map(|l| l.2) {
+            Some(crate::player::FromTap::Party) if crate::phone::is_phone() => crate::phone::party_ui::open_room_sheet(self),
+            Some(crate::player::FromTap::Party) => self.party_open = Some(ctx.input(|i| i.time)),
+            Some(crate::player::FromTap::Origin) => {
+                if let Some(o) = self.pl.from.clone() {
+                    self.open_origin(&o);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Goes to the page the queue was started from.
+    pub(crate) fn open_origin(&mut self, o: &Origin) {
+        let (route, kind) = match o.kind.as_str() {
+            "albums" => (Route::Album, "albums"),
+            "playlists" => (Route::Album, "playlists"),
+            "spotify" => (Route::Album, "spotify"),
+            "artists" => (Route::Artist, "artists"),
+            "discography" => (Route::Discography, "discography"),
+            "library" => (Route::LibraryTracks, "library"),
+            "local-album" => (Route::Local, "local-album"),
+            "local-artist" => (Route::Local, "local-artist"),
+            "local-songs" => (Route::Local, "local-songs"),
+            "shelf" => (Route::Shelf, "shelf"),
+            "downloads" => return self.go(Route::Downloads),
+            "history" => return self.go(Route::History),
+            _ => return,
+        };
+        self.open(route, Some((kind, o.id.clone())));
+    }
+
     /// Opens `seed`'s radio as a playlist page; nothing starts playing.
     fn start_radio(&mut self, ctx: &Context, seed: RadioSeed) {
         let title = format!("{} Radio", seed.title);
@@ -1609,7 +1674,7 @@ impl App {
         }
         match rx.try_recv() {
             Ok(Ok(songs)) if !*started => {
-                self.pl.play_tracks(ctx, &songs, 0, true);
+                self.pl.play_tracks(ctx, &songs, 0, true, Some(Origin::new("shuffle", "", "your library")));
                 (*starts, *started) = (self.pl.starts, true);
             }
             Ok(Ok(songs)) => self.pl.append_auto(&songs),
@@ -1633,16 +1698,16 @@ impl App {
         let Some((kind, id)) = self.want_play.clone() else { return };
         let d = self.data.detail(ctx, kind, &id);
         let state = match &*d.lock() {
-            State::Ready(p) => Ok(p.songs()),
+            State::Ready(p) => Ok((p.songs(), p.item.title.clone())),
             State::Failed(e) => Err(Some(e.clone())),
             _ => Err(None),
         };
         match state {
-            Ok(songs) => {
+            Ok((songs, title)) => {
                 if songs.is_empty() {
                     crate::toast::error("Nothing to play here");
                 } else {
-                    self.pl.play_tracks(ctx, &songs, 0, false);
+                    self.pl.play_tracks(ctx, &songs, 0, false, Some(Origin::new(kind, id, title)));
                 }
                 self.want_play = None;
             }
@@ -1861,7 +1926,7 @@ impl App {
 
     /// Backfills missing artist/album ids on a YouTube song (from a party or a resumed queue); retries automatically after transient failures.
     fn fill_current_song(&mut self, ctx: &Context) {
-        let Some(vid) = self.pl.song().filter(|s| s.source() == "yt" && !s.vid().is_empty() && s.artist_id.is_none() && self.pl.off_of(s).is_none()).map(|s| s.vid().to_string()) else {
+        let Some(vid) = self.pl.song().filter(|s| s.source() == "yt" && !s.vid().is_empty() && (s.artist_id.is_none() || s.credits().iter().any(|c| c.1.is_none())) && self.pl.off_of(s).is_none()).map(|s| s.vid().to_string()) else {
             return;
         };
         if self.filled_song == vid {
@@ -2007,8 +2072,15 @@ impl App {
                 self.custom.as_ref().map_or(base, |c| base.custom(c))
             }
         };
+        // Custom colours are taken as written.
+        let t = if self.opts.colours == Colours::Custom { t } else { self.mute(t) };
         if dark && self.opts.pure_black { t.pure_black() } else { t }
     }
+
+    pub(crate) fn mute(&self, t: Theme) -> Theme {
+        if self.opts.muted { t.muted() } else { t }
+    }
+
 
     /// The hue and chroma of the colour picked for the app, which ambient light then takes too; `None` while colours follow the artwork.
     pub(crate) fn accent_tone(&self) -> Option<(f32, f32)> {
@@ -2100,6 +2172,9 @@ impl App {
         if bare(Key::Space) {
             self.pl.toggle(ctx);
         }
+        if hit(ctrl, Key::Z) {
+            self.pl.undo_last();
+        }
         if hit(ctrl, Key::ArrowRight) {
             self.pl.next(ctx);
         }
@@ -2190,7 +2265,7 @@ impl App {
     pub(crate) fn prefs(&self) -> Prefs {
         let (queue, queue_cur) = if self.opts.restore_queue { self.pl.snapshot() } else { Default::default() };
         let played = if self.opts.restore_queue { self.pl.played_tracks() } else { Vec::new() };
-        Prefs { onboarded: !self.in_setup(), lib_open: self.lib_open || self.narrow.auto[0], player_open: self.player_open || self.narrow.auto[1], lib_w: self.lib_pref, player_w: self.player_pref, lib_sort: self.lib_sort, lib_view: self.lib_view, view: self.view, volume: self.devs.saved_volume.unwrap_or(self.volume), opts: self.opts.clone(), recents: self.recents.clone(), pin_flipped: self.pin_flipped.clone(), lib_played: self.lib_played.clone(), shuffle: self.opts.remember_modes && self.pl.shuffle, repeat: if self.opts.remember_modes { self.pl.repeat } else { 0 }, guest: self.guest.clone(), me: self.me.clone(), party: self.party.saved(), queue, queue_cur, played, queue_pos: self.pl.pos, lyr_pick: self.pl.lyr_pick.clone(), tone: self.art_tone.flatten() }
+        Prefs { onboarded: !self.in_setup(), lib_open: self.lib_open || self.narrow.auto[0], player_open: self.player_open || self.narrow.auto[1], lib_w: self.lib_pref, player_w: self.player_pref, lib_sort: self.lib_sort, lib_view: self.lib_view, view: self.view, volume: self.devs.saved_volume.unwrap_or(self.volume), opts: self.opts.clone(), recents: self.recents.clone(), pin_flipped: self.pin_flipped.clone(), lib_played: self.lib_played.clone(), shuffle: self.opts.remember_modes && self.pl.shuffle, repeat: if self.opts.remember_modes { self.pl.repeat } else { 0 }, guest: self.guest.clone(), me: self.me.clone(), party: self.party.saved(), queue, queue_cur, queue_from: self.pl.from.clone(), played, queue_pos: self.pl.pos, lyr_pick: self.pl.lyr_pick.clone(), tone: self.art_tone.flatten() }
     }
 }
 

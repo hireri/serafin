@@ -18,6 +18,8 @@ macro_rules! icon {
 }
 
 const ICONS: &[(&str, &[u8])] = &[
+    // The queue artwork under its own name, so a held sort button is not called "Queue".
+    ("bytes://icons/sort.svg", include_bytes!("../assets/icons/que.svg")),
     ("bytes://icons/b-sliders.svg", include_bytes!("../assets/icons/b-sliders.svg")),
     ("bytes://icons/b-look.svg", include_bytes!("../assets/icons/b-look.svg")),
     ("bytes://icons/b-song.svg", include_bytes!("../assets/icons/b-song.svg")),
@@ -826,6 +828,7 @@ fn icon_label(uri: &str) -> Option<&'static str> {
         "back" => "Back",
         "more" => "More options",
         "search" => "Search",
+        "sort" => "Sort",
         "que" | "quef" | "quetile" => "Queue",
         "lyr" | "lyrtile" => "Lyrics",
         "shuf" => "Shuffle",
@@ -1490,6 +1493,62 @@ pub fn banner_broken(ctx: &Context, url: &str, size: egui::Vec2) -> bool {
 
 /// Paints the cover at `url` centre-cropped to fill `rect` (never stretched). Nothing paints until a cover for it has loaded;
 /// one that kept its slot waiting comes into focus.
+/// Paints a crossfading stack of covers (oldest to newest, `(url, alpha)`) and an optional video frame `(tex, aspect, alpha)`
+/// into `rect` as a single composited [`stack`]. When `fade` is `Some((depth, strength))` (top, bottom, left, right), the
+/// whole stack is faded as one picture toward those edges—no double-alpha bleed or snap during track transitions.
+pub fn paint_covers(
+    ui: &mut Ui,
+    covers: &[(&str, f32)],
+    video: Option<(TextureId, f32, f32)>,
+    rect: Rect,
+    corners: CornerRadius,
+    tint: Color32,
+    fade: Option<([f32; 4], [f32; 4])>,
+) -> f32 {
+    let rect_aspect = rect.width() / rect.height().max(1.);
+    let mut entries: Vec<(TextureId, f32)> = Vec::new();
+    let mut uvs: Vec<(TextureId, Rect)> = Vec::new();
+    let mut seen = 0.0f32;
+    for &(url, a) in covers {
+        if a <= 0. {
+            continue;
+        }
+        let (Some((aspect, layers)), _) = cover_layers(ui.ctx(), url, rect.size()) else { continue };
+        let uv = crop_uv(aspect, rect_aspect);
+        for (tex, la) in layers {
+            let eff = la * a;
+            if eff > 0. {
+                seen = seen.max(eff);
+                entries.push((tex, eff));
+                uvs.push((tex, uv));
+            }
+        }
+    }
+    if let Some((tex, aspect, vf)) = video.filter(|v| v.2 > 0.) {
+        seen = seen.max(vf);
+        entries.push((tex, vf));
+        uvs.push((tex, crop_uv(aspect, rect_aspect)));
+    }
+    if entries.is_empty() {
+        return 0.;
+    }
+    let look = |tex: TextureId| {
+        let uv = uvs.iter().rfind(|(t, _)| *t == tex).map_or(Rect::from_min_max(egui::pos2(0., 0.), egui::pos2(1., 1.)), |(_, u)| *u);
+        (uv, Color32::WHITE)
+    };
+    let stacked = stack(entries);
+    if let Some((depth, strength)) = fade.filter(|(_, s)| s.iter().any(|&v| v > 0.01)) {
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+        child.set_clip_rect(rect.intersect(ui.clip_rect()));
+        let start = child.ctx().graphics(|g| g.get(child.layer_id()).map_or(0, |l| l.next_idx().0));
+        paint_stack(&child, rect, corners, tint, stacked, look);
+        fade_content(&child, start, rect, depth, strength);
+    } else {
+        paint_stack(ui, rect, corners, tint, stacked, look);
+    }
+    seen
+}
+
 pub fn paint_cover(ui: &Ui, url: &str, rect: Rect, corners: CornerRadius, tint: Color32) {
     let (Some((aspect, layers)), _) = cover_layers(ui.ctx(), url, rect.size()) else { return };
     let uv = crop_uv(aspect, rect.width() / rect.height());

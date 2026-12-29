@@ -573,12 +573,13 @@ impl App {
         // The first shelf of squares to loop as the mosaic (never the first shelf on the page) and the first of songs for the rows.
         let mosaic = rest.iter().skip(1).position(|s| s.items.iter().filter(|i| i.r#type != "song" && i.r#type != "artist" && !crate::live::is_wide_item(i)).count() >= 8).map(|i| i + 1);
         let jump = rest.iter().position(|s| s.items.iter().filter(|i| i.r#type == "song").count() >= 3 && kind.is_empty());
+        let lit = lead.as_ref().and_then(|l| l.0.thumbnail.clone()).or_else(|| secs.unwrap_or_default().iter().flat_map(|s| &s.items).find_map(|i| i.thumbnail.clone()));
+        let sky = super::layout::screen(ui.ctx()).intersect(Rect::everything_right_of(super::layout::bleed(ui.ctx(), rect).min.x)).intersect(Rect::everything_left_of(rect.max.x));
+        // Painted before `scroll::pre` so overscroll bounce (`scroll::post`) doesn't clip it to `rect` and chop the status bar.
+        self.page_light(ui, None, sky, sky.min.y - self.phone.home_off, lit.as_deref());
         let (area, pend) = super::scroll::pre(ui, ("phone-home", self.home_chip), dev_scroll(ScrollArea::vertical().id_salt(("phone-home", self.home_chip)).auto_shrink(false).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)), false, pr.grabbing);
         let po = area.show(&mut super::layout::page_region(ui, rect), |ui| {
             ui.spacing_mut().item_spacing = vec2(0., 0.);
-            let lit = lead.as_ref().and_then(|l| l.0.thumbnail.clone()).or_else(|| secs.unwrap_or_default().iter().flat_map(|s| &s.items).find_map(|i| i.thumbnail.clone()));
-            let sky = super::layout::screen(ui.ctx()).intersect(Rect::everything_right_of(super::layout::bleed(ui.ctx(), rect).min.x)).intersect(Rect::everything_left_of(rect.max.x));
-            self.page_light(ui, None, sky, sky.min.y + ui.cursor().min.y - rect.min.y, lit.as_deref());
             let (from, y) = (mark(ui), ui.cursor().min.y);
             self.phone_home_head(ui, rect, user.as_ref());
             crate::onboarding::settle(ui, from, Rect::from_x_y_ranges(rect.x_range(), y..=ui.cursor().min.y));

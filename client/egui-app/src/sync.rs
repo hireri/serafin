@@ -144,6 +144,9 @@ pub struct Who {
 /// the current song's place in it, which is what a `jump` names. `pos_ms` was true at `at_ms` (sender's epoch time).
 #[derive(Serialize, Deserialize, Clone, Default)]
 pub struct Now {
+    /// The page the sender's queue was started from.
+    #[serde(default)]
+    pub from: Option<crate::data::Origin>,
     pub track: Option<Track>,
     pub queue: Vec<Track>,
     pub cur_index: usize,

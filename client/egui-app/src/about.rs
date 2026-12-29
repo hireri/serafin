@@ -28,6 +28,7 @@ impl App {
             _ => None,
         };
         let name = info.map_or(artist.split(", ").next().unwrap_or(""), |d| d.item.title.as_str());
+        let origin = artist_id.clone().map(|id| crate::data::Origin::new("artists", id, name));
 
         // Bio shows four rows until expanded; "Show more" only when the full text is longer than that.
         let expanded_key = Id::unique(("bio", artist_id.as_deref().unwrap_or("")));
@@ -47,9 +48,8 @@ impl App {
         let about_h = actions_y + 35. + 16.;
 
         let mut credits: Vec<(String, &str, Option<(&'static str, String)>)> = vec![];
-        for (i, a) in artist.split(", ").filter(|a| !a.is_empty()).enumerate() {
-            let target = if i == 0 { artist_id.clone().map(|id| ("artists", id)) } else { None };
-            credits.push((a.to_string(), if i == 0 { "Artist" } else { "Featured artist" }, target));
+        for (i, (a, id)) in self.pl.song().map(|s| s.credits()).unwrap_or_default().into_iter().enumerate() {
+            credits.push((a, if i == 0 { "Artist" } else { "Featured artist" }, id.map(|id| ("artists", id))));
         }
         if !album.is_empty() {
             credits.push((album.clone(), "Album", album_id.clone().map(|id| ("albums", id))));
@@ -188,7 +188,7 @@ impl App {
                     self.data.subscribe(ui.ctx(), ar, ch, !subscribed);
                 }
             }
-            Some("shuffle") => self.pl.play_tracks(ui.ctx(), &shuffle, 0, true),
+            Some("shuffle") => self.pl.play_tracks(ui.ctx(), &shuffle, 0, true, origin),
             Some("view") => {
                 if let Some(id) = artist_id.as_deref() {
                     self.open_artist(id);

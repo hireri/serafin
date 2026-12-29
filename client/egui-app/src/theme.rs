@@ -131,6 +131,12 @@ impl Theme {
         t
     }
 
+    /// Neutral surfaces and text; only the accent keeps its colour.
+    pub fn muted(self) -> Self {
+        let grey = Theme::new(0., 0., 0., self.dark);
+        Theme { hue: self.hue, ax: self.ax, on_ax: self.on_ax, axc: self.axc, ..grey }
+    }
+
     /// Window and sidebar go true black (OLED); panels and hover keep their tonal steps.
     pub fn pure_black(mut self) -> Self {
         self.s0 = Color32::BLACK;
@@ -242,6 +248,23 @@ mod tests {
             let back = oklch(l, (a * a + b * b).sqrt(), b.atan2(a).to_degrees());
             let d = |x: u8, y: u8| (x as i32 - y as i32).abs();
             assert!(d(back.r(), rgb[0]) <= 1 && d(back.g(), rgb[1]) <= 1 && d(back.b(), rgb[2]) <= 1, "{rgb:?} -> {back:?}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod muted_tests {
+    use super::*;
+
+    #[test]
+    fn muting_greys_everything_but_the_accent() {
+        for dark in [true, false] {
+            let t = Theme::tinted((250., 0.1), dark);
+            let m = t.muted();
+            for c in [m.s0, m.s1, m.s2, m.s3, m.tx, m.tm, m.tf] {
+                assert!(c.r().abs_diff(c.g()) <= 1 && c.g().abs_diff(c.b()) <= 1, "{c:?}");
+            }
+            assert_eq!((m.ax, m.on_ax, m.axc), (t.ax, t.on_ax, t.axc));
         }
     }
 }

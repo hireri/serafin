@@ -124,6 +124,8 @@ pub struct Opts {
     pub artist_banner: bool,
     /// Dark mode only: pure black window and sidebar.
     pub pure_black: bool,
+    /// Grey surfaces and text, colour only in the accents.
+    pub muted: bool,
     /// Scale each track toward the loudness target using the loudness YouTube reports.
     pub normalize: bool,
     /// Android: the expanded player's volume slider controls app volume instead of device media volume.
@@ -249,13 +251,11 @@ pub struct Opts {
     pub player_glass_buttons: bool,
     /// How often each of `OFTEN` is changed, decaying; this device's own.
     pub often: std::collections::BTreeMap<String, f32>,
-    /// 2: a sideways tablet opens the player docked ("Always dock"). Anything else: the touch player (1 was a layout since removed).
-    pub phone_player_style: u8,
 }
 
 impl Default for Opts {
     fn default() -> Self {
-        Opts { compact: false, hide_off: false, home_layout: 0, tint: true, mode: 0, colours: Colours::Artwork, custom: false, auto_theme: true, accent: 0, spotify_direct: false, spotify_connect: false, crossfade: 0, gapless: true, endless: true, video: true, video_h: VIDEO_HEIGHTS[0], pip: true, discord: true, discord_paused: false, discord_party: true, discord_join: false, discord_type: 0, discord_status: 0, discord_link: 0, discord_link2: 0, party_auto_accept: false, party_auto_sync: true, party_fallback: true, notify_requests: true, notify_people: true, notify_ended: true, notify_background: true, cache_mb: 512, local_dirs: Vec::new(), local_seeded: false, shuffle_local: false, hide_explicit: false, hide_video: false, show_bio: true, show_subs: true, show_monthly: true, artist_banner: true, stripes: true, pure_black: false, normalize: true, independent_volume: false, font: String::new(), romaji: false, lyrics_best: true, lyrics_size: 100, lyrics_center: false, lyrics_follow: true, lyrics_tap_seek: true, reduce_motion: false, close_tray: true, start_minimized: false, autostart: false, seek_step: 5, vol_step: 5, no_dupes: true, add_top: false, keep_search: true, ui_scale: 100, opacity: 100, scroll_speed: 100, target_lufs: -14, eq: Default::default(), eq_tone: Default::default(), eq_mode: None, eq_presets: Vec::new(), remember_modes: true, sleep_fade: false, sleep_extend: true, sleep_auto: false, sleep_at: 23 * 60, sleep_wk: false, sleep_at_wk: 24 * 60 - 30, sleep_log: Vec::new(), sleep_told: 0, progressive_seek: false, image_cache: 96, hide_recents: false, hide_moods: false, hide_top_picks: false, hide_shorts: false, music_only: false, search_chips: true, search_recents: true, search_browse: true, search_top_played: true, auto_playlists: true, auto_update: true, restore_queue: true, skip_on_error: true, output: String::new(), viz_style: 1, viz_logo: true, logo: 1, viz_ambient: false, viz_wave: false, viz_fps: 60, cover_style: 0, immersive_style: 0, immersive_window: false, sync_player_theme: false, crop_videos: false, liquid_glass: true, glass_tint: 6, glass_blur: 6, glass_bend: 6, player_glass_buttons: false, phone_player_style: 0, custom_titlebar: true, often: Default::default() }
+        Opts { compact: false, hide_off: false, home_layout: 0, tint: true, mode: 0, colours: Colours::Artwork, custom: false, auto_theme: true, accent: 0, spotify_direct: false, spotify_connect: false, crossfade: 0, gapless: true, endless: true, video: true, video_h: VIDEO_HEIGHTS[0], pip: true, discord: true, discord_paused: false, discord_party: true, discord_join: false, discord_type: 0, discord_status: 0, discord_link: 0, discord_link2: 0, party_auto_accept: false, party_auto_sync: true, party_fallback: true, notify_requests: true, notify_people: true, notify_ended: true, notify_background: true, cache_mb: 512, local_dirs: Vec::new(), local_seeded: false, shuffle_local: false, hide_explicit: false, hide_video: false, show_bio: true, show_subs: true, show_monthly: true, artist_banner: true, stripes: true, pure_black: false, muted: false, normalize: true, independent_volume: false, font: String::new(), romaji: false, lyrics_best: true, lyrics_size: 100, lyrics_center: false, lyrics_follow: true, lyrics_tap_seek: true, reduce_motion: false, close_tray: true, start_minimized: false, autostart: false, seek_step: 5, vol_step: 5, no_dupes: true, add_top: false, keep_search: true, ui_scale: 100, opacity: 100, scroll_speed: 100, target_lufs: -14, eq: Default::default(), eq_tone: Default::default(), eq_mode: None, eq_presets: Vec::new(), remember_modes: true, sleep_fade: false, sleep_extend: true, sleep_auto: false, sleep_at: 23 * 60, sleep_wk: false, sleep_at_wk: 24 * 60 - 30, sleep_log: Vec::new(), sleep_told: 0, progressive_seek: false, image_cache: 96, hide_recents: false, hide_moods: false, hide_top_picks: false, hide_shorts: false, music_only: false, search_chips: true, search_recents: true, search_browse: true, search_top_played: true, auto_playlists: true, auto_update: true, restore_queue: true, skip_on_error: true, output: String::new(), viz_style: 1, viz_logo: true, logo: 1, viz_ambient: false, viz_wave: false, viz_fps: 60, cover_style: 0, immersive_style: 0, immersive_window: false, sync_player_theme: false, crop_videos: false, liquid_glass: true, glass_tint: 6, glass_blur: 6, glass_bend: 6, player_glass_buttons: false, custom_titlebar: true, often: Default::default() }
     }
 }
 
@@ -510,6 +510,7 @@ const LYR_SIZES: [u8; 3] = [85, 100, 125];
 /// Mirrors the bindings in `App::keys` (plus the palette); each key is its own chip.
 const SHORTCUTS: &[(&str, &[&str])] = &[
     ("Play / pause", &["Space"]),
+    ("Undo a queue removal or clear", &["Ctrl", "Z"]),
     ("Next track", &["Ctrl", "→"]),
     ("Previous track", &["Ctrl", "←"]),
     ("Seek forward", &["→"]),
@@ -1528,6 +1529,11 @@ impl App {
             let k = ui.ctx().calm_bool_ease(id, why.is_some(), 0.2, ease_out);
             self.gate_rect(ui, card.shrink2(vec2(0., 1.)), self.card_style(pg).0, id, k, why);
         }
+        if let Some(cy) = self.row(ui, pg, "Muted colours", "Grey surfaces, colour only in the accents") {
+            self.revert(ui, pg, |o, d| o.muted = d.muted);
+            toggle(ui, &self.t, "muted", right, cy, &mut self.opts.muted);
+            self.gate(ui, pg, cy, "muted", (self.opts.colours == Colours::Custom).then_some("Custom colours are on"));
+        }
         if let Some(cy) = self.row(ui, pg, "Pure black", "") {
             self.revert(ui, pg, |o, d| o.pure_black = d.pure_black);
             toggle(ui, &self.t, "pure-black", right, cy, &mut self.opts.pure_black);
@@ -1590,27 +1596,15 @@ impl App {
     fn appearance_player(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
         let right = pg.right();
         self.sec(ui, pg, "Player");
-        let no_dock = (!crate::phone::layout::tablet(crate::phone::layout::screen(ui.ctx()))).then_some("Needs a tablet-sized screen");
         if let Some(cy) = self.row(ui, pg, "Artwork", "") {
             self.revert(ui, pg, |o, d| o.cover_style = d.cover_style);
             self.opts.cover_style = segmented(ui, &self.t, "cover-style", right, cy, &["Auto", "Framed", "Cropped"], (self.opts.cover_style as usize).min(2)) as u8;
             self.opts.apply_globals();
         }
-        let (name, how) = if phone() { ("Docked player", "How the player looks on a tablet propped up to be watched") } else { ("Fullscreen player", "Opens from the player header, or with F") };
-        if let Some(cy) = self.row(ui, pg, name, how) {
-            self.revert(ui, pg, |o, d| o.immersive_style = d.immersive_style);
-            self.opts.immersive_style = segmented(ui, &self.t, "immersive-style", right, cy, &["Apple Music", "YouTube Music"], (self.opts.immersive_style as usize).min(1)) as u8;
-            if phone() {
-                self.gate(ui, pg, cy, "immersive-style", no_dock);
-            }
-        }
-        if phone() {
-            if let Some(cy) = self.row(ui, pg, "Always dock", "Whenever held sideways") {
-                self.revert(ui, pg, |o, d| o.phone_player_style = d.phone_player_style);
-                let mut on = self.opts.phone_player_style == 2;
-                toggle(ui, &self.t, "always-dock", right, cy, &mut on);
-                self.opts.phone_player_style = if on { 2 } else { 0 };
-                self.gate(ui, pg, cy, "always-dock", no_dock);
+        if !phone() {
+            if let Some(cy) = self.row(ui, pg, "Fullscreen player", "Opens from the player header, or with F") {
+                self.revert(ui, pg, |o, d| o.immersive_style = d.immersive_style);
+                self.opts.immersive_style = segmented(ui, &self.t, "immersive-style", right, cy, &["Apple Music", "YouTube Music"], (self.opts.immersive_style as usize).min(1)) as u8;
             }
         }
         if let Some(cy) = self.row(ui, pg, "Fullscreen inside the window", "") {
@@ -1661,7 +1655,7 @@ impl App {
         if cfg!(target_os = "ios") || !pg.narrow {
             return;
         }
-        // The switch again, so it can be compared from here; a search already has it from Appearance.
+        // A search wants the sliders it matched, not the switch again (Appearance has it) or the sample.
         if pg.q.is_empty() {
             let right = pg.right();
             if let Some(cy) = self.row(ui, pg, "Liquid glass", "") {
@@ -1670,14 +1664,16 @@ impl App {
                     self.opts.apply_globals();
                 }
             }
-        }
-        // Bare on the page, as far from the sliders as from its sides.
-        self.close(ui, pg);
-        let margin = (pg.x0 - ui.max_rect().min.x).max(16.);
-        let area = Rect::from_min_size(pos2(pg.x0, pg.y + 4.), vec2(pg.x1 - pg.x0, 340.));
-        pg.y = area.max.y + margin;
-        if ui.is_rect_visible(area) {
-            self.glass_preview(ui, area);
+            // Bare on the page, as far from the sliders as from its sides.
+            self.close(ui, pg);
+            let margin = (pg.x0 - ui.max_rect().min.x).max(16.);
+            let area = Rect::from_min_size(pos2(pg.x0, pg.y + 4.), vec2(pg.x1 - pg.x0, 340.));
+            pg.y = area.max.y + margin;
+            if ui.is_rect_visible(area) {
+                self.glass_preview(ui, area);
+            }
+        } else {
+            self.sec(ui, pg, "Glass");
         }
         self.glass_sliders(ui, pg);
     }

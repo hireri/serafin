@@ -5,7 +5,7 @@
 use super::home::{dev_scroll, visible_rows, PAD, TOP};
 use super::liquid::{self, MaterialKind, PressEffect};
 use crate::app::{App, Route};
-use crate::data::{Detail, Item, Section, State, Track};
+use crate::data::{credit_line, Credit, Detail, Item, Section, State, Track};
 use crate::gfx::*;
 use crate::menu::Target;
 use crate::page::{disc_breaks, DISC_H};
@@ -225,9 +225,8 @@ impl App {
             Some((p, h, own)) => {
                 let banner = (kind == "artists").then_some(p.item.banner.as_deref()).flatten();
                 let one = if p.item.r#type == "playlist" { p.item.id.as_str() } else { "" };
-                let by = h.by.as_ref().map(|(a, b)| (a.as_str(), b.as_deref()));
                 let line = if h.round { h.sub.clone() } else { meta_line(&h.head, &h.sub) };
-                s.detail_hero(ui, left.with_min_y(rect.min.y), status_h, h.round, two, &p.item.title, cover.as_deref(), banner, &line, by, p.item.author_avatar.as_deref(), one, false);
+                s.detail_hero(ui, left.with_min_y(rect.min.y), status_h, h.round, two, &p.item.title, cover.as_deref(), banner, &line, &h.by, p.item.author_avatar.as_deref(), one, false);
                 let save = h.save.as_ref().map(|(k, sid, on)| (*k, sid.as_str(), *on));
                 s.detail_actions(ui, left, own.as_deref().map_or(&p.tracks[..], Vec::as_slice), save, (kind == "artists").then_some(id), crate::data::is_radio(id).then_some(id));
             }
@@ -235,7 +234,7 @@ impl App {
                 let title = peek.as_ref().map_or("", |i| i.title.as_str());
                 let (by, line) = peek.as_ref().map_or((None, String::new()), |i| peek_lines(kind, i));
                 let one = if matches!(kind, "playlists" | "spotify") { id } else { "" };
-                s.detail_hero(ui, left.with_min_y(rect.min.y), status_h, kind == "artists", two, title, cover.as_deref(), None, &line, by.as_deref().map(|b| (b, None)), peek.as_ref().and_then(|i| i.author_avatar.as_deref()), one, title.is_empty());
+                s.detail_hero(ui, left.with_min_y(rect.min.y), status_h, kind == "artists", two, title, cover.as_deref(), None, &line, &by.map(|b| (b, None)).into_iter().collect::<Vec<_>>(), peek.as_ref().and_then(|i| i.author_avatar.as_deref()), one, title.is_empty());
             }
         };
         if two {
@@ -338,7 +337,9 @@ impl App {
             }
         }
         let one = std::slice::from_ref(&track);
-        let by = Some(track.artists.first().map_or((crate::data::UNKNOWN_ARTIST, None), |n| (n.as_str(), artist_id.as_deref())));
+        let by = crate::data::credits(track.artists.iter().map(String::as_str), &track.artist_ids, artist_id.as_deref());
+        let by = if by.is_empty() { vec![(crate::data::UNKNOWN_ARTIST.into(), None)] } else { by };
+        let names = credit_line(&by);
         let sub = if loading { String::new() } else { crate::live::summary(one) };
         let area = dev_scroll(ScrollArea::vertical().id_salt(("phone-detail", id)).auto_shrink(false).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden));
         let (area, pend) = super::scroll::pre(ui, ("phone-detail", id), area, false, false);
@@ -351,11 +352,11 @@ impl App {
         let po = area.show_viewport(&mut super::layout::page_region(ui, scroll_rect), |ui, vp| {
             ui.spacing_mut().item_spacing = vec2(0., 0.);
             if loading {
-                self.detail_hero(ui, rect, status_h, false, false, &track.title, track.thumbnail.as_deref(), None, "", None, None, "", true);
+                self.detail_hero(ui, rect, status_h, false, false, &track.title, track.thumbnail.as_deref(), None, "", &[], None, "", true);
             } else {
-                self.detail_hero(ui, rect, status_h, false, false, &track.title, track.thumbnail.as_deref(), None, &meta_line("Single", &sub), by, None, "", false);
+                self.detail_hero(ui, rect, status_h, false, false, &track.title, track.thumbnail.as_deref(), None, &meta_line("Single", &sub), &by, None, "", false);
                 self.detail_actions(ui, rect, one, None, None, None);
-                self.track_block(ui, rect, vp, one, "tracks", Some(by.map_or("", |b| b.0)));
+                self.track_block(ui, rect, vp, one, "tracks", Some(&names));
             }
             ui.add_space(super::home::bottom(ui.ctx()));
         });
@@ -394,6 +395,8 @@ impl App {
         let Some((hue, chroma)) = tone else { return app };
         let mut t = Theme::tinted((hue, chroma), app.dark);
         t.s0 = if app.dark { oklch(0.2, (chroma * 0.4).min(0.045), hue) } else { oklch(0.93, (chroma * 0.3).min(0.03), hue) };
+        // Muted keeps the cover's colour in the accent and the glow, not in the surfaces.
+        t = self.mute(t);
         if app.dark && self.opts.pure_black {
             t = t.pure_black();
         }
@@ -420,7 +423,7 @@ impl App {
         cover: Option<&str>,
         banner: Option<&str>,
         line: &str,
-        by: Option<(&str, Option<&str>)>,
+        by: &[Credit],
         author_avatar: Option<&str>,
         one: &str,
         bones: bool,
@@ -456,7 +459,7 @@ impl App {
         let title_g = wrapped(ui.painter(), title, font_w(size, Weight::Bold), t.tx, w, 2);
         let th = if bones { size } else { title_g.size().y };
         // The title's first line sits on the picture's dissolved foot; a second one goes on below it.
-        let credit_h = if !bones && by.is_some() { 32. } else { 0. };
+        let credit_h = if !bones && !by.is_empty() { 32. } else { 0. };
         let meta_h = if line.is_empty() { 0. } else { 22. };
         let face_y = band_h - 72.;
         let title_y = if face.is_some() { face_y + ((FACE - th - 4. - meta_h) / 2.).max(0.) } else if framed { band_h + 22. } else { band_h - size * 1.5 };
@@ -544,19 +547,26 @@ impl App {
 
         p.galley(pos2(x, y), title_g, t.tx);
         y += th + 4.;
-        if let Some((name, aid)) = by.filter(|_| !bones) {
+        if !by.is_empty() && !bones {
             let my = y + credit_h / 2.;
             let f = font_w(16., Weight::Semi);
-            let nw = text_w(&p, name, f.clone()).min(w - 32.);
+            let name = credit_line(by);
+            let nw = text_w(&p, &name, f.clone()).min(w - 32.);
+            let aid = by[0].1.as_deref();
             let pic = author_avatar
                 .map(str::to_owned)
                 .or_else(|| self.data.detail(ui.ctx(), "artists", aid?).ready().and_then(|d| d.item.thumbnail.clone()));
-            self.avatar(ui, pic.as_deref(), pos2(x + 12., my), 12., Some(name));
-            trunc(&p, pos2(x + 32., my), w - 32., name, f, t.tx);
-            if let Some(id) = aid {
-                let b = Rect::from_min_size(pos2(x - 6., my - 20.), vec2(nw + 44., 40.)).intersect(below_bar);
-                if b.is_positive() && ui.interact(b, ui.scope_id().with("detail-by"), Sense::click()).clicked() {
-                    self.open_artist(id);
+            self.avatar(ui, pic.as_deref(), pos2(x + 12., my), 12., Some(&name));
+            trunc(&p, pos2(x + 32., my), w - 32., &name, f.clone(), t.tx);
+            let line = Rect::from_min_size(pos2(x + 32., my - 20.), vec2(nw, 40.));
+            for (mut b, i, id) in crate::player::artist_spans(&p, line, f, by) {
+                // The avatar is part of the first name's link.
+                if i == 0 {
+                    b.min.x = x - 6.;
+                }
+                let b = b.intersect(below_bar);
+                if b.is_positive() && ui.interact(b, ui.scope_id().with(("detail-by", i)), Sense::click()).clicked() {
+                    self.open_artist(&id);
                 }
             }
         }
@@ -678,7 +688,8 @@ impl App {
                 if bar_k > 0.5 {
                     if liquid::icon_button(&bui, &t, "detail-compact-play", pr, icon!("play"), play_ic, MaterialKind::Regular, Some(t.ax), t.s0).clicked() {
                         self.touch_page();
-                        self.pl.play_tracks(ui.ctx(), playable, 0, false);
+                        let here = self.origin_here(ui.ctx());
+                        self.pl.play_tracks(ui.ctx(), playable, 0, false, here);
                     }
                 } else {
                     let corner = crate::glass::capsule((pr.width(), pr.height()));
@@ -701,7 +712,7 @@ impl App {
             if more.is_some() {
                 match kind {
                     "playlists" | "spotify" | "albums" if tools_n == 2 => {
-                        icons.push((icon!("que"), 20., t.tx, true));
+                        icons.push((icon!("sort"), 20., t.tx, true));
                         icons.push((icon!("search"), 20., if tools.find_open { t.ax } else { t.tx }, true));
                     }
                     "artists" => icons.push((icon!("mlink"), 20., t.tx, true)),
@@ -748,7 +759,7 @@ impl App {
         let tray = Rect::from_min_size(pos2(rect.min.x + PAD, r.min.y), vec2((rect.width() - 2. * PAD).min(440.), H));
         ui.painter().rect_filled(tray, rad(H / 2.), t.tx.gamma_multiply(0.08));
 
-        let ours = !playable.is_empty() && self.pl.song().is_some() && playable.iter().any(|x| self.pl.is_current(x));
+        let ours = !playable.is_empty() && self.page_playing(ui.ctx(), playable);
         let on = ours && self.pl.playing;
         let side = H - 2. * IN;
         let can_keep = radio.is_some() && self.radio_target(playable).is_some();
@@ -800,7 +811,8 @@ impl App {
             self.pl.toggle(ui.ctx());
         } else if hit.clicked() || shuffle {
             self.touch_page();
-            self.pl.play_tracks(ui.ctx(), playable, 0, shuffle);
+            let here = self.origin_here(ui.ctx());
+            self.pl.play_tracks(ui.ctx(), playable, 0, shuffle, here);
         }
         if let (true, Some((k, sid, saved))) = (toggle_save, save) {
             self.data.save(ui.ctx(), k, sid, !saved);
@@ -824,7 +836,6 @@ impl App {
     #[allow(clippy::too_many_arguments)]
     fn detail_body(&mut self, ui: &mut Ui, rect: Rect, vp: Rect, kind: &'static str, id: &str, p: &std::sync::Arc<Detail>, h: &crate::live::Head) {
         let t = self.t;
-        let by = h.by.as_ref().map(|(a, b)| (a.as_str(), b.as_deref()));
         self.pl_ctx = (kind == "playlists" && p.item.editable).then(|| id.to_string());
         // Page-specific actions not in the overflow menu
         if kind == "spotify" {
@@ -862,7 +873,7 @@ impl App {
                 let (_, r) = ui.allocate_space(vec2(rect.width(), 56.));
                 trunc(ui.painter(), pos2(rect.min.x + PAD, r.center().y), rect.width() - 2. * PAD, "No songs match", font(14.), t.tm);
             } else {
-                self.track_block(ui, rect, vp, tracks, "tracks", (kind == "albums").then_some(by.map_or("", |b| b.0)));
+                self.track_block(ui, rect, vp, tracks, "tracks", (kind == "albums").then_some(credit_line(&h.by).as_str()));
             }
         }
         // The page's shelves; an artist's Top songs are rows
@@ -956,7 +967,8 @@ impl App {
         }
         if let Some(n) = play {
             self.touch_page();
-            self.pl.play_tracks(ui.ctx(), tracks, n, false);
+            let here = self.origin_here(ui.ctx());
+            self.pl.play_tracks(ui.ctx(), tracks, n, false, here);
         }
     }
 

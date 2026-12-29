@@ -261,6 +261,7 @@ impl App {
         Now {
             track: self.pl.song().map(|s| s.track()),
             queue: if full { self.pl.shared_queue() } else { Vec::new() },
+            from: self.pl.from.clone(),
             qkey: self.pl.queue_key(),
             ack: self.devs.acked,
             cur_index: self.pl.shared_index(),
@@ -414,7 +415,7 @@ impl App {
         self.devs.moving = None;
         let pos = now.pos_ms as f32 / 1000.;
         let at = extrapolate(pos, now.at_ms, sync::epoch_ms(), now.running());
-        self.pl.play_from(ctx, &now.queue, now.cur_index, at, !now.playing);
+        self.pl.play_from(ctx, &now.queue, now.cur_index, at, !now.playing, now.from.clone());
         if now.running() {
             self.pl.catch_up(pos, now.at_ms);
         }
@@ -885,7 +886,7 @@ mod tests {
     use crate::sync::epoch_ms;
 
     fn now() -> Now {
-        Now { track: Some(Track { id: "a".into(), title: "T".into(), artists: vec!["X".into(), "Y".into()], ..Default::default() }), queue: vec![Track { id: "a".into(), ..Default::default() }], cur_index: 4, playing: true, pos_ms: 12_500, at_ms: 99, volume: 0.5, shuffle: true, repeat: 2, endless: true, qkey: 7, ack: 3, heard: Some((31., true)), started_ms: 50, loading: true, sent_ms: 0, party: "p".into() }
+        Now { track: Some(Track { id: "a".into(), title: "T".into(), artists: vec!["X".into(), "Y".into()], ..Default::default() }), queue: vec![Track { id: "a".into(), ..Default::default() }], cur_index: 4, playing: true, pos_ms: 12_500, at_ms: 99, volume: 0.5, shuffle: true, repeat: 2, endless: true, qkey: 7, ack: 3, heard: Some((31., true)), started_ms: 50, loading: true, sent_ms: 0, party: "p".into(), from: None }
     }
 
     #[test]

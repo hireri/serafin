@@ -4,7 +4,7 @@ use crate::gfx::Hold as _;
 use crate::gfx::Calm;
 use crate::app::{App, Route};
 use crate::backend;
-use crate::data::{Item, Section, State, Track};
+use crate::data::{Credit, Item, Section, State, Track};
 use crate::gfx::*;
 use crate::menu::Target;
 use crate::page::{page_x, Look, HERO_MIN};
@@ -185,7 +185,8 @@ impl App {
                 songs.push(it.track());
             }
             let start = songs.iter().position(|t| t.id == it.id).unwrap_or(0);
-            return self.pl.play_tracks(ctx, &songs, start, false);
+            let here = self.origin_here(ctx);
+            return self.pl.play_tracks(ctx, &songs, start, false, here);
         }
         if it.source.as_deref() == Some(crate::local::SOURCE) {
             return crate::local::index().play_all(ctx, &mut self.pl, it);
@@ -595,7 +596,8 @@ impl App {
                 tx = art.max.x + 14.;
                 if hit.clicked() && key == "song" {
                     if let Some(y) = &you {
-                        self.pl.play_tracks(ui.ctx(), std::slice::from_ref(&y.top), 0, false);
+                        let here = self.origin_here(ui.ctx());
+                        self.pl.play_tracks(ui.ctx(), std::slice::from_ref(&y.top), 0, false, here);
                     }
                 } else if hit.clicked() {
                     self.open(Route::LibraryTracks, Some(("library", id.clone())));
@@ -1026,16 +1028,15 @@ impl App {
                     self.hand_over(ui.ctx(), u);
                 }
                 let h = self.detail_head(kind, id, &p);
-                let by = h.by.as_ref().map(|(a, b)| (a.as_str(), b.as_deref()));
                 let save = h.save.as_ref().map(|(k, i, s)| (*k, i.as_str(), *s));
                 let (head, round, album, sub, note) = (h.head, h.round, h.album, h.sub.as_str(), h.note.as_str());
                 // The list scrolls under the hero, which shrinks as it does, so the list is drawn first to know the offset.
                 // Rows of a playlist the user can edit get "Remove from this playlist" in their menu.
                 self.pl_ctx = (kind == "playlists" && p.item.editable).then(|| id.to_string());
-                let off = if p.tracks.is_empty() { self.sections(ui, card, &p.item.title, &p.sections) } else { self.tracks_table(ui, card, &p.tracks, album.then(|| (by.and_then(|b| b.1).unwrap_or(""), p.sections.as_slice(), note))) };
+                let off = if p.tracks.is_empty() { self.sections(ui, card, &p.item.title, &p.sections) } else { self.tracks_table(ui, card, &p.tracks, album.then(|| (h.by.first().and_then(|c| c.1.as_deref()).unwrap_or(""), p.sections.as_slice(), note))) };
                 let own = Self::detail_playable(ui.ctx(), kind, id, &p);
                 let playable = own.as_deref().map_or(&p.tracks[..], Vec::as_slice);
-                self.hero(ui, card, round, head, &p.item.title, by, sub, p.item.thumbnail.as_deref(), playable, save, off);
+                self.hero(ui, card, round, head, &p.item.title, &h.by, sub, p.item.thumbnail.as_deref(), playable, save, off);
             }
             Err(Some(e)) => self.note(ui, card, card.min.y + 40., &e),
             Err(None) => {
@@ -1768,7 +1769,8 @@ impl App {
                     }
                     if pr.clicked() {
                         self.touch_page();
-                        self.pl.play_tracks(ui.ctx(), &d.tracks, 0, false);
+                        let here = self.origin_here(ui.ctx());
+                        self.pl.play_tracks(ui.ctx(), &d.tracks, 0, false, here);
                     }
                     let acts = self.track_rows(ui, "disco", &d.tracks, 0..d.tracks.len(), (tl, tr), rh, look);
                     self.apply_acts(ui, &d.tracks, acts, look);
@@ -1828,9 +1830,9 @@ impl App {
             }
         }
         let one = std::slice::from_ref(&track);
-        let by = Some(track.artists.first().map_or((crate::data::UNKNOWN_ARTIST, None), |n| (n.as_str(), track.artist_id.as_deref())));
+        let by = Some(track.credits()).filter(|c| !c.is_empty()).unwrap_or_else(|| vec![(crate::data::UNKNOWN_ARTIST.into(), None)]);
         let off = self.tracks_table(ui, card, one, Some((track.artist_id.as_deref().unwrap_or(""), &[], "")));
-        self.hero(ui, card, false, "Single", &track.title, by, &summary(one), track.thumbnail.as_deref(), one, None, off);
+        self.hero(ui, card, false, "Single", &track.title, &by, &summary(one), track.thumbnail.as_deref(), one, None, off);
     }
 }
 
@@ -1864,8 +1866,8 @@ pub(crate) struct Head {
     pub round: bool,
     pub album: bool,
     pub sub: String,
-    /// The album artist or playlist author and their page.
-    pub by: Option<(String, Option<String>)>,
+    /// The album artists or playlist author, each with their page.
+    pub by: Vec<Credit>,
     /// Kind, id and whether it is in the library, when it can be saved.
     pub save: Option<(&'static str, String, bool)>,
     pub note: String,
@@ -1892,10 +1894,16 @@ impl App {
             _ if is_year(s) => "",
             _ => s,
         }).filter(|a| !a.is_empty());
-        let by = match album_artist {
-            Some(a) if album => Some((a, p.item.artist_id.as_deref().or(first.and_then(|t| t.artist_id.as_deref())))),
-            _ if p.item.author.is_some() => p.item.author.as_deref().map(|a| (a, p.item.artist_id.as_deref())),
-            _ => first.filter(|_| album).map(|t| t.artists.first().map_or((crate::data::UNKNOWN_ARTIST, None), |n| (n.as_str(), t.artist_id.as_deref()))),
+        let by: Vec<Credit> = match album_artist {
+            Some(a) if album => {
+                // The header only has a line of names: their pages are the ones the songs credit.
+                let known: Vec<Credit> = p.tracks.iter().flat_map(Track::credits).collect();
+                let names: Vec<&str> = if known.iter().any(|c| c.0 == a) { vec![a] } else { a.split(", ").collect() };
+                let own = p.item.artist_id.clone().or_else(|| first.and_then(|t| t.artist_id.clone()));
+                names.iter().enumerate().map(|(i, n)| (n.to_string(), known.iter().find(|c| c.0 == *n && c.1.is_some()).and_then(|c| c.1.clone()).or_else(|| own.clone().filter(|_| i == 0)))).collect()
+            }
+            _ if p.item.author.is_some() => p.item.author.iter().map(|a| (a.clone(), p.item.artist_id.clone())).collect(),
+            _ => first.filter(|_| album).map(|t| Some(t.credits()).filter(|c| !c.is_empty()).unwrap_or_else(|| vec![(crate::data::UNKNOWN_ARTIST.into(), None)])).unwrap_or_default(),
         };
         // Non-editable, non-owned albums and playlists that the source allows saving; library-backed sources report `saved`,
         // SoundCloud virtual single albums reflect their track's like state, and catalog sources fall back to the sidebar list.
@@ -1913,7 +1921,7 @@ impl App {
             }
             _ => None,
         };
-        Head { head, round, album, sub, by: by.map(|(a, b)| (a.to_string(), b.map(String::from))), save: save.map(|(k, i, s)| (k, i.to_string(), s)), note }
+        Head { head, round, album, sub, by, save: save.map(|(k, i, s)| (k, i.to_string(), s)), note }
     }
 
     /// The songs Play and Shuffle take on a detail page; none when they are its own `tracks`. Built once per loaded page.

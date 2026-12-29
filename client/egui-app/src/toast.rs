@@ -44,6 +44,12 @@ pub fn info(text: impl Into<String>) {
     push(text.into(), false);
 }
 
+/// A message with an Undo button.
+pub fn undo(text: impl Into<String>, undo: impl FnOnce() + Send + 'static) {
+    let life = LIFETIME + Duration::from_millis(1500);
+    push_with(Toast { text: text.into(), error: false, until: Instant::now() + life, life, undo: Some(Box::new(undo)), avatar: None });
+}
+
 fn push(text: String, error: bool) {
     push_with(Toast { text, error, until: Instant::now() + LIFETIME, life: LIFETIME, undo: None, avatar: None });
 }
@@ -53,7 +59,7 @@ fn push_with(new: Toast) {
         let mut q = QUEUE.lock().unwrap();
         // A repeated message refreshes the existing toast instead of stacking.
         match q.iter_mut().find(|t| t.text == new.text) {
-            Some(t) => t.until = new.until,
+            Some(t) => *t = new,
             None => {
                 q.push(new);
                 if q.len() > MAX {

@@ -6,7 +6,7 @@
 use crate::rfd;
 use crate::tip::Tip;
 use crate::app::App;
-use crate::data::{self, State, Track};
+use crate::data::{self, Credit, State, Track};
 use crate::gfx::*;
 use crate::theme::Theme;
 use eframe::egui::{self, pos2, vec2, Align2, Area, Context, Id, Key, Order, Rect, Sense};
@@ -224,7 +224,7 @@ pub fn show_sized(ctx: &Context, t: &Theme, id: &'static str, open: &mut bool, a
                         match art {
                             Some(u) => {
                                 let a = Rect::from_center_size(c, vec2(32., 32.));
-                                let corner = rad(if *id == ARTIST { 16. } else { 6. });
+                                let corner = rad(if (ARTIST_BASE..NEW_BASE).contains(id) { 16. } else { 6. });
                                 paint_slot(ui, Some(u.as_str()).filter(|u| !u.is_empty()), a, corner, false);
                             }
                             None => icon(ui, ic, c, 16., t.tm),
@@ -293,7 +293,6 @@ const QUEUE: usize = 2;
 const SHUFFLE: usize = 3;
 const OPEN: usize = 4;
 const SONG: usize = 5;
-const ARTIST: usize = 6;
 const SAVE: usize = 8;
 const REMOVE: usize = 9;
 const LINK: usize = 10;
@@ -312,6 +311,8 @@ const RADIO_REFRESH: usize = 22;
 const PICK_BASE: usize = 100;
 const VIZ_BASE: usize = 1000;
 const SORT_BASE: usize = 1100;
+/// One "Go to artist" row for each credited artist, in order.
+const ARTIST_BASE: usize = 1200;
 const NEW_BASE: usize = 100_000;
 
 /// Tracks and items from YouTube Music or Spotify have a public link; a server's or SoundCloud's do not (yet).
@@ -500,8 +501,7 @@ impl App {
     }
 
     /// "Go to artist" with the artist's picture.
-    fn artist_item(&self, ctx: &Context, id: Option<&str>, name: String) -> Option<Item<'static>> {
-        let id = id?;
+    fn artist_item(&self, ctx: &Context, i: usize, id: &str, name: String) -> Item<'static> {
         let art = match &*self.data.detail(ctx, "artists", id).lock() {
             State::Ready(d) => d.item.thumbnail.clone(),
             State::Failed(_) => None,
@@ -516,7 +516,31 @@ impl App {
             Some(url) if ctx.data_mut(|d| d.remove_temp::<bool>(waited)).is_some() => continue_as(ctx, None, url),
             _ => {}
         }
-        Some(Item::Rich(ARTIST, "Go to artist", name, icon!("martist"), art))
+        Item::Rich(ARTIST_BASE + i, "Go to artist", name, icon!("martist"), art)
+    }
+
+    fn artist_items(&self, ctx: &Context, all: Vec<Credit>) -> Vec<Item<'static>> {
+        all.into_iter().enumerate().filter_map(|(i, (name, id))| Some(self.artist_item(ctx, i, &id?, name))).collect()
+    }
+
+    /// A song's artists, looking a bare YouTube one (a party's, a restored queue's) up for their pages.
+    fn song_credits(&self, ctx: &Context, t: &Track) -> Vec<Credit> {
+        let own = t.credits();
+        if own.iter().all(|c| c.1.is_some()) || !matches!(t.source.as_str(), "yt" | "youtube") || t.id.is_empty() {
+            return own;
+        }
+        let found = self.data.song_info(ctx, &t.id).ready().map(|i| i.credits());
+        found.filter(|f| f.iter().filter(|c| c.1.is_some()).count() > own.iter().filter(|c| c.1.is_some()).count()).unwrap_or(own)
+    }
+
+    /// The artists of an album card: its first song's, once the page has loaded.
+    fn album_credits(it: &data::Item, songs: Option<&[Track]>) -> Vec<Credit> {
+        let mut all = songs.and_then(|v| v.first()).map(Track::credits).unwrap_or_default();
+        match all.first_mut() {
+            Some(c) => c.1 = it.artist_id.clone().or(c.1.take()),
+            None => all.push((it.sub().to_string(), it.artist_id.clone())),
+        }
+        all
     }
 
     /// The rows `target`'s menu offers, the songs an item would play (`None` while its page is loading) and whether it is saved.
@@ -561,12 +585,7 @@ impl App {
                 if !local {
                     items.push(open_item(tr));
                 }
-                let artist_id = tr.artist_id.clone().or_else(|| {
-                    (matches!(tr.source.as_str(), "yt" | "youtube") && !tr.id.is_empty())
-                        .then(|| self.data.song_info(ctx, &tr.id).ready().and_then(|t| t.artist_id.clone()))
-                        .flatten()
-                });
-                items.extend(self.artist_item(ctx, artist_id.as_deref(), tr.artists.join(", ")));
+                items.extend(self.artist_items(ctx, self.song_credits(ctx, tr)));
             }
             Target::Item(it) => {
                 if let Some((kind, _)) = crate::live::target(it) {
@@ -594,9 +613,7 @@ impl App {
                 }
                 items.extend([Item::Divider, Item::Action(OPEN, match it.r#type.as_str() { "artist" => "Go to artist", "album" => "Go to album", _ => "Open playlist" }, Some(icon!("mopen")))]);
                 if it.r#type == "album" {
-                    let first = songs.as_ref().and_then(|v| v.first());
-                    let id = it.artist_id.as_deref().or(first.and_then(|t| t.artist_id.as_deref()));
-                    items.extend(self.artist_item(ctx, id, first.map_or_else(|| it.sub().to_string(), |t| t.artists.join(", "))));
+                    items.extend(self.artist_items(ctx, Self::album_credits(it, songs.as_deref())));
                 }
                 if matches!(it.r#type.as_str(), "album" | "playlist") {
                     let lib = if it.r#type == "album" { 2 } else { 1 };
@@ -649,7 +666,7 @@ impl App {
                 }
                 items.push(Item::Divider);
                 items.push(open_item(&tr));
-                items.extend(self.artist_item(ctx, tr.artist_id.as_deref(), tr.artists.join(", ")));
+                items.extend(self.artist_items(ctx, self.song_credits(ctx, &tr)));
             }
         }
         if let Target::Item(it) = target {
@@ -676,6 +693,18 @@ impl App {
 
     /// Runs `pick` (a row of `menu_items`) on `target`; `at` is where a follow-up popup opens.
     fn run_pick(&mut self, ctx: &Context, at: egui::Pos2, target: Target, pick: usize, songs: Option<Vec<Track>>, saved: Option<bool>) {
+        if (ARTIST_BASE..NEW_BASE).contains(&pick) {
+            let all = match &target {
+                Target::Track(tr) | Target::PlTrack(tr, _) => self.song_credits(ctx, tr),
+                Target::Queue(i) => self.pl.track_at(*i).map(|tr| self.song_credits(ctx, &tr)).unwrap_or_default(),
+                Target::Item(it) => Self::album_credits(it, songs.as_deref()),
+                Target::Tracks(..) | Target::VizStyle | Target::Sort(_) => vec![],
+            };
+            if let Some(id) = all.get(pick - ARTIST_BASE).and_then(|c| c.1.as_deref()) {
+                self.open_artist(id);
+            }
+            return;
+        }
         match target {
             Target::VizStyle => self.opts.viz_style = (pick - VIZ_BASE) as u8,
             // Picking the current column again turns it around.
@@ -689,7 +718,7 @@ impl App {
             Target::PlTrack(tr, pid) if pick == REMOVE_PL => self.data.remove_from_playlist(ctx, &pid, &[tr]),
             Target::Tracks(ts, pid) => {
                 match pick {
-                    PLAY => self.pl.play_tracks(ctx, &ts, 0, false),
+                    PLAY => self.pl.play_tracks(ctx, &ts, 0, false, None),
                     NEXT | QUEUE => {
                         self.pl.enqueue(ctx, &ts, pick == NEXT);
                         self.queued_toast(pick == NEXT, &ts);
@@ -710,22 +739,12 @@ impl App {
                 ADD => self.pl_pick = Some((at, vec![tr])),
                 RADIO => self.song_radio(ctx, &tr),
                 DOWNLOAD => toggle_download(tr),
-                PLAY => self.pl.play_tracks(ctx, std::slice::from_ref(&tr), 0, false),
+                PLAY => self.pl.play_tracks(ctx, std::slice::from_ref(&tr), 0, false, None),
                 NEXT | QUEUE => {
                     self.pl.enqueue(ctx, std::slice::from_ref(&tr), pick == NEXT);
                     self.queued_toast(pick == NEXT, std::slice::from_ref(&tr));
                 }
                 SONG => self.open_song(tr),
-                ARTIST => {
-                    let id = tr.artist_id.clone().or_else(|| {
-                        (matches!(tr.source.as_str(), "yt" | "youtube") && !tr.id.is_empty())
-                            .then(|| self.data.song_info(ctx, &tr.id).ready().and_then(|t| t.artist_id.clone()))
-                            .flatten()
-                    });
-                    if let Some(id) = id.as_deref() {
-                        self.open_artist(id);
-                    }
-                }
                 _ => {
                     ctx.copy_text(track_link(&tr));
                     crate::toast::info("Link copied");
@@ -740,16 +759,12 @@ impl App {
                     DOWNLOAD => crate::downloads::toggle_all(&v),
                     PLAY | SHUFFLE => {
                         self.touch_lib(&it.id);
-                        self.pl.play_tracks(ctx, &v, 0, pick == SHUFFLE);
+                        let from = crate::live::target(&it).map(|(kind, _)| crate::data::Origin::new(kind, it.id.clone(), it.title.clone()));
+                        self.pl.play_tracks(ctx, &v, 0, pick == SHUFFLE, from);
                     }
                     NEXT | QUEUE => {
                         self.pl.enqueue(ctx, &v, pick == NEXT);
                         self.queued_toast(pick == NEXT, &v);
-                    }
-                    ARTIST => {
-                        if let Some(id) = it.artist_id.as_deref().or(v.first().and_then(|t| t.artist_id.as_deref())) {
-                            self.open_artist(id);
-                        }
                     }
                     OPEN => {
                         if let Some((kind, route)) = crate::live::target(&it) {
@@ -795,11 +810,10 @@ impl App {
                     RADIO => self.song_radio(ctx, &tr),
                     NEXT => self.pl.move_next(i),
                     REMOVE => {
-                        self.pl.remove_at(i);
+                        self.pl.remove_with_undo(i);
                         crate::toast::info("Removed from queue");
                     }
                     SONG => self.open_song(tr),
-                    ARTIST => self.open_artist(tr.artist_id.as_deref().unwrap_or_default()),
                     _ => {
                         ctx.copy_text(track_link(&tr));
                         crate::toast::info("Link copied");

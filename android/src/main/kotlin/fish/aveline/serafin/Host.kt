@@ -206,6 +206,16 @@ class SerafinActivity : NativeActivity() {
         thread { unpackMilkdrop() }
         newest = this
         super.onCreate(savedInstanceState)
+        // Fill display cutouts (notches / camera holes) in landscape instead of black letterboxing.
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.attributes = window.attributes.also {
+                it.layoutInDisplayCutoutMode = android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            }
+        } else if (Build.VERSION.SDK_INT >= 28) {
+            window.attributes = window.attributes.also {
+                it.layoutInDisplayCutoutMode = android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
         // Without a request Android renders a GL app at 60 Hz even on a 120 Hz panel: ask for the fastest mode of the current resolution.
         @Suppress("DEPRECATION")
         val cur = windowManager.defaultDisplay.mode
@@ -450,19 +460,34 @@ class SerafinActivity : NativeActivity() {
 
     private var back: OnBackInvokedCallback? = null
 
-    /** Rust: fullscreen video turns the screen on its side and hides the system bars, which a swipe from the edge brings back for a moment. */
+    private var cinemaFullscreen = false
+    private var landscapeBarsHidden = false
+
     @Suppress("DEPRECATION")
-    fun setFullscreen(on: Boolean) = runOnUiThread {
-        requestedOrientation = if (on) android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+    private fun applySystemBars() {
+        val hide = cinemaFullscreen || landscapeBarsHidden
         if (Build.VERSION.SDK_INT >= 30) {
             window.insetsController?.run {
                 systemBarsBehavior = android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                if (on) hide(android.view.WindowInsets.Type.systemBars()) else show(android.view.WindowInsets.Type.systemBars())
+                if (hide) hide(android.view.WindowInsets.Type.systemBars()) else show(android.view.WindowInsets.Type.systemBars())
             }
         } else {
             val hidden = android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or android.view.View.SYSTEM_UI_FLAG_FULLSCREEN or android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-            window.decorView.run { systemUiVisibility = if (on) systemUiVisibility or hidden else systemUiVisibility and hidden.inv() }
+            window.decorView.run { systemUiVisibility = if (hide) systemUiVisibility or hidden else systemUiVisibility and hidden.inv() }
         }
+    }
+
+    /** Rust: fullscreen video turns the screen on its side and hides the system bars, which a swipe from the edge brings back for a moment. */
+    fun setFullscreen(on: Boolean) = runOnUiThread {
+        cinemaFullscreen = on
+        requestedOrientation = if (on) android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        applySystemBars()
+    }
+
+    /** Rust: hides system bars in horizontal mode without locking orientation. */
+    fun setBarsHidden(hidden: Boolean) = runOnUiThread {
+        landscapeBarsHidden = hidden
+        applySystemBars()
     }
 
     private var pipShape = 0

@@ -483,6 +483,11 @@ pub fn back_swipe(ctx: &Context, screen: Rect, can: impl FnOnce(Pos2) -> bool) -
     out
 }
 
+/// True when the press that just began landed on a [`keep_vertical`] handle.
+pub fn on_handle(ctx: &Context) -> bool {
+    pan(ctx).hit_handle
+}
+
 /// True when a layer above the page (settings, a sheet, a dialog) is under `o`. The raw-pointer gestures read presses straight from
 /// the input, so they ask this before starting a drag on whatever the page drew beneath.
 pub fn covered(ctx: &Context, o: Pos2) -> bool {

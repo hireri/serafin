@@ -230,12 +230,12 @@ impl App {
         if let Some(on) = load.shuffle {
             // Set before loading: the list is shuffled behind the song asked for, not over it.
             self.pl.shuffle = false;
-            self.pl.play_from(ctx, &load.tracks, load.start, load.at, load.paused);
+            self.pl.play_from(ctx, &load.tracks, load.start, load.at, load.paused, None);
             if on {
                 self.pl.toggle_shuffle();
             }
         } else {
-            self.pl.play_from(ctx, &load.tracks, load.start, load.at, load.paused);
+            self.pl.play_from(ctx, &load.tracks, load.start, load.at, load.paused, None);
         }
         self.pl.enqueue(ctx, &load.queued, true);
         self.connect.context = Some((load.context, load.tracks[load.start].id.clone()));

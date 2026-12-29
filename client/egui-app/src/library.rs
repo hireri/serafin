@@ -559,7 +559,7 @@ impl App {
         if let Some(it) = play_req {
             if it.id == OFFLINE {
                 let songs = crate::downloads::list();
-                self.pl.play_tracks(ui.ctx(), &songs, 0, false);
+                self.pl.play_tracks(ui.ctx(), &songs, 0, false, Some(crate::data::Origin::new("downloads", "", "Offline listening")));
             } else {
                 self.play_item(ui.ctx(), &it, &[]);
             }

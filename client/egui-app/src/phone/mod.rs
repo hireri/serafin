@@ -189,6 +189,8 @@ impl App {
         scroll::set_peek(&ctx, system.unwrap_or(0.));
         self.phone_back_peek(&ctx, system, invoked);
         let swipe = self.phone_back_swipe(&ctx, full, system);
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        crate::host::set_bars_hidden(layout::rail(full));
         let m = layout::metrics(&ctx, full);
         let lift = (m.bottom - 24.).max(0.);
         // The keyboard height glides; the activity pushes it and wakes a frame, else it is polled while search is open.
@@ -557,12 +559,12 @@ impl App {
     fn phone_page_top_bar(&mut self, ui: &mut egui::Ui, page: Rect) {
         let status_top = layout::screen(ui.ctx()).min.y;
         let bar = Rect::from_min_size(page.min, vec2(page.width(), shell::TOP_H));
-        // Only the status bar's own text is protected: the page scrolls on under the floating picture.
-        let status = layout::bleed(ui.ctx(), Rect::from_min_max(pos2(page.min.x, status_top), pos2(page.max.x, page.min.y)));
-        // At the top of Home there is only its light under the status bar.
-        let k = if self.route == crate::app::Route::Home { (self.phone.home_off / 24.).clamp(0., 1.) } else { 1. };
-        ui.painter().rect_filled(status, 0., self.t.s0.gamma_multiply(0.8 * k));
-        crate::gfx::fade_up(ui.painter(), Rect::from_min_size(status.left_bottom(), vec2(status.width(), 10.)), self.t.s0.gamma_multiply(0.8 * k));
+        // Soft top fade like the other pages, protecting the status bar without a hard darkened block.
+        let k = if self.route == crate::app::Route::Home { (self.phone.home_off / 48.).clamp(0., 1.) } else { 1. };
+        if k > 0.01 && page.min.y > status_top {
+            let scrim = layout::bleed(ui.ctx(), Rect::from_min_max(pos2(page.min.x, status_top), pos2(page.max.x, page.min.y + 24.)));
+            crate::gfx::fade_up(ui.painter(), scrim, self.t.s0.gamma_multiply(0.84 * k));
+        }
         if crate::glass::liquid_on() {
             crate::glass::new_layer(ui.ctx());
         }

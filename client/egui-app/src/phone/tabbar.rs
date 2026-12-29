@@ -73,8 +73,9 @@ fn draw_tab_p(
     icon_y_t: f32,
     label_a: f32,
 ) {
+    let no_label = tabs[i].0.is_empty();
     let size = vec2(icon_px * scale_h * k * icon_scale, icon_px * scale_h * k * icon_scale);
-    let iy = lerp(cy - 6.5 * scale_h * k, cy, icon_y_t);
+    let iy = if no_label { cy } else { lerp(cy - 6.5 * scale_h * k, cy, icon_y_t) };
     if filled && outline_mix > 0.01 && tabs[i].2 != tabs[i].1 {
         let t = outline_mix.clamp(0.0, 1.0);
         if t < 0.99 {
@@ -85,7 +86,7 @@ fn draw_tab_p(
         let icon_uri = if filled { tabs[i].2 } else { tabs[i].1 };
         draw_icon(painter, icon_uri, pos2(x, iy), size, color);
     }
-    if label_a > 0.01 {
+    if !no_label && label_a > 0.01 {
         painter.text(
             pos2(x, cy + 15. * scale_h * k),
             Align2::CENTER_CENTER,

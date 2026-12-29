@@ -97,9 +97,9 @@ pub fn screen(ctx: &Context) -> Rect {
     ctx.content_rect()
 }
 
-/// `full` is the rect from `phone::frame`. On Android the insets come from the system (cached, the JNI call is not free); on desktop the mockup's 34 / 24.
+/// `full` is the rect from `phone::frame`. Horizontal mode runs fullscreen without statusbar/nav gutters.
 pub fn metrics(ctx: &Context, full: Rect) -> Metrics {
-    let (top, bottom) = insets(ctx);
+    let (top, bottom) = if rail(full) { (0., 0.) } else { insets(ctx) };
     Metrics { top, bottom, w: full.width(), h: full.height() }
 }
 

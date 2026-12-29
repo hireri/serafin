@@ -360,6 +360,8 @@ pub struct Section {
 #[derive(Serialize, Deserialize, Clone, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Track {
+    /// The party member who queued it; empty outside a party.
+    pub added_by: String,
     pub id: String,
     pub title: String,
     pub artists: Vec<String>,
@@ -394,7 +396,54 @@ pub struct Track {
     pub matched: bool,
 }
 
+/// A credited artist: name and the id of their page, if known.
+pub type Credit = (String, Option<String>);
+
+/// Pairs each name with its `artist_ids` entry ("" for no page). `first` is the song's `artist_id`, all an older saved song has.
+pub fn credits<'a>(names: impl Iterator<Item = &'a str>, ids: &[String], first: Option<&str>) -> Vec<Credit> {
+    let names: Vec<&str> = names.collect();
+    let paired = ids.len() == names.len();
+    names.iter().enumerate().filter(|(_, n)| !n.is_empty()).map(|(i, n)| {
+        let id = paired.then(|| ids[i].as_str()).filter(|id| !id.is_empty()).or(first.filter(|_| i == 0));
+        (n.to_string(), id.map(String::from))
+    }).collect()
+}
+
+pub fn credit_line(all: &[Credit]) -> String {
+    all.iter().map(|c| c.0.as_str()).collect::<Vec<_>>().join(", ")
+}
+
+/// The page a queue was started from. Two are the same page whatever it is titled.
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub struct Origin {
+    /// A detail endpoint ("albums", "playlists", "spotify", "artists") or a page of the app (see `App::open_origin`).
+    pub kind: String,
+    pub id: String,
+    pub title: String,
+}
+
+impl Origin {
+    pub fn new(kind: &str, id: impl Into<String>, title: impl Into<String>) -> Self {
+        Origin { kind: kind.into(), id: id.into(), title: title.into() }
+    }
+
+    /// Whether there is a page to go to.
+    pub fn opens(&self) -> bool {
+        !matches!(self.kind.as_str(), "search" | "shuffle")
+    }
+}
+
+impl PartialEq for Origin {
+    fn eq(&self, o: &Self) -> bool {
+        (&self.kind, &self.id) == (&o.kind, &o.id)
+    }
+}
+
 impl Track {
+    pub fn credits(&self) -> Vec<Credit> {
+        credits(self.artists.iter().map(String::as_str), &self.artist_ids, self.artist_id.as_deref())
+    }
+
     /// As a song row, for the places that draw items.
     pub fn item(&self) -> Item {
         Item {
@@ -2389,5 +2438,18 @@ mod cache_tests {
         assert!(d.details.lock().unwrap().get("albums/1").is_none());
         assert!(d.searches.lock().unwrap().get("q").is_none());
         assert!(d.library.ready().is_some());
+    }
+}
+
+#[cfg(test)]
+mod credit_tests {
+    #[test]
+    fn every_artist_gets_their_own_page() {
+        let ids = ["a".to_string(), String::new(), "c".to_string()];
+        let all = super::credits(["One", "Two, The Second", "Three"].into_iter(), &ids, Some("a"));
+        assert_eq!(all.iter().map(|c| c.1.as_deref()).collect::<Vec<_>>(), [Some("a"), None, Some("c")]);
+        // An older saved song has only the first artist's page.
+        let old = super::credits(["One", "Two"].into_iter(), &[], Some("a"));
+        assert_eq!(old.iter().map(|c| c.1.as_deref()).collect::<Vec<_>>(), [Some("a"), None]);
     }
 }

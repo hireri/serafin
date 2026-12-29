@@ -519,7 +519,8 @@ impl App {
             self.stats_ui.shown += PAGE;
         }
         if let Some((list, i)) = play {
-            self.pl.play_tracks(ui.ctx(), &list, i, false);
+            let here = Some(crate::data::Origin::new("history", "", "History"));
+            self.pl.play_tracks(ui.ctx(), &list, i, false, here);
         }
         if let Some(m) = menu {
             self.ctx_menu = Some(m);

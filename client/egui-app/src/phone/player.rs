@@ -13,7 +13,6 @@ use super::sheet;
 use crate::app::{App, PlayerView};
 use crate::gfx::*;
 use crate::menu::{Item, Target};
-use crate::player::{ease_in_out, ART_FADE};
 use eframe::egui::{self, pos2, vec2, Color32, Context, CornerRadius, Id, Rect};
 
 /// Whether the lyrics / queue list sits at its top, so a pull down there closes the player instead of scrolling it.
@@ -162,15 +161,15 @@ impl App {
         }
         // Landscape or a tablet: the fullscreen layout, inside the same swipable card.
         let wide = super::layout::rail(full);
-        if wide != self.im.on {
+        let want_im = wide && e >= 0.001;
+        if want_im != self.im.on {
             set_backdrop(&ctx, None);
-            self.set_immersive(&ctx, wide);
-            self.im.desk = self.opts.phone_player_style == 2 && super::layout::tablet(full);
-            self.im.desk_to = self.im.desk;
+            self.set_immersive(&ctx, want_im);
+            (self.im.lyrics, self.im.queue) = (self.view == PlayerView::Lyrics, self.view == PlayerView::Queue);
         }
-        // A tablet set down to be watched keeps its screen on.
+        // A tablet sideways is one set down to be watched: keep its screen on.
         #[cfg(any(target_os = "android", target_os = "ios"))]
-        crate::host::set_awake(wide && self.im.desk && self.pl.playing);
+        crate::host::set_awake(wide && super::layout::tablet(full) && self.pl.playing);
         if wide {
             self.wide_card(ui, full);
             return;
@@ -219,6 +218,12 @@ impl App {
         let from = self.mini_thumb(&ctx, base);
         let ph = crate::player::PhoneCard { top: mt.top, bottom: mt.bottom, radius: rd, leaving: self.phone.anim.leaving, from, e, shift, fade: fo };
         self.player_card(ui, slot, full_a, (self.t.s0, self.t.dark), force, Some(ph));
+        // Keep the focused tablet card's controls above the flying cover while fading out, matching Z-order at e == 0.
+        let c = self.phone.anim.c.x.clamp(0., 1.);
+        let card_a = (2. * c - 1.).max(0.) * (1. - 4. * e).max(0.);
+        if card_a > 0. {
+            self.phone_card(ui, rect, card_a);
+        }
         // Over the card's controls, in the lane it left for it: the party's room strip, or the "Listen together" nudge.
         if let Some(r) = ctx.data(|d| d.get_temp::<Rect>(room_id())).filter(|r| r.is_positive()) {
             ui.set_opacity(full_a);
@@ -237,11 +242,10 @@ impl App {
         let base = self.phone.anim.mini_rect(full);
         // The controls fade in over the last quarter, as on the card.
         let full_a = sm((e - 0.75) / 0.2);
-        // With a panel open it scrolls instead of closing the card or changing track: the right half in the hand (the top
-        // strip by the handle still pulls it down), under the media in Desk mode.
-        let panels = self.im.lyrics || self.im.queue;
-        let at = if self.im.desk { vec2(0., full.height() * 0.36) } else { vec2(full.width() * 0.42, 80.) };
-        let skip = if panels { Rect::from_min_max(full.min + at, full.max) } else { Rect::NOTHING };
+        // With a panel open it scrolls instead of closing the card or changing track: the left half of a short screen, the
+        // right half of a tall one (the top strip by the handle still pulls it down).
+        let half = if full.height() < 600. { full.with_max_x(full.center().x) } else { full.with_min_x(full.center().x) };
+        let skip = if self.im.lyrics || self.im.queue { half.with_min_y(full.min.y + 80.) } else { Rect::NOTHING };
         let [seek, volume, _] = ctx.data(|d| d.get_temp::<[Rect; 3]>(bars_id())).unwrap_or([Rect::NOTHING; 3]);
         if let Some(dir) = player_drag(&ctx, &mut self.phone.anim, full, skip, &[seek, volume], e > 0.9, base.min.y - full.min.y) {
             if let Some(i) = self.pl.neighbour(dir) {
@@ -256,9 +260,17 @@ impl App {
         // Laid out as on the full screen and carried by the card, so nothing reflows while it grows.
         let slot = full.translate(vec2(0., rect.min.y - full.min.y));
         let from = self.mini_thumb(&ctx, base);
-        self.im.card = Some(crate::player::immersive::WideCard { rect, screen: full, from, e, fade: sm((e - 0.1) / 0.5), leaving: self.phone.anim.leaving });
+        let from_card = self.phone.anim.c.x > 0.5;
+        let fade = if from_card { sm(e / 0.25) } else { sm((e - 0.1) / 0.5) };
+        self.im.card = Some(crate::player::immersive::WideCard { rect, screen: full, from, e, fade, leaving: self.phone.anim.leaving });
         let mut region = App::region(ui, rect);
         self.immersive_at(&mut region, slot, full_a, rd);
+        // Keep the focused tablet card's controls above the flying cover while fading out, matching Z-order at e == 0.
+        let c = self.phone.anim.c.x.clamp(0., 1.);
+        let card_a = (2. * c - 1.).max(0.) * (1. - 4. * e).max(0.);
+        if card_a > 0. {
+            self.phone_card(&mut region, rect, card_a);
+        }
     }
 }
 
@@ -266,20 +278,13 @@ impl App {
 impl App {
     /// The playing music video over its cover in `cr` (the player's cover, or the mini's thumbnail, so it keeps playing minimized).
     /// Square covers and "Crop videos" / "Cropped" crop it to `cr`; otherwise `whole` letterboxes it at its own aspect.
-    pub(crate) fn phone_video(&mut self, ui: &egui::Ui, cr: Rect, corners: CornerRadius, whole: bool, tint: Color32) {
+    /// Returns true when the video completely covers `cr` (so the caller can skip drawing the thumbnail or duplicate glint).
+    pub(crate) fn phone_video(&mut self, ui: &egui::Ui, cr: Rect, corners: CornerRadius, whole: bool, tint: Color32) -> bool {
         #[cfg(feature = "video")]
         {
             let ctx = ui.ctx().clone();
-            let song = self.pl.song().map(|s| (s.vid().to_string(), s.thumbnail.clone()));
-            let wide = song.as_ref().and_then(|(_, u)| u.as_deref()).and_then(|u| wide_aspect(&ctx, u, cr.size())).is_some_and(|a| a > 1.2);
-            let on = wide && self.video_on && self.sources.can("yt", "video");
-            let want = song.map(|s| s.0).filter(|v| on && !v.is_empty());
-            let frame = self.video_frame(&ctx, want.as_deref(), self.video_h, false);
-            // Not drawn while the player was up: whatever it last saw is stale, and fading from it would flash the thumbnail.
-            let (vid, pass) = (Id::NULL.with("phone-vid"), ctx.cumulative_pass_nr());
-            let seen = ctx.data_mut(|d| std::mem::replace(d.get_temp_mut_or_default::<u64>(vid.with("seen")), pass));
-            let vf = ctx.calm_bool_ease(vid, frame.is_some(), if seen + 1 < pass { 0. } else { ART_FADE }, ease_in_out);
-            if let Some((tex, a)) = frame.filter(|_| vf > 0.) {
+            let want = self.song_has_video(&ctx);
+            if let Some((tex, a, vf)) = self.active_video(&ctx, want, false) {
                 if whole {
                     let vr = Rect::from_center_size(cr.center(), vec2(cr.width(), cr.width() / a));
                     ui.painter().rect_filled(cr, corners, Color32::BLACK.gamma_multiply(vf));
@@ -288,14 +293,19 @@ impl App {
                     egui::Image::new(sized(tex.id(), 1.)).fit_to_exact_size(cr.size()).uv(crop_uv(a, cr.width() / cr.height())).corner_radius(corners).tint(tint.gamma_multiply(vf)).paint_at(ui, cr);
                     crate::gfx::glint(ui, cr, corners, tint.gamma_multiply(vf));
                 }
+                return vf >= 0.999;
             }
-            if want.is_some() && self.video.as_ref().is_some_and(|v| v.waiting(self.pl.heard(), self.pl.dur())) {
+            if want && self.video.as_ref().is_some_and(|v| v.waiting(self.pl.heard(), self.pl.dur())) {
                 ui.painter().rect_filled(cr, corners, Color32::BLACK.gamma_multiply(0.35));
                 crate::page::spinner(ui.painter(), cr.center(), (cr.height() * 0.1).clamp(8., 16.), ctx.input(|i| i.time) as f32, Color32::WHITE);
             }
+            false
         }
         #[cfg(not(feature = "video"))]
-        let _ = (ui, cr, corners, whole, tint);
+        {
+            let _ = (ui, cr, corners, whole, tint);
+            false
+        }
     }
 }
 
@@ -398,11 +408,13 @@ pub(crate) fn track_sheet(app: &mut App, ctx: &Context, target: &Target, items: 
         items.extend([
             Item::Divider,
             Item::Action(EXTRA, "Listen together", Some(icon!("party"))),
+            Item::Action(EXTRA + 4, "Audio output", Some(icon!("speaker"))),
             Item::Action(EXTRA + 1, "Sleep timer", Some(icon!("moon"))),
             Item::Action(EXTRA + 2, "Equalizer", Some(icon!("eq"))),
         ]);
         if app.opts.viz_style > 0 {
-            let label = if app.view == PlayerView::Viz { "Hide visualizer" } else { "Show visualizer" };
+            let on = if app.im.on { app.im.viz } else { app.view == PlayerView::Viz };
+            let label = if on { "Hide visualizer" } else { "Show visualizer" };
             items.push(Item::Action(EXTRA + 3, label, Some(icon!("viz"))));
         }
     }
@@ -426,9 +438,17 @@ pub(crate) fn track_sheet(app: &mut App, ctx: &Context, target: &Target, items: 
             super::eq_ui::open(ctx);
             None
         }
+        Some(x) if x == EXTRA + 4 => {
+            super::output_ui::open(ctx);
+            None
+        }
         Some(x) if x == EXTRA + 3 => {
-            app.view = if app.view == PlayerView::Viz { PlayerView::Art } else { PlayerView::Viz };
-            (app.pl.scroll, app.pl.qscroll) = (0., 0.);
+            if app.im.on {
+                app.im.viz = !app.im.viz;
+            } else {
+                app.view = if app.view == PlayerView::Viz { PlayerView::Art } else { PlayerView::Viz };
+                (app.pl.scroll, app.pl.qscroll) = (0., 0.);
+            }
             None
         }
         p => p,

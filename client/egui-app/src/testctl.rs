@@ -52,7 +52,7 @@ pub fn poll(app: &mut App, ctx: &Context) {
             (Some("play"), Some(ids)) => {
                 let tracks: Vec<Track> = ids.split(',').map(|id| Track { id: id.into(), title: id.into(), artists: vec!["t".into()], source: "youtube".into(), duration_sec: Some(200), ..Default::default() }).collect();
                 let start = w.next().and_then(|s| s.parse().ok()).unwrap_or(0);
-                app.pl.play_tracks(ctx, &tracks, start, false);
+                app.pl.play_tracks(ctx, &tracks, start, false, None);
                 "ok".into()
             }
             (Some("next"), _) => {

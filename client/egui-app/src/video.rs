@@ -423,6 +423,32 @@ impl App {
         }
         tex.zip(v.aspect)
     }
+
+    /// Single source of truth for whether the current song should play video.
+    /// Keeps an already-active video running regardless of decoded aspect (e.g. square videos).
+    pub(crate) fn song_has_video(&self, ctx: &Context) -> bool {
+        let Some(s) = self.pl.song() else { return false };
+        if !self.video_on || s.vid().is_empty() || !self.sources.can("yt", "video") {
+            return false;
+        }
+        if self.video.as_ref().is_some_and(|v| v.id == s.vid()) {
+            return true;
+        }
+        s.thumbnail
+            .as_deref()
+            .and_then(|u| crate::gfx::cover_aspect(ctx, u, eframe::egui::vec2(800., 800.)).or_else(|| crate::gfx::cover_aspect(ctx, u, eframe::egui::vec2(64., 64.))))
+            .is_some_and(|a| a > 1.2)
+    }
+
+    /// Active video frame `(tex, aspect, alpha)` with ONE shared fade across mini pill, tablet card, vertical, and landscape players,
+    /// so transitioning between surfaces never resets the fade or flashes the thumbnail.
+    pub(crate) fn active_video(&mut self, ctx: &Context, show: bool, ambient: bool) -> Option<(TextureHandle, f32, f32)> {
+        let want = (show && self.song_has_video(ctx)).then(|| self.pl.song().map(|s| s.vid().to_string())).flatten().filter(|v| !v.is_empty());
+        let frame = self.video_frame(ctx, want.as_deref(), self.video_h, ambient);
+        let id = eframe::egui::Id::NULL.with("active-video-vf");
+        let vf = crate::gfx::Calm::calm_bool_ease(ctx, id, frame.is_some(), crate::player::ART_FADE, crate::player::ease_in_out);
+        frame.filter(|_| vf > 0.).map(|(tex, a)| (tex, a, vf))
+    }
 }
 
 #[cfg(test)]

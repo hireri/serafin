@@ -90,8 +90,8 @@ impl App {
             });
             let sq = Rect::from_min_size(pos2(rect.max.x - PAD - 46., r.min.y), vec2(46., 46.));
             let (hit, pe) = liquid::plain_press_button(ui, &t, "lib-sort", sq, 23., t.s2, false);
-            icon_scaled(ui, icon!("que"), pe.rect.center(), 21., pe.scale, t.tx);
-            crate::gfx::hold_hint(&hit, icon!("que"));
+            icon_scaled(ui, icon!("sort"), pe.rect.center(), 21., pe.scale, t.tx);
+            crate::gfx::hold_hint(&hit, icon!("sort"));
             if hit.clicked() {
                 sort_sheet = true;
             }

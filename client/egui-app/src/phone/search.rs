@@ -227,7 +227,8 @@ impl App {
             let row = Rect::from_min_max(pos2(rect.min.x + PAD, r.min.y), pos2(rect.max.x - PAD, r.max.y));
             if ui.is_rect_visible(row) && self.song_row(ui, row, it, None, ("search-video", i)) {
                 self.phone_commit_search();
-                self.pl.play_tracks(&ctx, &tracks, i, false);
+                let here = Some(crate::data::Origin::new("search", "", "search"));
+                self.pl.play_tracks(&ctx, &tracks, i, false, here);
             }
         }
     }

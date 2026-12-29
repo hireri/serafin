@@ -537,12 +537,13 @@ impl App {
         let (t, ctx) = (self.t, ui.ctx().clone());
         let m = super::layout::metrics(&ctx, full);
         let short = full.height() < 600.;
-        let (step, find) = if short { (58., 52.) } else { (66., 72.) };
+        let w = if short { 56. } else { 64. };
+        let (step, find) = (w, w);
         let h = step * 3. + 12.;
         let x = full.min.x + DOCK_SIDE - e * 130.;
         // Centred, but clear of the back button above it on a short screen.
-        let pill = Rect::from_min_size(pos2(x, (full.center().y - (h + 10. + find) / 2.).max(full.min.y + m.top + TOP_H + 6.)), vec2(72., h));
-        let circle = Rect::from_min_size(pos2(x + (72. - find) / 2., pill.max.y + 10.), vec2(find, find));
+        let pill = Rect::from_min_size(pos2(x, (full.center().y - (h + 10. + find) / 2.).max(full.min.y + m.top + TOP_H + 6.)), vec2(w, h));
+        let circle = Rect::from_min_size(pos2(x, pill.max.y + 10.), vec2(find, find));
         let p = ui.painter().clone();
         // Typing: the keyboard has the screen's bottom and the rail is out of the way.
         if ime > 0. || e > 0.99 {
@@ -553,9 +554,10 @@ impl App {
         let cur = self.phone.dock.tab.index();
         let mut go = None;
         let find_hit;
+        let rail_tabs = TABS.map(|(_, off, on)| ("", off, on));
         if crate::glass::liquid_on() {
             let mut sel = cur;
-            if let super::tabbar::TabBarAction::Select(i) = super::tabbar::show(ui, &t, pill, pill.height(), Id::NULL.with("phone-rail"), &TABS, &mut sel, 0., kv, live, 1.) {
+            if let super::tabbar::TabBarAction::Select(i) = super::tabbar::show(ui, &t, pill, pill.height(), Id::NULL.with("phone-rail"), &rail_tabs, &mut sel, 0., kv, live, 1.) {
                 go = Some(i);
             }
             let id = Id::NULL.with("phone-rail-find");
@@ -574,7 +576,7 @@ impl App {
                 p.rect_filled(r, crate::gfx::rad(r.width() / 2.), t.s2);
                 p.rect_stroke(r, crate::gfx::rad(r.width() / 2.), line(0.09), egui::StrokeKind::Inside);
             }
-            let slot = |i: f32| Rect::from_min_size(pill.min + vec2(6., 6. + step * i), vec2(60., step));
+            let slot = |i: f32| Rect::from_min_size(pill.min + vec2(6., 6. + step * i), vec2(w - 12., step));
             let nr = ui.interact(pill, ui.scope_id().with("rail-nav"), Sense::click_and_drag());
             let at = nr.interact_pointer_pos().map(|q| ((q.y - pill.min.y - 6.) / step - 0.5).clamp(0., 2.));
             let (sp, dt) = (Id::NULL.with("rail-ind-sp"), super::liquid::dt(&ctx));
@@ -592,11 +594,10 @@ impl App {
                 p.rect_filled(r, rd, t.tx.gamma_multiply(0.10 * a));
             };
             chosen(slot(ind), 1. - kv);
-            for (i, (label, off, on)) in TABS.into_iter().enumerate() {
+            for (i, (_, off, on)) in rail_tabs.into_iter().enumerate() {
                 let (c, lit) = (slot(i as f32).center(), i == cur && !searching);
                 let ink = if lit { t.ax } else { t.tm };
-                icon(ui, if lit { on } else { off }, c - vec2(0., 8.5), 24., ink);
-                p.text(c + vec2(0., 13.), Align2::CENTER_CENTER, label, font_w(11., if lit { Weight::Semi } else { Weight::Medium }), ink);
+                icon(ui, if lit { on } else { off }, c, 24., ink);
             }
             chosen(circle.shrink(6.), kv);
             icon(ui, icon!("search"), circle.center(), 24., crate::theme::mix(t.tm, t.tx, kv));

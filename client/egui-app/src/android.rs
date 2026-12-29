@@ -346,6 +346,14 @@ pub fn set_fullscreen(on: bool) {
     call_activity("setFullscreen", "(Z)V", &[jni::objects::JValue::Bool(on as u8)]);
 }
 
+/// Hides or shows system bars (status bar + navigation bar) without locking orientation.
+pub fn set_bars_hidden(hidden: bool) {
+    static LAST: AtomicBool = AtomicBool::new(false);
+    if LAST.swap(hidden, Ordering::Relaxed) != hidden {
+        call_activity("setBarsHidden", "(Z)V", &[jni::objects::JValue::Bool(hidden as u8)]);
+    }
+}
+
 static IN_PIP: AtomicBool = AtomicBool::new(false);
 
 /// Whether the app is showing as a picture-in-picture window.

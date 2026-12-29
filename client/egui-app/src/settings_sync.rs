@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 /// change restarts the Android app.
 pub(crate) const CATEGORIES: [(&str, &str, &[&str]); 5] = [
     ("Appearance", "Theme, player, visualizer", &[
-        "tint", "mode", "colours", "accent", "pure_black", "stripes", "artist_banner", "viz_style", "viz_wave", "cover_style",
+        "tint", "mode", "colours", "accent", "pure_black", "muted", "stripes", "artist_banner", "viz_style", "viz_wave", "cover_style",
         "immersive_style", "sync_player_theme", "crop_videos",
     ]),
     ("Playback", "Transitions, volume, queue, parties", &[

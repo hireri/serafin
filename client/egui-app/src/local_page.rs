@@ -50,12 +50,13 @@ impl App {
             if albums > 0 {
                 sub = format!("{albums} album{} · {sub}", if albums == 1 { "" } else { "s" });
             }
-            self.hero(ui, card, true, "Artist", id, None, &sub, cover.as_deref(), &songs, None, off);
+            self.hero(ui, card, true, "Artist", id, &[], &sub, cover.as_deref(), &songs, None, off);
         } else {
             let album = ix.albums.iter().find(|a| a.id == id);
             let title = album.map_or("Album", |a| a.title.as_str());
             let by = album.and_then(|a| a.subtitle.as_deref());
-            self.hero(ui, card, false, "Album", title, by.map(|b| (b, None)), &sub, cover.as_deref(), &songs, None, off);
+            let by: Vec<_> = by.map(|b| (b.to_string(), None)).into_iter().collect();
+            self.hero(ui, card, false, "Album", title, &by, &sub, cover.as_deref(), &songs, None, off);
         }
     }
 
@@ -125,7 +126,8 @@ impl crate::local::Index {
         let kind = if it.r#type == "artist" { "a" } else { "b" };
         if let Some(songs) = self.songs(kind, &it.id) {
             let v: &[Track] = &songs;
-            pl.play_tracks(ctx, v, 0, false);
+            let page = if kind == "a" { "local-artist" } else { "local-album" };
+            pl.play_tracks(ctx, v, 0, false, Some(crate::data::Origin::new(page, it.id.clone(), it.title.clone())));
         }
     }
 }

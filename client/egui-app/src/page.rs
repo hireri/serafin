@@ -2,7 +2,7 @@
 
 use crate::gfx::Hold as _;
 use crate::app::{App, Route};
-use crate::data::{Item, Section, State, Track};
+use crate::data::{credit_line, Credit, Item, Section, State, Track};
 use crate::gfx::*;
 use crate::menu::Target;
 use eframe::egui::{self, pos2, vec2, Align2, Color32, Painter, Rect, ScrollArea};
@@ -451,7 +451,7 @@ impl App {
         let (head, round) = match kind { "artists" => ("Artist", true), "playlists" | "spotify" => ("Playlist", false), _ => ("Album", false) };
         let hero_h = self.hero_box(ui.ctx(), card).0;
         self.loading = Some((self.sel.clone(), ui.ctx().cumulative_pass_nr()));
-        self.hero(ui, card, round, head, title, None, sub, cover, &[], None, 0.);
+        self.hero(ui, card, round, head, title, &[], sub, cover, &[], None, 0.);
         if kind == "artists" {
             return self.cards_skeleton(ui, card, card.min.y + hero_h, 1);
         }
@@ -504,7 +504,7 @@ impl App {
 
     /// Scroll-away full hero with seamless wash/banner, plus a floating frosted sticky bar once scrolled past it.
     /// `save` is (kind, id, saved) when the page can be added to the library. `off` is how far the page below has scrolled.
-    pub fn hero(&mut self, ui: &mut egui::Ui, card: Rect, round: bool, _kicker: &str, title: &str, by: Option<(&str, Option<&str>)>, sub: &str, cover_url: Option<&str>, tracks: &[Track], save: Option<(&'static str, &str, bool)>, off: f32) {
+    pub fn hero(&mut self, ui: &mut egui::Ui, card: Rect, round: bool, _kicker: &str, title: &str, by: &[Credit], sub: &str, cover_url: Option<&str>, tracks: &[Track], save: Option<(&'static str, &str, bool)>, off: f32) {
         let t = self.t;
         // Album and artist pages can be right-clicked and opened from the menu; `sel` is only set on those.
         let page_item = match (&self.sel, self.route) {
@@ -666,7 +666,7 @@ impl App {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn hero_full(&mut self, ui: &mut egui::Ui, card: Rect, full: Rect, (round, side, lit): (bool, f32, bool), title: &str, by: Option<(&str, Option<&str>)>, sub: &str, cover_url: Option<&str>, badge: Option<&'static str>, tracks: &[Track], save: Option<(&'static str, &str, bool)>, page_item: &Option<Item>) {
+    fn hero_full(&mut self, ui: &mut egui::Ui, card: Rect, full: Rect, (round, side, lit): (bool, f32, bool), title: &str, by: &[Credit], sub: &str, cover_url: Option<&str>, badge: Option<&'static str>, tracks: &[Track], save: Option<(&'static str, &str, bool)>, page_item: &Option<Item>) {
         let t = self.t;
         let p = ui.painter().clone();
         let wash_hit = ui.interact(full, ui.scope_id().with("wash"), egui::Sense::click());
@@ -710,12 +710,13 @@ impl App {
         let ay = art.max.y - PLAY_H;
         let by_y = ay - 20. - 12.;
         let g = wrapped(&p, title, font_w((cw * 0.048).clamp(28., 46.), Weight::Bold), t.tx, mw, 2);
-        let title_b = if by.is_none() && sub.is_empty() { ay - 16. } else { by_y - 19. };
+        let title_b = if by.is_empty() && sub.is_empty() { ay - 16. } else { by_y - 19. };
         p.galley(pos2(mx, title_b - g.size().y), g, t.tx);
 
         // Metadata row: source mark + artist avatar + clickable artist link + · + sub.
-        let (name, aid) = by.unzip();
-        let aid = aid.flatten();
+        let line = credit_line(by);
+        let name = Some(line.as_str()).filter(|_| !by.is_empty());
+        let aid = by.first().and_then(|c| c.1.as_deref());
         let one = tracks.first().filter(|f| tracks.iter().all(|t| t.source == f.source)).map(|f| f.source.as_str()).or(page_item.as_ref().and_then(|i| i.source.as_deref()).filter(|_| tracks.is_empty()));
         let mut x = mx + self.source_mark(ui, one, mx, by_y, t.tm);
         if let Some(n) = name {
@@ -727,16 +728,17 @@ impl App {
                 self.avatar(ui, pic.as_deref(), pos2(x + 12., by_y), 12., Some(n));
                 x += 33.;
             }
-            let r = trunc(&p, pos2(x, by_y), (right - x).max(0.), n, nf, t.tx);
-            if let Some(id) = aid {
-                let link = Rect::from_min_max(pos2(ax0, r.min.y), r.max);
-                let hit = ui.interact(link.expand2(vec2(2., 4.)), ui.scope_id().with("hero-artist"), egui::Sense::click());
+            let r = trunc(&p, pos2(x, by_y), (right - x).max(0.), n, nf.clone(), t.tx);
+            for (link, i, id) in crate::player::artist_spans(&p, r, nf, by) {
+                // The avatar is part of the first name's link.
+                let area = if i == 0 { Rect::from_min_max(pos2(ax0, link.min.y), link.max) } else { link };
+                let hit = ui.interact(area.expand2(vec2(2., 4.)), ui.scope_id().with(("hero-artist", i)), egui::Sense::click());
                 if hit.hovered() {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                    p.line_segment([r.left_bottom() + vec2(0., 1.), r.right_bottom() + vec2(0., 1.)], (1., t.tx));
+                    p.line_segment([link.left_bottom() + vec2(0., 1.), link.right_bottom() + vec2(0., 1.)], (1., t.tx));
                 }
                 if hit.clicked() {
-                    self.open_artist(id);
+                    self.open_artist(&id);
                 }
             }
             x = r.max.x + 9.;
@@ -744,7 +746,7 @@ impl App {
         trunc(&p, pos2(x, by_y), (right - x).max(0.), sub, font(13.5), t.tm);
 
         // Play is the one filled button; everything else is an icon that says what it does when pointed at.
-        let ours = tracks.iter().any(|x| self.pl.is_current(x));
+        let ours = self.page_playing(ui.ctx(), tracks);
         let (word, ic) = if ours && self.pl.playing { ("Pause", icon!("pause")) } else { ("Play", icon!("play")) };
         let play = Rect::from_min_size(pos2(mx, ay), vec2(text_w(&p, word, font_w(14., Weight::Semi)) + 58., PLAY_H));
         let r = press(ui, "play", play);
@@ -814,7 +816,8 @@ impl App {
             match (key, save) {
                 ("shuffle", _) => {
                     self.touch_page();
-                    self.pl.play_tracks(ui.ctx(), tracks, 0, true);
+                    let here = self.origin_here(ui.ctx());
+                    self.pl.play_tracks(ui.ctx(), tracks, 0, true, here);
                 }
                 ("radio", _) => {
                     if let Some(it) = page_item {
@@ -857,18 +860,19 @@ impl App {
             return self.pl.toggle(ctx);
         }
         self.touch_page();
-        self.pl.play_tracks(ctx, tracks, 0, false);
+        let here = self.origin_here(ctx);
+        self.pl.play_tracks(ctx, tracks, 0, false, here);
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn hero_bar(&mut self, ui: &mut egui::Ui, bar: Rect, round: bool, title: &str, by: Option<(&str, Option<&str>)>, sub: &str, cover_url: Option<&str>, badge: Option<&'static str>, tracks: &[Track], page_item: &Option<Item>, searchable: bool) {
+    fn hero_bar(&mut self, ui: &mut egui::Ui, bar: Rect, round: bool, title: &str, by: &[Credit], sub: &str, cover_url: Option<&str>, badge: Option<&'static str>, tracks: &[Track], page_item: &Option<Item>, searchable: bool) {
         let t = self.t;
         let p = ui.painter().clone();
         let cy = bar.center().y;
         let ay = cy - 16.;
 
         // Right-side compact controls (32px tall): Play pill, Shuffle, More, and playlist find_box.
-        let ours = tracks.iter().any(|x| self.pl.is_current(x));
+        let ours = self.page_playing(ui.ctx(), tracks);
         let (word, ic) = if ours && self.pl.playing { ("Pause", icon!("pause")) } else { ("Play", icon!("play")) };
         let play_w = 12. + 14. + 6. + text_w(&p, word, font_w(12.5, Weight::Semi)) + 16.;
         let bar_find_w = if !searchable { 0. } else { egui::lerp(32.0..=FIND_W.min((bar.width() * 0.35).max(120.)), self.find_k(ui.ctx())) };
@@ -883,7 +887,8 @@ impl App {
         self.thumb_l(ui, cover_url, mini_art, if round { 18. } else { 6. }, false, badge);
         let tx = mini_art.max.x + 12.;
         let tw = (rx0 - 16. - tx).max(0.);
-        let secondary = match by.map(|(n, _)| n) {
+        let line = credit_line(by);
+        let secondary = match Some(line.as_str()).filter(|_| !by.is_empty()) {
             Some(n) if !sub.is_empty() => format!("{n} · {sub}"),
             Some(n) => n.to_string(),
             None => sub.to_string(),
@@ -923,7 +928,8 @@ impl App {
         };
         if shuf_hit.clicked() {
             self.touch_page();
-            self.pl.play_tracks(ui.ctx(), tracks, 0, true);
+            let here = self.origin_here(ui.ctx());
+            self.pl.play_tracks(ui.ctx(), tracks, 0, true, here);
         }
         x += 40.;
         if let Some(it) = page_item {
@@ -1231,7 +1237,7 @@ impl App {
         } else {
             self.tracks_table(ui, card, songs, None)
         };
-        self.hero(ui, card, false, "Offline", "Offline listening", None, sub, None, ready, None, off);
+        self.hero(ui, card, false, "Offline", "Offline listening", &[], sub, None, ready, None, off);
     }
 
     /// A cover whose song is downloading: grey, with the colour wiping in from the bottom as it fills, all under a scrim
@@ -1452,14 +1458,14 @@ impl App {
             trunc(p, pos2(x, cy + 10.), w, album, font(13.), faint);
         } else if two {
             let sy = cy + 10.;
-            let names: Vec<&str> = tk.artists.iter().map(String::as_str).filter(|a| !a.is_empty()).collect();
-            let line = if names.is_empty() { crate::data::UNKNOWN_ARTIST.to_string() } else { names.join(", ") };
+            let all = tk.credits();
+            let line = if all.is_empty() { crate::data::UNKNOWN_ARTIST.to_string() } else { crate::data::credit_line(&all) };
             let sdx = self.source_mark(ui, mixed.then_some(tk.source.as_str()), x, sy, faint);
             let ar = trunc(p, pos2(x + sdx, sy), w - sdx, &line, font(13.), faint);
-            let links = if dim { vec![] } else { crate::player::artist_spans(p, ar, font(13.), &names, &tk.artist_ids, tk.artist_id.as_deref()) };
+            let links = if dim { vec![] } else { crate::player::artist_spans(p, ar, font(13.), &all) };
             for (r, i, id) in links {
                 if ui.rect_contains_pointer(r) {
-                    trunc(p, pos2(r.min.x, sy), r.width() + 0.5, names[i], font(13.), t.tx);
+                    trunc(p, pos2(r.min.x, sy), r.width() + 0.5, &all[i].0, font(13.), t.tx);
                     p.line_segment([r.left_bottom() + vec2(0., -1.), r.right_bottom() + vec2(0., -1.)], (1., t.tx));
                 }
                 if press(ui, (sid, "row-artist", ix, i), r).clicked() {
@@ -1555,10 +1561,11 @@ impl App {
         if a.play.is_some_and(usable) || (!look.open && a.clicked.is_some_and(usable)) {
             self.touch_page();
         }
+        let here = self.origin_here(ui.ctx());
         match (a.clicked, a.play) {
-            (_, Some(ix)) if usable(ix) => self.pl.play_tracks(ui.ctx(), tracks, ix, false),
+            (_, Some(ix)) if usable(ix) => self.pl.play_tracks(ui.ctx(), tracks, ix, false, here),
             (Some(ix), _) if usable(ix) && look.open => self.open_song(tracks[ix].clone()),
-            (Some(ix), _) if usable(ix) => self.pl.play_tracks(ui.ctx(), tracks, ix, false),
+            (Some(ix), _) if usable(ix) => self.pl.play_tracks(ui.ctx(), tracks, ix, false, here),
             _ => {}
         }
         if let Some(ix) = a.like {

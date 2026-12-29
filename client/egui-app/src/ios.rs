@@ -8,7 +8,7 @@ use egui_glow::glow::{self, HasContext as _};
 use objc2::{class, encode::{Encode, Encoding}, msg_send, rc::Retained, runtime::{AnyObject, Bool}};
 use objc2_core_foundation::{CGFloat, CGPoint, CGRect, CGSize};
 use objc2_foundation::NSString;
-use std::{ffi::{c_char, c_void, CStr}, rc::Rc, sync::{atomic::{AtomicU32, Ordering::Relaxed}, Arc, Mutex, OnceLock}, time::{Duration, Instant}};
+use std::{ffi::{c_char, c_void, CStr}, rc::Rc, sync::{atomic::{AtomicBool, AtomicU32, Ordering::Relaxed}, Arc, Mutex, OnceLock}, time::{Duration, Instant}};
 use winit::{application::ApplicationHandler, event::WindowEvent, event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy}, raw_window_handle::{HasWindowHandle, RawWindowHandle}, window::{Window, WindowId}};
 
 mod batch;
@@ -50,6 +50,12 @@ pub fn stream(id: &str) -> Result<serde_json::Value, String> {
 
 static INSETS: Mutex<[f32; 4]> = Mutex::new([0.; 4]);
 static IME: AtomicU32 = AtomicU32::new(0);
+static BARS_HIDDEN: AtomicBool = AtomicBool::new(false);
+
+/// Hides or shows the iOS status bar and home indicator.
+pub fn set_bars_hidden(hidden: bool) {
+    BARS_HIDDEN.store(hidden, Relaxed);
+}
 
 /// What the notch and the home bar cover, in pixels: left, top, right, bottom.
 pub fn insets_px() -> [f32; 4] {
@@ -368,6 +374,15 @@ impl Runner {
     fn draw(&mut self) {
         let Some(s) = self.shown.as_mut().filter(|_| !self.background) else { return };
         self.drew = Instant::now();
+        {
+            use winit::platform::ios::WindowExtIOS;
+            static APPLIED: AtomicBool = AtomicBool::new(false);
+            let want = BARS_HIDDEN.load(Relaxed);
+            if APPLIED.swap(want, Relaxed) != want {
+                s.window.set_prefers_status_bar_hidden(want);
+                s.window.set_prefers_home_indicator_hidden(want);
+            }
+        }
         let scale = s.window.scale_factor() as f32;
         let e: Edges = unsafe { msg_send![&*s.surface.view, safeAreaInsets] };
         *INSETS.lock().unwrap() = [e.left, e.top, e.right, e.bottom].map(|v| v as f32 * scale);

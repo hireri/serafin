@@ -335,7 +335,7 @@ impl App {
     fn sp_follow(&mut self, ctx: &Context, tracks: Vec<Track>, index: usize, pos: i64, playing: bool) {
         let Some(id) = tracks.get(index).map(|t| t.id.clone()) else { return };
         if self.pl.song().map(|s| s.vid()) != Some(id.as_str()) {
-            self.pl.play_tracks(ctx, &tracks, index, false);
+            self.pl.play_tracks(ctx, &tracks, index, false, None);
             self.pl.playing = false;
             self.sp.ready = None;
         } else if tracks[index + 1..].iter().map(|t| &t.id).ne(self.sp_upcoming().iter()) {

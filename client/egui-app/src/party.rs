@@ -418,7 +418,7 @@ pub(crate) mod pb {
             // Upstream sends 3 minutes when the length is unknown.
             duration: t.duration_sec.filter(|d| *d > 0).map_or(180_000, |d| d as i64 * 1000),
             thumbnail: crate::room_engine::thumbnail(&thumb),
-            suggested_by: String::new(),
+            suggested_by: t.added_by.clone(),
         }
     }
 
@@ -433,6 +433,7 @@ pub(crate) mod pb {
             duration_sec: Some((t.duration / 1000) as u32).filter(|d| *d > 0),
             thumbnail: Some(thumb).filter(|u| !u.is_empty()),
             source: "youtube".into(),
+            added_by: t.suggested_by.clone(),
             ..Default::default()
         }
     }
@@ -890,7 +891,7 @@ impl Party {
     /// What the room is told for a queued song: itself, its stand-in, or nothing.
     fn stand_in(&self, t: &Track) -> Option<Track> {
         if needs_stand_in(&t.source) {
-            self.matches.get(&t.id).cloned().flatten()
+            self.matches.get(&t.id).cloned().flatten().map(|s| Track { added_by: t.added_by.clone(), ..s })
         } else {
             Some(t.clone())
         }
@@ -1062,6 +1063,15 @@ impl App {
         self.pl.in_party = self.party.in_room();
         // Endless is shared, but only the host fetches the radio: its songs reach the others through the queue.
         self.pl.radio_off = self.party.room.as_ref().is_some_and(|r| !r.is_host());
+        self.pl.party = self.party.room.as_ref().map(|r| {
+            let me = r.members.iter().find(|m| m.id == r.me).map_or_else(|| self.party_name(), |m| m.name.clone());
+            let host = r.members.iter().find(|m| m.id == r.host_id).filter(|_| !r.is_host());
+            (me, host.map_or_else(|| "your party".to_string(), |h| format!("{}'s party", h.name)))
+        });
+        // A guest hears the host's queue, not the page they had started before.
+        if self.party.room.as_ref().is_some_and(|r| !r.is_host()) {
+            self.pl.from = None;
+        }
         if self.party.later.as_ref().is_some_and(|l| l.0.elapsed() >= OTHERS_FIRST) {
             let (_, (invite, secret)) = self.party.later.take().unwrap();
             let (name, avatar) = (self.party_name(), self.party_avatar());
@@ -1729,7 +1739,11 @@ impl App {
             let cut = local.iter().position(|t| needs_stand_in(&t.source) && self.party.stand_in(t).is_none()).unwrap_or(local.len());
             let mut tracks: Vec<Track> = queue
                 .iter()
-                .map(|q| local[..cut].iter().find(|t| t.id == q.id || self.party.stand_in(t).is_some_and(|s| s.id == q.id)).cloned().unwrap_or_else(|| pb::to_track(q)))
+                .map(|q| {
+                    let own = local[..cut].iter().find(|t| t.id == q.id || self.party.stand_in(t).is_some_and(|s| s.id == q.id)).cloned();
+                    // The room knows who queued it.
+                    own.map_or_else(|| pb::to_track(q), |t| Track { added_by: q.suggested_by.clone(), ..t })
+                })
                 .collect();
             tracks.extend_from_slice(&local[cut..]);
             self.pl.set_upcoming(&tracks);
@@ -1833,7 +1847,7 @@ impl App {
             let existing = self.pl.snapshot().0;
             let keep = |q: &pb::TrackInfo| existing.iter().find(|e| e.id == q.id || self.party.stand_in(e).is_some_and(|s| s.id == q.id)).cloned().unwrap_or_else(|| pb::to_track(q));
             let list: Vec<Track> = std::iter::once(&t).chain(&queue).map(keep).collect();
-            self.pl.play_tracks(ctx, &list, 0, false);
+            self.pl.play_tracks(ctx, &list, 0, false, None);
             self.pl.playing = false;
             self.party.ready_sent.clear();
             self.party.exact = true;
