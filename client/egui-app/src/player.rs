@@ -2473,9 +2473,10 @@ pub(crate) struct ArtFade {
     seen: u64,
 }
 
-/// On the desktop card's glass there is no one backdrop to fade a list's ends into, so the rows themselves fade.
-fn fades_itself() -> bool {
-    !crate::phone::is_phone() && crate::glass::liquid_on()
+/// On the desktop card's glass, or over the visualizer (no `layers`), there is no one backdrop to fade a list's ends into, so
+/// the rows themselves fade.
+fn fades_itself(layers: &[crate::gfx::Layer]) -> bool {
+    layers.is_empty() || (!crate::phone::is_phone() && crate::glass::liquid_on())
 }
 
 /// Fades what `ui`'s layer painted since shape `first` over the top and bottom `depth` points of `area`.
@@ -2593,7 +2594,14 @@ pub(crate) struct QueueSlot<'a> {
     pub ident_top: f32,
     /// Phone: bigger hit areas for the grip and the remove button.
     pub phone: bool,
+    /// The endless switch heads the list, where the controls have none.
+    pub endless: bool,
 }
+
+/// Margins of a tablet's player, and the gap between its columns.
+const EDGE: f32 = 56.;
+/// On an upright tablet, from the cover to the middle of the title row, and from there to the seek bar.
+const TITLE_GAP: f32 = 48.;
 
 /// What the phone changes about the sidebar card: it fills the screen, keeps clear of the system bars, scrolls by touch, and has its
 /// collapse and track menu buttons in the header.
@@ -2609,6 +2617,8 @@ pub(crate) struct PhoneCard {
     /// from the screen, and the opacity of its backdrop.
     pub from: Rect,
     pub e: f32,
+    /// The part of the card on screen: it shrinks to the pill as the player closes, with corners of `radius`.
+    pub seen: Rect,
     pub shift: f32,
     pub fade: f32,
 }
@@ -2633,16 +2643,58 @@ impl App {
         let under = ui.painter().clone();
         let liquid_card = ph.is_none() && crate::glass::liquid_on();
         let mut owned = App::region(ui, slot);
-        let view = self.view;
         // Rounded card inset from the slot like the page card; fixed width so closing just slides it out behind the clip.
         let c = if ph.is_some() { slot } else { Rect::from_min_max(pos2(slot.min.x + 10., slot.min.y), pos2(slot.min.x + self.player_w - 10., slot.max.y - 10.)) };
         let (pt, pb) = ph.map_or((0., 0.), |p| (p.top, p.bottom));
         let rr = ph.map_or(rad(if liquid_card { 20. } else { 18. }), |p| p.radius);
         let side = if ph.is_some() { 30. } else { 18. };
-        // An upright tablet: cover and controls share one column in the middle.
-        let tablet = ph.is_some() && c.width() >= 600.;
-        let side = if tablet { ((c.width() - 640.) / 2.).max(56.) } else { side };
+        let sideways = ph.is_some() && crate::phone::layout::rail(c);
+        // Sideways the visualizer plays behind everything (`im.viz`) instead of being a view; turning the device carries it over.
+        if sideways && self.view == PlayerView::Viz {
+            (self.view, self.im.viz) = (PlayerView::Art, true);
+        } else if ph.is_some() && !sideways && self.im.viz && self.view == PlayerView::Art {
+            (self.view, self.im.viz) = (PlayerView::Viz, false);
+        }
+        let view = self.view;
+        let viz = if sideways { self.im.viz && self.opts.viz_style > 0 } else { view == PlayerView::Viz };
+        // A phone held sideways is too short for one column: the cover (or the lyrics or queue) goes beside the controls.
+        let short = sideways && c.height() < 600.;
+        // A tablet's cover and controls share one column in the middle.
+        let tablet = ph.is_some() && c.width() >= 600. && !short;
+        let art = view == PlayerView::Art;
+        let va = crate::app::anim(owned.ctx(), "pl-view", !art);
+        // Sideways, a tablet's cover is beside the controls. Lyrics and the queue take the right half, and the controls move
+        // under the cover (`aside`), which stays: there is no compact header (`va`).
+        let beside = tablet && sideways;
+        let (aside, va) = if beside { (va, 0.) } else { (0., va) };
+        // Phone controls keep fixed distances from the bottom edge, drawn together a little on short screens.
+        let g = ((c.height() - pt - pb) / 840.).clamp(0.78, 1.);
+        // Upright, a tablet's one column is as wide as the tallest cover the controls leave room for.
+        let side = if tablet {
+            let cover = c.height() - pt - pb - EDGE - 294. * g - 2. * TITLE_GAP;
+            (c.width() - cover.max(400.).min(c.width() - 2. * EDGE)) / 2.
+        } else {
+            side
+        };
+        // Sideways, that cover is as big as the controls leave room for under it (308), and keeps its size when they are beside it, so
+        // opening a list only slides things. Where the width stops it first, `air` spreads the height left over between them.
+        let fit = c.height() - pt - pb - EDGE - 308.;
+        let left = fit.max(280.).min((c.width() - 3. * EDGE) / 2.);
+        let air = (fit - left).max(0.) / 5.;
+        // The columns of the lyrics and queue, the cover, and the controls: the same one, except side by side.
         let (x0, x1) = (c.min.x + side, c.max.x - side);
+        let (lx0, lx1, ax0, ax1, x0, x1) = if short {
+            let cut = crate::phone::layout::cutout(owned.ctx());
+            let (l, r) = ((cut[0] + 8.).max(24.), (cut[2] + 8.).max(24.));
+            let cw = ((c.width() - l - r - 32.) / 2.).min(420.);
+            let (a0, a1) = (c.min.x + l, c.max.x - r - cw - 32.);
+            (a0, a1, a0, a1, c.max.x - r - cw, c.max.x - r)
+        } else if beside {
+            let (a0, a1, l0, l1) = (c.min.x + EDGE, c.min.x + EDGE + left, c.min.x + 2. * EDGE + left, c.max.x - EDGE);
+            (l0, l1, a0, a1, lerp(l0..=a0, aside), lerp(l1..=a1, aside))
+        } else {
+            (x0, x1, x0, x1, x0, x1)
+        };
         let w = x1 - x0;
         // Content scrolls under the card's rounded corners, so the corners are masked afterwards with whatever lies behind the card.
         let outer = owned.painter().clone();
@@ -2672,48 +2724,82 @@ impl App {
         // On a phone the controls are for thumbs: bigger and further apart, pinned to the bottom of the screen, with the info cards below the fold.
         let phone = ph.is_some();
         let s = |d: f32, p: f32| if phone { p } else { d };
-        // Phone controls keep fixed distances from the bottom edge, drawn together a little on short screens.
-        let g = ((c.height() - pt - pb) / 840.).clamp(0.78, 1.);
-        // Phone only: the lyrics/party strip sits just above the scrubber in every view; in list views `body_bottom` stops above it.
-        let strip = if phone { self.room_strip_h(ui.ctx()) } else { 0. };
+        // The lyrics/party strip. A phone has it just above the scrubber in every view, and in list views `body_bottom` stops above it.
+        // A tablet has it in the mode row, which takes no height. The shortest phones have no room for it sideways.
+        let room_h = crate::phone::party_ui::ROOM_H;
+        let strip = if phone && !sideways && !tablet { self.room_strip_h(ui.ctx()) } else { 0. };
+        // Sideways the title makes way for it, and in a tablet's mode row the output's name does. On the clock of `va`, as opening
+        // the lyrics is what mostly takes it away; it shows only in the half where the other is out of its way.
+        let has_room = phone && !(short && c.height() < 350.) && self.room_wanted(ui.ctx());
+        let room_k = crate::app::anim(ui.ctx(), "pl-room", has_room);
+        let room_a = if short || tablet { (room_k * 2. - 1.).max(0.) } else { 1. };
         let strip_h = match view {
             PlayerView::Art => 0.,
             PlayerView::Lyrics if phone && !self.party_strip_applicable(ui.ctx()) => 0.,
             _ => strip,
         };
-        let ctrl_h = if phone { pb + 298. * g + 12. } else { 248. };
-        let head = pt + s(118., 40. + PHONE_THUMB + 14.);
+        // Side by side, the controls take no height from the cover.
+        let ctrl_h = if short { 0. } else if phone { pb + 298. * g + 12. } else { 248. };
         let thumb = s(46., PHONE_THUMB);
-        let art = view == PlayerView::Art;
-        let va = crate::app::anim(ui.ctx(), "pl-view", !art);
-        let cards_h = if empty { 0. } else { self.info_cards(ui, c, 0., false) };
+        // The compact header's top, below the handle and the status bar.
+        let ident_y = pt + s(58., 40.);
+        let head = if beside { pt + EDGE } else if short { pt + 28. } else { pt + s(118., 40. + PHONE_THUMB + 14.) };
+        // The info cards below the fold keep to the columns above them.
+        let cards = if short || (tablet && !beside) {
+            Rect::from_x_y_ranges(ax0 - 12.0..=x1 + 12., c.y_range())
+        } else if beside {
+            c.shrink2(vec2(((c.width() - 664.) / 2.).max(44.), 0.))
+        } else {
+            c
+        };
+        let cards_h = if empty { 0. } else { self.info_cards(ui, cards, 0., false) };
         // Lyrics/queue body: shrinks (down to 240) so the controls stay on screen in short windows, caps at 380 so tall ones show the cards.
         let body_h = (c.height() - head - ctrl_h - 6.).clamp(s(240., 120.), 380.);
         // Framed covers need room for a margin on top (on desktop, the header buttons' row) and the title row below, so the art
         // view grows past the square.
         // A tablet's card is shorter than it is wide: its art view is what the controls leave, so they stay on screen.
-        let art_h = if tablet { 0. } else { c.width() + if self.opts.cover_style == 1 { s(78., 42. + pt) } else { 0. } };
+        let art_h = if tablet || short { 0. } else { c.width() + if self.opts.cover_style == 1 { s(78., 42. + pt) } else { 0. } };
         let top_h = lerp(art_h..=head + body_h, va).max(c.height() - ctrl_h - 6. - if phone { 0. } else { cards_h });
         let max_sc = (top_h + ctrl_h + 6. + cards_h - c.height()).max(0.);
         let sc = self.pl.card_scroll.clamp(0., max_sc);
-        let body_hit = Rect::from_min_max(pos2(x0, c.min.y - sc + head), pos2(x1, c.min.y - sc + top_h));
+        let body_hit = Rect::from_min_max(pos2(lx0, c.min.y - sc + head), pos2(lx1, c.min.y - sc + top_h));
         let wheel = if ui.rect_contains_pointer(c) { ui.input(|i| i.pointer.hover_pos().filter(|p| art || !body_hit.contains(*p)).map_or(0., |_| i.smooth_scroll_delta.y)) } else { 0. };
         let swipe = if ph.is_some() { self.card_swipe(ui, c, ui_id) } else { 0. };
         let sc = if open > 0.9 { (sc - wheel - swipe).clamp(0., max_sc) } else { sc };
+        // A drag that hardly scrolled it leaves no sliver of the info cards showing.
+        let sc = if phone && sc > 0. && sc < 12. && swipe == 0. && !ui.input(|i| i.pointer.any_down()) {
+            ui.ctx().request_repaint();
+            if sc < 0.5 { 0. } else { sc * 0.8 }
+        } else {
+            sc
+        };
         self.pl.card_scroll = sc;
         let base = c.min.y - sc;
         let yb = base + top_h + ctrl_h;
 
-        let square = Rect::from_min_size(pos2(c.min.x, base), vec2(c.width(), c.width()));
+        // The full-bleed cover: across the top, or down the left side of a phone held sideways.
+        let square = Rect::from_min_size(pos2(c.min.x, base), egui::Vec2::splat(if short { c.height() } else { c.width() }));
 
         // Bottom stack, built upward: error line, mode row, volume, transport, scrubber (14px gaps).
-        let (modes_y, vol_y, q_y, tr_y, scrub_y) = if phone {
-            let floor = yb + 6. - pb;
-            let modes = floor - 70. * g;
-            let vol = modes - 44. * g;
-            let tr = vol - 86. * g;
-            let seek = tr - 98. * g - 3.5;
-            (modes, vol, vol - 28. * g, tr, seek)
+        let (modes_y, vol_y, q_y, tr_y, scrub_y) = if short {
+            let k = ((c.height() - 70.) / 320.).clamp(0.85, 1.15);
+            let modes = yb - 2. - 40. * k;
+            let tr = modes - 92. * k;
+            let seek = tr - 79. * k - 3.5;
+            // No volume or quality: the device has buttons for the one, and there is no room for the other.
+            (modes, modes, seek + 21., tr, seek)
+        } else if phone {
+            // Beside the cover, the title down to the mode row is centred on it: the middle of them is that far up.
+            let lift = if beside { ((c.height() - pt - pb) / 2. - 192. * g - 28.).max(0.) * (1. - aside) } else { 0. };
+            let floor = yb + 6. - pb - lift;
+            // An upright tablet has nothing under the mode row; under a sideways one's cover it is all closer together.
+            let gaps = if tablet && !beside { [40. * g, 58. * g, 94. * g, 102. * g] } else { [70. * g, if beside { 60. } else { 44. } * g, 86. * g, 98. * g + 3.5] };
+            let gap = |i: usize, tight: f32| lerp(gaps[i]..=tight + air, aside);
+            let modes = floor - gap(0, 40.);
+            let vol = modes - gap(1, 56.);
+            let tr = vol - gap(2, 58.);
+            let seek = tr - gap(3, 66.);
+            (modes, vol, if tablet { seek + 21. } else { vol - 28. * g }, tr, seek)
         } else {
             let modes = yb - 12. - 28. - 21.;
             let vol = modes + 21. - 42. - 14. - 8.;
@@ -2721,36 +2807,51 @@ impl App {
             (modes, vol, vol - 19., tr, tr + 26. - 52. - 14. - 24.)
         };
         // Lyrics left alone while playing: the controls slide off the bottom and the words take the room.
-        let hide = ph.map_or(0., |p| {
+        // Side by side they stay, as hiding them would give the words no more room.
+        let hide = ph.filter(|_| !sideways).map_or(0., |p| {
             let synced = matches!(&self.pl.lyr, Lyr::Done(Some(l)) if !l.lines.is_empty());
             let can = view == PlayerView::Lyrics && matches!(&self.pl.lyr, Lyr::Done(Some(l)) if !l.lines.is_empty()) && sc < 2. && p.e > 0.999;
             lyrics_idle(ui, ui_id.with("pl-idle"), can, can && self.pl.playing && synced)
         });
-        let room_h = crate::phone::party_ui::ROOM_H;
         let top_ctrl = q_y.min(scrub_y - if strip_h > 0. { 14. + room_h + 8. } else { 22. });
         let drop = hide * (c.max.y - top_ctrl + 24.);
         let scrub = Rect::from_min_size(pos2(x0, scrub_y + drop), vec2(w, 24.));
         let (modes_y, vol_y, q_y, tr_y) = (modes_y + drop, vol_y + drop, q_y + drop, tr_y + drop);
         let body_rest = if strip_h > 0. { scrub_y - 14. - room_h - 8. } else { scrub_y - 40. };
-        let body_bottom = if phone { lerp(body_rest..=c.max.y - pb - 4., hide) } else { scrub_y - 14. };
+        let body_bottom = if short { c.max.y - 8. } else if beside { modes_y - 34. } else if phone { lerp(body_rest..=c.max.y - pb - 4., hide) } else { scrub_y - 14. };
         // Where the art view's title row ends; the cover dissolves into the backdrop above it.
         let art_gap = if phone && strip > 0. { (96. * g).max(94.) } else { 96. * g };
-        let art_bottom = if phone { scrub_y + 3.5 - art_gap + 27. } else { body_bottom };
+        let art_gap = if beside { lerp(60.0..=43.5 + air, aside) } else if tablet { TITLE_GAP } else { art_gap };
+        let art_bottom = if short { c.max.y + 44. } else if phone { scrub_y + 3.5 - art_gap + 27. } else { body_bottom };
+        // The title row in the art view: under the cover, or heading the controls beside it.
+        let title_y = if short { scrub_y - lerp(46.0..=44. + room_h, room_k) } else { art_bottom - 27. };
         if phone {
-            // Where the lyrics/party strip goes (`room_id`, drawn by `phone_player` over the card): same offset above the scrubber in every view so it never snaps.
-            let room_y = scrub.min.y - 14. - room_h;
-            let room = if strip > 0. { Rect::from_min_size(pos2(x0, room_y), vec2(w, room_h)) } else { Rect::NOTHING };
-            let row = |a: f32, b: f32| Rect::from_x_y_ranges(c.x_range(), a..=b);
-            let bars = [row(scrub.min.y - 18., scrub.min.y + 26.), row(vol_y - 20., vol_y + 20.), room];
+            // Where the lyrics/party strip goes (`room_id`, drawn by `phone_player` over the card): the same place in every view so it never snaps.
+            let room = if room_a <= 0. || (strip <= 0. && !short && !tablet) {
+                Rect::NOTHING
+            } else if tablet {
+                // Between the output and the buttons, or up to the controls' edge once those are under the list instead.
+                let end = lx1 - if self.opts.viz_style > 0 { 160. } else { 104. };
+                Rect::from_min_max(pos2(x0 + 36., modes_y - room_h / 2.), pos2(lerp(end..=x1, aside), modes_y + room_h / 2.))
+            } else {
+                Rect::from_min_size(pos2(x0, scrub.min.y - 14. - room_h), vec2(w, room_h))
+            };
+            // Where the lists scroll, for the card's drag zones.
+            let list = Rect::from_min_max(pos2(if sideways { lx0 } else { c.min.x }, c.min.y + if sideways { head } else { pt + 108. }), pos2(if sideways { lx1 } else { c.max.x }, body_bottom));
+            let rows = if sideways { x0 - 8.0..=x1 + 8. } else { c.min.x..=c.max.x };
+            let row = |a: f32, b: f32| Rect::from_x_y_ranges(rows.clone(), a..=b);
+            let bars = [row(scrub.min.y - 18., scrub.min.y + 26.), if short { Rect::NOTHING } else { row(vol_y - 20., vol_y + 20.) }, room];
             ui.ctx().data_mut(|d| {
-                d.insert_temp(crate::phone::player::body_bottom_id(), body_bottom);
+                d.insert_temp(crate::phone::player::body_id(), list);
                 d.insert_temp(crate::phone::player::bars_id(), bars);
-                d.insert_temp(crate::phone::player::room_id(), room);
+                d.insert_temp(crate::phone::player::room_id(), (room, room_a));
             });
         }
 
         // Cover: a square at the top of the art view (a wide video thumbnail floats instead), a 46px thumbnail in the compact header.
-        let ident_top = base + pt + s(58., 40.);
+        // On a phone held sideways it heads the controls, so the list beside them has the whole height: midway from the
+        // list's top to the seek bar, or to the strip over that.
+        let ident_top = if short { (base + head + scrub_y - (14. + room_h) * room_k - thumb) / 2. } else { base + ident_y };
         let aspect = url.as_deref().and_then(|u| cover_aspect(ui.ctx(), u, square.size()));
         // A cover that fails to load (a server's URL for a song with no art can 404) must not keep the previous song's cover up
         // forever: the crossfade below only swaps once the new cover has loaded.
@@ -2805,13 +2906,19 @@ impl App {
         let blurs: Vec<(Option<egui::TextureId>, f32)> = covers.iter().map(|(u, a)| (u.as_deref().and_then(|u| self.g.card_backdrop(&ctx, u, force)), *a)).collect();
         ctx.data_mut(|d| d.insert_temp(id, st.clone()));
         // Queue and lyrics swap the blurred cover for its colour field, laid over it layer for layer.
-        let listy = matches!(view, PlayerView::Lyrics | PlayerView::Queue);
+        // A tablet, whose cover is always framed, has it in every view.
+        let listy = tablet || matches!(view, PlayerView::Lyrics | PlayerView::Queue);
         let mk = ease_in_out(ctx.calm_value(ui_id.with("pl-mesh"), listy as u8 as f32, if reduced_motion() { 0. } else { ART_FADE }));
         let meshes: Vec<_> = covers.iter().map(|(u, a)| (u.as_deref().and_then(|u| self.g.card_mesh(u, force)), *a * mk)).filter(|_| mk > 0.).collect();
         let grounds: Vec<_> = blurs.iter().copied().chain(meshes.iter().map(|(m, a)| (m.as_ref().map(|m| m.0), *a))).collect();
 
         // Ink follows the backdrop on screen (the shown cover, not one still loading). MilkDrop paints over it: light ink.
-        let milk = view == PlayerView::Viz && self.opts.viz_style.max(1) == crate::viz::MILKDROP;
+        // A synced setting can ask for MilkDrop where there is no projectM to run it (iPad, iPhone): bars then.
+        let viz_style = match self.opts.viz_style.max(1) {
+            crate::viz::MILKDROP if !crate::viz_pm::available() => 1,
+            s => s,
+        };
+        let milk = viz && viz_style == crate::viz::MILKDROP;
         let bright = !milk && top.as_deref().is_some_and(|u| self.g.card_light(u, force));
         let light = ctx.calm_value(ui_id.with("pl-ink"), if bright { 1. } else { 0. }, 0.4);
         let mut it = card_ink(t, tone, light, phone);
@@ -2831,7 +2938,7 @@ impl App {
         }
 
         // Backdrop: the blurred, dimmed cover lined up with the art view's square cover and reflected below it. Scrolls with the card.
-        let bf = ph.map_or(1., |p| p.fade);
+        let (bf, seen) = ph.map_or((1., c), |p| (p.fade, p.seen));
         let lit = top.as_deref().map_or(1., |u| crate::gfx::cover_shown(&ctx, u, square.size()));
         let plain = egui::TextureId::default();
         let over_plain = grounds.iter().enumerate().map(|(i, &(tex, a))| (tex.unwrap_or(plain), if tex.is_none() { 0. } else if i + 1 == blurs.len() { a * lit } else { a }));
@@ -2845,9 +2952,9 @@ impl App {
         for l in &layers {
             let a = bf * veil * l.share(bf * veil);
             if l.tex == plain {
-                ui.painter().rect_filled(c, rr, t.s1.gamma_multiply(a));
+                ui.painter().rect_filled(seen, rr, t.s1.gamma_multiply(a));
             } else {
-                egui::Image::new(sized(l.tex, 1.)).fit_to_exact_size(c.size()).uv(backdrop_uv(square, c)).corner_radius(rr).tint(Color32::WHITE.gamma_multiply(a)).paint_at(ui, c);
+                egui::Image::new(sized(l.tex, 1.)).fit_to_exact_size(seen.size()).uv(backdrop_uv(square, seen)).corner_radius(rr).tint(Color32::WHITE.gamma_multiply(a)).paint_at(ui, seen);
             }
         }
         if liquid_card {
@@ -2863,13 +2970,17 @@ impl App {
         }
 
         // MilkDrop fills the whole card, under everything else.
-        let viz_style = self.opts.viz_style.max(1);
-        let vz = crate::app::anim(ui.ctx(), "pl-viz", view == PlayerView::Viz && viz_style == crate::viz::MILKDROP);
+        let vz = crate::app::anim(ui.ctx(), "pl-viz", milk);
         if phone && ph.is_some_and(|p| p.e > 0.05) {
             crate::phone::player::set_backdrop(&ctx, Some(crate::phone::player::Backdrop { art: grounds.clone(), anchor: square, milk: vz, card: c }));
         }
         if vz > 0.01 {
-            crate::viz_pm::paint(ui, c, &crate::viz::pcm(&self.pl.engine), vz, if liquid_card { 20. } else { 18. });
+            crate::viz_pm::paint(ui, c, &crate::viz::pcm(&self.pl.engine), vz * bf, (seen, rr.nw as f32));
+        }
+        if vz > 0.01 && sideways {
+            // There is text everywhere.
+            ui.painter().rect_filled(seen, rr, Color32::from_black_alpha((90. * vz * bf) as u8));
+        } else if vz > 0.01 {
             // Darkens only behind the header and the controls (nothing in between) so white text stays readable over bright presets.
             let mut m = egui::Mesh::default();
             let stops = [(c.min.y, 0.6), (c.min.y + 80., 0.5), (c.min.y + 140., 0.), (scrub.min.y - 80., 0.), (scrub.min.y - 14., 0.62), (c.max.y, 0.72)].map(|(y, a)| (y.clamp(c.min.y, c.max.y), a));
@@ -2877,7 +2988,7 @@ impl App {
                 for i in (s > 0) as usize..=6 {
                     let k = i as f32 / 6.;
                     let e = k * k * (3. - 2. * k);
-                    let (y, a) = (w[0].0 + (w[1].0 - w[0].0) * k, (w[0].1 + (w[1].1 - w[0].1) * e) * vz);
+                    let (y, a) = (w[0].0 + (w[1].0 - w[0].0) * k, (w[0].1 + (w[1].1 - w[0].1) * e) * vz * open);
                     for x in [c.min.x, c.max.x] {
                         m.colored_vertex(pos2(x, y), Color32::from_black_alpha((a * 255.) as u8));
                     }
@@ -2896,9 +3007,21 @@ impl App {
         // Desktop framed art starts below the header buttons: 10 margin + 32 button + 12.
         // With the header buttons on the left, where this is playing from takes a line under them.
         let below = !phone && self.opts.custom_titlebar && crate::glass::liquid_on() && self.pl.from_label().is_some();
-        let art_top = if tablet { 40. } else { s(if below { 76. } else { 54. }, (x0 - c.min.x).max(12.)) };
-        let geom = ArtGeom { square, x0, x1, base: base + pt, top: art_top, body_bottom: art_bottom };
-        let ArtRect { start, wa, fl } = art_rect(&ctx, id, &geom, wide_a, framed, scale);
+        let art_top = if tablet { EDGE } else if short { 50. } else { s(if below { 76. } else { 54. }, (x0 - c.min.x).max(12.)) };
+        let geom = ArtGeom { square, x0: ax0, x1: ax1, base: base + pt, top: art_top, body_bottom: if beside { base + pt + EDGE + fit.min(left) + 60. } else if tablet { title_y - TITLE_GAP + 60. } else { art_bottom } };
+        let ArtRect { mut start, wa, fl } = art_rect(&ctx, id, &geom, wide_a, framed, scale);
+        if beside {
+            // Centred in the height until the controls are under it.
+            start = start.translate(vec2(0., ((c.height() - pt - pb - fit.min(left)) / 2. - EDGE) * (1. - aside)));
+        }
+        let vb = crate::app::anim(&ctx, "pl-viz-behind", sideways && viz && !milk);
+        if vb > 0. {
+            let lv = crate::viz::levels(&ctx, &self.pl.engine);
+            crate::viz::repaint(&ctx, &lv);
+            let (area, a) = immersive::stage(viz_style, c, start, vb);
+            // Fainter than in fullscreen: there is more text over it.
+            crate::viz::draw(ui.painter(), viz_style, area, &lv, it.tx.gamma_multiply(0.6 * a * vb * open));
+        }
         // A video keeps its shape in the compact header too.
         let small = Rect::from_min_size(pos2(x0, ident_top), vec2(thumb * wa, thumb));
         let cr = Rect::from_min_max(start.min.lerp(small.min, va), start.max.lerp(small.max, va));
@@ -2906,7 +3029,7 @@ impl App {
         let (cr, flight) = match ph.filter(|p| p.e < 0.999) {
             Some(p) => {
                 let dest = cr.translate(vec2(0., -p.shift));
-                let (rise, grow) = self.phone.anim.flight(p.e, p.leaving, va);
+                let (rise, grow) = flight_curves(p.e, p.leaving, va);
                 let (a, b) = (p.from, dest);
                 let min = pos2(lerp(a.min.x..=b.min.x, grow), lerp(a.min.y..=b.min.y, rise));
                 (Rect::from_min_size(min, vec2(lerp(a.width()..=b.width(), grow), lerp(a.height()..=b.height(), grow))), grow)
@@ -2915,7 +3038,7 @@ impl App {
         };
         // A sideways drag leans framed art after the finger (decays to 0 at landing so handoff is exact).
         let cr = match ph {
-            Some(_) if art => cr.translate(vec2(self.phone.anim.lean.x * fl * flight, 0.)),
+            Some(_) if art || beside => cr.translate(vec2(self.phone.anim.lean.x * fl * flight, 0.)),
             _ => cr,
         };
         let (r0, b0) = (lerp(rr.nw as f32..=12., fl), lerp(0.0..=12., fl));
@@ -2927,7 +3050,7 @@ impl App {
         let tint = Color32::WHITE.gamma_multiply(shown);
         // In the queue the header is part of the list: skipping moves songs through it, so it neither crossfades nor, while a song
         // is travelling, draws anything of its own.
-        let in_queue = view == PlayerView::Queue && va > 0.99 && !empty;
+        let in_queue = view == PlayerView::Queue && va > 0.99 && !empty && !short;
         let flying = in_queue && !self.pl.qflight(ui.input(|i| i.time)).is_empty();
         let (f, vf) = if flying { (0., 0.) } else if in_queue { (1., vf) } else { (f, vf) };
         // In flight the cover is not cut off by the shrinking card.
@@ -2944,7 +3067,9 @@ impl App {
         // Dissolves the cover's lower half into the backdrop already painted behind it; composited as one stack so track
         // transitions never double-fade or snap, and eased across the full open animation so it never pops in at the end.
         let dis = (1. - va * 2.).max(0.) * ph.map_or(1., |p| ease_in_out(p.e.clamp(0., 1.)));
-        let fade = (!framed && dis > 0.).then_some(([0., cr.height() * 0.5, 0., 0.], [0., dis, 0., 0.]));
+        // Its right half on a phone held sideways, where the controls are beside it.
+        let half = cr.height() * 0.5;
+        let fade = (!framed && dis > 0.).then_some(if short { ([0., 0., 0., half], [0., 0., 0., dis]) } else { ([0., half, 0., 0.], [0., dis, 0., 0.]) });
         let mut stack_covers: Vec<(&str, f32)> = Vec::new();
         if in_queue {
             if let Some(u) = url.as_deref() {
@@ -2984,13 +3109,13 @@ impl App {
             preload_cover(ui.ctx(), u, square.size());
             let _ = self.g.card_backdrop(ui.ctx(), u, force);
         }
-        if let (Some(p), false) = (ph, framed) {
+        if let (Some(p), false) = (ph, framed || short) {
             // Keeps the status bar readable over a bright full-bleed cover, easing smoothly across the open animation.
             let k = ease_in_out(p.e.clamp(0., 1.));
             fade_up(&ui.painter().clone(), Rect::from_min_size(c.min, vec2(c.width(), pt + 70.)), Color32::from_black_alpha((110. * (1. - va) * k) as u8));
         }
         // The header on a full-bleed cover: ink by how bright the cover is right there, on a soft fade of the opposite shade.
-        let on_cover = if url.is_some() { (1. - va) * (1. - fl) } else { 0. };
+        let on_cover = if url.is_some() && !short { (1. - va) * (1. - fl) } else { 0. };
         let top_light = ctx.calm_value(ui_id.with("pl-top-ink"), top.as_deref().is_some_and(|u| self.g.top_light(u)) as u8 as f32, 0.4);
         if !phone && on_cover > 0. && self.pl.from_label().is_some() {
             let veil = Color32::BLACK.lerp_to_gamma(Color32::WHITE, top_light).gamma_multiply(0.55 * on_cover * open);
@@ -3117,7 +3242,12 @@ impl App {
         p.text(pos2(x1, scrub.min.y + s(17., 21.)), Align2::RIGHT_CENTER, format!("−{}", clock((dur - pl.pos).max(0.))), font(s(11., 12.)), it.tf);
 
         // Spread across the width like the mode row below, so resizing the player keeps them evenly spaced.
-        let tr_x = [x0 + w * 0.15, x0 + w * 0.5, x0 + w * 0.85];
+        // Closer in where shuffle and repeat have the ends, `mode_x` from the middle.
+        let mode_x = (w / 2. - 20.).min(300.);
+        // Sideways phones and tablets have shuffle and repeat there, and lyrics and queue in the right corner.
+        let inline = tablet || short;
+        let reach = if inline { mode_x * 0.55 } else { w * 0.35 };
+        let tr_x = [x0 + w * 0.5 - reach, x0 + w * 0.5, x0 + w * 0.5 + reach];
         let buffering = pl.buffering();
         let glass_buttons = self.opts.player_glass_buttons && crate::glass::liquid_on();
         if glass_buttons || (ph.is_none() && crate::glass::liquid_on()) {
@@ -3170,7 +3300,7 @@ impl App {
             }
         }
 
-        if let Some((ic, label)) = pl.quality_label() {
+        if let Some((ic, label)) = pl.quality_label().filter(|_| !short) {
             let font = font(11.);
             let tw = text_w(ui.painter(), &label, font.clone());
             let x = (x0 + x1) / 2. - (tw + 18.) / 2.;
@@ -3230,41 +3360,47 @@ impl App {
                 }
             }
         }
-        icon(ui, icon!("vlo"), pos2(x0 + 8., vol_y), 16., dodge_at(pos2(x0 + 8., vol_y), 0.67, false));
-        icon(ui, icon!("vhi"), pos2(x1 - 8., vol_y), 16., dodge_at(pos2(x1 - 8., vol_y), 0.67, false));
-        let vol_rect = Rect::from_min_max(pos2(x0 + 26., vol_y - s(2., 3.5)), pos2(x1 - 26., vol_y + s(2., 3.5)));
-        #[cfg(any(target_os = "android", target_os = "ios"))]
-        let sys_vol = !self.opts.independent_volume && pl.remote.is_none();
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        let sys_vol = false;
-        #[cfg(any(target_os = "android", target_os = "ios"))]
-        let shown_vol = if sys_vol { sys_volume_display(ui.ctx(), "player-vol") } else { self.volume };
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        let shown_vol = self.volume;
-        let vol_hit = bar_hit_grad(
-            ui,
-            "vol",
-            vol_rect,
-            |x| track_at(pos2(x, vol_y)),
-            |x| dodge_at(pos2(x, vol_y), 0.69, true),
-            shown_vol,
-            false,
-            &[],
-            6.,
-        );
-        if sys_vol {
+        if !short {
+            icon(ui, icon!("vlo"), pos2(x0 + 8., vol_y), 16., dodge_at(pos2(x0 + 8., vol_y), 0.67, false));
+            icon(ui, icon!("vhi"), pos2(x1 - 8., vol_y), 16., dodge_at(pos2(x1 - 8., vol_y), 0.67, false));
+            let vol_rect = Rect::from_min_max(pos2(x0 + 26., vol_y - s(2., 3.5)), pos2(x1 - 26., vol_y + s(2., 3.5)));
             #[cfg(any(target_os = "android", target_os = "ios"))]
-            sys_volume_commit(ui.ctx(), "player-vol", vol_hit);
-        } else if let Some(v) = vol_hit {
-            self.volume = v;
-            pl.engine.set_volume(v * fade);
+            let sys_vol = !self.opts.independent_volume && pl.remote.is_none();
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            let sys_vol = false;
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            let shown_vol = if sys_vol { sys_volume_display(ui.ctx(), "player-vol") } else { self.volume };
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            let shown_vol = self.volume;
+            let vol_hit = bar_hit_grad(
+                ui,
+                "vol",
+                vol_rect,
+                |x| track_at(pos2(x, vol_y)),
+                |x| dodge_at(pos2(x, vol_y), 0.69, true),
+                shown_vol,
+                false,
+                &[],
+                6.,
+            );
+            if sys_vol {
+                #[cfg(any(target_os = "android", target_os = "ios"))]
+                sys_volume_commit(ui.ctx(), "player-vol", vol_hit);
+            } else if let Some(v) = vol_hit {
+                self.volume = v;
+                pl.engine.set_volume(v * fade);
+            }
         }
 
-        // Mode row: lyrics | shuffle, repeat, endless | queue.
+        // Mode row: lyrics | shuffle, repeat, endless | queue. With `inline`, lyrics and queue are in the right corner,
+        // shuffle and repeat at the ends of the transport, and endless heads the queue.
+        let modes = [(icon!("shuf"), pl.shuffle), (if pl.repeat == 2 { icon!("rep1") } else { icon!("rep") }, pl.repeat != 0), (icon!("inf"), pl.endless)];
+        let mut mode_click = None;
+        let corner = if short { x1 } else { lx1 };
+        let (left_cx, right_cx) = if inline { (corner - 70., corner - 14.) } else { (x0 + w * 0.07, x1 - w * 0.07) };
         if glass_buttons {
             let alpha = ui.opacity();
             let active_tint = glass_active_tint(&lt);
-            let (left_cx, right_cx) = (x0 + w * 0.07, x1 - w * 0.07);
             let mode_sz = s(36., 44.);
             let mode_ic = s(18., 22.);
             for (i, (v, ic, cx)) in [(PlayerView::Lyrics, icon!("lyr"), left_cx), (PlayerView::Queue, icon!("que"), right_cx)].into_iter().enumerate() {
@@ -3276,20 +3412,15 @@ impl App {
                     pl.qscroll = 0.;
                 }
             }
-            let step = ((right_cx - left_cx) / 4.).clamp(s(40., 46.), 60.);
-            let modes = [(icon!("shuf"), pl.shuffle), (if pl.repeat == 2 { icon!("rep1") } else { icon!("rep") }, pl.repeat != 0), (icon!("inf"), pl.endless)];
-            for (i, (ic, on)) in modes.into_iter().enumerate() {
-                let cx = tr_x[1] + (i as f32 - 1.0) * step;
-                if glass_circle_button(ui, &lt, ("pm", i), pos2(cx, modes_y), mode_sz, ic, mode_ic, if on { it.tx } else { it.tm }, on.then_some(active_tint), alpha, true).clicked() {
-                    match i {
-                        0 => pl.toggle_shuffle(),
-                        1 => pl.toggle_repeat(),
-                        _ => pl.toggle_endless(),
-                    }
+            let step = (w * 0.86 / 4.).clamp(s(40., 46.), 60.);
+            for (i, (ic, on)) in modes.into_iter().take(if inline { 2 } else { 3 }).enumerate() {
+                let at = if inline { pos2(tr_x[1] + [-mode_x, mode_x][i], tr_y) } else { pos2(tr_x[1] + (i as f32 - 1.0) * step, modes_y) };
+                if glass_circle_button(ui, &lt, ("pm", i), at, mode_sz, ic, mode_ic, if on { it.tx } else { it.tm }, on.then_some(active_tint), alpha, true).clicked() {
+                    mode_click = Some(i);
                 }
             }
         } else {
-            for (i, (v, ic, icf, cx)) in [(PlayerView::Lyrics, icon!("lyr"), icon!("lyrtile"), x0 + w * 0.07), (PlayerView::Queue, icon!("que"), icon!("quetile"), x1 - w * 0.07)].into_iter().enumerate() {
+            for (i, (v, ic, icf, cx)) in [(PlayerView::Lyrics, icon!("lyr"), icon!("lyrtile"), left_cx), (PlayerView::Queue, icon!("que"), icon!("quetile"), right_cx)].into_iter().enumerate() {
                 let r = Rect::from_center_size(pos2(cx, modes_y), vec2(s(44., 56.), s(38., 48.)));
                 let on = view == v;
                 let col = dodge_at(r.center(), if on { 0.72 } else { 0.67 }, on);
@@ -3299,61 +3430,99 @@ impl App {
                     pl.qscroll = 0.;
                 }
             }
-            let pw = (tr_x[2] - tr_x[0] - s(44., 56.) - s(24., 8.)).min(s(150., 184.));
-            let pill = Rect::from_center_size(pos2(tr_x[1], modes_y), vec2(pw, s(38., 40.)));
-            let seg_w = pill.width() / 3.;
-            let pr = (pill.height() / 2.) as u8;
-            let desktop_liquid = !phone && crate::glass::liquid_on();
-            let pm_bd = if desktop_liquid {
-                let corner = crate::glass::capsule((pill.width(), pill.height()));
-                Some(crate::liquid::surface_adaptive(
-                    &p,
-                    &lt,
-                    ui.scope_id().with("pm-pill"),
-                    pill,
-                    corner,
-                    pill.height() * 0.5,
-                    crate::liquid::MaterialKind::Clear,
-                    ui.opacity(),
-                    None,
-                    None,
-                    true,
-                ))
+            if inline {
+                for (i, (ic, on)) in modes.into_iter().take(2).enumerate() {
+                    let at = pos2(tr_x[1] + [-mode_x, mode_x][i], tr_y);
+                    if on {
+                        p.circle_filled(at, 20., it.tx.gamma_multiply(0.24));
+                    }
+                    if glyph_button(ui, ("pm", i), at, 48., ic, 24., if on { it.tx } else { it.tm }).clicked() {
+                        mode_click = Some(i);
+                    }
+                }
             } else {
-                p.rect_filled(pill, rad(pr as f32), it.s2.gamma_multiply(GLASS));
-                None
-            };
-            let modes = [(icon!("shuf"), pl.shuffle), (if pl.repeat == 2 { icon!("rep1") } else { icon!("rep") }, pl.repeat != 0), (icon!("inf"), pl.endless)];
-            for (i, (ic, on)) in modes.into_iter().enumerate() {
-                let r = Rect::from_min_size(pos2(pill.min.x + i as f32 * seg_w, pill.min.y), vec2(seg_w, pill.height()));
-                let cr = CornerRadius { nw: if i == 0 { pr } else { 0 }, sw: if i == 0 { pr } else { 0 }, ne: if i == 2 { pr } else { 0 }, se: if i == 2 { pr } else { 0 } };
-                if on {
-                    p.rect_filled(r, cr, it.tx.gamma_multiply(0.24));
-                }
-                if i > 0 {
-                    p.rect_filled(Rect::from_min_size(r.min, vec2(1., r.height())), 0., if phone || desktop_liquid { it.tx.gamma_multiply(0.12) } else { it.s0.gamma_multiply(GLASS) });
-                }
-                let raw_ink = if on { it.tx } else { it.tm };
-                let ink = pm_bd.map_or(raw_ink, |bd| bd.adapt_ink(&lt, raw_ink));
-                if glyph_button(ui, ("pm", i), r.center(), r.height().min(seg_w), ic, s(20., 24.), ink).clicked() {
-                    match i {
-                        0 => pl.toggle_shuffle(),
-                        1 => pl.toggle_repeat(),
-                        _ => pl.toggle_endless(),
+                let pw = (tr_x[2] - tr_x[0] - s(44., 56.) - s(24., 8.)).min(s(150., 184.));
+                let pill = Rect::from_center_size(pos2(tr_x[1], modes_y), vec2(pw, s(38., 40.)));
+                let seg_w = pill.width() / 3.;
+                let pr = (pill.height() / 2.) as u8;
+                let desktop_liquid = !phone && crate::glass::liquid_on();
+                let pm_bd = if desktop_liquid {
+                    let corner = crate::glass::capsule((pill.width(), pill.height()));
+                    Some(crate::liquid::surface_adaptive(
+                        &p,
+                        &lt,
+                        ui.scope_id().with("pm-pill"),
+                        pill,
+                        corner,
+                        pill.height() * 0.5,
+                        crate::liquid::MaterialKind::Clear,
+                        ui.opacity(),
+                        None,
+                        None,
+                        true,
+                    ))
+                } else {
+                    p.rect_filled(pill, rad(pr as f32), it.s2.gamma_multiply(GLASS));
+                    None
+                };
+                for (i, (ic, on)) in modes.into_iter().enumerate() {
+                    let r = Rect::from_min_size(pos2(pill.min.x + i as f32 * seg_w, pill.min.y), vec2(seg_w, pill.height()));
+                    let cr = CornerRadius { nw: if i == 0 { pr } else { 0 }, sw: if i == 0 { pr } else { 0 }, ne: if i == 2 { pr } else { 0 }, se: if i == 2 { pr } else { 0 } };
+                    if on {
+                        p.rect_filled(r, cr, it.tx.gamma_multiply(0.24));
+                    }
+                    if i > 0 {
+                        p.rect_filled(Rect::from_min_size(r.min, vec2(1., r.height())), 0., if phone || desktop_liquid { it.tx.gamma_multiply(0.12) } else { it.s0.gamma_multiply(GLASS) });
+                    }
+                    let raw_ink = if on { it.tx } else { it.tm };
+                    let ink = pm_bd.map_or(raw_ink, |bd| bd.adapt_ink(&lt, raw_ink));
+                    if glyph_button(ui, ("pm", i), r.center(), r.height().min(seg_w), ic, s(20., 24.), ink).clicked() {
+                        mode_click = Some(i);
                     }
                 }
             }
         }
+        // The visualizer is beside them.
+        let mut viz_click = false;
+        if inline && self.opts.viz_style > 0 {
+            let at = pos2(left_cx - 56., modes_y);
+            let r = if glass_buttons {
+                glass_circle_button(ui, &lt, "viz", at, 44., icon!("viz"), 22., if viz { it.tx } else { dodge_at(at, 0.67, false) }, viz.then_some(glass_active_tint(&lt)), ui.opacity(), true)
+            } else {
+                let (ic, size, ink) = if viz { (icon!("viztile"), 22. / 0.68, 0.72) } else { (icon!("viz"), 22., 0.67) };
+                glyph_button(ui, "viz", at, 56., ic, size, dodge_at(at, ink, viz))
+            };
+            if let (true, Some(pos)) = (r.menu_click(), r.interact_pointer_pos()) {
+                self.ctx_menu = Some((pos, crate::menu::Target::VizStyle));
+            }
+            viz_click = r.clicked();
+        }
+        match mode_click {
+            Some(0) => pl.toggle_shuffle(),
+            Some(1) => pl.toggle_repeat(),
+            Some(_) => pl.toggle_endless(),
+            None => {}
+        }
 
         if phone {
             // The running sleep timer sits clear above the seek bar; the output's name under the mode row.
-            let sleep_y = if strip > 0. {
-                if art { art_bottom - 56. - 26. } else { scrub.min.y - 14. - room_h - 26. }
+            let sleep_y = if short {
+                base + 22.
+            } else if beside || (art && (tablet || strip > 0.)) {
+                art_bottom - 56. - 26.
+            } else if strip > 0. {
+                scrub.min.y - 14. - room_h - 26.
             } else {
                 scrub.min.y - 34.
             };
-            crate::phone::sleep_ui::sleep_chip(ui, &self.sleep, pos2(x0, sleep_y), it.tx);
-            crate::phone::output_ui::caption(ui, &it, pos2((x0 + x1) / 2., modes_y + 46. * g), w, mirror.clone());
+            crate::phone::sleep_ui::sleep_chip(ui, &self.sleep, pos2(if short { x1 - 100. } else { x0 }, sleep_y), it.tx);
+            if inline {
+                // In line with the lyrics and queue buttons; just its icon when a tablet has the strip there too.
+                let named = if tablet { (1. - room_k * 2.).max(0.) } else { 1. };
+                crate::phone::output_ui::caption(ui, &it, pos2(x0, modes_y), lerp(w - 166.0..=w, aside), Some(named), mirror.clone());
+            } else {
+                crate::phone::output_ui::caption(ui, &it, pos2((x0 + x1) / 2., modes_y + 46. * g), w, None, mirror.clone());
+            }
         }
 
         // Header: album name (compact views) + hide/expand/viz/devices controls.
@@ -3385,13 +3554,15 @@ impl App {
         let mut collapse = false;
         if phone {
             // Framed covers centre the handle in the gap below the status-bar gutter; full-bleed covers keep the fixed offset.
-            let y = if tablet { base + pt + 16. } else { lerp((base + pt + 16.)..=(base + pt + cr.min.y) * 0.5, fl) };
+            let y = if tablet || short { base + pt + 16. } else { lerp((base + pt + 16.)..=(base + pt + cr.min.y) * 0.5, fl) };
             // Where this is playing from hangs under the handle, which rides up a little to stay centred with it; both
             // ease away as the lyrics or queue open, where the compact header has no room for the line.
             let a = if from_label.is_some() { (1. - va * 2.).clamp(0., 1.) } else { 0. };
-            let y = y - 9. * a;
+            // Held sideways a phone has no status bar above it, only the screen's edge.
+            let y = if short { y } else { y - 9. * a };
             if let Some(label) = from_label.as_ref().filter(|_| a > 0.) {
-                let area = Rect::from_center_size(pos2(c.center().x, y + 19.), vec2(w - 24., 18.));
+                // Beside a full-height cover it keeps to the controls.
+                let area = Rect::from_center_size(pos2(if short { (x0 + x1) / 2. } else { c.center().x }, y + 19.), vec2(w - 24., 18.));
                 from_click = from_header(ui, label, area, 0.5, true, from_ink.gamma_multiply(a), 1.08);
             }
             let at = pos2(c.center().x, y);
@@ -3399,11 +3570,11 @@ impl App {
             collapse = press(ui, "pl-collapse", Rect::from_center_size(at, vec2(96., 32.))).clicked();
         }
         let mut slot_i = 1.;
-        if self.opts.viz_style > 0 {
+        if !phone && self.opts.viz_style > 0 {
             let at = hide_at + vec2(step_x * slot_i, 0.);
             slot_i += 1.;
-            let on = view == PlayerView::Viz;
-            let hit = if desk_liquid {
+            let on = viz;
+            viz_click = if desk_liquid {
                 let r = glass_circle_button(ui, &lt, "viz", at, 32., icon!("viz"), 16., it.tx, on.then_some(glass_active_tint(&lt)), ui.opacity(), true);
                 if let (true, Some(pos)) = (r.menu_click(), r.interact_pointer_pos()) {
                     self.ctx_menu = Some((pos, crate::menu::Target::VizStyle));
@@ -3411,22 +3582,13 @@ impl App {
                 r.clicked()
             } else {
                 let disc = if on { it.tx.gamma_multiply(0.9) } else { disc_fill(light).gamma_multiply(1. - va) };
-                if !phone {
-                    p.circle_filled(at, 16., disc);
+                p.circle_filled(at, 16., disc);
+                let r = glyph_button(ui, "viz", at, 32., icon!("viz"), 16., if on { it.s1 } else if va < 0.5 { it.tx } else { it.tm });
+                if let (true, Some(pos)) = (r.menu_click(), r.interact_pointer_pos()) {
+                    self.ctx_menu = Some((pos, crate::menu::Target::VizStyle));
                 }
-                !phone && {
-                    let r = glyph_button(ui, "viz", at, 32., icon!("viz"), 16., if on { it.s1 } else if va < 0.5 { it.tx } else { it.tm });
-                    if let (true, Some(pos)) = (r.menu_click(), r.interact_pointer_pos()) {
-                        self.ctx_menu = Some((pos, crate::menu::Target::VizStyle));
-                    }
-                    r.clicked()
-                }
+                r.clicked()
             };
-            if hit {
-                self.view = if on { PlayerView::Art } else { PlayerView::Viz };
-                pl.scroll = 0.;
-                pl.qscroll = 0.;
-            }
         }
         let at = hide_at + vec2(step_x * slot_i, 0.);
         slot_i += 1.;
@@ -3482,7 +3644,7 @@ impl App {
             ui.ctx().data_mut(|d| d.insert_temp(egui::Id::NULL.with("tb-player-rect"), row));
         }
         // Identity row; in the art view it sits on the cover's lower edge. Title and artist are links.
-        let cy = lerp(art_bottom - 27.0..=ident_top + thumb / 2., va);
+        let cy = lerp(title_y..=ident_top + thumb / 2., va);
         let tx = lerp(x0..=small.max.x + 10., va);
         // A phone reads its song name from arm's length: bigger than the desktop card's, with the discs beside it shrunk to suit.
         let (title_f, artist_f) = if phone { (font_w(18., Weight::Bold), font(14.)) } else { (font_w(15., Weight::Bold), font(13.)) };
@@ -3587,7 +3749,7 @@ impl App {
                 menu_btn = Some(more);
             }
         }
-        let top = ident_top + thumb + 14.;
+        let top = if sideways { base + head } else { ident_top + thumb + 14. };
 
         // Body (lyrics / queue) fills what is left.
         // An accent of the cover's own hue vanishes into the backdrop under small text.
@@ -3603,10 +3765,19 @@ impl App {
             ui.ctx().request_repaint();
         }
         let op = k;
-        let body = Rect::from_min_max(pos2(x0, top), pos2(x1, body_bottom)).translate(vec2(0., 6. * (1. - k)));
+        let body = Rect::from_min_max(pos2(lx0, top), pos2(lx1, body_bottom)).translate(vec2(0., 6. * (1. - k)));
         let pl = &mut self.pl;
         // While the cover travels to the header it still overlaps the body, which must not paint (text, edge fades) over it.
-        let below = Rect::everything_below(cr.max.y);
+        // Side by side, a drag to skip leans it over the lists' side.
+        let below = if sideways && flight < 1. {
+            Rect::EVERYTHING
+        } else if beside {
+            Rect::everything_right_of(cr.max.x)
+        } else if short {
+            Rect::everything_left_of(cr.min.x)
+        } else {
+            Rect::everything_below(cr.max.y)
+        };
         if ph.is_some() && view != PlayerView::Art {
             // The lists scroll by wheel only: a drag over them is fed to them as wheel delta.
             let r = ui.interact(body, ui_id.with("body-drag"), Sense::drag());
@@ -3638,6 +3809,8 @@ impl App {
                 ui.ctx().input_mut(|i| i.smooth_scroll_delta.y += dy);
             }
         }
+        // What the lists' ends dissolve into: nothing without a blurred cover, or when the visualizer plays over it.
+        let ground = if (sideways && viz) || layers.iter().all(|l| l.tex == plain) { &[] } else { layers.as_slice() };
         match view {
             PlayerView::Art => {}
             PlayerView::Viz => {
@@ -3652,12 +3825,12 @@ impl App {
                 }
             }
             PlayerView::Lyrics => {
-                let edge = layers.iter().any(|l| l.tex != plain).then_some((layers.as_slice(), t.s1, c, square));
-                self.lyrics_view(ui, body, below, it, op, 1., false, edge);
+                let edge = Some((ground, t.s1, c, square));
+                self.lyrics_view(ui, body, below, it, op, if beside { 1.3 } else { 1. }, false, edge);
             }
             PlayerView::Queue => {
-                let edge = layers.iter().any(|l| l.tex != plain).then_some((layers.as_slice(), t.s1));
-                self.queue_view(ui, &QueueSlot { body, below, op, it, c, square, blur: edge, va, ident_top, phone }, &mut pending_menu, &mut pending_save);
+                let edge = Some((ground, t.s1));
+                self.queue_view(ui, &QueueSlot { body, below, op, it, c, square, blur: edge, va: if short { 0. } else { va }, ident_top, phone, endless: inline }, &mut pending_menu, &mut pending_save);
             }
         }
         if !empty {
@@ -3666,10 +3839,13 @@ impl App {
             if bright {
                 self.t = it;
             }
-            self.info_cards(ui, c, yb + 6., true);
+            self.info_cards(ui, cards, yb + 6., true);
             self.t = app;
         }
         corners(behind);
+        if viz_click {
+            self.toggle_viz(sideways);
+        }
         if hide {
             self.set_player(None);
         }
@@ -3701,6 +3877,19 @@ impl App {
         }
     }
 
+    /// Shows or hides the visualizer: a view of its own, but `sideways` on a phone or tablet it plays behind what is open.
+    pub(crate) fn toggle_viz(&mut self, sideways: bool) {
+        if sideways {
+            self.im.viz = !self.im.viz;
+            return;
+        }
+        self.view = if self.view == PlayerView::Viz { PlayerView::Art } else { PlayerView::Viz };
+        (self.pl.scroll, self.pl.qscroll) = (0., 0.);
+        if crate::phone::is_phone() {
+            self.im.viz = false;
+        }
+    }
+
     /// Touch scroll of the whole phone card: the drag's vertical delta, then the coasting that follows a release.
     fn card_swipe(&mut self, ui: &egui::Ui, c: Rect, id: egui::Id) -> f32 {
         let ctx = ui.ctx();
@@ -3725,7 +3914,7 @@ impl App {
 
     /// The queue (Next up / History tabs, reorder, remove, autoplay) in `q.body`. Rows and headings keep their desktop sizes.
     pub(crate) fn queue_view(&mut self, ui: &mut egui::Ui, q: &QueueSlot<'_>, pending_menu: &mut Option<(egui::Pos2, Target)>, pending_save: &mut Option<(egui::Pos2, Vec<Track>)>) {
-        let QueueSlot { body, below, op, it, c, square, blur, va, ident_top, phone } = *q;
+        let QueueSlot { body, below, op, it, c, square, blur, va, ident_top, phone, endless } = *q;
         let (x0, x1) = (body.min.x, body.max.x);
         let w = x1 - x0;
         let p = ui.painter().clone();
@@ -3796,6 +3985,13 @@ impl App {
             let r = glyph_button(&b, "q-save", pos2(x1 - 12., body.min.y + 12.), 28., icon!("pl"), 18., it.tm);
             crate::tip::tip(&r, &self.t, "Save queue as playlist", false);
             save = r.clicked();
+        }
+        if endless {
+            let r = glyph_button(&b, "q-endless", pos2(x1 - 54., body.min.y + 12.), 40., icon!("inf"), 22., if pl.endless { it.tx } else { it.tf.gamma_multiply(0.6) });
+            crate::tip::tip(&r, &self.t, "Endless", false);
+            if r.clicked() {
+                pl.toggle_endless();
+            }
         }
         let lp = bp.with_clip_rect(list);
         let painted = crate::gfx::mark(ui).0;
@@ -4140,7 +4336,7 @@ impl App {
                 }
             }
         }
-        if blur.is_some() && fades_itself() {
+        if blur.is_some_and(|b| fades_itself(b.0)) {
             let (above, below) = (pl.qscroll > 0.5, pl.qscroll < max_scroll - 0.5);
             fade_edges(ui, painted, list, [if above { 32. } else { 0. }, if below { 40. } else { 0. }]);
         } else if let Some((layers, fallback)) = blur {
@@ -4487,17 +4683,21 @@ impl App {
                     }
                 }
             }
-            if fade.is_some() && fades_itself() {
-                fade_edges(ui, first, area, [28.; 2]);
+            // The playing line is near the top; the foot has a whole line to fade over.
+            let foot = (area.height() * 0.15).max(28.);
+            if fade.is_some_and(|f| fades_itself(f.0)) {
+                fade_edges(ui, first, area, [28., foot]);
             } else if full && fade.is_none() {
                 // Over a cover there is no backdrop to dissolve into, so the lines themselves fade at the edges.
                 let d = area.height() * 0.12;
                 crate::gfx::fade_content(ui, first, area.expand2(vec2(GLOW_ROOM, 0.)), [d, d, 0., 0.], [1.; 4]);
             } else if let Some((layers, fallback, c, anchor)) = fade {
-                let depth = if full { area.height() * 0.18 } else { 28. };
-                let fp = p.with_clip_rect(below.intersect(p.clip_rect()));
-                fade_blur_stack(&fp, layers, fallback, c, anchor, area.min.y + depth, area.min.y, 1.);
-                fade_blur_stack(&fp, layers, fallback, c, anchor, area.max.y - depth, area.max.y, 1.);
+                let (head, foot) = if full { (area.height() * 0.18, area.height() * 0.18) } else { (28., foot) };
+                // Only as wide as the lines: there can be controls beside them.
+                let across = Rect::from_x_y_ranges(area.x_range(), f32::NEG_INFINITY..=f32::INFINITY).expand2(vec2(GLOW_ROOM, 0.));
+                let fp = p.with_clip_rect(below.intersect(across).intersect(p.clip_rect()));
+                fade_blur_stack(&fp, layers, fallback, c, anchor, area.min.y + head, area.min.y, 1.);
+                fade_blur_stack(&fp, layers, fallback, c, anchor, area.max.y - foot, area.max.y, 1.);
             }
             if let Some(r) = btn {
                 // A bigger target than the pill, so a near miss doesn't seek to the line behind it.
@@ -4512,7 +4712,8 @@ impl App {
                 }
             }
             if !full {
-                p.text(pos2(x0, body.max.y - foot_h / 2.), Align2::LEFT_CENTER, format!("Lyrics by {}", l.provider), font(12.), it.tm);
+                let room = x1 - x0 - if pl.lyr_alts.is_empty() { 0. } else { 50. };
+                crate::gfx::credit_line(ui, "lyr-by", pos2(x0, body.max.y - foot_h / 2.), room, l, font(12.), it.tm);
                 if !pl.lyr_alts.is_empty() {
                     let y = body.max.y - foot_h / 2.;
                     cycle = chevron_pair(ui, "lyr-prov", pos2(x1 - 30., y), pos2(x1 - 10., y), 12., it.tm);

@@ -157,6 +157,17 @@ pub fn device_icon(name: &str, pc: bool) -> &'static str {
     }
 }
 
+/// What to call the device in the user's hands. "This {}" is how it is named among others.
+pub fn device_word() -> &'static str {
+    #[cfg(target_os = "ios")]
+    {
+        static IPAD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        return if *IPAD.get_or_init(|| crate::ios::device() == "iPad") { "iPad" } else { "phone" };
+    }
+    #[allow(unreachable_code)]
+    if crate::phone::is_phone() { "phone" } else { "PC" }
+}
+
 /// One device as the pickers show it.
 pub struct Card {
     pub dev: String,
@@ -800,8 +811,8 @@ impl App {
                     }
                     open && hit.clicked() && !dim
                 };
-                let this = if crate::phone::is_phone() { "This phone" } else { "This PC" };
-                if dev(ui, "pop-here", y, device_icon(&sync::device_name(), !crate::phone::is_phone()), this, &here, !mirroring, false, moving_here) && mirroring {
+                let this = format!("This {}", device_word());
+                if dev(ui, "pop-here", y, device_icon(&sync::device_name(), !crate::phone::is_phone()), &this, &here, !mirroring, false, moving_here) && mirroring {
                     pick = Some(None);
                 }
                 y += row;

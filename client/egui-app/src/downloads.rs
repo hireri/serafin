@@ -473,7 +473,8 @@ fn to_lrc(l: &crate::backend::Lyrics) -> String {
             format!("{text}\n")
         }
     };
-    l.lines.iter().map(line).collect()
+    let credit = l.credit.as_ref().map(|c| format!("[credit:{}|{}|{}]\n", c.video, c.key, c.name));
+    credit.into_iter().chain(l.lines.iter().map(line)).collect()
 }
 
 fn tag(path: &Path, t: &Track, art: Option<Vec<u8>>, lyrics: Option<&str>) -> Result<(), String> {
@@ -524,8 +525,11 @@ mod tests {
         assert_eq!(super::safe("nav:a/b c"), "nav_a_b_c");
         assert_eq!(super::ext("audio/webm; codecs=\"opus\""), "opus");
         assert_eq!(super::ext("audio/mp4; codecs=\"mp4a.40.2\""), "m4a");
-        let l = crate::backend::Lyrics { provider: String::new(), lines: vec![(61.5, "hi".into())], synced: true, voices: vec![], words: vec![], romaji: vec![] };
+        let l = crate::backend::Lyrics { provider: String::new(), lines: vec![(61.5, "hi".into())], synced: true, voices: vec![], words: vec![], romaji: vec![], credit: None };
         assert_eq!(super::to_lrc(&l), "[01:01.50]hi\n");
+        // Who made them survives being saved.
+        let made = "[credit:v|k|An|na]\n[00:01.00]hi\n";
+        assert_eq!(super::to_lrc(&crate::backend::lyrics_from_lrc("Unison", made, false)), made);
     }
 }
 

@@ -110,7 +110,7 @@ fn label_for(d: &OutputDevice) -> String {
         OutputKind::Wired => "Wired headphones".into(),
         OutputKind::Usb => "USB audio".into(),
         OutputKind::Hdmi => "HDMI".into(),
-        _ => "This phone".into(),
+        _ => format!("This {}", crate::remote::device_word()),
     }
 }
 
@@ -135,18 +135,9 @@ struct CaptionSwap {
     out: Vec<(Entry, f32, f32, f64)>,
 }
 
-/// Icon and name, centred on `at`; crossfades cleanly when the active output changes. A tap opens the sheet.
+/// Icon and name, centred on `at` or, with `left`, starting there with the name that opaque; crossfades cleanly when the active output changes. A tap opens the sheet.
 /// `mirror`: the device being played on (name, icon), which replaces the local output.
-pub fn caption(ui: &mut Ui, t: &Theme, at: Pos2, max_w: f32, mirror: Option<(String, &'static str)>) {
-    caption_ex(ui, t, at, max_w, 1., false, mirror);
-}
-
-/// Left-aligned variant of [`caption`] at `scale` (used on tablet landscape so it matches the panel icons' weight).
-pub fn caption_left(ui: &mut Ui, t: &Theme, left_mid: Pos2, max_w: f32, scale: f32, mirror: Option<(String, &'static str)>) {
-    caption_ex(ui, t, left_mid, max_w, scale, true, mirror);
-}
-
-fn caption_ex(ui: &mut Ui, t: &Theme, at: Pos2, max_w: f32, scale: f32, left_align: bool, mirror: Option<(String, &'static str)>) {
+pub fn caption(ui: &mut Ui, t: &Theme, at: Pos2, max_w: f32, left: Option<f32>, mirror: Option<(String, &'static str)>) {
     let ctx = ui.ctx().clone();
     let now = match mirror {
         Some((name, ic)) => (name, ic, true),
@@ -171,16 +162,15 @@ fn caption_ex(ui: &mut Ui, t: &Theme, at: Pos2, max_w: f32, scale: f32, left_ali
     }
     ctx.data_mut(|d| d.insert_temp(swap_id, swap.clone()));
 
-    let fs = 12. * scale;
-    let ic_sz = 14. * scale;
-    let icon_gap = 20. * scale;
+    let (fs, ic_sz, icon_gap) = (12., 14., 20.);
     let f = font(fs);
-    let w = text_w(ui.painter(), &swap.cur.0, f.clone()).min((max_w - 40. * scale).max(20.));
-    let hit_r = if left_align {
-        Rect::from_min_size(pos2(at.x - 10. * scale, at.y - 18. * scale), vec2(w + 42. * scale, 36. * scale))
-    } else {
-        Rect::from_center_size(at, vec2(w + 52. * scale, 32. * scale))
-    };
+    let w = text_w(ui.painter(), &swap.cur.0, f.clone()).min((max_w - 40.).max(20.));
+    let named = left.unwrap_or(1.);
+    // Out of sight it takes no room, so that taps beside the icon are not for it.
+    let shown = (named > 0.) as u8 as f32;
+    let w = w * shown;
+    let at = if left.is_some() { at + vec2((w + icon_gap) / 2., 0.) } else { at };
+    let hit_r = Rect::from_center_size(at, vec2(w + 52., 32.));
     let hit = press(ui, "output-caption", hit_r);
     let gel = super::liquid::PressEffect::update(ui, &hit, 1.0);
     let body = gel.rect;
@@ -201,28 +191,22 @@ fn caption_ex(ui: &mut Ui, t: &Theme, at: Pos2, max_w: f32, scale: f32, left_ali
     }
 
     let sf = font(fs * gel.scale);
-    let clip = if left_align {
-        Rect::from_min_size(pos2(body.min.x, body.center().y - 14. * scale * gel.scale), vec2(max_w * gel.scale, 28. * scale * gel.scale))
-    } else {
-        Rect::from_center_size(body.center(), vec2(max_w * gel.scale, 24. * scale * gel.scale))
-    };
+    let clip = Rect::from_center_size(body.center(), vec2(max_w * gel.scale, 24. * gel.scale));
     let mut draw_entry = |name: &str, ic: &'static str, other: bool, dy: f32, alpha: f32| {
         if alpha <= 0.01 {
             return;
         }
-        let ew = text_w(ui.painter(), name, sf.clone()).min((max_w - 40. * scale).max(20.) * gel.scale);
-        let x = if left_align {
-            body.min.x + 10. * scale * gel.scale
-        } else {
-            body.center().x - (ew + icon_gap * gel.scale) / 2.
-        };
+        let ew = text_w(ui.painter(), name, sf.clone()).min((max_w - 40.).max(20.) * gel.scale) * shown;
+        let x = body.center().x - (ew + icon_gap * gel.scale) / 2.;
         let y = body.center().y + dy * gel.scale;
         let col = t.tm.gamma_multiply(alpha);
         let ic_col = if other { t.ax.gamma_multiply(alpha) } else { col };
         let prev_clip = ui.clip_rect();
         ui.set_clip_rect(prev_clip.intersect(clip));
         icon_scaled(ui, ic, pos2(x + (ic_sz * 0.5) * gel.scale, y), ic_sz, gel.scale, ic_col);
-        trunc(&ui.painter().with_clip_rect(prev_clip.intersect(clip)), pos2(x + icon_gap * gel.scale, y), ew + 1., name, sf.clone(), col);
+        if named > 0. {
+            trunc(&ui.painter().with_clip_rect(prev_clip.intersect(clip)), pos2(x + icon_gap * gel.scale, y), ew + 1., name, sf.clone(), col.gamma_multiply(named));
+        }
         ui.set_clip_rect(prev_clip);
     };
 

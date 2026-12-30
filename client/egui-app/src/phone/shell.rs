@@ -525,7 +525,7 @@ impl App {
     /// covered as the page is.
     pub(super) fn phone_search_field(&mut self, ui: &mut Ui, page: Rect) {
         let t = self.t;
-        let field = Rect::from_min_size(page.min + vec2(0., 8.), vec2((page.width() - 80.).min(640.), 52.));
+        let field = Rect::from_min_size(page.min + vec2(super::layout::PAD, 8.), vec2((page.width() - 80. - super::layout::PAD).min(640.), 52.));
         super::liquid::search_bar(ui, &t, search_edit_id(), field, |ui, t| {
             icon(ui, icon!("search"), pos2(field.min.x + 26., field.center().y), 22., t.tm);
             self.phone_search_edit(ui, field, t, 1.);

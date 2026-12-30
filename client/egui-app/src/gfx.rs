@@ -42,6 +42,7 @@ const ICONS: &[(&str, &[u8])] = &[
     ("bytes://icons/offcover-front.svg", include_bytes!("../assets/icons/offcover-front.svg")),
     ("bytes://icons/qmark.svg", include_bytes!("../assets/icons/qmark.svg")),
     ("bytes://icons/refresh.svg", include_bytes!("../assets/icons/refresh.svg")),
+    ("bytes://icons/sparkle.svg", include_bytes!("../assets/icons/sparkle.svg")),
     ("bytes://icons/mplay.svg", include_bytes!("../assets/icons/mplay.svg")),
     ("bytes://icons/mnext.svg", include_bytes!("../assets/icons/mnext.svg")),
     ("bytes://icons/mnote.svg", include_bytes!("../assets/icons/mnote.svg")),
@@ -109,6 +110,7 @@ const ICONS: &[(&str, &[u8])] = &[
     ("bytes://icons/lib.svg", include_bytes!("../assets/icons/lib.svg")),
     ("bytes://icons/lyrtile.svg", include_bytes!("../assets/icons/lyrtile.svg")),
     ("bytes://icons/quetile.svg", include_bytes!("../assets/icons/quetile.svg")),
+    ("bytes://icons/viztile.svg", include_bytes!("../assets/icons/viztile.svg")),
     ("bytes://icons/playblur.svg", include_bytes!("../assets/icons/playblur.svg")),
     ("bytes://icons/pauseblur.svg", include_bytes!("../assets/icons/pauseblur.svg")),
     ("bytes://icons/lyr.svg", include_bytes!("../assets/icons/lyr.svg")),
@@ -799,6 +801,25 @@ pub fn trunc(painter: &Painter, pos: Pos2, max_w: f32, text: &str, font: FontId,
     rect
 }
 
+/// Who the lyrics are from (`Lyrics::by`) as one line from `pos`, its links opening in the browser. Returns where it ends.
+pub fn credit_line(ui: &Ui, key: &str, pos: Pos2, max_w: f32, l: &crate::backend::Lyrics, font: FontId, color: Color32) -> f32 {
+    let mut x = pos.x;
+    for (i, (text, url)) in l.by().into_iter().enumerate() {
+        let r = trunc(ui.painter(), egui::pos2(x, pos.y), pos.x + max_w - x, &text, font.clone(), color);
+        x = r.max.x;
+        if let Some(url) = url.filter(|_| r.width() > 0.) {
+            let hit = press(ui, (key, i), r.expand2(egui::vec2(2., 8.)));
+            if hit.hovered() {
+                ui.painter().hline(r.x_range(), r.max.y - 1., egui::Stroke::new(1., color));
+            }
+            if hit.clicked() {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+            }
+        }
+    }
+    x
+}
+
 /// Word-wrapped text ellipsised after `rows` lines; paint with `painter.galley(pos, g, color)`.
 pub fn wrapped(painter: &Painter, text: &str, font: FontId, color: Color32, max_w: f32, rows: usize) -> std::sync::Arc<egui::Galley> {
     let mut job = LayoutJob::single_section(text.to_owned(), TextFormat { font_id: font, color, ..Default::default() });
@@ -846,7 +867,7 @@ fn icon_label(uri: &str) -> Option<&'static str> {
         "speaker" => "Devices",
         "expand" => "Full screen",
         "shrink" => "Exit full screen",
-        "viz" => "Visualizer",
+        "viz" | "viztile" => "Visualizer",
         "colr" => "Hide player",
         "col" => "Show player",
         "cdown" => "Collapse",
@@ -2203,7 +2224,8 @@ pub fn lyrics_layout_job(text: &str, words: &[crate::backend::Word], fmt: egui::
 pub fn word_line(p: &Painter, g: &std::sync::Arc<egui::Galley>, pos: Pos2, words: &[crate::backend::Word], t: f32, color: Color32, alpha: f32, lift: f32) {
     use std::f32::consts::PI;
     let (bright, dim) = (color.gamma_multiply(alpha), color.gamma_multiply(alpha * UNSUNG));
-    let Some(font) = g.job.sections.first().map(|s| s.format.font_id.clone()) else { return };
+    // The line's own format, so that background vocals stay slanted.
+    let Some(fmt) = g.job.sections.first().map(|s| s.format.clone()) else { return };
     let chars: Vec<char> = g.text().chars().collect();
     let (chunks, total) = word_chunks(g, &chars, words);
     let (mut prev_row_y, mut prev_to, mut prev_end_x) = (f32::NAN, usize::MAX, 0.0f32);
@@ -2211,7 +2233,7 @@ pub fn word_line(p: &Painter, g: &std::sync::Arc<egui::Galley>, pos: Pos2, words
         let (k, w) = (ch.word, &words[ch.word]);
         let f = ((t - w.s) / (w.e - w.s).max(0.12)).clamp(0., 1.);
         let hop = (f * PI).sin();
-        let word = p.layout_no_wrap(chars[ch.from..ch.to].iter().collect(), font.clone(), Color32::WHITE);
+        let word = p.layout_job(egui::text::LayoutJob::single_section(chars[ch.from..ch.to].iter().collect(), fmt.clone()));
         let word_w = word.size().x;
         let at_x = if ch.continuation && (ch.at.y - prev_row_y).abs() < 0.5 && prev_to == ch.from {
             prev_end_x
@@ -2923,7 +2945,7 @@ fn is_light(img: &ColorImage) -> bool {
 }
 
 /// Saturation gain of the dark card backdrop.
-const VIBRANCE: f32 = 1.7;
+const VIBRANCE: f32 = 1.3;
 /// One backdrop pixel for the sidebar card, kept far enough from its ink for 4.5:1 whatever the cover: under a luminance
 /// ceiling for light ink, over a floor for black.
 fn card_pixel(p: [u8; 3], light: bool) -> [u8; 3] {

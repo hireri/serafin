@@ -7,6 +7,7 @@ mod lrcred;
 mod lyricsplus;
 mod netease;
 mod paxsenix;
+mod unison;
 mod romaji;
 mod text;
 
@@ -14,13 +15,15 @@ pub use romaji::romanize;
 pub use text::{clean_title, drop_credits, is_chinese, is_japanese};
 
 /// In the order they are asked unless the user changes it.
-pub const DEFAULT_ORDER: [&str; 9] = ["Spotify", "BetterLyrics", "LrcRed", "LrcLib", "NetEase", "KuGou", "Paxsenix", "LyricsPlus", "YouTube"];
+pub const DEFAULT_ORDER: [&str; 10] = ["Spotify", "BetterLyrics", "Unison", "LrcRed", "LrcLib", "NetEase", "KuGou", "Paxsenix", "LyricsPlus", "YouTube"];
 
 pub struct Query<'a> {
     pub title: &'a str,
     pub artist: &'a str,
     pub duration_sec: Option<u32>,
     pub album: Option<&'a str>,
+    /// The song's YouTube video.
+    pub video: Option<&'a str>,
 }
 
 /// The setting that turns a provider off; YouTube has none.
@@ -29,6 +32,7 @@ pub fn setting(provider: &str) -> Option<&'static str> {
         "Spotify" => "enableSpotifyLyrics",
         "NetEase" => "enableNetEase",
         "BetterLyrics" => "enableBetterLyrics",
+        "Unison" => "enableUnison",
         "Paxsenix" => "enablePaxsenix",
         "LrcLib" => "enableLrclib",
         "KuGou" => "enableKugou",
@@ -53,6 +57,7 @@ pub fn order(saved: &str) -> Vec<&'static str> {
 pub fn fetch(provider: &str, q: &Query, http: &ureq::Agent) -> Option<String> {
     match provider {
         "BetterLyrics" => betterlyrics::fetch(q, http),
+        "Unison" => unison::fetch(q, http),
         "Paxsenix" => paxsenix::fetch(q, http),
         "LrcLib" => lrclib::fetch(q, http),
         "NetEase" => netease::fetch(q, http),

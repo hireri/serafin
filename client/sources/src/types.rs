@@ -137,6 +137,8 @@ pub struct Item {
     pub album_id: Option<String>,
     pub explicit: bool,
     pub video: bool,
+    /// A podcast show or one of its episodes, which otherwise pass for a playlist or a song.
+    pub podcast: bool,
     /// Playlist pages only: who made it, and their picture.
     pub author: Option<String>,
     pub author_avatar: Option<String>,

@@ -16,6 +16,12 @@ const CAR_SLIDE: f64 = 0.45;
 pub const CHIPS: [(&str, &str); 5] = [("All", ""), ("Songs", "song"), ("Albums", "album"), ("Playlists", "playlist"), ("Artists", "artist")];
 const SEARCH_CHIPS: [&str; 7] = ["All", "Songs", "Videos", "Albums", "Artists", "Playlists", "Podcasts"];
 
+/// The search chips on offer, as indices into `SEARCH_CHIPS` (the phone's list has the same order): "Music only" drops two.
+pub(crate) fn search_kinds() -> Vec<usize> {
+    let music = crate::data::music_only();
+    (0..SEARCH_CHIPS.len()).filter(|&i| !(music && matches!(SEARCH_CHIPS[i], "Videos" | "Podcasts"))).collect()
+}
+
 /// Adds the later pages' rows to the first page's, skipping repeats.
 fn append<T, K: std::hash::Hash + Eq>(list: &mut Result<Vec<T>, String>, extra: impl Iterator<Item = T>, key: impl Fn(&T) -> K) {
     let Ok(v) = list else { return };
@@ -1075,7 +1081,9 @@ impl App {
         if q.is_empty() {
             return self.search_empty(ui, card);
         }
-        let (songs_r, albums_r, artists_r, videos_r) = (d.search(ui.ctx(), &q), d.search_items(ui.ctx(), &q, "album", 0), d.search_items(ui.ctx(), &q, "artist", 0), d.search_items(ui.ctx(), &q, "video", 0));
+        let (songs_r, albums_r, artists_r) = (d.search(ui.ctx(), &q), d.search_items(ui.ctx(), &q, "album", 0), d.search_items(ui.ctx(), &q, "artist", 0));
+        let kinds = search_kinds();
+        let videos_r = kinds.contains(&2).then(|| d.search_items(ui.ctx(), &q, "video", 0));
         let top_r = d.search_items(ui.ctx(), &q, "top", 0);
         // `None` while loading or failed, with the message to show instead.
         fn ready<T: Clone + Send + Sync + 'static>(r: &crate::data::Remote<Vec<T>>, what: &str) -> Result<Vec<T>, String> {
@@ -1087,11 +1095,15 @@ impl App {
             }
         }
         let mut songs = ready(&songs_r, "songs");
-        let (mut albums, mut artists, mut videos) = (ready(&albums_r, "albums"), ready(&artists_r, "artists"), ready(&videos_r, "videos"));
+        let (mut albums, mut artists, mut videos) = (ready(&albums_r, "albums"), ready(&artists_r, "artists"), videos_r.map_or(Err(String::new()), |r| ready(&r, "videos")));
         let top = top_r.ready().and_then(|v| v.first().cloned());
 
         let chip_id = ui.scope_id().with(("search-chip", &q, self.search_n));
-        let cur = ui.ctx().data(|m| m.get_temp::<usize>(chip_id)).unwrap_or(0);
+        let mut cur = ui.ctx().data(|m| m.get_temp::<usize>(chip_id)).unwrap_or(0);
+        if !kinds.contains(&cur) {
+            cur = 0;
+            ui.ctx().data_mut(|m| m.insert_temp(chip_id, cur));
+        }
         // Playlists and podcasts are only searched once their chip is opened: two more requests per query otherwise.
         let (mut playlists, mut podcasts) = (Err(String::new()), Err(String::new()));
         if cur == 5 {
@@ -1133,7 +1145,8 @@ impl App {
             trunc(&p, pos2(l, hr.min.y + 66. + y + 4.), full - 44., &sub, font(13.), t.tm);
 
             let (_, cr) = ui.allocate_space(vec2(full, 44.));
-            let chip = self.chips(ui, "chip", l, cr.min.y, &SEARCH_CHIPS, cur);
+            let labels: Vec<&str> = kinds.iter().map(|&i| SEARCH_CHIPS[i]).collect();
+            let chip = kinds[self.chips(ui, "chip", l, cr.min.y, &labels, kinds.iter().position(|&i| i == cur).unwrap_or(0))];
             if chip != cur {
                 ui.ctx().data_mut(|m| m.insert_temp(chip_id, chip));
             }

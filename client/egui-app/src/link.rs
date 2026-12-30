@@ -200,14 +200,15 @@ impl App {
                     return;
                 }
                 sheet::title(ui, &t, "Link a device");
-                sheet::message(ui, &t, "On your computer, open Settings › Your devices and press Link. Then scan the code with this phone's camera.", 15.);
+                sheet::message(ui, &t, &format!("On your computer, open Settings › Your devices and press Link. Then scan the code with this {}'s camera.", crate::remote::device_word()), 15.);
                 status_row(ui, &t);
                 ui.add_space(4.);
                 if let Some(c) = paste_row(ui, &t) {
                     pairing = Some(c);
                 }
                 sheet::divider(ui, &t);
-                let row = sheet::Item::new("Show this phone's code").desc("To link from another phone or a computer").icon(icon!("mlink"));
+                let title = format!("Show this {}'s code", crate::remote::device_word());
+                let row = sheet::Item::new(&title).desc("To link from another phone or a computer").icon(icon!("mlink"));
                 if sheet::row(ui, &t, &row, st.own_code).clicked() {
                     st.own_code = !st.own_code;
                 }

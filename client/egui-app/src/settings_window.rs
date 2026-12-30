@@ -85,8 +85,8 @@ impl App {
         let field = Rect::from_min_size(side.min + vec2(12., 12.), vec2(side.width() - 24., 36.));
         let sid = Id::unique("settings-window-search");
         ui.painter().rect_filled(field, rad(if crate::glass::liquid_on() { 18. } else { 12. }), t.s2);
-        icon(ui, icon!("search"), pos2(field.min.x + 19., field.center().y), 15., t.tm);
-        let edit = Rect::from_min_max(pos2(field.min.x + 36., field.min.y), pos2(field.max.x - 30., field.max.y));
+        icon(ui, icon!("search"), pos2(field.min.x + 17., field.center().y), 15., t.tm);
+        let edit = Rect::from_min_max(pos2(field.min.x + 40., field.min.y), pos2(field.max.x - 30., field.max.y));
         let hint = egui::RichText::new("Search settings").font(font(13.)).color(t.tm);
         ui.put(edit, egui::TextEdit::singleline(&mut self.settings_q).id(sid).frame(egui::Frame::NONE).font(font(13.)).hint_text(hint).align(Align2::LEFT_CENTER).desired_width(edit.width()));
         if !self.settings_q.is_empty() {

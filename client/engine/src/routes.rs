@@ -599,7 +599,7 @@ impl Engine {
                     None | Some("Spotify") => own.as_ref().and_then(|l| l.source.lyrics()?.lyrics(&raw, Some(&song.cover).filter(|c| !c.is_empty()).map(|c| c.as_str()))),
                     Some(name) => {
                         let album = Some(song.album.as_str()).filter(|a| !a.is_empty());
-                        lyrics::fetch(name, &lyrics::Query { title: &lyrics::clean_title(&song.title), artist: &song.artist, duration_sec: song.seconds, album }, &http)
+                        lyrics::fetch(name, &lyrics::Query { title: &lyrics::clean_title(&song.title), artist: &song.artist, duration_sec: song.seconds, album, video: Some(video.as_str()).filter(|v| !v.is_empty()) }, &http)
                     }
                 };
                 let from = name.map(str::to_string).or(own.map(|l| l.name.clone())).unwrap_or_default();

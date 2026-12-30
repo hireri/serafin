@@ -201,7 +201,8 @@ pub fn song_item(t: Track) -> Item {
 
 /// Any row or card: a song, or something that opens a page.
 pub fn item(renderer: &Value, source: &str) -> Option<Item> {
-    let Some(kind) = browse_kind(&renderer["navigationEndpoint"]) else { return track(renderer, source).map(song_item) };
+    let podcast = is_podcast(&renderer["navigationEndpoint"]) || music_video_type(renderer) == Some("MUSIC_VIDEO_TYPE_PODCAST_EPISODE");
+    let Some(kind) = browse_kind(&renderer["navigationEndpoint"]) else { return track(renderer, source).map(|t| Item { podcast, ..song_item(t) }) };
     let row = renderer["flexColumns"].is_array();
     let subtitle = if row { column(renderer, 1) } else { &renderer["subtitle"] };
     let id = renderer["navigationEndpoint"]["browseEndpoint"]["browseId"].as_str()?;
@@ -213,6 +214,7 @@ pub fn item(renderer: &Value, source: &str) -> Option<Item> {
         artist_id: runs(subtitle).find(|r| browse_kind(&r["navigationEndpoint"]) == Some(ItemKind::Artist)).and_then(browse_id),
         thumbnail: thumbnail(renderer),
         explicit: explicit(renderer),
+        podcast,
         source: Some(source.into()),
         ..Default::default()
     })

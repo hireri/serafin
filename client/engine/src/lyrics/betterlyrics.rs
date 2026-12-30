@@ -5,7 +5,7 @@ use std::time::Duration;
 
 pub(super) fn fetch(q: &Query, http: &ureq::Agent) -> Option<String> {
     let mut req = http
-        .get("https://lyrics-api.boidu.dev/getLyrics")
+        .get("https://api.betterlyrics.org/getLyrics")
         .timeout(Duration::from_secs(15))
         .set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
         .set("Accept", "application/json")

@@ -505,6 +505,7 @@ impl App {
             }
         }
         let (mut run, mut close, mut clear, mut rm) = (None::<Kind>, esc && live, false, None::<String>);
+        let mut menu = None::<(egui::Response, Item)>;
         Area::new(Id::unique("palette-scrim")).order(Order::Foreground).fixed_pos(scr.min).interactable(live).show(ctx, |ui| {
             let r = ui.allocate_rect(scr, if live { Sense::click_and_drag() } else { Sense::hover() });
             close |= r.clicked() && live;
@@ -729,6 +730,11 @@ impl App {
                                 if resp.clicked() && live {
                                     run = Some(kind.clone());
                                 }
+                                if let Kind::Entity(it) | Kind::Top(it) | Kind::Tile(it, _) = kind {
+                                    if live && resp.menu_click() {
+                                        menu = Some((resp, it.clone()));
+                                    }
+                                }
                             }
                         }
                     }
@@ -776,7 +782,8 @@ impl App {
                 ctx.request_repaint_after(std::time::Duration::from_millis(360));
             }
         }
-        if run.is_some() {
+        // The menu's layer is under the box, so the box leaves for it.
+        if run.is_some() || menu.is_some() {
             close = true;
         }
         if close && st.closing.is_none() {
@@ -792,6 +799,9 @@ impl App {
             self.search_draft = st.query.clone();
         }
         self.palette = Some(st);
+        if let Some((r, it)) = menu {
+            self.card_menu(&r, r.rect, &it);
+        }
         if let Some(kind) = run {
             match kind {
                 Kind::Recent(s) | Kind::Search(s) | Kind::Complete(s) => self.run_search(&s),

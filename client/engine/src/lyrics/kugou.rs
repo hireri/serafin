@@ -83,7 +83,7 @@ mod tests {
 
     #[test]
     fn builds_the_keyword() {
-        let q = Query { title: "Song (Live)", artist: "A. B, C & D (x)", duration_sec: None, album: Some(" ") };
+        let q = Query { title: "Song (Live)", artist: "A. B, C & D (x)", duration_sec: None, album: Some(" "), video: None };
         assert_eq!(keyword(&q), "Song  - A B、C、D ");
     }
 }

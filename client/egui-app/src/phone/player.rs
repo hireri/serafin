@@ -13,16 +13,16 @@ use super::sheet;
 use crate::app::{App, PlayerView};
 use crate::gfx::*;
 use crate::menu::{Item, Target};
-use eframe::egui::{self, pos2, vec2, Color32, Context, CornerRadius, Id, Rect};
+use eframe::egui::{self, vec2, Color32, Context, CornerRadius, Id, Rect};
 
 /// Whether the lyrics / queue list sits at its top, so a pull down there closes the player instead of scrolling it.
 pub(crate) fn list_top_id() -> Id {
     Id::NULL.with("phone-list-top")
 }
 
-/// Where the lyrics / queue body ends this frame (it grows when the controls hide).
-pub(crate) fn body_bottom_id() -> Id {
-    Id::NULL.with("phone-body-bottom")
+/// The rect the lyrics / queue list scrolls in this frame (it grows when the controls hide).
+pub(crate) fn body_id() -> Id {
+    Id::NULL.with("phone-body")
 }
 
 /// The seek and volume bars' rows this frame, then the room strip's: presses there move the bar (or tap the strip) and never
@@ -134,12 +134,8 @@ pub(crate) fn paint_modal_bg(ui: &egui::Ui, rect: Rect, corners: CornerRadius, t
 impl App {
     /// The expanded player for `p = anim.e() > 0`. `full` is the phone frame (from `phone::frame`).
     pub(crate) fn phone_player(&mut self, ui: &mut egui::Ui, full: Rect) {
-        let ctx = ui.ctx().clone();
         if self.pl.song().is_none() {
             self.phone.anim.cancel_drag();
-            if self.im.on {
-                self.set_immersive(&ctx, false);
-            }
             return;
         }
         let want = (self.view != PlayerView::Art) as u8 as f32;
@@ -154,26 +150,11 @@ impl App {
         let e = a.e();
         // A pull that took the card all the way down is still a drag: `player_drag` must see its release, or the drag never ends.
         if e < 0.001 && !a.dragging() {
-            if self.im.on {
-                self.set_immersive(&ctx, false);
-            }
             return;
-        }
-        // Landscape or a tablet: the fullscreen layout, inside the same swipable card.
-        let wide = super::layout::rail(full);
-        let want_im = wide && e >= 0.001;
-        if want_im != self.im.on {
-            set_backdrop(&ctx, None);
-            self.set_immersive(&ctx, want_im);
-            (self.im.lyrics, self.im.queue) = (self.view == PlayerView::Lyrics, self.view == PlayerView::Queue);
         }
         // A tablet sideways is one set down to be watched: keep its screen on.
         #[cfg(any(target_os = "android", target_os = "ios"))]
-        crate::host::set_awake(wide && super::layout::tablet(full) && self.pl.playing);
-        if wide {
-            self.wide_card(ui, full);
-            return;
-        }
+        crate::host::set_awake(super::layout::rail(full) && super::layout::tablet(full) && self.pl.playing);
         // The card is always dark: it sits on the cover's blur, so the app's light/dark mode must not leak into it.
         let app = self.t;
         if !app.dark {
@@ -187,7 +168,10 @@ impl App {
     /// The desktop sidebar card at phone size: it fills the morphing rect, so the pill grows into it and a pull slides it back down.
     fn player_screen(&mut self, ui: &mut egui::Ui, full: Rect, force: Option<bool>) {
         let ctx = ui.ctx().clone();
-        let mt = metrics(&ctx, full);
+        let mut mt = metrics(&ctx, full);
+        if super::layout::fullscreen(full) {
+            mt.top = 0.;
+        }
         let e = self.phone.anim.e();
         let (rect, rd) = (self.phone.anim.rect(full), self.phone.anim.radius());
         let base = self.phone.anim.mini_rect(full);
@@ -197,8 +181,7 @@ impl App {
         // A pull down closes and a sideways swipe changes track from anywhere that is not itself a list or a slider.
         let sc = self.pl.card_scroll;
         let art = self.view == PlayerView::Art;
-        let end = ctx.data(|d| d.get_temp::<f32>(body_bottom_id())).unwrap_or(full.max.y - 360.);
-        let body = Rect::from_min_max(pos2(full.min.x, full.min.y + mt.top + 108.), pos2(full.max.x, end));
+        let body = ctx.data(|d| d.get_temp::<Rect>(body_id())).unwrap_or(Rect::NOTHING);
         let list_top = ctx.data(|d| d.get_temp::<bool>(list_top_id())).unwrap_or(false);
         let skip = if art || list_top { Rect::NOTHING } else { body };
         let zone = if sc < 2. { full } else { Rect::NOTHING };
@@ -216,60 +199,12 @@ impl App {
         let shift = rect.min.y - full.min.y;
         let slot = full.translate(vec2(0., shift));
         let from = self.mini_thumb(&ctx, base);
-        let ph = crate::player::PhoneCard { top: mt.top, bottom: mt.bottom, radius: rd, leaving: self.phone.anim.leaving, from, e, shift, fade: fo };
+        let ph = crate::player::PhoneCard { top: mt.top, bottom: mt.bottom, radius: rd, seen: rect, leaving: self.phone.anim.leaving, from, e, shift, fade: fo };
         self.player_card(ui, slot, full_a, (self.t.s0, self.t.dark), force, Some(ph));
-        // Keep the focused tablet card's controls above the flying cover while fading out, matching Z-order at e == 0.
-        let c = self.phone.anim.c.x.clamp(0., 1.);
-        let card_a = (2. * c - 1.).max(0.) * (1. - 4. * e).max(0.);
-        if card_a > 0. {
-            self.phone_card(ui, rect, card_a);
-        }
         // Over the card's controls, in the lane it left for it: the party's room strip, or the "Listen together" nudge.
-        if let Some(r) = ctx.data(|d| d.get_temp::<Rect>(room_id())).filter(|r| r.is_positive()) {
-            ui.set_opacity(full_a);
+        if let Some((r, a)) = ctx.data(|d| d.get_temp::<(Rect, f32)>(room_id())).filter(|r| r.0.is_positive()) {
+            ui.set_opacity(full_a * a);
             self.room_strip(ui, r);
-        }
-    }
-}
-
-impl App {
-    /// The expanded player on a wide screen: the fullscreen layout laid out in the phone's card, so it still grows out
-    /// of the mini pill, a pull closes it, a sideways swipe changes track and the card's edges round off as it opens.
-    fn wide_card(&mut self, ui: &mut egui::Ui, full: Rect) {
-        let ctx = ui.ctx().clone();
-        let e = self.phone.anim.e();
-        let (rect, rd) = (self.phone.anim.rect(full), self.phone.anim.radius_f32());
-        let base = self.phone.anim.mini_rect(full);
-        // The controls fade in over the last quarter, as on the card.
-        let full_a = sm((e - 0.75) / 0.2);
-        // With a panel open it scrolls instead of closing the card or changing track: the left half of a short screen, the
-        // right half of a tall one (the top strip by the handle still pulls it down).
-        let half = if full.height() < 600. { full.with_max_x(full.center().x) } else { full.with_min_x(full.center().x) };
-        let skip = if self.im.lyrics || self.im.queue { half.with_min_y(full.min.y + 80.) } else { Rect::NOTHING };
-        let [seek, volume, _] = ctx.data(|d| d.get_temp::<[Rect; 3]>(bars_id())).unwrap_or([Rect::NOTHING; 3]);
-        if let Some(dir) = player_drag(&ctx, &mut self.phone.anim, full, skip, &[seek, volume], e > 0.9, base.min.y - full.min.y) {
-            if let Some(i) = self.pl.neighbour(dir) {
-                self.pl.swipe_to(&ctx, i);
-            }
-        }
-        if e < 0.001 {
-            return;
-        }
-        // Modals over the wide card fall back to a flat surface; the card's own backdrop is the fullscreen one.
-        ctx.data_mut(|d| d.insert_temp(room_id(), Rect::NOTHING));
-        // Laid out as on the full screen and carried by the card, so nothing reflows while it grows.
-        let slot = full.translate(vec2(0., rect.min.y - full.min.y));
-        let from = self.mini_thumb(&ctx, base);
-        let from_card = self.phone.anim.c.x > 0.5;
-        let fade = if from_card { sm(e / 0.25) } else { sm((e - 0.1) / 0.5) };
-        self.im.card = Some(crate::player::immersive::WideCard { rect, screen: full, from, e, fade, leaving: self.phone.anim.leaving });
-        let mut region = App::region(ui, rect);
-        self.immersive_at(&mut region, slot, full_a, rd);
-        // Keep the focused tablet card's controls above the flying cover while fading out, matching Z-order at e == 0.
-        let c = self.phone.anim.c.x.clamp(0., 1.);
-        let card_a = (2. * c - 1.).max(0.) * (1. - 4. * e).max(0.);
-        if card_a > 0. {
-            self.phone_card(&mut region, rect, card_a);
         }
     }
 }
@@ -413,7 +348,7 @@ pub(crate) fn track_sheet(app: &mut App, ctx: &Context, target: &Target, items: 
             Item::Action(EXTRA + 2, "Equalizer", Some(icon!("eq"))),
         ]);
         if app.opts.viz_style > 0 {
-            let on = if app.im.on { app.im.viz } else { app.view == PlayerView::Viz };
+            let on = if super::layout::rail(ctx.content_rect()) { app.im.viz } else { app.view == PlayerView::Viz };
             let label = if on { "Hide visualizer" } else { "Show visualizer" };
             items.push(Item::Action(EXTRA + 3, label, Some(icon!("viz"))));
         }
@@ -443,12 +378,7 @@ pub(crate) fn track_sheet(app: &mut App, ctx: &Context, target: &Target, items: 
             None
         }
         Some(x) if x == EXTRA + 3 => {
-            if app.im.on {
-                app.im.viz = !app.im.viz;
-            } else {
-                app.view = if app.view == PlayerView::Viz { PlayerView::Art } else { PlayerView::Viz };
-                (app.pl.scroll, app.pl.qscroll) = (0., 0.);
-            }
+            app.toggle_viz(super::layout::rail(ctx.content_rect()));
             None
         }
         p => p,

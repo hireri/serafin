@@ -22,6 +22,30 @@ pub struct Lyrics {
     pub words: Vec<Vec<Word>>,
     /// Romaji per line (empty string where a line is not Japanese); empty when not requested.
     pub romaji: Vec<String>,
+    /// Unison's: whom they have to be credited to.
+    pub credit: Option<Credit>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Credit {
+    pub video: String,
+    /// Of who submitted them, for their page.
+    pub key: String,
+    pub name: String,
+}
+
+impl Lyrics {
+    /// Who they are from, in parts, and where each links to.
+    pub fn by(&self) -> Vec<(String, Option<String>)> {
+        const UNISON: &str = "https://unison.betterlyrics.org";
+        let Some(c) = &self.credit else { return vec![(format!("Lyrics by {}", self.provider), None)] };
+        let mut by = vec![("Lyrics from Unison".to_string(), Some(format!("{UNISON}/song/{}", c.video)))];
+        if !c.name.is_empty() {
+            by.push((" · submitted by ".into(), None));
+            by.push((c.name.clone(), Some(format!("{UNISON}/curator/{}", c.key))));
+        }
+        by
+    }
 }
 
 /// One sung word (or syllable): when it starts and ends, and which chars of its line's text it covers.
@@ -181,7 +205,7 @@ fn conn() -> Result<&'static (String, String), String> {
         #[cfg(target_os = "android")]
         return handshake(&crate::android::video_server()?);
         #[cfg(target_os = "ios")]
-        return Err("not available on iPhone".into()); // an app can't start other programs there
+        return Err("not available on iOS".into()); // an app can't start other programs there
         let mut child = daemon_command().env("METROLIST_LOG", "1").env("SERAFIN_EXIT_ON_STDIN_EOF", "1").env("SERAFIN_POTOKEN_HELPER", potoken_helper()).env("SERAFIN_LOGIN_HELPER", login_helper()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(log_file()).spawn().map_err(|e| format!("cannot start daemon: {e}"))?;
         let mut line = String::new();
         BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).map_err(|e| e.to_string())?;
@@ -216,6 +240,8 @@ pub fn lyrics(id: &str, vid: &str, title: &str, artist: &str, duration: u32, alb
     Ok(found.map(|(provider, lrc)| lyrics_from_lrc(&provider, &lrc, romaji)))
 }
 
+const UNISON: &str = "Unison";
+
 fn lyrics_cache() -> std::path::PathBuf {
     data_dir().join("cache").join("lyrics")
 }
@@ -236,16 +262,32 @@ pub fn lyrics_all(key: &str, id: &str, vid: &str, title: &str, artist: &str, dur
         v.sort_by_key(|(i, l)| (std::cmp::Reverse(richness(l)), *i));
         on(v.into_iter().map(|(_, l)| l.clone()).collect());
     };
+    // Sets cached before Unison was asked get only its answer added, once: every set since says so, if need be with an empty one.
+    let topping = cached.is_some();
     if let Some(p) = cached {
         emit(&p, &mut built);
-        return Ok(());
+        parts = p;
+        if parts.iter().any(|p| p.1 == UNISON) {
+            return Ok(());
+        }
     }
-    engine().lyrics(&song(id, vid, title, artist, duration, album, cover), |i, provider, lrc| {
-        parts.push((i, provider.into(), lrc));
-        emit(&parts, &mut built);
+    let mut heard = false;
+    let asked = engine().lyrics(&song(id, vid, title, artist, duration, album, cover), |i, provider, lrc| {
+        heard = true;
+        if !topping || provider == UNISON {
+            parts.push((i, provider.into(), lrc));
+            emit(&parts, &mut built);
+        }
         true
-    })?;
-    if !parts.is_empty() {
+    });
+    if !topping {
+        asked?;
+    }
+    // Nothing heard is most likely no connection, which says nothing about Unison.
+    if heard {
+        if !parts.iter().any(|p| p.1 == UNISON) {
+            parts.push((usize::MAX, UNISON.into(), String::new()));
+        }
         let _ = std::fs::create_dir_all(lyrics_cache()).and_then(|_| std::fs::write(&path, serde_json::to_vec(&parts).unwrap_or_default()));
     }
     Ok(())
@@ -259,9 +301,14 @@ fn richness(l: &Lyrics) -> u8 {
 }
 
 pub fn lyrics_from_lrc(provider: &str, lrc: &str, romaji: bool) -> Lyrics {
-    let (lines, voices, words, synced) = parse_lrc(lrc);
+    let head = lrc.strip_prefix("[credit:").and_then(|r| r.split_once('\n'));
+    let credit = head.and_then(|(c, _)| {
+        let mut c = c.trim_end().strip_suffix(']')?.splitn(3, '|').map(String::from);
+        Some(Credit { video: c.next()?, key: c.next()?, name: c.next()? })
+    });
+    let (lines, voices, words, synced) = parse_lrc(head.map_or(lrc, |h| h.1));
     let romaji = if romaji { post_json("/romanize", &lines.iter().map(|l| &l.1).collect::<Vec<_>>()).unwrap_or_default() } else { vec![] };
-    Lyrics { provider: provider.into(), lines, synced, voices, words, romaji }
+    Lyrics { provider: provider.into(), lines, synced, voices, words, romaji, credit }
 }
 
 fn stamp(tag: &str) -> Option<f32> {
@@ -590,7 +637,7 @@ pub fn sign_in(svc: &str) -> Result<(), String> {
     #[cfg(target_os = "ios")]
     return match svc {
         "youtube" | "soundcloud" => crate::ios::sign_in(svc, url, token),
-        _ => Err("This sign-in isn't available on iPhone yet".into()),
+        _ => Err(format!("This sign-in isn't available on {} yet", crate::ios::device())),
     };
     if svc == "spotify" {
         crate::spotify::stop();

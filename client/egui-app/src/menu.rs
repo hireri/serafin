@@ -78,8 +78,10 @@ pub fn show_sized(ctx: &Context, t: &Theme, id: &'static str, open: &mut bool, a
     if !use_morph && !*open {
         return None;
     }
-    let h = 12. + items.iter().map(height).sum::<f32>();
+    let full = 12. + items.iter().map(height).sum::<f32>();
     let scr = ctx.content_rect();
+    // A list longer than the window (many playlists) scrolls inside it.
+    let h = full.min(scr.height() - 16.);
     let mut pos = at;
     if pos.y + h > scr.max.y - 8. {
         pos.y = (at.y - h - 12.).max(scr.min.y + 8.);
@@ -109,12 +111,25 @@ pub fn show_sized(ctx: &Context, t: &Theme, id: &'static str, open: &mut bool, a
         crate::modal::popup(ctx, rect);
     }
     let area_pos = morph.map_or(pos, |m| m.rect.min);
+    let scroll_id = morph_id.with("scroll");
     Area::new(morph_id).order(Order::Foreground).interactable(*open).fixed_pos(area_pos).show(ctx, |ui| {
+        let mut scrolled = 0.;
         if *open {
-            ui.allocate_rect(morph.map_or(rect, |m| m.rect), Sense::click_and_drag()); // swallow clicks so they don't reach widgets beneath
+            let bg = ui.allocate_rect(morph.map_or(rect, |m| m.rect), Sense::click_and_drag()); // swallow clicks so they don't reach widgets beneath
+            let wheel = if ui.rect_contains_pointer(rect) { ctx.input(|i| i.smooth_scroll_delta.y) } else { 0. };
+            scrolled = ctx.data_mut(|d| {
+                let s = d.get_temp_mut_or_default::<f32>(scroll_id);
+                *s = (*s - wheel - bg.drag_delta().y).clamp(0., full - h);
+                *s
+            });
+        } else {
+            ctx.data_mut(|d| d.remove::<f32>(scroll_id));
         }
         let peek_a = 1. - 0.5 * crate::phone::scroll::peek(ctx);
         let mut draw_items = |ui: &mut egui::Ui, r_box: Rect| {
+            if full > h {
+                ui.set_clip_rect(r_box.shrink2(vec2(0., 6.)).intersect(ui.clip_rect()));
+            }
             let p = ui.painter().clone();
             let on_glass = crate::liquid::is_on_glass();
             let row_hot = if on_glass { crate::liquid::SurfaceColors::glass_fill(t.dark as u8 as f32) } else { t.s3 };
@@ -122,7 +137,7 @@ pub fn show_sized(ctx: &Context, t: &Theme, id: &'static str, open: &mut bool, a
             let div_col = if on_glass { crate::liquid::SurfaceColors::glass_separator(t.dark as u8 as f32) } else { t.edge() };
             let sense = if *open { Sense::click() } else { Sense::hover() };
             let (x0, x1) = (r_box.min.x + 6., r_box.max.x - 6.);
-            let mut y = r_box.min.y + 6.;
+            let mut y = r_box.min.y + 6. - scrolled;
             let hot = |ui: &egui::Ui, k: usize, r: Rect, on: bool| {
                 let resp = ui.interact(r, ui.scope_id().with(k), sense);
                 if *open && resp.hovered() {
@@ -416,6 +431,10 @@ impl App {
     /// The "Add to playlist" list: the user's own playlists on every provider that can take the songs (grouped by provider
     /// once there are several), and "New playlist…". Songs from other providers are matched on YouTube Music when added there.
     pub fn playlist_picker(&mut self, ctx: &Context) {
+        let made = self.data.open_new.lock().unwrap().take();
+        if let Some(id) = made {
+            self.open(crate::app::Route::Album, Some(("playlists", id)));
+        }
         let Some((at, tracks)) = self.pl_pick.clone() else {
             closing(ctx, &self.t, "pl-pick");
             return;

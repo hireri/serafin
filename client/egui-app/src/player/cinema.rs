@@ -294,13 +294,12 @@ impl App {
         if glyph_button(ui, "cin-close", pos2(x1 - 10., y), 44., icon!("x"), 18., th.tx).clicked() {
             self.phone.cinema.beside = Beside::Nothing;
         }
-        let from = match &self.pl.lyr {
-            Lyr::Done(Some(l)) if lyrics => format!("Lyrics by {}", l.provider),
-            _ if lyrics => "Lyrics".into(),
-            _ => "Queue".into(),
-        };
         let more = lyrics && self.pl.has_alt_lyrics();
-        trunc(&p, pos2(x0, y), x1 - x0 - if more { 140. } else { 44. }, &from, font_w(15., Weight::Semi), th.tx);
+        let room = x1 - x0 - if more { 140. } else { 44. };
+        match &self.pl.lyr {
+            Lyr::Done(Some(l)) if lyrics => drop(crate::gfx::credit_line(ui, "cin-lyr-by", pos2(x0, y), room, l, font_w(15., Weight::Semi), th.tx)),
+            _ => drop(trunc(&p, pos2(x0, y), room, if lyrics { "Lyrics" } else { "Queue" }, font_w(15., Weight::Semi), th.tx)),
+        }
         if more {
             // Each a full finger wide.
             for (key, x, ic, fwd) in [("cin-lyr-prev", x1 - 104., icon!("back"), false), ("cin-lyr-next", x1 - 60., icon!("fwd"), true)] {

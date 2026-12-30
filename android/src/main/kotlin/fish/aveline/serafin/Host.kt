@@ -497,19 +497,24 @@ class SerafinActivity : NativeActivity() {
     private var back: OnBackInvokedCallback? = null
 
     private var cinemaFullscreen = false
-    private var landscapeBarsHidden = false
+    private var statusHidden = false
+    private var navHidden = false
 
     @Suppress("DEPRECATION")
     private fun applySystemBars() {
-        val hide = cinemaFullscreen || landscapeBarsHidden
+        val status = cinemaFullscreen || statusHidden
+        val nav = cinemaFullscreen || navHidden
         if (Build.VERSION.SDK_INT >= 30) {
             window.insetsController?.run {
                 systemBarsBehavior = android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                if (hide) hide(android.view.WindowInsets.Type.systemBars()) else show(android.view.WindowInsets.Type.systemBars())
+                val type = android.view.WindowInsets.Type.statusBars() to android.view.WindowInsets.Type.navigationBars()
+                if (status) hide(type.first) else show(type.first)
+                if (nav) hide(type.second) else show(type.second)
             }
         } else {
-            val hidden = android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or android.view.View.SYSTEM_UI_FLAG_FULLSCREEN or android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-            window.decorView.run { systemUiVisibility = if (hide) systemUiVisibility or hidden else systemUiVisibility and hidden.inv() }
+            val all = android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or android.view.View.SYSTEM_UI_FLAG_FULLSCREEN or android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+            val hidden = (if (status) android.view.View.SYSTEM_UI_FLAG_FULLSCREEN else 0) or (if (nav) android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION else 0)
+            window.decorView.run { systemUiVisibility = (systemUiVisibility and all.inv()) or (if (hidden != 0) hidden or android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY else 0) }
         }
     }
 
@@ -520,9 +525,10 @@ class SerafinActivity : NativeActivity() {
         applySystemBars()
     }
 
-    /** Rust: hides system bars in horizontal mode without locking orientation. */
-    fun setBarsHidden(hidden: Boolean) = runOnUiThread {
-        landscapeBarsHidden = hidden
+    /** Rust: hides the status bar and the navigation bar without locking orientation. */
+    fun setBarsHidden(status: Boolean, nav: Boolean) = runOnUiThread {
+        statusHidden = status
+        navHidden = nav
         applySystemBars()
     }
 

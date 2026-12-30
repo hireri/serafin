@@ -878,6 +878,9 @@ impl App {
                 self.track_block(ui, rect, vp, tracks, "tracks", (kind == "albums").then_some(credit_line(&h.by).as_str()));
             }
         }
+        if tools.query.trim().is_empty() {
+            self.suggested(ui, (rect.min.x + PAD - 10., rect.max.x - PAD + 10.), self.row_metrics().0, kind, id, p);
+        }
         // The page's shelves; an artist's Top songs are rows
         if kind == "artists" {
             self.you_row(ui, rect, &p.item.title);
@@ -968,8 +971,13 @@ impl App {
             let lead = album.map(|_| tr.track_no.unwrap_or(n as u32 + 1));
             // The album's own artist is on the page already, so a row names one only when it is somebody else.
             let own = album.is_some_and(|a| tr.artists.is_empty() || tr.artists.join(", ") == a);
+            let had_menu = self.ctx_menu.is_some();
             if self.song_row_as(ui, row, &tr.item(), own.then_some(""), (key, n), lead) {
                 play = Some(n);
+            }
+            // A row of a playlist the user can edit offers to remove the song.
+            if let (false, "tracks", Some(pid), Some((_, menu @ Target::Track(_)))) = (had_menu, key, &self.pl_ctx, &mut self.ctx_menu) {
+                *menu = Target::PlTrack(tr.clone(), pid.clone());
             }
         }
         if let Some(n) = play {

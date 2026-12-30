@@ -1069,6 +1069,13 @@ impl App {
                 let (_, r) = ui.allocate_space(vec2(list.width(), ROW_H));
                 trunc(ui.painter(), pos2(tl + 10., r.center().y), tr - tl - 20., "No songs match your search.", font(13.), self.t.tm);
             }
+            if self.route == Route::Album && query.trim().is_empty() {
+                if let Some((kind, id)) = self.sel.clone() {
+                    if let Some(p) = self.data.detail(ui.ctx(), kind, &id).ready() {
+                        self.suggested(ui, (tl, tr), self.cover_row_h(), kind, &id, &p);
+                    }
+                }
+            }
             if let Some((artist_id, own, note)) = footer {
                 self.track_footer(ui, (card.min.x + page_x() - 8., card.width() - 2. * page_x() + 16., list.width()), tracks, artist_id, own, note);
             }
@@ -1088,6 +1095,64 @@ impl App {
             ui.ctx().data_mut(|d| d.get_temp_mut_or_default::<Find>(find_id).seen = find.query.clone());
         }
         out.state.clamped_offset().y
+    }
+
+    /// Under the songs of a playlist the user can edit: songs that would fit it, each with a button that adds it. They are
+    /// only asked for once the end of the list is near, and are never part of what the page plays.
+    pub(crate) fn suggested(&mut self, ui: &mut egui::Ui, (l, r): (f32, f32), rh: f32, kind: &str, id: &str, page: &crate::data::Detail) {
+        const AHEAD: f32 = 600.;
+        if kind != "playlists" || !page.item.editable || page.tracks.is_empty() || crate::live::is_liked_list(id) || crate::data::is_radio(id) || ui.cursor().min.y > ui.clip_rect().max.y + AHEAD {
+            return;
+        }
+        let pool = self.data.suggestions(ui.ctx(), id, &page.tracks);
+        let Some(found) = pool.ready() else { return };
+        // Only what the playlist's own provider holds, so that adding is instant.
+        let src = page.item.source.as_deref().unwrap_or("yt");
+        let shown: Vec<Track> = crate::data::fit(&found, &page.tracks).into_iter().filter(|t| !self.sources.plan(src, std::slice::from_ref(t)).songs.iter().all(|s| s.1)).take(crate::data::SUGGESTED).collect();
+        if shown.is_empty() {
+            return;
+        }
+        let t = self.t;
+        let (_, head) = ui.allocate_space(vec2(r - l, 56.));
+        trunc(ui.painter(), pos2(l + 10., head.center().y + 8.), r - l - 60., "Suggested songs", font_w(17., Weight::Bold), t.tx);
+        let at = pos2(r - 24., head.center().y + 8.);
+        let again = press(ui, "suggest-refresh", Rect::from_center_size(at, vec2(40., 40.)));
+        turning_icon(ui, "suggest-turn", icon!("refresh"), at, 18., 1., if again.hovered() { t.tx } else { t.tm }, pool.is_refreshing());
+        let (mut add, mut play) = (None, None);
+        for (ix, tk) in shown.iter().enumerate() {
+            let (_, row) = ui.allocate_space(vec2(r - l, rh));
+            let row = Rect::from_min_max(pos2(l, row.min.y), pos2(r, row.max.y));
+            let hit = ui.interact(row, ui.scope_id().with(("suggest", ix)), egui::Sense::click());
+            if ui.rect_contains_pointer(row) {
+                ui.painter().rect_filled(row, rad(10.), t.tx.gamma_multiply(0.09));
+            }
+            let art = Rect::from_min_size(pos2(row.min.x + 10., row.center().y - (rh - COVER_PAD) / 2.), vec2(rh - COVER_PAD, rh - COVER_PAD));
+            self.thumb(ui, tk.thumbnail.as_deref(), art, 7.);
+            let (x, w) = (art.max.x + 12., (r - 52. - art.max.x - 12.).max(0.));
+            let col = if self.pl.is_current(tk) { t.ax } else { t.tx };
+            icon(ui, icon!("sparkle"), pos2(x + 6., row.center().y - 9.), 12., t.ax);
+            title_trunc(ui, ui.painter(), pos2(x + 17., row.center().y - 9.), (w - 17.).max(0.), &tk.title, font_w(14.5, Weight::Medium), col, tk.explicit.then_some((15., t.tm)));
+            trunc(ui.painter(), pos2(x, row.center().y + 10.), w, &tk.artists.join(", "), font(13.), t.tm);
+            let plus = icon_button(ui, &t, ("suggest-add", ix), pos2(r - 24., row.center().y), 40., icon!("plus"), 17., t.tm);
+            crate::tip::tip(&plus, &t, "Add to this playlist", false);
+            if plus.clicked() {
+                add = Some(tk.clone());
+            } else if hit.clicked() {
+                play = Some(tk.clone());
+            }
+            if let (true, Some(pos)) = (hit.menu_click(), hit.interact_pointer_pos()) {
+                self.ctx_menu = Some((pos, Target::Track(tk.clone())));
+            }
+        }
+        if again.clicked() {
+            self.data.refresh_suggestions(ui.ctx(), id, &page.tracks, shown);
+        }
+        if let Some(tk) = add {
+            self.data.add_to_playlist(ui.ctx(), id, &page.item.title, tk);
+        }
+        if let Some(tk) = play {
+            self.pl.play_tracks(ui.ctx(), std::slice::from_ref(&tk), 0, false, None);
+        }
     }
 
     /// Above a song list: how it is sorted, which opens a menu, an arrow that turns the order around, and its search at the right end (`find`: while the pinned bar has none).

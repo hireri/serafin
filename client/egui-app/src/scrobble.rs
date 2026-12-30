@@ -38,16 +38,19 @@ pub struct LbCfg {
     pub now_playing: bool,
 }
 
+/// A sign-in waiting on the browser: since when, and its page.
+type Pending = Arc<Mutex<Option<(Instant, String)>>>;
+
 #[derive(Default)]
 pub struct Scrobbler {
     /// ListenBrainz shares the play timer and its thresholds with Last.fm.
     pub lb: Arc<Mutex<Option<LbCfg>>>,
     /// Set while the user is approving the ListenBrainz sign-in in the browser.
-    lb_pending: Arc<Mutex<Option<Instant>>>,
+    lb_pending: Pending,
     /// `None` until the daemon has answered.
     pub cfg: Arc<Mutex<Option<Cfg>>>,
     /// Set while the user is approving the sign-in in the browser.
-    pending: Arc<Mutex<Option<Instant>>>,
+    pending: Pending,
     polled: Option<Instant>,
     asked: bool,
     key: (String, String),
@@ -116,7 +119,7 @@ impl Scrobbler {
                 Ok(v) => {
                     if let Some(u) = v["url"].as_str() {
                         match backend::approve_page(&ctx, "listenbrainz", u) {
-                            Ok(()) => *pending.lock().unwrap() = Some(Instant::now()),
+                            Ok(()) => *pending.lock().unwrap() = Some((Instant::now(), u.to_owned())),
                             Err(e) => crate::toast::error(format!("ListenBrainz: {e}")),
                         }
                     }
@@ -131,6 +134,11 @@ impl Scrobbler {
         self.lb_pending.lock().unwrap().is_some()
     }
 
+    /// The page being waited on, to hand over when the browser didn't open it.
+    pub fn lb_link(&self) -> Option<String> {
+        self.lb_pending.lock().unwrap().as_ref().map(|p| p.1.clone())
+    }
+
     pub fn cancel_lb_login(&self, ctx: &Context) {
         *self.lb_pending.lock().unwrap() = None;
         self.lb_call(ctx, "DELETE", "/listenbrainz/login", json!({}));
@@ -138,7 +146,7 @@ impl Scrobbler {
 
     /// While waiting, re-reads the settings every 3 s for up to 5 min until the daemon reports the sign-in or its error.
     pub fn poll_lb_login(&mut self, ctx: &Context) {
-        let Some(since) = *self.lb_pending.lock().unwrap() else { return };
+        let Some(since) = self.lb_pending.lock().unwrap().as_ref().map(|p| p.0) else { return };
         if since.elapsed().as_secs() > 300 {
             *self.lb_pending.lock().unwrap() = None;
             return;
@@ -192,7 +200,7 @@ impl Scrobbler {
                 Ok(v) => {
                     if let Some(u) = v["url"].as_str() {
                         match backend::approve_page(&ctx, "lastfm", u) {
-                            Ok(()) => *pending.lock().unwrap() = Some(Instant::now()),
+                            Ok(()) => *pending.lock().unwrap() = Some((Instant::now(), u.to_owned())),
                             Err(e) => crate::toast::error(format!("Last.fm: {e}")),
                         }
                     }
@@ -207,10 +215,19 @@ impl Scrobbler {
         self.pending.lock().unwrap().is_some()
     }
 
+    /// Like [`Scrobbler::lb_link`].
+    pub fn link(&self) -> Option<String> {
+        self.pending.lock().unwrap().as_ref().map(|p| p.1.clone())
+    }
+
     /// The sign-in sheet was dismissed. Last.fm only says "approved" on its page, so that one gets a few more seconds to turn out done.
     pub fn login_closed(&self, ctx: &Context, service: &str) {
         match service {
-            "lastfm" if self.waiting() => *self.pending.lock().unwrap() = Instant::now().checked_sub(std::time::Duration::from_secs(290)),
+            "lastfm" => {
+                if let (Some(p), Some(since)) = (self.pending.lock().unwrap().as_mut(), Instant::now().checked_sub(std::time::Duration::from_secs(290))) {
+                    p.0 = since;
+                }
+            }
             "listenbrainz" if self.lb_waiting() => self.cancel_lb_login(ctx),
             _ => {}
         }
@@ -222,7 +239,7 @@ impl Scrobbler {
 
     /// While waiting for the browser approval, tries to finish every 3 s for up to 5 min. `loud` toasts the reply (the button).
     pub fn poll_login(&mut self, ctx: &Context, loud: bool) {
-        let Some(since) = *self.pending.lock().unwrap() else { return };
+        let Some(since) = self.pending.lock().unwrap().as_ref().map(|p| p.0) else { return };
         if since.elapsed().as_secs() > 300 {
             return self.cancel_login();
         }

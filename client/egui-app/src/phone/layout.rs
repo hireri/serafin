@@ -45,6 +45,11 @@ pub fn rail(full: Rect) -> bool {
     full.width() > full.height()
 }
 
+/// A phone held sideways has no navigation bar, and no status bar over the player; a tablet has room for both either way.
+pub fn fullscreen(full: Rect) -> bool {
+    rail(full) && !tablet(full)
+}
+
 /// Big enough for the player to have a card between the pill and the full screen.
 pub fn tablet(full: Rect) -> bool {
     full.width().min(full.height()) >= 600.
@@ -97,9 +102,17 @@ pub fn screen(ctx: &Context) -> Rect {
     ctx.content_rect()
 }
 
-/// `full` is the rect from `phone::frame`. Horizontal mode runs fullscreen without statusbar/nav gutters.
+/// `full` is the rect from `phone::frame`. The status bar's room stays while it is hidden, so the pages don't jump.
 pub fn metrics(ctx: &Context, full: Rect) -> Metrics {
-    let (top, bottom) = if rail(full) { (0., 0.) } else { insets(ctx) };
+    let (mut top, mut bottom) = insets(ctx);
+    if fullscreen(full) {
+        bottom = 0.;
+    }
+    // In a window without a bar, a tablet's title and buttons would sit on the edge and in its round corners: this and the room
+    // they have in their own row make the pages' side padding.
+    if rail(full) && tablet(full) {
+        top = top.max(PAD - 4.);
+    }
     Metrics { top, bottom, w: full.width(), h: full.height() }
 }
 

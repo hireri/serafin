@@ -263,7 +263,7 @@ mod tests {
     #[test]
     fn ranking_prefers_the_right_length_and_drops_strangers() {
         let t = |id: &str, name: &str, artist: &str, d| Track { id: id.into(), name: name.into(), artist: artist.into(), duration_sec: Some(d) };
-        let q = Query { title: "Blinding Lights", artist: "The Weeknd", duration_sec: Some(200), album: None };
+        let q = Query { title: "Blinding Lights", artist: "The Weeknd", duration_sec: Some(200), album: None, video: None };
         let found = vec![t("edit", "Blinding Lights", "The Weeknd", 262), t("other", "Sunflower", "Post Malone", 158), t("right", "Blinding Lights", "The Weeknd", 201)];
         assert_eq!(rank(found, &q).iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["right", "edit"]);
     }

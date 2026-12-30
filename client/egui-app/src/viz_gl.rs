@@ -88,8 +88,8 @@ void main() {
         o = vec4(mix(texture(u_tex2, v_uv).rgb, texture(u_tex, v_uv).rgb, u_p.y), 1.0);
         return;
     }
-    if (u_mode == 8) { // a finished image, with rounded corners (u_p.x, in points) and an opacity
-        float a = cov(box(p, u_px * 0.5, u_px * 0.5, u_p.x * u_ppp)) * u_col.a;
+    if (u_mode == 8) { // a finished image, cut to a rounded box (middle and half size in u_b, radius u_p.x in points), with an opacity
+        float a = cov(box(p, vec2(u_b[0], u_b[1]), vec2(u_b[2], u_b[3]), u_p.x * u_ppp)) * u_col.a;
         o = vec4(texture(u_tex, v_uv).rgb * a, a);
         return;
     }
@@ -206,6 +206,8 @@ pub fn paint(painter: &egui::Painter, rect: Rect, mut params: Params) {
     if a == 0 {
         params.col = Color32::from_rgba_premultiplied(r, g, b, r.max(g).max(b));
     }
+    // egui fades shapes, but not callbacks.
+    params.col = params.col.gamma_multiply(painter.opacity());
     let sh = shared(painter.ctx());
     let cb = egui_glow::CallbackFn::new(move |info, gp| run(&sh, &params, &info, gp));
     painter.add(egui::PaintCallback { rect, callback: Arc::new(cb) });
@@ -263,12 +265,14 @@ pub fn run(sh: &Shared, p: &Params, info: &egui::PaintCallbackInfo, gp: &egui_gl
     run_at(sh, p, gp.gl(), ppp, [px(area.min.x), screen_h - px(area.max.y), px(area.max.x) - px(area.min.x), px(area.max.y) - px(area.min.y)])
 }
 
-/// `blit` over a paint callback's own rect.
-pub fn run_blit(sh: &Shared, info: &egui::PaintCallbackInfo, gp: &egui_glow::Painter, tex: glow::Texture, radius: f32, opacity: f32) {
+/// `blit` over a paint callback's own rect, cut to `shape`: a part of that rect and its corner radius, in points.
+pub fn run_blit(sh: &Shared, info: &egui::PaintCallbackInfo, gp: &egui_glow::Painter, tex: glow::Texture, (shape, radius): (Rect, f32), opacity: f32) {
     let ppp = info.pixels_per_point;
     let px = |v: f32| (v * ppp).round() as i32;
     let (area, screen_h) = (info.viewport, info.screen_size_px[1] as i32);
-    blit(sh, gp.gl(), tex, radius, opacity, ppp, [px(area.min.x), screen_h - px(area.max.y), px(area.max.x) - px(area.min.x), px(area.max.y) - px(area.min.y)]);
+    // From the lower left corner, as GL counts.
+    let (mid, half) = (egui::vec2(shape.center().x - area.min.x, area.max.y - shape.center().y) * ppp, shape.size() * 0.5 * ppp);
+    blit(sh, gp.gl(), tex, Some(([mid.x, mid.y, half.x, half.y], radius)), opacity, ppp, [px(area.min.x), screen_h - px(area.max.y), px(area.max.x) - px(area.min.x), px(area.max.y) - px(area.min.y)]);
 }
 
 /// `at` is `[left, bottom, width, height]` in pixels.
@@ -300,9 +304,11 @@ fn run_at(sh: &Shared, p: &Params, gl: &glow::Context, ppp: f32, at: [i32; 4]) {
         gl.uniform_1_i32(pr.u_mode.as_ref(), p.mode);
         gl.uniform_2_f32(pr.u_px.as_ref(), width as f32, height as f32);
         gl.uniform_1_f32(pr.u_ppp.as_ref(), ppp);
-        // `BLIT` and `EASE` never read `u_b` or `u_pk`.
-        if p.mode != BLIT && p.mode != EASE {
+        // `EASE` never reads `u_b`, nor `BLIT` `u_pk`.
+        if p.mode != EASE {
             gl.uniform_1_f32_slice(pr.u_b.as_ref(), &p.bands);
+        }
+        if p.mode != BLIT && p.mode != EASE {
             gl.uniform_1_f32_slice(pr.u_pk.as_ref(), &p.peaks);
         }
         gl.uniform_4_f32(pr.u_col.as_ref(), (r * un).min(1.), (g * un).min(1.), (b * un).min(1.), a);
@@ -323,9 +329,13 @@ fn run_at(sh: &Shared, p: &Params, gl: &glow::Context, ppp: f32, at: [i32; 4]) {
     }
 }
 
-/// Draws a finished GL texture at `at` pixels (used for projectM's output and for restoring what it overwrote).
-pub fn blit(sh: &Shared, gl: &glow::Context, tex: glow::Texture, radius: f32, opacity: f32, ppp: f32, at: [i32; 4]) {
-    let p = Params { mode: BLIT, bands: [0.; crate::viz::BANDS], peaks: [0.; crate::viz::BANDS], col: Color32::WHITE.gamma_multiply(opacity), p: [radius, 0., 0.], raw_tex: Some(tex), raw_tex2: None };
+/// Draws a finished GL texture at `at` pixels, cut to `shape` (middle and half size in pixels, corner radius in points) (used for projectM's output and for restoring what it overwrote).
+pub fn blit(sh: &Shared, gl: &glow::Context, tex: glow::Texture, shape: Option<([f32; 4], f32)>, opacity: f32, ppp: f32, at: [i32; 4]) {
+    let half = [at[2] as f32 / 2., at[3] as f32 / 2.];
+    let (area, radius) = shape.unwrap_or(([half[0], half[1], half[0], half[1]], 0.));
+    let mut bands = [0.; crate::viz::BANDS];
+    bands[..4].copy_from_slice(&area);
+    let p = Params { mode: BLIT, bands, peaks: [0.; crate::viz::BANDS], col: Color32::WHITE.gamma_multiply(opacity), p: [radius, 0., 0.], raw_tex: Some(tex), raw_tex2: None };
     run_at(sh, &p, gl, ppp, at);
 }
 

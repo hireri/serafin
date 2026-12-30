@@ -53,8 +53,8 @@ static IME: AtomicU32 = AtomicU32::new(0);
 static BARS_HIDDEN: AtomicBool = AtomicBool::new(false);
 
 /// Hides or shows the iOS status bar and home indicator.
-pub fn set_bars_hidden(hidden: bool) {
-    BARS_HIDDEN.store(hidden, Relaxed);
+pub fn set_bars_hidden(status: bool, _nav: bool) {
+    BARS_HIDDEN.store(status, Relaxed);
 }
 
 static DARK_ICONS: AtomicBool = AtomicBool::new(false);
@@ -838,6 +838,15 @@ mod login {
         // Kept in memory only, so every sign-in starts signed out.
         let store: Obj = msg_send![class!(WKWebsiteDataStore), nonPersistentDataStore];
         let _: () = msg_send![&*config, setWebsiteDataStore: &*store];
+        // An iPad's web view asks for desktop pages but leaves Safari's name off its user agent, and YouTube Music turns
+        // that away as an unsupported browser. With the name it sends what Safari there sends. The iPhone's own is
+        // accepted, so it stays.
+        if crate::ios::device() == "iPad" {
+            let this: Obj = msg_send![class!(UIDevice), currentDevice];
+            let version: Retained<NSString> = msg_send![&*this, systemVersion];
+            let safari = NSString::from_str(&format!("Version/{version} Safari/605.1.15"));
+            let _: () = msg_send![&*config, setApplicationNameForUserAgent: &*safari];
+        }
         let web: *mut AnyObject = msg_send![class!(WKWebView), alloc];
         let web: *mut AnyObject = msg_send![web, initWithFrame: CGRect::default(), configuration: &*config];
         let web: Obj = Retained::from_raw(web)?;

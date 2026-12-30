@@ -259,6 +259,8 @@ pub struct Item {
     /// Songs only: marked explicit / a music video rather than the studio track.
     pub explicit: bool,
     pub video: bool,
+    /// A podcast show or one of its episodes.
+    pub podcast: bool,
     /// Playlists only: owned by the user, so it can be deleted.
     pub editable: bool,
     /// Playlists only: made by the user on a source that can't edit it from here.
@@ -289,6 +291,16 @@ pub static HOME_HIDE: AtomicU8 = AtomicU8::new(0);
 pub const HOME_SHELVES: [(u8, &[&str]); 4] = [(1, &["listen again", "recent"]), (2, &["mood", "genre"]), (4, &["quick picks", "top picks"]), (8, &["short"])];
 pub const HOME_MUSIC_ONLY: u8 = 16;
 
+/// The "Music only" setting.
+pub(crate) fn music_only() -> bool {
+    HOME_HIDE.load(Ordering::Relaxed) & HOME_MUSIC_ONLY != 0
+}
+
+/// A video, a podcast or an episode. A song that merely has a music video is not `video`: that marks the video upload itself.
+fn not_music(i: &Item) -> bool {
+    i.video || i.podcast || matches!(i.r#type.as_str(), "video" | "podcast")
+}
+
 pub fn clean_home(v: &mut Vec<Section>) {
     let m = HOME_HIDE.load(Ordering::Relaxed);
     v.retain(|s| {
@@ -296,7 +308,7 @@ pub fn clean_home(v: &mut Vec<Section>) {
         !HOME_SHELVES.iter().any(|(bit, words)| m & bit != 0 && words.iter().any(|w| t.contains(w))) && (m & HOME_MUSIC_ONLY == 0 || !["podcast", "episode"].iter().any(|w| t.contains(w)))
     });
     if m & HOME_MUSIC_ONLY != 0 {
-        v.iter_mut().for_each(|s| s.items.retain(|i| !i.video));
+        v.iter_mut().for_each(|s| s.items.retain(|i| !not_music(i)));
         v.retain(|s| !s.items.is_empty());
     }
 }
@@ -475,14 +487,14 @@ impl Track {
 /// match (`convert`, only for YouTube Music playlists), and how many cannot go on it at all (`refused`).
 #[derive(Default)]
 pub struct Plan {
-    pub direct: Vec<Track>,
-    pub convert: Vec<Track>,
+    /// In their order, each with whether it goes as its YouTube Music match.
+    pub songs: Vec<(Track, bool)>,
     pub refused: usize,
 }
 
 impl Plan {
     pub fn is_empty(&self) -> bool {
-        self.direct.is_empty() && self.convert.is_empty()
+        self.songs.is_empty()
     }
 }
 
@@ -754,14 +766,15 @@ fn load_radio(seed: Option<RadioSeed>, page: &str, old: &[Track]) -> Result<Deta
     if tracks.iter().filter(|t| old.iter().any(|o| o.id == t.id)).count() * 2 > tracks.len() {
         tracks = freshen(old, tracks, nearby(old));
     }
-    if let Some(first) = seed.track.as_ref().filter(|_| !tracks.is_empty()) {
-        let key = song_key(first);
-        tracks.retain(|t| t.id != first.id && song_key(t) != key);
-        tracks.insert(0, first.clone());
-    }
     tracks.retain(|t| !hidden(t.explicit, t.video));
     if tracks.is_empty() {
         return Err("No radio for this".into());
+    }
+    // Asked for by name, so it stays even where songs like it are hidden.
+    if let Some(first) = &seed.track {
+        let key = song_key(first);
+        tracks.retain(|t| t.id != first.id && song_key(t) != key);
+        tracks.insert(0, first.clone());
     }
     let item = Item { r#type: "playlist".into(), id: page.into(), title: format!("{} Radio", seed.title), author: Some("Serafin".into()), author_avatar: Some(icon!("serafin").into()), ..Default::default() };
     Ok(Detail { item, tracks, ..Default::default() })
@@ -858,13 +871,18 @@ fn keep_cover(i: &mut Item) {
 /// Blocking: the songs `plan` puts on a playlist, those of other providers by their YouTube Music match, and what to say about
 /// the ones that don't go.
 fn converted(plan: Plan) -> (Vec<Track>, String) {
-    if !plan.convert.is_empty() {
-        crate::toast::info(format!("Matching {} songs on YouTube Music…", plan.convert.len()));
+    let convert = plan.songs.iter().filter(|s| s.1).count();
+    if convert > 0 {
+        crate::toast::info(format!("Matching {convert} songs on YouTube Music…"));
     }
-    let mut tracks = plan.direct;
+    let mut tracks = vec![];
     let mut missing = 0;
-    for t in &plan.convert {
-        match backend::get::<Match>(&match_path(t)) {
+    for (t, convert) in plan.songs {
+        if !convert {
+            tracks.push(t);
+            continue;
+        }
+        match backend::get::<Match>(&match_path(&t)) {
             Ok(Match { track: Some(m), .. }) => tracks.push(m),
             _ => missing += 1,
         }
@@ -881,7 +899,123 @@ fn converted(plan: Plan) -> (Vec<Track>, String) {
     (tracks, note)
 }
 
-fn fetch_library() -> Result<Vec<(usize, Item)>, String> {
+/// How long a playlist write is trusted over what the service answers: YouTube's library and playlist pages lag behind it.
+const LAG: Duration = Duration::from_secs(120);
+
+/// One playlist's recent writes, laid over everything fetched about it until the service has caught up.
+#[derive(Default)]
+struct Written {
+    at: Option<Instant>,
+    /// Made here: its library entry, which the service may not list (or have a page for) yet.
+    created: Option<Item>,
+    deleted: bool,
+    title: Option<String>,
+    added: Vec<Track>,
+    /// `added` goes to the top of the list rather than the end.
+    top: bool,
+    removed: HashSet<String>,
+}
+
+type Writes = Arc<Mutex<HashMap<String, Written>>>;
+
+impl Written {
+    fn fresh(&self) -> bool {
+        self.at.is_some_and(|t| t.elapsed() < LAG)
+    }
+
+    fn add(&mut self, tracks: &[Track], top: bool) {
+        self.added.retain(|a| !tracks.iter().any(|t| t.id == a.id));
+        self.added.extend_from_slice(tracks);
+        for t in tracks {
+            self.removed.remove(&t.id);
+        }
+        self.top = top;
+    }
+
+    fn remove(&mut self, tracks: &[Track]) {
+        self.added.retain(|a| !tracks.iter().any(|t| t.id == a.id));
+        self.removed.extend(tracks.iter().map(|t| t.id.clone()));
+    }
+
+    /// Changes nothing on a page that already shows the writes.
+    fn page(&self, d: &mut Detail) {
+        if let Some(c) = &self.created {
+            d.item.editable |= c.editable;
+            if d.item.title.is_empty() {
+                d.item.title = c.title.clone();
+            }
+            d.item.thumbnail = d.item.thumbnail.take().or_else(|| c.thumbnail.clone());
+        }
+        if let Some(t) = &self.title {
+            d.item.title = t.clone();
+        }
+        d.tracks.retain(|t| !self.removed.contains(&t.id));
+        let missing: Vec<Track> = self.added.iter().filter(|a| !d.tracks.iter().any(|t| t.id == a.id)).cloned().collect();
+        let at = if self.top { 0 } else { d.tracks.len() };
+        d.tracks.splice(at..at, missing);
+    }
+}
+
+/// A fetched page of playlist `id` with its recent writes on it; a playlist made here has one before the service does.
+fn settle_page(writes: &Writes, id: &str, got: Result<Detail, String>) -> Result<Detail, String> {
+    let writes = writes.lock().unwrap();
+    let Some(w) = writes.get(id).filter(|w| w.fresh()) else { return got };
+    let mut d = got.or_else(|e| w.created.clone().map(|item| Detail { item, ..Default::default() }).ok_or(e))?;
+    w.page(&mut d);
+    Ok(d)
+}
+
+/// The same for the library list: what was made stays listed, what was deleted stays gone.
+fn settle_library(writes: &Writes, v: &mut Vec<(usize, Item)>) {
+    for (id, w) in writes.lock().unwrap().iter().filter(|(_, w)| w.fresh()) {
+        if w.deleted {
+            v.retain(|(k, i)| !(*k == 1 && i.id == *id));
+            continue;
+        }
+        if let Some(c) = w.created.as_ref().filter(|_| !v.iter().any(|(k, i)| *k == 1 && i.id == *id)) {
+            v.insert(0, (1, c.clone()));
+        }
+        if let (Some(t), Some((_, i))) = (&w.title, v.iter_mut().find(|(k, i)| *k == 1 && i.id == *id)) {
+            i.title = t.clone();
+        }
+    }
+}
+
+/// How many suggested songs a playlist shows at once.
+pub const SUGGESTED: usize = 10;
+
+/// The songs of `pool` that may be suggested for a playlist holding `have`: none of those, by id or by name, none twice,
+/// and none the content settings hide.
+pub fn fit(pool: &[Track], have: &[Track]) -> Vec<Track> {
+    let mut ids: HashSet<String> = have.iter().map(|t| t.id.clone()).collect();
+    let mut names: HashSet<String> = have.iter().map(song_key).collect();
+    pool.iter().filter(|t| !t.unavailable && !hidden(t.explicit, t.video) && !(t.video && music_only()) && ids.insert(t.id.clone()) && names.insert(song_key(t))).cloned().collect()
+}
+
+/// Blocking: candidates from the radios of a few of `songs`, taking turns. With `shown` to get away from, finding none is an error.
+fn load_suggestions(songs: &[Track], shown: &[Track]) -> Result<Vec<Track>, String> {
+    let radios = nearby(songs);
+    if radios.is_empty() {
+        return Err("Couldn't get suggestions".into());
+    }
+    let mut radios: Vec<_> = radios.into_iter().map(Vec::into_iter).collect();
+    let mut pool = vec![];
+    loop {
+        let row: Vec<Track> = radios.iter_mut().filter_map(Iterator::next).collect();
+        if row.is_empty() {
+            break;
+        }
+        pool.extend(row);
+    }
+    pool.retain(|t| !shown.iter().any(|s| s.id == t.id));
+    let pool = fit(&pool, songs);
+    if pool.is_empty() && !shown.is_empty() {
+        return Err("No other suggestions".into());
+    }
+    Ok(pool)
+}
+
+fn fetch_library(writes: &Writes) -> Result<Vec<(usize, Item)>, String> {
     let parts: Vec<Result<Vec<Item>, String>> = std::thread::scope(|s| {
         let hs = ["playlists", "albums", "artists"].map(|kind| s.spawn(move || backend::get(&format!("/mix/library/{kind}"))));
         hs.into_iter().map(|h| h.join().unwrap_or_else(|_| Err("library fetch panicked".into()))).collect()
@@ -893,6 +1027,7 @@ fn fetch_library() -> Result<Vec<(usize, Item)>, String> {
             (n, i)
         }));
     }
+    settle_library(writes, &mut all);
     Ok(all)
 }
 
@@ -1351,6 +1486,12 @@ pub struct Data {
     pub details: Mutex<Cache<Arc<Remote<Detail>>>>,
     /// Search suggestions by query.
     pub suggests: Mutex<Cache<Arc<Remote<Suggest>>>>,
+    /// What was just done to playlists, by id.
+    writes: Writes,
+    /// Candidates for each playlist page's suggested songs, by playlist id.
+    picks: Mutex<HashMap<String, Arc<Remote<Vec<Track>>>>>,
+    /// A playlist just made from the library's button, for the app to open.
+    pub open_new: Mutex<Option<String>>,
     matcher: Arc<SpotifyMatcher>,
     exporting: Arc<AtomicBool>,
     /// A sign-in or sign-out finished: the sources list is out of date.
@@ -1398,6 +1539,9 @@ impl Data {
             discos: Mutex::new(Cache::new(if cfg!(target_os = "android") { 12 } else { 24 })),
             details: Mutex::new(Cache::new(if cfg!(target_os = "android") { 32 } else { 48 })),
             suggests: Mutex::new(Cache::new(32)),
+            writes: Default::default(),
+            picks: Default::default(),
+            open_new: Default::default(),
             matcher: SpotifyMatcher::start(),
             exporting: Default::default(),
             account_changed: Default::default(),
@@ -1451,6 +1595,9 @@ impl Data {
                 };
                 r.ensure_then(ctx, load, move |generation| covers.finish(&repaint, &page, generation, token, &id, picture.as_deref()));
             }
+        } else if kind == "playlists" {
+            let (writes, id) = (self.writes.clone(), id.to_string());
+            r.ensure_cached(ctx, &key, saved(key.clone(), move || settle_page(&writes, &id, backend::get::<Detail>(&format!("/music/playlist/{id}")).map(Detail::clean))));
         } else {
             let path = format!("/music/{}/{id}", kind.trim_end_matches('s'));
             r.ensure_cached(ctx, &key, saved(key.clone(), move || backend::get::<Detail>(&path).map(Detail::clean)));
@@ -1547,6 +1694,7 @@ impl Data {
                 added: usize,
             }
             let made = if tracks.is_empty() { Err(format!("no song can go on a playlist there{note}")) } else { backend::post_json::<_, Created>("/music/playlist", &body) };
+            let all_in = made.as_ref().is_ok_and(|r| r.added >= tracks.len());
             let (new, note) = match made {
                 Ok(r) if r.added < tracks.len() => (r.id, format!("{note} · {} not accepted", tracks.len() - r.added)),
                 Ok(r) => (r.id, note),
@@ -1572,30 +1720,16 @@ impl Data {
                 None => cover,
             };
             let spotify = source == "spotify";
-            let item = Item { r#type: "playlist".into(), id: new.clone(), title: title.clone(), source: Some(source), thumbnail: cover.clone(), editable: !spotify, mine: spotify, ..Default::default() };
-            let key = format!("playlists/{new}");
-            let ready = me.details.lock().unwrap().get_or_insert_with(key.clone(), || Arc::new(Remote::new()));
-            ready.replace(Arc::new(Detail { item: item.clone(), description: Some(description), tracks, ..Default::default() }));
-            me.set_saved(1, item.clone(), true);
+            let item = Item { r#type: "playlist".into(), id: new.clone(), title: title.clone(), source: Some(source), thumbnail: cover, editable: !spotify, mine: spotify, ..Default::default() };
+            me.created(item, Some(description), tracks, all_in);
             *me.saved_radio.lock().unwrap() = Some((id, new.clone()));
             crate::toast::info(format!("Saved “{title}” to {service}{note}"));
             *me.saving_radio.lock().unwrap() = None;
             ctx.request_repaint();
             me.refresh_library();
-            // Services can lag behind what they were just told.
-            if me.library_item(&new).is_none() {
-                me.set_saved(1, item, true);
-            }
-            let real = saved(key, move || {
-                let mut d = backend::get::<Detail>(&format!("/music/playlist/{new}")).map(Detail::clean)?;
-                if d.tracks.is_empty() {
-                    return Err("not there yet".into());
-                }
-                d.item.thumbnail = d.item.thumbnail.or(cover);
-                Ok(d)
-            });
-            if let Ok(d) = real() {
-                ready.replace(Arc::new(d));
+            // With songs left out, a refetch this soon can find none at all.
+            if all_in {
+                me.refresh_detail("playlist", &new);
             }
             ctx.request_repaint();
         });
@@ -1619,7 +1753,8 @@ impl Data {
             crate::toast::info("An export is already running");
             return;
         }
-        let video_ids: Vec<String> = tracks.iter().filter(|t| t.source == "youtube" && !t.id.is_empty()).map(|t| t.id.clone()).collect();
+        let tracks_in: Vec<Track> = tracks.iter().filter(|t| t.source == "youtube" && !t.id.is_empty()).cloned().collect();
+        let video_ids: Vec<String> = tracks_in.iter().map(|t| t.id.clone()).collect();
         if video_ids.is_empty() {
             self.exporting.store(false, Ordering::SeqCst);
             crate::toast::error("No matched tracks to export yet");
@@ -1641,9 +1776,13 @@ impl Data {
                         format!("Created “{title}” with {} tracks", r.added)
                     };
                     crate::toast::info(msg);
-                    let item = Item { r#type: "playlist".into(), id: r.id, title: title.clone(), editable: true, ..Default::default() };
-                    me.set_saved(1, item, true);
-                    me.library.reset();
+                    let item = Item { r#type: "playlist".into(), id: r.id, title: title.clone(), source: Some("yt".into()), editable: true, mine: true, ..Default::default() };
+                    let mut tracks = tracks_in;
+                    let mut seen = HashSet::new();
+                    tracks.retain(|t| seen.insert(t.id.clone()));
+                    let all_in = r.added >= tracks.len();
+                    me.created(item, None, if all_in { tracks } else { vec![] }, all_in);
+                    me.refresh_library();
                 }
                 Err(e) => crate::toast::error(format!("Couldn't export the playlist: {e}")),
             }
@@ -1675,10 +1814,38 @@ impl Data {
         let key = format!("{kind}s/{id}");
         let r = self.details.lock().unwrap().get(&key).cloned();
         if let Some(r) = r {
-            if let Ok(d) = saved(key, || backend::get::<Detail>(&format!("/music/{kind}/{id}")).map(Detail::clean))() {
+            let load = || {
+                let got = backend::get::<Detail>(&format!("/music/{kind}/{id}")).map(Detail::clean);
+                if kind == "playlist" { settle_page(&self.writes, id, got) } else { got }
+            };
+            if let Ok(d) = saved(key, load)() {
                 r.replace(Arc::new(d));
             }
         }
+    }
+
+    /// Records a write the service has accepted, see [`Written`].
+    fn wrote(&self, id: &str, f: impl FnOnce(&mut Written)) {
+        let mut writes = self.writes.lock().unwrap();
+        writes.retain(|_, w| w.fresh());
+        let w = writes.entry(id.to_string()).or_default();
+        w.at = Some(Instant::now());
+        f(w);
+    }
+
+    /// Lists a playlist just made and puts up its page, holding `tracks`, without waiting for the service to show either.
+    /// `all_in` is false when the service left songs out, which only it can name.
+    fn created(&self, item: Item, description: Option<String>, tracks: Vec<Track>, all_in: bool) -> Arc<Remote<Detail>> {
+        self.wrote(&item.id, |w| {
+            w.created = Some(item.clone());
+            if all_in {
+                w.added = tracks.clone();
+            }
+        });
+        let page = self.details.lock().unwrap().get_or_insert_with(format!("playlists/{}", item.id), || Arc::new(Remote::new()));
+        page.replace(Arc::new(Detail { item: item.clone(), description, tracks, ..Default::default() }));
+        self.set_saved(1, item, true);
+        page
     }
 
     /// Edits a playlist's sidebar entry in place.
@@ -1691,11 +1858,12 @@ impl Data {
         }
     }
 
-    /// Creates a playlist on `source` holding `tracks` (which must come from that source).
     /// Puts `plan`'s songs on a playlist: `Some(id)` is an existing one, `None` makes a new one called `title`.
     /// Songs from other providers are first matched on YouTube Music, in the background; one toast says how it went.
     pub fn put_songs(self: &Arc<Self>, ctx: &Context, source: &str, existing: Option<&str>, title: String, plan: Plan) {
         let (me, ctx, source, existing) = (self.clone(), ctx.clone(), source.to_string(), existing.map(String::from));
+        // A playlist made empty is opened, to be filled; one made from songs leaves the user where they are.
+        let open = plan.is_empty();
         std::thread::spawn(move || {
             let (tracks, note) = converted(plan);
             if tracks.is_empty() && existing.is_some() {
@@ -1704,29 +1872,66 @@ impl Data {
             }
             match existing {
                 Some(id) => me.edit_playlist(&ctx, &id, "add", tracks.clone(), format!("Added {} to “{title}”{note}", tracks.len()), "add to the playlist"),
-                None => me.create_playlist(&ctx, &source, title, tracks, note),
+                None => me.create_playlist(&ctx, &source, title, tracks, note, open),
             }
         });
     }
 
-    fn create_playlist(self: &Arc<Self>, ctx: &Context, source: &str, title: String, tracks: Vec<Track>, note: String) {
+    fn create_playlist(self: &Arc<Self>, ctx: &Context, source: &str, title: String, tracks: Vec<Track>, note: String, open: bool) {
         #[derive(Deserialize)]
         struct Created {
-            #[allow(dead_code)]
             id: String,
+            added: usize,
         }
         let (me, ctx, source) = (self.clone(), ctx.clone(), source.to_string());
         std::thread::spawn(move || {
             let body = serde_json::json!({ "source": source, "title": title, "trackIds": tracks.iter().map(|t| t.id.clone()).collect::<Vec<_>>() });
             match backend::post_json::<_, Created>("/music/playlist", &body) {
-                Ok(_) => {
+                Ok(r) => {
+                    let left = tracks.len().saturating_sub(r.added);
+                    let note = if left > 0 { format!("{note} · {left} not accepted") } else { note };
                     crate::toast::info(format!("Created “{title}”{note}"));
+                    let spotify = source == "spotify";
+                    let thumbnail = tracks.first().and_then(|t| t.thumbnail.clone());
+                    let item = Item { r#type: "playlist".into(), id: r.id.clone(), title, thumbnail, source: Some(source), editable: !spotify, mine: true, ..Default::default() };
+                    me.created(item, None, if left > 0 { vec![] } else { tracks }, left == 0);
+                    if open {
+                        *me.open_new.lock().unwrap() = Some(r.id.clone());
+                    }
+                    ctx.request_repaint();
+                    if left > 0 {
+                        me.refresh_detail("playlist", &r.id);
+                    }
                     me.refresh_library();
                 }
                 Err(e) => crate::toast::error(format!("Couldn't create the playlist: {e}")),
             }
             ctx.request_repaint();
         });
+    }
+
+    /// The candidates for suggested songs under playlist `id`, holding `songs`; loads them the first time.
+    pub fn suggestions(&self, ctx: &Context, id: &str, songs: &[Track]) -> Arc<Remote<Vec<Track>>> {
+        let r = self.picks.lock().unwrap().entry(id.to_string()).or_insert_with(|| Arc::new(Remote::new())).clone();
+        if matches!(*r.lock(), State::Idle | State::Failed(_)) {
+            let songs = songs.to_vec();
+            r.ensure(ctx, move || load_suggestions(&songs, &[]));
+        }
+        r
+    }
+
+    /// Gets a new set in place of `shown`, which stays until it arrives.
+    pub fn refresh_suggestions(&self, ctx: &Context, id: &str, songs: &[Track], shown: Vec<Track>) {
+        let r = self.suggestions(ctx, id, songs);
+        if !r.is_refreshing() {
+            let songs = songs.to_vec();
+            r.refresh(ctx, move || load_suggestions(&songs, &shown));
+        }
+    }
+
+    pub fn add_to_playlist(self: &Arc<Self>, ctx: &Context, id: &str, title: &str, track: Track) {
+        self.edit_playlist(ctx, id, "add", vec![track], format!("Added to “{title}”"), "add to the playlist");
+        ctx.request_repaint();
     }
 
     pub fn remove_from_playlist(self: &Arc<Self>, ctx: &Context, id: &str, tracks: &[Track]) {
@@ -1736,18 +1941,32 @@ impl Data {
     /// The page changes at once; a refusal puts it back, success swaps in the daemon's version silently.
     fn edit_playlist(self: &Arc<Self>, ctx: &Context, id: &str, op: &'static str, tracks: Vec<Track>, done: String, what: &'static str) {
         let key = format!("playlists/{id}");
-        // ponytail: removal drops every copy of the track from the cached page until the refresh corrects it.
-        let prev = self.patch_detail(&key, |d| match op {
-            "add" if ADD_TOP.load(Ordering::Relaxed) => d.tracks.splice(0..0, tracks.iter().cloned()).for_each(drop),
-            "add" => d.tracks.extend(tracks.iter().cloned()),
-            _ => d.tracks.retain(|t| !tracks.iter().any(|r| r.id == t.id)),
+        let top = op == "add" && ADD_TOP.load(Ordering::Relaxed);
+        let mut done = done;
+        // ponytail: removal drops every copy of the track from the page, which is what YouTube does; a server that keeps
+        // the other copies shows them again with the refresh.
+        let prev = self.patch_detail(&key, |d| {
+            if op != "add" {
+                return d.tracks.retain(|t| !tracks.iter().any(|r| r.id == t.id));
+            }
+            let mut new = tracks.clone();
+            // YouTube skips a song it already has.
+            if d.item.source.as_deref().is_none_or(|s| s == "yt") {
+                new.retain(|n| !d.tracks.iter().any(|t| t.id == n.id));
+                if new.is_empty() {
+                    done = format!("Already in “{}”", d.item.title);
+                }
+            }
+            let at = if top { 0 } else { d.tracks.len() };
+            d.tracks.splice(at..at, new);
         });
         let (me, ctx, id) = (self.clone(), ctx.clone(), id.to_string());
         std::thread::spawn(move || {
-            let body = serde_json::json!({ "trackIds": tracks.iter().map(|t| t.id.clone()).collect::<Vec<_>>(), "top": op == "add" && ADD_TOP.load(Ordering::Relaxed) });
+            let body = serde_json::json!({ "trackIds": tracks.iter().map(|t| t.id.clone()).collect::<Vec<_>>(), "top": top });
             match backend::send_json_ok("POST", &format!("/music/playlist/{}/{op}", backend::enc(&id)), &body) {
                 Ok(()) => {
                     crate::toast::info(done);
+                    me.wrote(&id, |w| if op == "add" { w.add(&tracks, top) } else { w.remove(&tracks) });
                     me.refresh_detail("playlist", &id);
                 }
                 Err(e) => {
@@ -1769,6 +1988,7 @@ impl Data {
             match backend::send_json_ok("PUT", &format!("/music/playlist/{}", backend::enc(&id)), &serde_json::json!({ "title": new })) {
                 Ok(()) => {
                     crate::toast::info("Playlist renamed");
+                    me.wrote(&id, |w| w.title = Some(new));
                     me.refresh_detail("playlist", &id);
                 }
                 Err(e) => {
@@ -1827,6 +2047,8 @@ impl Data {
                     let key = format!("playlists/{}", item.id);
                     let _ = std::fs::remove_file(page_path(&pages_dir(), &key));
                     me.details.lock().unwrap().remove(&key);
+                    me.picks.lock().unwrap().remove(&item.id);
+                    me.wrote(&item.id, |w| (w.deleted, w.created) = (true, None));
                     me.refresh_library();
                 }
                 Err(e) => {
@@ -1857,7 +2079,7 @@ impl Data {
         let path = format!("/mix/search?q={}", backend::enc(q));
         let pin = self.pinned(q).map(|i| i.track());
         r.ensure(ctx, move || backend::get::<Vec<Track>>(&path).map(|mut v| {
-            v.retain(|t| !hidden(t.explicit, t.video));
+            v.retain(|t| !hidden(t.explicit, t.video) && !(t.video && music_only()));
             if let Some(p) = pin {
                 v.retain(|t| t.id != p.id);
                 v.insert(0, p);
@@ -1887,7 +2109,7 @@ impl Data {
         let r = self.suggests.lock().unwrap().get_or_insert_with(q.to_string(), || Arc::new(Remote::new()));
         let path = format!("/mix/suggest?q={}", backend::enc(q));
         r.ensure(ctx, move || backend::get::<Suggest>(&path).map(|mut s| {
-            s.items.retain(|i| !hidden(i.explicit, i.video));
+            s.items.retain(|i| !hidden(i.explicit, i.video) && !(music_only() && not_music(i)));
             s
         }));
         r
@@ -1898,6 +2120,9 @@ impl Data {
         self.explore.ensure(ctx, || {
             let mut v: Vec<Section> = backend::get("/youtube/explore")?;
             v.iter_mut().for_each(|s| s.source = Some("youtube".into()));
+            if music_only() {
+                v.iter_mut().for_each(|s| s.items.retain(|i| !not_music(i)));
+            }
             clean_sections(&mut v);
             Ok(v)
         });
@@ -1916,7 +2141,7 @@ impl Data {
         let keep_video = kind == "video";
         let pin = self.pinned(q).filter(|_| page == 0 && matches!(kind, "top" | "song"));
         r.ensure(ctx, move || backend::get::<Vec<Item>>(&path).map(move |mut v| {
-            v.retain(|i| !hidden(i.explicit, i.video && !keep_video));
+            v.retain(|i| !hidden(i.explicit, i.video && !keep_video) && !(music_only() && not_music(i)));
             if let Some(p) = pin {
                 v.retain(|i| i.id != p.id);
                 v.insert(0, p);
@@ -1940,6 +2165,7 @@ impl Data {
         self.item_searches.lock().unwrap().clear();
         self.suggests.lock().unwrap().clear();
         self.song_infos.lock().unwrap().clear();
+        self.picks.lock().unwrap().clear();
         self.discos.lock().unwrap().clear();
         // A radio dropped here would come back as a different list.
         self.details.lock().unwrap().retain(|k, _| k.starts_with("playlists/radio:"));
@@ -1983,12 +2209,13 @@ impl Data {
     }
 
     pub fn load_library(&self, ctx: &Context) {
-        self.library.ensure_cached(ctx, "library", saved("library".into(), fetch_library));
+        let writes = self.writes.clone();
+        self.library.ensure_cached(ctx, "library", saved("library".into(), move || fetch_library(&writes)));
     }
 
     /// Refetches the library and swaps it in place (blocking: call from a worker thread).
     fn refresh_library(&self) {
-        if let Ok(v) = saved("library".into(), fetch_library)() {
+        if let Ok(v) = saved("library".into(), || fetch_library(&self.writes))() {
             self.library.replace(Arc::new(v));
             self.lib_rev.fetch_add(1, Ordering::Relaxed);
         }
@@ -2006,6 +2233,7 @@ impl Data {
         self.history.reset();
         self.spotify.reset();
         self.library.reset();
+        self.writes.lock().unwrap().clear();
         self.source_likes.reset();
         self.provider_likes.lock().unwrap().clear();
         self.trim_caches();
@@ -2482,5 +2710,59 @@ mod credit_tests {
         // An older saved song has only the first artist's page.
         let old = super::credits(["One", "Two"].into_iter(), &[], Some("a"));
         assert_eq!(old.iter().map(|c| c.1.as_deref()).collect::<Vec<_>>(), [Some("a"), None]);
+    }
+}
+
+#[cfg(test)]
+mod music_only_tests {
+    #[test]
+    fn keeps_songs_and_drops_videos_and_podcasts() {
+        let it = |kind: &str, video, podcast| super::Item { r#type: kind.into(), video, podcast, ..Default::default() };
+        assert!(!super::not_music(&it("song", false, false)) && !super::not_music(&it("playlist", false, false)));
+        // A video upload, a show (typed as a playlist) and an episode (typed as a song).
+        assert!([it("song", true, false), it("playlist", false, true), it("song", false, true)].iter().all(super::not_music));
+    }
+}
+
+#[cfg(test)]
+mod playlist_tests {
+    use super::*;
+
+    fn song(id: &str, title: &str) -> Track {
+        Track { id: id.into(), title: title.into(), ..Default::default() }
+    }
+
+    fn ids(t: &[Track]) -> Vec<&str> {
+        t.iter().map(|t| t.id.as_str()).collect()
+    }
+
+    #[test]
+    fn a_fresh_playlist_survives_a_stale_refetch() {
+        let data = Data::new();
+        let item = Item { r#type: "playlist".into(), id: "PL1".into(), title: "Mine".into(), editable: true, ..Default::default() };
+        data.wrote("PL1", |w| (w.created, w.added) = (Some(item), vec![song("a", "A")]));
+        // No page yet, then an empty one.
+        for got in [Err("not found".into()), Ok(Detail::default())] {
+            let d = settle_page(&data.writes, "PL1", got).unwrap();
+            assert_eq!((d.item.title.as_str(), d.item.editable, ids(&d.tracks)), ("Mine", true, vec!["a"]));
+        }
+        let mut library = vec![];
+        settle_library(&data.writes, &mut library);
+        assert_eq!(library.len(), 1);
+        // An old list after an add and a remove.
+        data.wrote("PL1", |w| w.add(&[song("b", "B")], false));
+        data.wrote("PL1", |w| w.remove(&[song("a", "A")]));
+        let old = Detail { tracks: vec![song("a", "A")], ..Default::default() };
+        assert_eq!(ids(&settle_page(&data.writes, "PL1", Ok(old)).unwrap().tracks), ["b"]);
+        data.wrote("PL1", |w| (w.deleted, w.created) = (true, None));
+        settle_library(&data.writes, &mut library);
+        assert!(library.is_empty());
+    }
+
+    #[test]
+    fn suggestions_leave_out_songs_already_there() {
+        let pool = [song("a", "One"), song("b", "Two"), song("c", "Three"), song("c", "Three"), song("d", "Four")];
+        // `x` is another upload of "Two".
+        assert_eq!(ids(&fit(&pool, &[song("a", "One"), song("x", "Two")])), ["c", "d"]);
     }
 }

@@ -465,9 +465,9 @@ impl Sources {
         for t in tracks {
             let src = yt(&t.source);
             if src == yt(target) {
-                plan.direct.push(t.clone());
+                plan.songs.push((t.clone(), false));
             } else if yt(target) == "yt" && src != crate::local::SOURCE && !self.hosted(src) {
-                plan.convert.push(t.clone());
+                plan.songs.push((t.clone(), true));
             } else {
                 plan.refused += 1;
             }

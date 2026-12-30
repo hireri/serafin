@@ -1078,7 +1078,8 @@ impl App {
         }
         let label = if pg.q.is_empty() || h == pg.tab { h.to_string() } else { format!("{} · {h}", pg.tab) };
         if pg.narrow {
-            ui.painter().text(pos2(pg.x0 + 8., pg.y + 9.), Align2::LEFT_CENTER, label, font_w(13., Weight::Semi), t.tm);
+            // In line with the rows' text.
+            ui.painter().text(pos2(pg.x0 + 16., pg.y + 9.), Align2::LEFT_CENTER, label, font_w(13., Weight::Semi), t.tm);
         } else {
             ui.painter().text(pos2(pg.x0 + 4., pg.y + 9.), Align2::LEFT_CENTER, label, font_w(12., Weight::Semi), t.tm);
         }
@@ -1492,9 +1493,10 @@ impl App {
     pub(crate) fn info(&self, ui: &egui::Ui, pg: &mut Page, text: &str) {
         if pg.q.is_empty() {
             self.close(ui, pg);
-            let g = wrapped(ui.painter(), text, font(13.), self.t.tf, pg.x1 - pg.x0 - 12., 3);
+            let inset = if pg.narrow { 16. } else { 6. };
+            let g = wrapped(ui.painter(), text, font(13.), self.t.tf, pg.x1 - pg.x0 - 2. * inset, 3);
             let h = g.size().y;
-            ui.painter().galley(pos2(pg.x0 + 6., pg.y - 12.), g, self.t.tf);
+            ui.painter().galley(pos2(pg.x0 + inset, pg.y - 12.), g, self.t.tf);
             pg.y += h + 8.;
         }
     }
@@ -2379,18 +2381,16 @@ impl App {
             ("hide-moods", "Hide moods and genres", ""),
             ("hide-top-picks", "Hide quick picks", ""),
             ("hide-shorts", "Hide Shorts", ""),
-            ("music-only", "Music only", "No videos or podcasts"),
         ] {
             if let Some(cy) = self.row(ui, pg, title, desc) {
                 self.revert(ui, pg, |o, d| match key {
                     "hide-recents" => o.hide_recents = d.hide_recents,
                     "hide-moods" => o.hide_moods = d.hide_moods,
                     "hide-top-picks" => o.hide_top_picks = d.hide_top_picks,
-                    "hide-shorts" => o.hide_shorts = d.hide_shorts,
-                    _ => o.music_only = d.music_only,
+                    _ => o.hide_shorts = d.hide_shorts,
                 });
                 let o = &mut self.opts;
-                let v = match key { "hide-recents" => &mut o.hide_recents, "hide-moods" => &mut o.hide_moods, "hide-top-picks" => &mut o.hide_top_picks, "hide-shorts" => &mut o.hide_shorts, _ => &mut o.music_only };
+                let v = match key { "hide-recents" => &mut o.hide_recents, "hide-moods" => &mut o.hide_moods, "hide-top-picks" => &mut o.hide_top_picks, _ => &mut o.hide_shorts };
                 toggle(ui, &self.t, key, right, cy, v);
             }
         }
@@ -2442,14 +2442,21 @@ impl App {
         for (key, title, desc) in [
             ("hide-explicit", "Hide explicit content", ""),
             ("hide-video", "Hide video songs", ""),
+            ("music-only", "Music only", "No videos or podcasts on Home or in search"),
         ] {
             if let Some(cy) = self.row(ui, pg, title, desc) {
-                changed |= self.revert(ui, pg, |o, d| if key == "hide-explicit" { o.hide_explicit = d.hide_explicit } else { o.hide_video = d.hide_video });
-                let v = if key == "hide-explicit" { &mut self.opts.hide_explicit } else { &mut self.opts.hide_video };
+                changed |= self.revert(ui, pg, |o, d| match key {
+                    "hide-explicit" => o.hide_explicit = d.hide_explicit,
+                    "hide-video" => o.hide_video = d.hide_video,
+                    _ => o.music_only = d.music_only,
+                });
+                let o = &mut self.opts;
+                let v = match key { "hide-explicit" => &mut o.hide_explicit, "hide-video" => &mut o.hide_video, _ => &mut o.music_only };
                 changed |= toggle(ui, &self.t, key, right, cy, v);
             }
         }
         if changed {
+            self.opts.apply_globals();
             crate::data::HIDE_EXPLICIT.store(self.opts.hide_explicit, std::sync::atomic::Ordering::Relaxed);
             crate::data::HIDE_VIDEO.store(self.opts.hide_video, std::sync::atomic::Ordering::Relaxed);
             self.data.refilter();
@@ -3516,7 +3523,7 @@ impl App {
         if let Some(cy) = self.row(ui, pg, "Keep activity when paused", "") {
             self.revert(ui, pg, |o, d| o.discord_paused = d.discord_paused);
             toggle(ui, &t, "discord-paused", pg.right(), cy, &mut self.opts.discord_paused);
-            self.gate(ui, pg, cy, "dc-paused", off.or(phone.then_some("On a phone the song always clears when you pause")));
+            self.gate(ui, pg, cy, "dc-paused", off.or(phone.then_some("On phones and tablets the song always clears when you pause")));
         }
         // Same list for both; the stored value is the index into `KINDS`, the screen order puts the song links first.
         const SHOW: [usize; 5] = [0, 3, 1, 2, 4];
@@ -4018,6 +4025,17 @@ impl App {
         }
     }
 
+    /// Under a sign-in waiting on the browser: the way in when no page opened.
+    fn copy_link_row(&mut self, ui: &mut egui::Ui, pg: &mut Page, key: &str, url: &str) {
+        let (t, right) = (self.t, pg.right());
+        if let Some(cy) = self.row(ui, pg, "Page didn't open?", "Copy the link and open it in a browser") {
+            if button(ui, &t, key, right, cy, "Copy link") {
+                ui.ctx().copy_text(url.into());
+                crate::toast::info("Link copied");
+            }
+        }
+    }
+
     /// Last.fm: browser sign-in (the daemon keeps only the session key) and the scrobbling options.
     fn lastfm(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
         let (t, right) = (self.t, pg.right());
@@ -4033,6 +4051,9 @@ impl App {
                     if button(ui, &t, "lfm-done", right, cy, "I've approved it") {
                         self.scrobbler.poll_login(&ctx, true);
                     }
+                }
+                if let Some(url) = self.scrobbler.link() {
+                    self.copy_link_row(ui, pg, "lfm-link", &url);
                 }
                 if let Some(cy) = self.row(ui, pg, "Cancel sign-in", "") {
                     if button(ui, &t, "lfm-cancel", right, cy, "Cancel") {
@@ -4153,6 +4174,9 @@ impl App {
                     if button(ui, &t, "lb-cancel", right, cy, "Cancel") {
                         self.scrobbler.cancel_lb_login(&ctx);
                     }
+                }
+                if let Some(url) = self.scrobbler.lb_link() {
+                    self.copy_link_row(ui, pg, "lb-link", &url);
                 }
             } else if let Some(cy) = self.row(ui, pg, "Sign in", "") {
                 if button(ui, &t, "lb-sign-in", right, cy, "Sign in") {

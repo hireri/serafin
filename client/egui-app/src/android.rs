@@ -387,11 +387,12 @@ pub fn set_fullscreen(on: bool) {
     call_activity("setFullscreen", "(Z)V", &[jni::objects::JValue::Bool(on as u8)]);
 }
 
-/// Hides or shows system bars (status bar + navigation bar) without locking orientation.
-pub fn set_bars_hidden(hidden: bool) {
-    static LAST: AtomicBool = AtomicBool::new(false);
+/// Hides or shows the status bar and the navigation bar without locking orientation.
+pub fn set_bars_hidden(status: bool, nav: bool) {
+    static LAST: AtomicI32 = AtomicI32::new(0);
+    let hidden = status as i32 | (nav as i32) << 1;
     if LAST.swap(hidden, Ordering::Relaxed) != hidden {
-        call_activity("setBarsHidden", "(Z)V", &[jni::objects::JValue::Bool(hidden as u8)]);
+        call_activity("setBarsHidden", "(ZZ)V", &[jni::objects::JValue::Bool(status as u8), jni::objects::JValue::Bool(nav as u8)]);
     }
 }
 

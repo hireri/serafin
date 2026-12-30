@@ -43,13 +43,6 @@ pub struct PlayerAnim {
     hold_p: bool,
     hold_h: bool,
     hold_k: bool,
-    /// 0 the pill .. 1 the card a tablet has between the pill and the full screen. The full player grows out of either.
-    pub c: Spring,
-    /// The card shows the queue instead of the cover.
-    pub card_queue: bool,
-    /// When the card was last touched; left alone it goes back to the pill.
-    used: f64,
-    hold_c: bool,
     /// Extra space under the dock when the system's gesture bar is taller than the mockup's; set by the shell each frame.
     pub lift: f32,
     /// 0 floating above the dock .. 1 docked between the collapsed circles; set by the shell each frame.
@@ -77,7 +70,7 @@ struct Drag {
 
 impl Default for PlayerAnim {
     fn default() -> Self {
-        PlayerAnim { p: Spring::new(0., P.0, P.1), m: Spring::new(0., M.0, M.1), h: Spring::new(0., H.0, H.1), k: Spring::new(0., 360., 38.), lean: Spring::new(0., 170., 24.), can: [false; 2], width: 400., drag: None, hold_p: false, hold_h: false, hold_k: false, lift: 0., dock_k: 0., leaving: false, c: Spring::new(0., P.0, P.1), card_queue: false, used: 0., hold_c: false }
+        PlayerAnim { p: Spring::new(0., P.0, P.1), m: Spring::new(0., M.0, M.1), h: Spring::new(0., H.0, H.1), k: Spring::new(0., 360., 38.), lean: Spring::new(0., 170., 24.), can: [false; 2], width: 400., drag: None, hold_p: false, hold_h: false, hold_k: false, lift: 0., dock_k: 0., leaving: false }
     }
 }
 
@@ -99,9 +92,7 @@ impl PlayerAnim {
         self.hold_p = false;
         self.hold_h = false;
         self.hold_k = false;
-        self.hold_c = false;
         self.p.to = self.p.to.round();
-        self.c.to = self.c.to.round();
         self.h.to = 0.;
         self.k.to = 0.;
     }
@@ -144,14 +135,6 @@ impl PlayerAnim {
         go.then_some(dir)
     }
 
-    /// How far the cover's centre and size have come on its flight to the full player at `e`. Out of the card it keeps to
-    /// the card's own pace, so it stays inside it; out of the small pill it has its own curves (`flight_curves`).
-    pub(crate) fn flight(&self, e: f32, leaving: bool, va: f32) -> (f32, f32) {
-        let c = self.c.x.clamp(0., 1.);
-        let (rise, grow) = crate::player::flight_curves(e, leaving, va);
-        (lerp(rise..=e, c), lerp(grow..=e, c))
-    }
-
     /// Open fraction 0..1.
     pub fn e(&self) -> f32 {
         self.p.x.clamp(0., 1.)
@@ -181,17 +164,9 @@ impl PlayerAnim {
         self.p.x.abs() < 1e-3 && self.p.to == 0.
     }
 
-    /// What the full player grows out of: the pill (floating at `dock_k = 0`, docked at 1), or the card it grows into first.
+    /// What the full player grows out of: the pill, floating at `dock_k = 0`, docked at 1.
     pub fn mini_rect(&self, full: Rect) -> Rect {
-        let pill = mini_rect_at(full, self.lift, self.dock_k);
-        let c = self.c.x.clamp(0., 1.);
-        if c == 0. {
-            return pill;
-        }
-        let rest = mini_rect(full, self.lift);
-        let x = if super::layout::rail(full) { rest.max.x - CARD.x } else { rest.center().x - CARD.x / 2. };
-        let card = Rect::from_min_size(pos2(x, rest.max.y - CARD.y), CARD);
-        Rect::from_min_max(pill.min + (card.min - pill.min) * c, pill.max + (card.max - pill.max) * c)
+        mini_rect_at(full, self.lift, self.dock_k)
     }
 
     /// The morphing player rect for `e`: the mini pill (`mini_rect`) at 0, `full` at 1.
@@ -223,9 +198,9 @@ impl PlayerAnim {
             self.leaving = false;
         }
         self.lean.to = self.drag.filter(|d| d.mode == 1).map_or(0., |d| LEAN * (d.dx / (LEAN * 3.)).tanh());
-        let held = [self.hold_p, self.hold_h, self.hold_k, false, false, self.hold_c];
+        let held = [self.hold_p, self.hold_h, self.hold_k, false, false];
         let mut busy = false;
-        for (s, h) in [&mut self.p, &mut self.h, &mut self.k, &mut self.m, &mut self.lean, &mut self.c].into_iter().zip(held) {
+        for (s, h) in [&mut self.p, &mut self.h, &mut self.k, &mut self.m, &mut self.lean].into_iter().zip(held) {
             if h {
                 continue;
             }
@@ -355,11 +330,6 @@ pub(crate) fn marquee(ui: &mut Ui, pos: Pos2, max: f32, pad: f32, text: &str, fo
     rect
 }
 
-/// The tablet card's size, the cover's side in it and the seconds it stays untouched.
-const CARD: egui::Vec2 = vec2(360., 528.);
-const CARD_ART: f32 = 312.;
-const CARD_REST: f64 = 5.;
-
 fn ease(x: f32) -> f32 {
     bezier(0.32, 0.72, 0., 1., x)
 }
@@ -383,29 +353,10 @@ impl App {
         };
         let target = target.unwrap_or_else(|| crate::gfx::tween_target(ctx, id).unwrap_or(1.));
         let a = crate::player::ease_to(ctx, id, target, if crate::gfx::reduced_motion() { 0. } else { crate::player::ART_FADE });
-        let c = self.phone.anim.c.x.clamp(0., 1.);
         let dk = self.phone.anim.dock_k.clamp(0., 1.);
         let a = lerp(a..=a.min(1.35), dk);
         let s = lerp(1.0..=super::shell::DOCK_H_MINI / H_MINI, dk);
-        let pill = Rect::from_min_size(base.min + ART_AT * s, vec2(ART * a, ART) * s);
-        if c > 0. {
-            // Into the card: full-bleed top cover when cropped/auto-square, framed inset cover when framed or wide video;
-            // glides to a mini-thumb heading the queue.
-            let q = crate::app::anim(ctx, "card-queue", self.phone.anim.card_queue);
-            let bleed = self.opts.cover_style != 1 && a <= 1.2;
-            let art = if bleed {
-                Rect::from_min_size(base.min, vec2(base.width(), base.width()))
-            } else {
-                let (mw, mh) = if a > 1.2 { (CARD_ART, CARD_ART / a) } else { (CARD_ART, CARD_ART) };
-                let art = Rect::from_min_size(base.min + vec2((base.width() - mw) / 2., 38. + (CARD_ART - mh) / 2.), vec2(mw, mh));
-                let ps = crate::player::pause_scale(ctx, Id::NULL.with("card-shrink"), !self.pl.playing && q < 0.5);
-                Rect::from_center_size(art.center(), art.size() * lerp(1.0..=ps, c))
-            };
-            let head = Rect::from_min_size(base.min + vec2(24., 26.), vec2(52., 52.));
-            let art = Rect::from_min_max(art.min.lerp(head.min, q), art.max.lerp(head.max, q));
-            return Rect::from_min_max(pill.min.lerp(art.min, c), pill.max.lerp(art.max, c));
-        }
-        pill
+        Rect::from_min_size(base.min + ART_AT * s, vec2(ART * a, ART) * s)
     }
 
     /// Draws the mini pill (shell, pause button, progress; the cover and text too while the player is closed) and runs its gestures.
@@ -432,13 +383,8 @@ impl App {
             }
             crate::gfx::preload_cover(&ctx, &u, vec2(full.width(), full.width()));
         }
-        let tablet = super::layout::tablet(full);
-        if !tablet {
-            (self.phone.anim.c.x, self.phone.anim.c.to) = (0., 0.);
-        }
         let dk = self.phone.anim.dock_k.clamp(0., 1.);
         let base = self.phone.anim.mini_rect(full);
-        let c = self.phone.anim.c.x.clamp(0., 1.);
         let a = &mut self.phone.anim;
         let e = a.e();
 
@@ -464,16 +410,11 @@ impl App {
         let devs_rest = egui::Rect::from_center_size(pause_rest.center() - vec2(48., 0.), vec2(40., 40.));
         let fall = base.min.y - full.min.y;
         let buttons = if show_devs { pause_rest.union(devs_rest) } else { pause_rest };
-        // In the card the controls under the cover, and the queue, keep their own presses.
-        let buttons = if c > 0.5 { hit_rect.with_min_y(hit_rect.min.y + if self.phone.anim.card_queue { 88. } else { 354. }) } else { buttons };
-        // Run the pill/card gesture BEFORE drawing so `phone_mini` and `phone_player` observe the exact same `p.x` and `c.x`
+        // Run the pill gesture BEFORE drawing so `phone_mini` and `phone_player` observe the exact same `p.x`
         // within a single frame (otherwise dragging back down to 0 skips drawing in both `phone_mini` and `phone_player`).
-        self.phone_mini_gesture(&ctx, hit_rect, buttons, e, fall, tablet);
+        self.phone_mini_gesture(&ctx, hit_rect, buttons, e, fall);
 
         let base = self.phone.anim.mini_rect(full);
-        let c = self.phone.anim.c.x.clamp(0., 1.);
-        // How much of the pill's own contents is left.
-        let pill_k = (1. - 2. * c).max(0.);
         let e = self.phone.anim.e();
         let mut rect = self.phone.anim.rect(full);
         // Rubber: the whole pill stretches toward the finger, then springs back with jelly.
@@ -502,7 +443,7 @@ impl App {
         let rd = rad(r);
         // Registered under the buttons: swallows presses on the pill's background so the page below never sees them.
         let pill_hit = ui.interact(rect, ui.scope_id().with("mini-block"), egui::Sense::click());
-        let pe = (e < 0.05 && c < 0.5).then(|| super::liquid::PressEffect::update(ui, &pill_hit, 0.7 * (1.0 - e / 0.05)));
+        let pe = (e < 0.05).then(|| super::liquid::PressEffect::update(ui, &pill_hit, 0.7 * (1.0 - e / 0.05)));
         let rest_rect = rect;
         let rect = pe.map_or(rect, |p| p.rect);
         // The shader draws its own tinted shadow under the glass, so the egui one is only for the frost pass and for
@@ -526,33 +467,15 @@ impl App {
         let size = (rect.width(), rect.height());
         let ((cx, cy), cp) = crate::glass::capsule(size);
         let ((rx, ry), rp) = crate::glass::rounded(size, r);
-        let corner_k = (e / 0.15).max(c * 4.).clamp(0., 1.);
+        let corner_k = (e / 0.15).clamp(0., 1.);
         let corner = ((lerp(cx..=rx, corner_k), lerp(cy..=ry, corner_k)), lerp(cp..=rp, corner_k));
-        // The thick glass sheets use: the regular kind lets the page's words read through behind the card's own.
-        let spec = crate::glass::Spec { thick: c, ..crate::glass::Spec::regular(op * (1. - solid)) }.corner(corner);
+        let spec = crate::glass::Spec::regular(op * (1. - solid)).corner(corner);
         let spec = if let Some(pe) = pe { pe.apply(spec, darkness) } else { spec };
-        // The card is dark glass whatever is behind it: its contents are white, like the player's.
-        let spec = bd.apply(spec, crate::glass::id_key(mini_id)).dark(lerp(darkness..=1., c));
+        let spec = bd.apply(spec, crate::glass::id_key(mini_id)).dark(darkness);
         let tint = if crate::glass::liquid_on() { t.s2.gamma_multiply(0.22) } else { t.s2 };
         crate::glass::glass(&p, rect, r, tint, t.tx.gamma_multiply(0.09), spec);
-        if solid > 0.01 && c < 0.5 {
+        if solid > 0.01 {
             p.rect_filled(rect, rd, t.s2.gamma_multiply(solid * op));
-        }
-        if c > 0. {
-            // Keep the card's blurred backdrop solid while expanding to fullscreen so it never dips to flat grey.
-            let ca = c * op * if c > 0.5 { 1. } else { 1. - solid };
-            let url = self.pl.song().and_then(|s| s.thumbnail.clone());
-            let mut painted_blur = false;
-            if let Some(tex) = url.as_deref().and_then(|u| self.g.card_backdrop(&ctx, u, None)) {
-                egui::Image::new(crate::gfx::sized(tex, 1.)).fit_to_exact_size(rect.size()).corner_radius(rd).tint(egui::Color32::WHITE.gamma_multiply(ca)).paint_at(ui, rect);
-                p.rect_filled(rect, rd, egui::Color32::from_black_alpha((72. * ca) as u8));
-                painted_blur = true;
-            }
-            if !painted_blur {
-                let shade = if crate::glass::liquid_on() { egui::Color32::from_black_alpha(110) } else { self.theme_for(true).s2 };
-                p.rect_filled(rect, rd, shade.gamma_multiply(ca));
-            }
-            p.rect_stroke(rect, rd, egui::Stroke::new(1., egui::Color32::WHITE.gamma_multiply(0.14 * ca * (1. - solid))), egui::StrokeKind::Inside);
         }
 
         let delta = rect.center() - rest_rect.center();
@@ -560,10 +483,10 @@ impl App {
         let devs_r = egui::Rect::from_center_size(pause.center() - vec2(48., 0.), vec2(40., 40.));
         super::liquid::with_on_glass(on_glass, || {
             if e < 0.25 {
-                let s = if c > 0. { lerp(1.0..=super::shell::DOCK_H_MINI / H_MINI, dk) } else { rect.height() / H_MINI };
+                let s = rect.height() / H_MINI;
                 let thumb_base = self.mini_thumb(&ctx, base);
                 let ta = if thumb_base.height() > 0. { thumb_base.width() / thumb_base.height() } else { 1. };
-                let thumb = if c > 0. { thumb_base.translate(rect.min - base.min) } else { Rect::from_min_size(rect.min + ART_AT * s, vec2(ART * ta, ART) * s) };
+                let thumb = Rect::from_min_size(rect.min + ART_AT * s, vec2(ART * ta, ART) * s);
                 let extra = thumb.max.x - rect.min.x - (ART_AT.x + ART) * s;
                 let (title, artist) = self.pl.song().map_or((String::new(), String::new()), |s| (s.title.clone(), s.artist_line().to_string()));
                 let artist = match self.mirror_of() {
@@ -572,64 +495,19 @@ impl App {
                 };
                 let url = self.pl.song().and_then(|s| s.thumbnail.clone());
                 let art_o = op * (1. - e / 0.25);
-                let fo = art_o * pill_k;
-                let art_r = egui::lerp(ART_R * s..=14., c);
+                let fo = art_o;
                 let ui2 = &mut *ui;
                 ui2.set_opacity(art_o);
                 if e < 0.001 {
                     // From here on the player draws its cover, flying out of the pill. It lands on the pill at rest, so the
                     // cover is drawn there, not on what is left of the card's morph.
-                    let q = if c > 0. { crate::app::anim(&ctx, "card-queue", self.phone.anim.card_queue) } else { 0. };
-                    let card_bleed = c > 0. && self.opts.cover_style != 1 && ta <= 1.2 && q < 0.5;
-                    let (thumb, art_r) = if c > 0. { (thumb, if card_bleed { lerp(ART_R * s..=r, c) } else { art_r }) } else {
-                        let morph = self.phone.anim.rect(full);
-                        let t_r = (thumb_base.height() * ART_R / ART).round();
-                        (thumb_base.translate(rest_rect.min - morph.min), t_r)
-                    };
-                    if card_bleed {
-                        let top_r = art_r.round() as u8;
-                        let bot_r = lerp(art_r..=0., (c * (1. - q * 2.)).clamp(0., 1.)).round() as u8;
-                        let corners = CornerRadius { nw: top_r, ne: top_r, sw: bot_r, se: bot_r };
-                        let fade_k = crate::player::ease_in_out(c.clamp(0., 1.)) * (1. - q * 2.).clamp(0., 1.);
-                        if let Some(u) = url.as_deref() {
-                            let fade = (fade_k > 0.01).then_some(([0., thumb.height() * 0.42, 0., 0.], [0., fade_k, 0., 0.]));
-                            crate::gfx::paint_covers(ui2, &[(u, 1.)], None, thumb, corners, egui::Color32::WHITE, fade);
-                        } else {
-                            self.thumb(ui2, None, thumb, art_r);
-                        }
-                        self.phone_video(ui2, thumb, corners, false, egui::Color32::WHITE.gamma_multiply(art_o));
-                        if fade_k > 0.01 {
-                            // Rounded-top scrim so the grab handle & "Playing from" stay legible without poking past the corners.
-                            let sc_h = 64.;
-                            let tr = (top_r as f32).min(sc_h);
-                            const ROWS: u32 = 24;
-                            let mut m = egui::Mesh::default();
-                            for i in 0..=ROWS {
-                                let k = (i as f32 / ROWS as f32).powi(2);
-                                let y = thumb.min.y + k * sc_h;
-                                let d = (tr - (y - thumb.min.y)).max(0.);
-                                let inset = tr - (tr * tr - d * d).max(0.).sqrt();
-                                let col = egui::Color32::from_black_alpha(((1. - k) * 110. * fade_k * art_o) as u8);
-                                m.colored_vertex(pos2(thumb.min.x + inset, y), col);
-                                m.colored_vertex(pos2(thumb.max.x - inset, y), col);
-                                if i > 0 {
-                                    let b = i * 2;
-                                    m.indices.extend([b - 2, b - 1, b + 1, b - 2, b + 1, b]);
-                                }
-                            }
-                            ui2.painter().add(m);
-                        }
-                    } else {
-                        if c > 0.1 {
-                            shadow(&ui2.painter().clone(), thumb, art_r, 8, 24, (90. * c * art_o) as u8);
-                        }
-                        let rd_art = rad(art_r.round());
-                        crate::gfx::no_glint(&ctx, true);
-                        self.thumb(ui2, url.as_deref(), thumb, art_r.round());
-                        crate::gfx::no_glint(&ctx, false);
-                        if !self.phone_video(ui2, thumb, rd_art, false, egui::Color32::WHITE.gamma_multiply(art_o)) {
-                            crate::gfx::glint(ui2, thumb, rd_art, egui::Color32::WHITE.gamma_multiply(art_o));
-                        }
+                    let thumb = thumb_base.translate(rest_rect.min - self.phone.anim.rect(full).min);
+                    let art_r = (thumb_base.height() * ART_R / ART).round();
+                    crate::gfx::no_glint(&ctx, true);
+                    self.thumb(ui2, url.as_deref(), thumb, art_r);
+                    crate::gfx::no_glint(&ctx, false);
+                    if !self.phone_video(ui2, thumb, rad(art_r), false, egui::Color32::WHITE.gamma_multiply(art_o)) {
+                        crate::gfx::glint(ui2, thumb, rad(art_r), egui::Color32::WHITE.gamma_multiply(art_o));
                     }
                 }
                 ui2.set_opacity(fo);
@@ -673,7 +551,7 @@ impl App {
             }
 
             // Pause button, fading as the player opens.
-            let bo = (1. - e * 4.).clamp(0., 1.) * pill_k;
+            let bo = (1. - e * 4.).clamp(0., 1.);
             if bo > 0. {
                 ui.set_opacity(op * bo);
                 let buf = self.pl.buffering();
@@ -716,20 +594,13 @@ impl App {
                 ui.set_opacity(op);
             }
         });
-        let card_a = (2. * c - 1.).max(0.) * (1. - 4. * e).max(0.);
-        // Only draw `phone_card` here while resting (`e < 0.001`); once `phone_player` takes over the cover (`e >= 0.001`),
-        // `phone_player` draws `phone_card` on top of the flying cover so the Z-order never flips on drag up/down.
-        if e < 0.001 && card_a > 0. {
-            self.phone_card(ui, rect, card_a * op);
-        }
-        self.phone_card_rest(&ctx, rest_rect, e);
         true
     }
 
     /// Raw-pointer gestures on the pill (so they never fight the scroll areas): tap opens, up pulls open, left/right swipes tracks.
     /// While the player is open the same drag closes it, but only from the zone the player passes to [`player_drag`].
     /// `fall`: how far the card's top travels from the pill to the top of the screen; a pull up moves it one to one.
-    fn phone_mini_gesture(&mut self, ctx: &Context, rect: Rect, pause: Rect, e: f32, fall: f32, tablet: bool) {
+    fn phone_mini_gesture(&mut self, ctx: &Context, rect: Rect, pause: Rect, e: f32, fall: f32) {
         let (down, pos, pressed, released) = ctx.input(|i| (i.pointer.any_down(), i.pointer.latest_pos(), i.pointer.any_pressed(), i.pointer.any_released()));
         let a = &mut self.phone.anim;
         if e >= 0.02 && a.p.to > 0.5 && a.drag.is_none() {
@@ -737,7 +608,7 @@ impl App {
         }
         if pressed && a.drag.is_none() && e < 0.02 {
             if let Some(o) = ctx.input(|i| i.pointer.press_origin()).filter(|o| rect.contains(*o) && !super::scroll::covered(ctx, *o)) {
-                a.drag = Some(Drag { o, mode: 0, dx: 0., k0: a.k.x, armed: false, base: 0., btn: pause.contains(o), close: tablet && a.c.to > 0.5 });
+                a.drag = Some(Drag { o, mode: 0, dx: 0., k0: a.k.x, armed: false, base: 0., btn: pause.contains(o), close: false });
             }
         }
         let Some(mut d) = a.drag else { return };
@@ -750,20 +621,12 @@ impl App {
             let p = pos.unwrap_or(d.o);
             if d.mode == 0 {
                 match super::scroll::axis(ctx) {
-                    // A press on the pause button or the open tablet card only pulls up/down; sideways track-skip stays on the mini pill.
-                    Some(Axis::Horizontal) if !d.btn && !d.close => {
+                    // A press on a button only pulls up; it never skips sideways.
+                    Some(Axis::Horizontal) if !d.btn => {
                         d.mode = 1;
                         d.k0 = a.k.x;
                         a.hold_h = true;
                         a.hold_k = true;
-                    }
-                    // On a tablet the pill is dragged up into the card and the card back down into it (`close`: began on
-                    // the card); only an upward drag on the card goes on to the full screen.
-                    // The card's controls and queue keep their own vertical drags.
-                    Some(Axis::Vertical) if d.close && d.btn => {}
-                    Some(Axis::Vertical) if tablet && (!d.close || dy > 0.) => {
-                        d.mode = 4;
-                        a.hold_c = true;
                     }
                     Some(Axis::Vertical) => {
                         d.mode = 2;
@@ -791,17 +654,6 @@ impl App {
                         }
                     }
                 }
-                4 => {
-                    let travel = CARD.y - H_MINI;
-                    a.c.x = (if d.close { 1. - dy / travel } else { -dy / travel }).clamp(0., 1.);
-                    a.c.to = a.c.x;
-                    // Pulled on past the card, the pill carries on into the full screen.
-                    if !d.close {
-                        a.hold_p = true;
-                        a.p.x = ((-dy - travel) / fall).clamp(0., 1.);
-                        a.p.to = a.p.x;
-                    }
-                }
                 _ => {}
             }
             a.drag = Some(d);
@@ -813,9 +665,7 @@ impl App {
         a.hold_p = false;
         a.hold_h = false;
         a.hold_k = false;
-        a.hold_c = false;
         if !released {
-            a.c.to = a.c.to.round();
             a.h.to = 0.;
             a.p.to = 0.;
             a.k.to = 0.;
@@ -846,60 +696,10 @@ impl App {
                     a.p.kick(v);
                 }
             }
-            4 => {
-                let v = super::scroll::velocity(ctx).y;
-                // How far it came is read off the card: on touch the finger's position is already gone at the release.
-                let travel = CARD.y - H_MINI;
-                let (flicked, far) = if d.close { (v > FLICK, (1. - a.c.x) * travel > super::gesture::PULL_CLOSE) } else { (v < -FLICK, a.c.x * travel > PULL_OPEN) };
-                let go = flicked || far && v.abs() <= FLICK;
-                if go {
-                    haptic(Haptic::Confirm);
-                }
-                a.c.to = (d.close != go) as u8 as f32;
-                // Past the card: on to the full screen if pulled or flicked far enough, else the card.
-                if a.p.x > 0. {
-                    a.p.to = (a.p.x * fall >= PULL_OPEN) as u8 as f32;
-                    a.c.to = 1.;
-                }
-            }
-            // A tap wakes the pill into the card; on the card, the cover goes to "Playing from" (or expands if none).
-            0 if rect.contains(d.o) && !d.btn && tablet && !d.close => a.c.to = 1.,
-            0 if rect.contains(d.o) && !d.btn && d.close && d.o.y >= rect.min.y + 38. && d.o.y < rect.min.y + 38. + CARD_ART => {
-                if self.pl.from_label().is_some_and(|l| l.2 != crate::player::FromTap::Nothing) {
-                    a.c.to = 0.;
-                    self.open_from(ctx);
-                } else {
-                    a.open();
-                }
-            }
-            0 if rect.contains(d.o) && !d.btn && !d.close => {
+            0 if rect.contains(d.o) && !d.btn => {
                 a.open();
             }
             _ => {}
-        }
-    }
-}
-
-impl App {
-    /// The card puts itself away: on a press or a scroll anywhere else, or after [`CARD_REST`] seconds left alone.
-    fn phone_card_rest(&mut self, ctx: &Context, rect: Rect, e: f32) {
-        if self.phone.anim.c.to < 0.5 {
-            return;
-        }
-        let (now, pressed, down, origin, hover, scroll) = ctx.input(|i| (i.time, i.pointer.any_pressed(), i.pointer.any_down(), i.pointer.press_origin(), i.pointer.hover_pos(), i.smooth_scroll_delta.y));
-        // A menu, sheet or dialog on top is part of using it.
-        let over = |p: Pos2| !rect.contains(p) && !super::scroll::covered(ctx, p);
-        let outside = e < 0.02 && (pressed && origin.is_some_and(over) || scroll != 0. && hover.is_some_and(over));
-        if down || e > 0.01 || self.ctx_menu.is_some() || self.phone.anim.used == 0. {
-            self.phone.anim.used = now;
-        }
-        let left = CARD_REST - (now - self.phone.anim.used);
-        if outside || left <= 0. {
-            (self.phone.anim.c.to, self.phone.anim.used) = (0., 0.);
-            self.phone.anim.card_queue = false;
-            ctx.request_repaint();
-        } else {
-            ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
         }
     }
 }
@@ -1025,21 +825,5 @@ mod tests {
             assert!(a.k.x >= -1e-4, "overshot: {}", a.k.x);
         }
         assert_eq!(a.k.x, 0.);
-    }
-
-    #[test]
-    fn the_card_grows_from_the_pill_and_stays_on_screen() {
-        for full in [Rect::from_min_size(Pos2::ZERO, vec2(1280., 800.)), Rect::from_min_size(Pos2::ZERO, vec2(800., 1280.))] {
-            let mut a = PlayerAnim::default();
-            let pill = a.mini_rect(full);
-            a.c.x = 1.;
-            let card = a.mini_rect(full);
-            assert!(full.contains_rect(card) && card.size() == CARD);
-            assert_eq!(card.max.y, pill.max.y);
-            // The gap in a folded dock is as wide as the card, so closing into it only changes the height.
-            if !super::super::layout::rail(full) {
-                assert_eq!(mini_rect_at(full, 0., 1.).width(), CARD.x);
-            }
-        }
     }
 }

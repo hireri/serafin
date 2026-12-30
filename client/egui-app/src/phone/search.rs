@@ -33,7 +33,12 @@ impl App {
         let t = self.t;
         let ctx = ui.ctx().clone();
         let q = self.submitted.clone();
-        let ty = self.phone.dock.ty.min(TYPES.len() - 1);
+        let kinds = crate::live::search_kinds();
+        // A chip that "Music only" has just taken away falls back to All.
+        if !kinds.contains(&self.phone.dock.ty) {
+            self.phone.dock.ty = ALL;
+        }
+        let ty = self.phone.dock.ty;
         let src = self.phone.dock.src;
         let names = self.sources.names_for("search");
         let only = if src == 0 { None } else { names.get(src - 1).cloned() };
@@ -48,7 +53,7 @@ impl App {
         let mut all_lists = [none(), none(), none(), none()];
         if !q.is_empty() {
             if ty == ALL {
-                all_lists = ["song", "video", "album", "artist"].map(|k| found(self, &ctx, &q, k, 0));
+                all_lists = ["song", "video", "album", "artist"].map(|k| if k == "video" && !kinds.contains(&VIDEOS) { none() } else { found(self, &ctx, &q, k, 0) });
                 playlists = found(self, &ctx, &q, "playlist", 0);
                 top = found(self, &ctx, &q, "top", 0).ok().and_then(|v| v.into_iter().next());
             } else {
@@ -95,12 +100,12 @@ impl App {
             }
             // Nothing to filter before there are results.
             if !q.is_empty() && self.opts.search_chips {
-                let labels: Vec<&str> = TYPES.iter().map(|c| c.0).collect();
+                let labels: Vec<&str> = kinds.iter().map(|&i| TYPES[i].0).collect();
                 let (_, cr) = ui.allocate_space(vec2(w, 38.));
                 // With several sources the last slot is one "Everywhere" button that opens a list.
                 let bw = if names.len() > 1 { text_w(ui.painter(), if src == 0 { "Everywhere" } else { &names[src - 1] }, font(14.)).max(60.) + 54. } else { 0. };
                 let chips = Rect::from_min_max(rect.min, pos2(rect.max.x - bw, rect.max.y));
-                let picked = self.chip_row(ui, "search-type", chips, cr.min.y, &labels, ty);
+                let picked = kinds[self.chip_row(ui, "search-type", chips, cr.min.y, &labels, kinds.iter().position(|&i| i == ty).unwrap_or(0))];
                 if picked != ty {
                     self.phone.dock.ty = picked;
                 }

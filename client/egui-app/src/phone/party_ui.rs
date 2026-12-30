@@ -122,8 +122,7 @@ impl App {
 
     /// Whether the lyrics peek pill is applicable (synced lyrics available and not already in the lyrics view).
     fn lyrics_peek_applicable(&self) -> bool {
-        // Sideways the lyrics open beside the cover, whatever the upright player's view is.
-        let open = if self.im.on { self.im.lyrics } else { self.view == PlayerView::Lyrics };
+        let open = self.view == PlayerView::Lyrics;
         !open && self.pl.lyrics_now().is_ok_and(|l| l.synced && !l.lines.is_empty())
     }
 
@@ -541,9 +540,14 @@ impl App {
         }
     }
 
+    /// Whether the strip has anything to show in this view, whatever is still fading.
+    pub fn room_wanted(&self, ctx: &Context) -> bool {
+        self.lyrics_peek_applicable() || self.party_strip_applicable(ctx)
+    }
+
     /// The room above the player's controls [`room_strip`] takes, 12 of it a gap: 0 while nothing shows.
     pub fn room_strip_h(&self, ctx: &Context) -> f32 {
-        if self.lyrics_peek_applicable() || self.party_strip_applicable(ctx) || self.phone.party.lyr_vis > 0.01 {
+        if self.room_wanted(ctx) || self.phone.party.lyr_vis > 0.01 {
             ROOM_H + 12.
         } else {
             0.

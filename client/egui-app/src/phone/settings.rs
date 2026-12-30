@@ -254,7 +254,9 @@ impl App {
         let title = cat.map_or_else(|| "Settings".into(), |c| self.settings_title(&ctx, c));
         // About opens on the logo and the app's name, which have to be gone first.
         let k = if cat == Some(Tab::About) { ((po.state.clamped_offset().y - 250.) / 40.).clamp(0., 1.) } else { 1. };
-        trunc(pt, pos2(tx + 2., bar.center().y), x.1 - tx, &title, font_w(24., Weight::Bold), t.tx.gamma_multiply(k));
+        // Over the column's text, which on a wide screen starts well past the back button.
+        let tx = (tx + 2.).max(x.0 + PAD);
+        trunc(pt, pos2(tx, bar.center().y), x.1 - tx, &title, font_w(24., Weight::Bold), t.tx.gamma_multiply(k));
         let b = Rect::from_center_size(pos2(bx, bar.center().y), vec2(42., 42.));
         let hit = liquid::icon_button(ui, &t, ("settings-back", cat), b, icon!("back"), 24., MaterialKind::Regular, None, t.tx);
         hit.clicked() || scroll::touch_hold_tap(ui, hit.rect).1
@@ -322,8 +324,9 @@ impl App {
         let split = liquid::spring(ui.ctx(), sid.with("split"), (open && liquid) as u8 as f32, Tuning::new(0.42, 0.86), dt).clamp(0., 1.);
         let (_, button) = liquid::split_bar(ui, &self.t, sid, r, split, |ui, t| {
             let end = r.max.x - split * (r.height() + 10.);
-            icon(ui, icon!("search"), pos2(r.min.x + 28., r.center().y), 20., t.tm);
-            let edit = Rect::from_min_max(pos2(r.min.x + 50., r.min.y), pos2(end - if liquid { 16. } else { 48. }, r.max.y));
+            // Over the list's icons and row titles.
+            icon(ui, icon!("search"), pos2(r.min.x + 34., r.center().y), 20., t.tm);
+            let edit = Rect::from_min_max(pos2(r.min.x + 66., r.min.y), pos2(end - if liquid { 16. } else { 48. }, r.max.y));
             let hint = egui::RichText::new("Search settings").font(font(16.)).color(t.tf);
             let te = ui.put(edit, egui::TextEdit::singleline(&mut *q).id(sid).frame(egui::Frame::NONE).font(font(16.)).hint_text(hint).align(Align2::LEFT_CENTER).desired_width(edit.width()));
             super::ime::bind(ui.ctx(), &te, q);

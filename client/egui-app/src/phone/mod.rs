@@ -139,7 +139,7 @@ impl App {
             Some("glassbench") => return glasslab::bench(ui, &t, full),
             _ => {}
         }
-        // Dev: SERAFIN_PHONE_SEARCH=text opens search with that text, SERAFIN_PHONE_TAB=lib|hist picks the tab, SERAFIN_PHONE_OPEN=1 opens the player, SERAFIN_PHONE_CARD=1|queue the tablet card, SERAFIN_PHONE_CINEMA=1|lyrics|queue the fullscreen video.
+        // Dev: SERAFIN_PHONE_SEARCH=text opens search with that text, SERAFIN_PHONE_TAB=lib|hist picks the tab, SERAFIN_PHONE_OPEN=1 opens the player, SERAFIN_PHONE_CINEMA=1|lyrics|queue the fullscreen video.
         if !std::mem::replace(&mut self.phone.dock.dev, true) {
             if let Ok(q) = std::env::var("SERAFIN_PHONE_SEARCH") {
                 self.phone.dock.q = q;
@@ -150,9 +150,6 @@ impl App {
                 Ok("hist") => self.phone_tab(shell::Tab::History),
                 Ok("settings") => self.go(crate::app::Route::Settings),
                 _ => {}
-            }
-            if let Ok(v) = std::env::var("SERAFIN_PHONE_CARD") {
-                (self.phone.anim.c.x, self.phone.anim.c.to, self.phone.anim.card_queue) = (1., 1., v == "queue");
             }
             if let Ok(v) = std::env::var("SERAFIN_PHONE_CINEMA") {
                 use crate::player::cinema::Beside;
@@ -191,8 +188,9 @@ impl App {
         let swipe = self.phone_back_swipe(&ctx, full, system);
         #[cfg(any(target_os = "android", target_os = "ios"))]
         {
-            crate::host::set_bars_hidden(layout::rail(full));
             let player = self.phone.anim.e() > 0.5;
+            let (bare, video) = (layout::fullscreen(full), self.phone.cinema.on);
+            crate::host::set_bars_hidden(video || bare && player, video || bare);
             // The page's own picture runs up behind the status bar, unless it is framed; an artist's banner never is.
             let picture = has_detail_header(self.phone.dock.searching, self.route, self.sel.is_some())
                 && (self.opts.cover_style != 1 || self.route == crate::app::Route::Artist)

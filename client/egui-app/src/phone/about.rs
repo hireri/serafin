@@ -17,7 +17,7 @@ impl App {
         self.about_banner(ui, banner, crate::settings::round(16., 26.));
         // The baseline of the name; the version sits on it too.
         let mut y = banner.max.y + 50.;
-        let name = ui.painter().text(pos2(x.0 + 6., y), Align2::LEFT_BOTTOM, "Serafin", font_w(30., Weight::Bold), t.tx);
+        let name = ui.painter().text(pos2(x.0 + 16., y), Align2::LEFT_BOTTOM, "Serafin", font_w(30., Weight::Bold), t.tx);
 
         let state = update::latest().lock();
         let release = match &*state { State::Ready(r) => Some(r.clone()), _ => None };

@@ -208,8 +208,9 @@ fn pcg(seed: u64) -> u64 {
     seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407) >> 33
 }
 
-/// Draws the visuals over `rect` from the latest mono output `pcm`. Click for the next preset.
-pub fn paint(ui: &Ui, rect: Rect, pcm: &[f32], opacity: f32, radius: f32) {
+/// Draws the visuals over `rect` from the latest mono output `pcm`, cut to `shape` (a part of `rect`, and its corner radius).
+/// Click for the next preset.
+pub fn paint(ui: &Ui, rect: Rect, pcm: &[f32], opacity: f32, shape: (Rect, f32)) {
     let ctx = ui.ctx();
     let p = ui.painter();
     let msg = |text: String| {
@@ -253,14 +254,18 @@ pub fn paint(ui: &Ui, rect: Rect, pcm: &[f32], opacity: f32, radius: f32) {
     // Presets are stepped per frame, so a fixed rate keeps their speed the same whatever the frame rate setting or focus.
     let fps = 30;
     let gl_shared = viz_gl::shared(ctx);
-    let cb = egui_glow::CallbackFn::new(move |info, gp| run(&st, &gl_shared, (radius, opacity, fps), &info, gp));
+    let cb = egui_glow::CallbackFn::new(move |info, gp| run(&st, &gl_shared, (shape, opacity, fps), &info, gp));
     p.add(egui::PaintCallback { rect, callback: Arc::new(cb) });
     // The preset's name shows for a few seconds after each change.
     let shown = ((4. - (now - deck.since)) / 1.).clamp(0., 1.) as f32;
     if shown > 0. {
         let name = deck.list[deck.cur].file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        // Under the song's title, which sits lower on a phone.
-        let y = rect.min.y + if crate::phone::is_phone() { 160. } else { 125. };
+        // Under the song's title, which sits lower on a phone. Sideways only the bottom is free.
+        let y = match crate::phone::is_phone() {
+            true if rect.width() > rect.height() => rect.max.y - 16.,
+            true => rect.min.y + 160.,
+            false => rect.min.y + 125.,
+        };
         crate::gfx::trunc(p, pos2(rect.min.x + 16., y), rect.width() - 32., &name, FontId::proportional(12.), Color32::WHITE.gamma_multiply(0.8 * shown * opacity));
     }
     ctx.request_repaint_after(Duration::from_millis(1000 / fps as u64));
@@ -335,7 +340,7 @@ pub(crate) unsafe fn start(l: &Lib, fps: i32) -> Handle {
 // projectM 4.1 always draws its final image to the default framebuffer at the window origin, so it can't be pointed at
 // an offscreen target: the pixels there are saved first, projectM draws, the result is copied out, and the saved pixels
 // go back before egui carries on.
-fn run(st: &Arc<Mutex<Gpu>>, gl_shared: &viz_gl::Shared, (radius, opacity, fps): (f32, f32, i32), info: &egui::PaintCallbackInfo, gp: &egui_glow::Painter) {
+fn run(st: &Arc<Mutex<Gpu>>, gl_shared: &viz_gl::Shared, (shape, opacity, fps): ((Rect, f32), f32, i32), info: &egui::PaintCallbackInfo, gp: &egui_glow::Painter) {
     let Some(l) = lib() else { return };
     let gl = gp.gl();
     let mut s = st.lock().unwrap();
@@ -366,7 +371,7 @@ fn run(st: &Arc<Mutex<Gpu>>, gl_shared: &viz_gl::Shared, (radius, opacity, fps):
             s.worker = Some(None);
         } else {
             worker.send(want, &s.pcm, s.request.take(), fps);
-            worker.show(|tex, fade| viz_gl::run_blit(gl_shared, info, gp, tex, radius, opacity * fade));
+            worker.show(|tex, fade| viz_gl::run_blit(gl_shared, info, gp, tex, shape, opacity * fade));
             return;
         }
     }
@@ -439,12 +444,12 @@ fn run(st: &Arc<Mutex<Gpu>>, gl_shared: &viz_gl::Shared, (radius, opacity, fps):
             let origin = [0, 0, w, h];
             viz_gl::ease(gl_shared, gl, i.tex, i.smooth, EASE, origin);
             grab(gl, i.smooth, w, h);
-            viz_gl::blit(gl_shared, gl, i.save, 0., 1., 1., origin);
+            viz_gl::blit(gl_shared, gl, i.save, None, 1., 1., origin);
         }
         gl.viewport(vp.left_px, vp.from_bottom_px, vp.width_px, vp.height_px);
         let c = info.clip_rect_in_pixels();
         gl.enable(glow::SCISSOR_TEST);
         gl.scissor(c.left_px, c.from_bottom_px, c.width_px, c.height_px);
-        viz_gl::run_blit(gl_shared, info, gp, i.smooth, radius, opacity);
+        viz_gl::run_blit(gl_shared, info, gp, i.smooth, shape, opacity);
     }
 }
