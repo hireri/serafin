@@ -277,26 +277,48 @@ impl SoundCloud {
     /// A track released on its own, as a one-song album.
     fn single(&self, o: &Value) -> Option<Page> {
         let i = self.item(o)?;
-        let item = Item { kind: ItemKind::Album, id: format!("{SINGLE}{}", i.id), savable: self.token().is_some(), ..i.clone() };
+        let item = Item {
+            kind: ItemKind::Album,
+            id: format!("{SINGLE}{}", i.id),
+            savable: self.token().is_some(),
+            release_kind: Some("Single".into()),
+            ..i.clone()
+        };
         Some(Page { item, tracks: track(i).into_iter().collect(), ..Default::default() })
     }
 
-    /// ponytail: first 200 likes; follow next_href for more.
     fn liked_songs(&self) -> Result<Page> {
-        let r = self.get_with(&format!("/users/{}/track_likes", self.me()?), &[("limit", "200")])?;
-        Ok(Page { item: favorites_item(), tracks: self.items(&r).into_iter().filter_map(track).collect(), ..Default::default() })
+        let raw = self.pages(&format!("/users/{}/track_likes", self.me()?))?;
+        let tracks = raw.iter().filter_map(|o| self.item(o)).filter_map(track).collect();
+        Ok(Page { item: favorites_item(), tracks, ..Default::default() })
     }
 
     fn artist(&self, id: &str) -> Result<Page> {
-        let u = self.get(&format!("/users/{id}"))?;
-        let shelf = |path: &str, limit: &str| Ok::<_, Error>(self.items(&self.get_with(&format!("/users/{id}/{path}"), &[("limit", limit)])?));
-        let top = match shelf("toptracks", "10") {
-            Ok(t) if !t.is_empty() => t,
-            _ => shelf("tracks", "10")?,
-        };
         let token = self.token().is_some();
-        let subscribed = token && self.call("GET", &format!("/me/followings/{id}"), &[]).is_ok_and(|r| (200..300).contains(&r.status()));
-        let sections = [("Top songs", top), ("Albums", shelf("albums", "20")?), ("Playlists", shelf("playlists_without_albums", "20")?)];
+        let (u, top, albums, playlists, subscribed) = std::thread::scope(|s| {
+            let u = s.spawn(|| self.get(&format!("/users/{id}")));
+            let top = s.spawn(|| {
+                let first = self.get_with(&format!("/users/{id}/toptracks"), &[("limit", "10")]).map(|r| self.items(&r));
+                match first {
+                    Ok(t) if !t.is_empty() => Ok(t),
+                    _ => self.get_with(&format!("/users/{id}/tracks"), &[("limit", "10")]).map(|r| self.items(&r)),
+                }
+            });
+            let albums = s.spawn(|| self.pages(&format!("/users/{id}/albums")).map(|v| v.iter().filter_map(|o| self.item(o)).collect::<Vec<_>>()));
+            let playlists = s.spawn(|| {
+                self.pages(&format!("/users/{id}/playlists_without_albums")).map(|v| v.iter().filter_map(|o| self.item(o)).collect::<Vec<_>>())
+            });
+            let subscribed = token && self.call("GET", &format!("/me/followings/{id}"), &[]).is_ok_and(|r| (200..300).contains(&r.status()));
+            (
+                u.join().unwrap_or(Err(Error::Unreachable)),
+                top.join().unwrap_or(Err(Error::Unreachable)),
+                albums.join().unwrap_or(Err(Error::Unreachable)),
+                playlists.join().unwrap_or(Err(Error::Unreachable)),
+                subscribed,
+            )
+        });
+        let u = u?;
+        let sections = [("Top songs", top?), ("Albums", albums?), ("Playlists", playlists?)];
         Ok(Page {
             item: self.item(&u).ok_or_else(|| bad("SoundCloud returned no user"))?,
             description: str_of(&u, "description"),
@@ -448,6 +470,57 @@ impl Source for SoundCloud {
         Some(self)
     }
 
+    /// Fast release list: albums & artist playlists without N+1 set fetches, plus loose tracks already populated as singles.
+    fn releases(&self, artist: &str) -> Result<Vec<Page>> {
+        let (user, albums, playlists, tracks) = std::thread::scope(|s| {
+            let user = s.spawn(|| self.get(&format!("/users/{artist}")));
+            let albums = s.spawn(|| self.pages(&format!("/users/{artist}/albums")));
+            let playlists = s.spawn(|| self.pages(&format!("/users/{artist}/playlists_without_albums")));
+            let tracks = s.spawn(|| self.pages(&format!("/users/{artist}/tracks")));
+            (
+                user.join().unwrap_or(Err(Error::Unreachable)),
+                albums.join().unwrap_or(Err(Error::Unreachable)),
+                playlists.join().unwrap_or(Err(Error::Unreachable)),
+                tracks.join().unwrap_or(Err(Error::Unreachable)),
+            )
+        });
+        let name = str_of(&user?, "username");
+        let dated = |o: &Value| {
+            let year = str_of(o, "release_date").or_else(|| str_of(o, "created_at")).map(|d| d.chars().take(4).collect());
+            let parts: Vec<String> = name.clone().into_iter().chain(year).collect();
+            Some(parts.join(" · "))
+        };
+        let mut seen = HashSet::new();
+        let mut listed = albums?;
+        listed.extend(playlists?);
+        listed.retain(|s| id_of(s).is_some_and(|id| seen.insert(id)));
+        let mut in_sets = HashSet::new();
+        let mut out = vec![];
+        for s in &listed {
+            for t in list(&s["tracks"]) {
+                if let Some(tid) = id_of(t) {
+                    in_sets.insert(tid);
+                }
+            }
+            if let Some(mut item) = self.item(s) {
+                item.kind = ItemKind::Album;
+                item.subtitle = dated(s);
+                item.release_kind = Some("Album".into());
+                out.push(Page { item, ..Default::default() });
+            }
+        }
+        for t in tracks? {
+            if id_of(&t).is_some_and(|id| !in_sets.contains(&id)) {
+                if let Some(mut p) = self.single(&t) {
+                    p.item.subtitle = dated(&t);
+                    out.push(p);
+                }
+            }
+        }
+        out.sort_by_key(|p| std::cmp::Reverse(year(p)));
+        Ok(out)
+    }
+
     /// Every album, the artist's own playlists and every upload that is in neither (shown as one-track "singles"),
     /// newest first.
     fn discography(&self, artist: &str) -> Result<Vec<Page>> {
@@ -490,10 +563,9 @@ impl Source for SoundCloud {
 }
 
 impl Library for SoundCloud {
-    /// ponytail: first page only (limit 200); follow next_href if libraries get bigger.
     fn saved(&self, kind: ItemKind) -> Result<Vec<Item>> {
         let me = self.me()?;
-        let page = |path: &str| Ok::<_, Error>(self.items(&self.get_with(&format!("/users/{me}/{path}"), &[("limit", "200")])?));
+        let page = |path: &str| Ok::<_, Error>(self.pages(&format!("/users/{me}/{path}"))?.iter().filter_map(|o| self.item(o)).collect::<Vec<_>>());
         let liked_sets = |of: ItemKind| Ok::<_, Error>(page("playlist_likes")?.into_iter().filter(move |i| i.kind == of));
         let mut all = match kind {
             ItemKind::Song => page("track_likes")?,

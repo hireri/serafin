@@ -150,6 +150,8 @@ pub struct Item {
     /// Library items of a source that is off or can't be reached are still listed, from the last time; `reason` says why.
     pub unavailable: bool,
     pub reason: Option<String>,
+    /// Albums/releases only: "Album", "Single", "EP", or "Compilation" when known from the source.
+    pub release_kind: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

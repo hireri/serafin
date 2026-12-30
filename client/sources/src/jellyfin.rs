@@ -218,6 +218,30 @@ impl Jellyfin {
         })
     }
 
+    /// Pages a Jellyfin list endpoint via `StartIndex` and `Limit` until all items are read (capped at `max_items`).
+    fn paged(&self, path: &str, params: &[(&str, &str)], page_size: usize, max_items: usize) -> Result<Vec<Value>> {
+        let mut out = vec![];
+        let limit = page_size.to_string();
+        while out.len() < max_items {
+            let start = out.len().to_string();
+            let mut all = params.to_vec();
+            all.push(("StartIndex", &start));
+            all.push(("Limit", &limit));
+            let mut v = self.call("GET", path, &all, None)?;
+            let total = v["TotalRecordCount"].as_u64().map(|n| n as usize);
+            let batch = match if v.is_array() { v.take() } else { v["Items"].take() } {
+                Value::Array(a) => a,
+                _ => vec![],
+            };
+            let n = batch.len();
+            out.extend(batch);
+            if n < page_size || total.is_some_and(|t| out.len() >= t) {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
     /// Items anywhere in the user's library.
     fn find(&self, params: &[(&str, &str)]) -> Result<Vec<Value>> {
         let user = self.uid()?;
@@ -492,14 +516,18 @@ impl Source for Jellyfin {
 }
 
 impl Library for Jellyfin {
-    // ponytail: fixed caps, no paging; libraries beyond the cap are truncated until the client pages
     fn saved(&self, kind: ItemKind) -> Result<Vec<Item>> {
-        let sorted = |extra: &[(&str, &str)]| self.find(&[&[("SortBy", "SortName")], extra].concat());
+        let user = self.uid()?;
+        let sorted = |extra: &[(&str, &str)]| {
+            let mut params = vec![("userId", user.as_str()), ("Recursive", "true"), ("SortBy", "SortName")];
+            params.extend_from_slice(extra);
+            self.paged("/Items", &params, 500, 10_000)
+        };
         let l = match kind {
-            ItemKind::Song => sorted(&[("IncludeItemTypes", "Audio"), ("Filters", "IsFavorite"), ("Limit", "1000")])?,
-            ItemKind::Album => sorted(&[("IncludeItemTypes", "MusicAlbum"), ("Limit", "500")])?,
-            ItemKind::Artist => self.list("/Artists/AlbumArtists", &[("userId", &self.uid()?), ("SortBy", "SortName"), ("Limit", "500")])?,
-            ItemKind::Playlist => sorted(&[("IncludeItemTypes", "Playlist"), ("Limit", "200"), ("Fields", "CanDelete")])?,
+            ItemKind::Song => sorted(&[("IncludeItemTypes", "Audio"), ("Filters", "IsFavorite")])?,
+            ItemKind::Album => sorted(&[("IncludeItemTypes", "MusicAlbum")])?,
+            ItemKind::Artist => self.paged("/Artists/AlbumArtists", &[("userId", user.as_str()), ("SortBy", "SortName")], 500, 10_000)?,
+            ItemKind::Playlist => sorted(&[("IncludeItemTypes", "Playlist"), ("Fields", "CanDelete")])?,
             _ => return Ok(vec![]),
         };
         let mut items = self.items(&l);
@@ -591,9 +619,13 @@ impl Radio for Jellyfin {
 impl Lyrics for Jellyfin {
     fn lyrics(&self, id: &str, _cover: Option<&str>) -> Option<String> {
         let o = self.call("GET", &format!("/Audio/{}/Lyrics", enc(id)), &[], None).ok()?;
-        let lines: Vec<String> = list(&o["Lyrics"])
+        let items = o["Lyrics"].as_array()?;
+        // Unsynced Jellyfin lyrics often carry `Start: 0` on every line; emitting `[00:00.00]` would lock synced view to the last line.
+        let synced = o["Metadata"]["IsSynced"].as_bool().unwrap_or_else(|| items.iter().any(|l| l["Start"].as_u64().is_some_and(|t| t > 0)));
+        let lines: Vec<String> = items
+            .iter()
             .map(|l| {
-                let at = l["Start"].as_u64().map(|t| format!("[{}]", timestamp(t / 10_000))).unwrap_or_default();
+                let at = l["Start"].as_u64().filter(|_| synced).map(|t| format!("[{}]", timestamp(t / 10_000))).unwrap_or_default();
                 at + l["Text"].as_str().unwrap_or_default()
             })
             .collect();

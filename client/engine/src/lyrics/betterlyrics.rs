@@ -218,7 +218,7 @@ fn to_lrc(lines: &[Line]) -> String {
 /// `h:mm:ss.s`, `mm:ss.s`, or a number with an optional `ms`, `s`, `m` or `h`.
 fn parse_time(time: &str) -> f64 {
     let t = time.trim();
-    let num = |s: &str| s.parse::<f64>().unwrap_or(0.0);
+    let num = |s: &str| s.replace(',', ".").parse::<f64>().unwrap_or(0.0);
     let int = |s: &str| s.parse::<i32>().map_or(0.0, f64::from);
     if let Some((a, rest)) = t.split_once(':') {
         return match rest.rsplit_once(':') {

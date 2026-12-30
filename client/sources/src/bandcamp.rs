@@ -177,14 +177,17 @@ impl Bandcamp {
     fn album(&self, id: &str) -> Result<Page> {
         let url = dec(id)?;
         let d = self.tralbum(&url)?;
-        let title = str_of(&d["current"], "title").ok_or_else(|| Error::Server("Bandcamp page has no title".into()))?;
+        let title = str_of(&d["current"], "title")
+            .or_else(|| str_of(&d["trackinfo"][0], "title"))
+            .ok_or_else(|| Error::Server("Bandcamp page has no title".into()))?;
         let artist = str_of(&d, "artist");
         let root = origin(&url);
         let thumbnail = art(&d);
         let tracks = list(&d["trackinfo"])
             .filter_map(|t| {
+                let track_id = t["title_link"].as_str().map(|l| enc(&format!("{root}{l}"))).unwrap_or_else(|| id.to_string());
                 Some(Track {
-                    id: enc(&format!("{root}{}", t["title_link"].as_str()?)),
+                    id: track_id,
                     title: str_of(t, "title")?,
                     artists: str_of(t, "artist").or_else(|| artist.clone()).into_iter().collect(),
                     album: Some(title.clone()),
@@ -258,6 +261,24 @@ impl Source for Bandcamp {
             ItemKind::Artist => self.artist(id),
             _ => Err(Error::Unsupported),
         }
+    }
+
+    /// Bandcamp artists list both albums and standalone tracks in their music grid; include both in releases.
+    fn releases(&self, artist: &str) -> Result<Vec<Page>> {
+        let mut seen = std::collections::HashSet::new();
+        Ok(self
+            .artist(artist)?
+            .sections
+            .into_iter()
+            .flat_map(|s| s.items)
+            .filter(|i| matches!(i.kind, ItemKind::Album | ItemKind::Song) && seen.insert(i.id.clone()))
+            .map(|mut item| {
+                let kind = if item.kind == ItemKind::Song { "Single" } else { "Album" };
+                item.kind = ItemKind::Album;
+                item.release_kind = Some(kind.into());
+                Page { item, ..Default::default() }
+            })
+            .collect())
     }
 
     fn stream(&self, id: &str) -> Result<Playback> {

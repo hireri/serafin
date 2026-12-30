@@ -206,6 +206,9 @@ impl Source for YouTube {
     fn page(&self, kind: ItemKind, id: &str) -> Result<Page> {
         pages::page(self, kind, id)
     }
+    fn releases(&self, artist: &str) -> Result<Vec<Page>> {
+        pages::releases(self, artist)
+    }
     fn stream(&self, id: &str) -> Result<Playback> {
         (self.resolve)(id)
     }

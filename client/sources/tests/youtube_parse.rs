@@ -16,6 +16,8 @@ fn rows_and_cards() {
             column(json!([{"text": "Song"}, {"text": " • "}, linked("Band", "UC1", "MUSIC_PAGE_TYPE_ARTIST"), {"text": " • "}, linked("LP", "MPREb_1", "MUSIC_PAGE_TYPE_ALBUM"), {"text": " • "}, {"text": "3:07"}])),
         ],
         "badges": [{"musicInlineBadgeRenderer": {"icon": {"iconType": "MUSIC_EXPLICIT_BADGE"}}}],
+        "menu": {"menuRenderer": {"items": [{"navigationEndpoint": {"watchEndpoint": {"musicVideoType": "MUSIC_VIDEO_TYPE_OMV"}}}]}},
+        "overlay": {"musicItemThumbnailOverlayRenderer": {"content": {"musicPlayButtonRenderer": {"playNavigationEndpoint": {"watchEndpoint": {"musicVideoType": "MUSIC_VIDEO_TYPE_ATV"}}}}}},
     }}, {"musicTwoRowItemRenderer": {
         "title": {"runs": [{"text": "LP"}]},
         "subtitle": {"runs": [{"text": "Album"}, {"text": " • "}, {"text": "2024"}]},
@@ -29,7 +31,7 @@ fn rows_and_cards() {
     let items = parse::items(&reply, "yt");
     let (song, album, episode) = (&items[0], &items[1], &items[2]);
     assert_eq!((episode.kind, episode.id.as_str(), episode.video), (ItemKind::Song, "v2", false));
-    assert_eq!((song.id.as_str(), song.subtitle.as_deref(), song.album_id.as_deref(), song.duration_sec, song.explicit), ("v1", Some("Band"), Some("MPREb_1"), Some(187), true));
+    assert_eq!((song.id.as_str(), song.subtitle.as_deref(), song.album_id.as_deref(), song.duration_sec, song.explicit, song.video), ("v1", Some("Band"), Some("MPREb_1"), Some(187), true, false));
     assert_eq!((album.kind, album.id.as_str(), album.subtitle.as_deref(), album.thumbnail.as_deref()), (ItemKind::Album, "MPREb_1", Some("Album • 2024"), Some("big")));
     assert_eq!(parse::duration("1:02:03"), Some(3723));
 }

@@ -146,6 +146,13 @@ pub fn video_id(renderer: &Value) -> Option<&str> {
         .or_else(|| column(renderer, 0)["runs"][0]["navigationEndpoint"]["watchEndpoint"]["videoId"].as_str())
 }
 
+fn music_video_type(renderer: &Value) -> Option<&str> {
+    // Only the item's own play endpoints count; `menu` sorts before `overlay` and may name other types.
+    [&renderer["overlay"], &renderer["thumbnailOverlay"], &renderer["navigationEndpoint"], column(renderer, 0), &renderer["title"]]
+        .into_iter()
+        .find_map(|v| find(v, "musicVideoType").and_then(Value::as_str))
+}
+
 /// A song from a `musicResponsiveListItemRenderer` (a list row) or a `musicTwoRowItemRenderer` (a card).
 pub fn track(renderer: &Value, source: &str) -> Option<Track> {
     let id = video_id(renderer)?.to_string();
@@ -167,7 +174,7 @@ pub fn track(renderer: &Value, source: &str) -> Option<Track> {
         duration_sec: d.duration_sec,
         thumbnail: thumbnail(renderer).map(full_frame),
         explicit: explicit(renderer),
-        video: find(renderer, "musicVideoType").and_then(Value::as_str).is_some_and(|t| !["MUSIC_VIDEO_TYPE_ATV", "MUSIC_VIDEO_TYPE_PODCAST_EPISODE"].contains(&t)),
+        video: music_video_type(renderer).is_some_and(|t| !["MUSIC_VIDEO_TYPE_ATV", "MUSIC_VIDEO_TYPE_PODCAST_EPISODE"].contains(&t)),
         source: source.into(),
         ..Default::default()
     })

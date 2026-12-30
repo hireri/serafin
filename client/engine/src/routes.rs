@@ -210,6 +210,11 @@ impl Engine {
                 let (live, id) = self.registry.of(id)?;
                 self.stream(&live, &id)
             }
+            ("GET", ["music", "releases", id]) => {
+                let (live, id) = self.registry.of(id)?;
+                let pages = live.source.releases(&id).map_err(say)?;
+                out(pages.into_iter().map(|p| self.page(Page { sections: vec![], ..p }, &live.id)).collect::<Vec<_>>())
+            }
             ("GET", ["music", "discography", id]) => {
                 let (live, id) = self.registry.of(id)?;
                 let pages = live.source.discography(&id).map_err(say)?;
@@ -253,7 +258,7 @@ impl Engine {
                 let known: Vec<_> = self.registry.configs()?.into_iter().map(|c| (c.id, c.kind)).collect();
                 let mut plays = self.plays.all();
                 plays.iter_mut().for_each(|p| ns::adopt(&mut p.track, &known));
-                out(plays)
+                out(crate::playlog::dedup(plays))
             }
             ("POST", ["history", "plays"]) => {
                 let mut track: Track = read(body)?;
@@ -265,7 +270,20 @@ impl Engine {
                 }
                 NONE
             }
-            ("POST", ["history", "import"]) => Ok(json!({ "added": self.plays.import(read(body)?)? })),
+            ("POST", ["history", "import"]) => {
+                let known: Vec<_> = self.registry.configs()?.into_iter().map(|c| (c.id, c.kind)).collect();
+                let mut plays: Vec<crate::playlog::Entry> = read(body)?;
+                plays.iter_mut().for_each(|p| ns::adopt(&mut p.track, &known));
+                Ok(json!({ "added": self.plays.import(plays)? }))
+            }
+            ("DELETE", ["history", "plays"]) => {
+                self.plays.clear(q("before").parse().map_err(say)?)?;
+                NONE
+            }
+            ("DELETE", ["cache", "matches"]) => {
+                self.matches.clear()?;
+                NONE
+            }
 
             ("GET", ["youtube", "match"]) => {
                 let want = Wanted { title: q("title"), artist: q("artist"), seconds: q("duration").parse().ok(), album: Some(q("album")).filter(|a| !a.is_empty()), no: q("no").parse().ok() };

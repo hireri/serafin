@@ -265,7 +265,14 @@ pub fn lyrics_from_lrc(provider: &str, lrc: &str, romaji: bool) -> Lyrics {
 }
 
 fn stamp(tag: &str) -> Option<f32> {
-    tag.split_once(':').and_then(|(m, s)| Some(m.parse::<f32>().ok()? * 60. + s.parse::<f32>().ok()?))
+    let (a, rest) = tag.trim().split_once(':')?;
+    let val = match rest.rsplit_once(':') {
+        // `[mm:ss:xx]`, as some files have it; hours come with a fraction.
+        Some((b, c)) if !c.contains(['.', ',']) => a.parse::<f32>().ok()? * 60. + b.parse::<f32>().ok()? + c.parse::<f32>().ok()? / 100.,
+        Some((b, c)) => a.parse::<f32>().ok()? * 3600. + b.parse::<f32>().ok()? * 60. + c.replace(',', ".").parse::<f32>().ok()?,
+        None => a.parse::<f32>().ok()? * 60. + rest.replace(',', ".").parse::<f32>().ok()?,
+    };
+    (val.is_finite() && val >= 0.).then_some(val)
 }
 
 fn agent_id(id: &str) -> u8 {
@@ -289,24 +296,33 @@ fn voice_tags(mut rest: &str) -> (&str, Voice) {
     }
 }
 
-/// LRC (`[mm:ss.xx]text`, several stamps per line allowed, `<..>` word tags dropped) or plain text, with the voice of each line.
+/// LRC (`[mm:ss.xx]text`, several stamps per line allowed, `<..>` word tags parsed) or plain text, with the voice of each line.
 fn parse_lrc(lrc: &str) -> (Vec<(f32, String)>, Vec<Voice>, Vec<Vec<Word>>, bool) {
-    let mut out: Vec<Entry> = vec![];
-    let mut synced = false;
+    struct Parsed {
+        start: f32,
+        text: String,
+        voice: Voice,
+        words: Raw,
+        timed: bool,
+        end: Option<f32>,
+    }
+    let mut parsed: Vec<Parsed> = vec![];
     for raw in lrc.lines() {
         let (mut rest, mut stamps) = (raw.trim(), vec![]);
-        // A word-timed line (`<word:start:end|..>`) ends where its last word does: a bare stamp there, so a long silence
-        // before the next line becomes a break like an LRC one.
+        // A word-timed block (`<word:start:end|..>`) belongs to the lyric line immediately before it.
         if let Some(words) = rest.strip_prefix('<').and_then(|r| r.strip_suffix('>')) {
-            let raw: Raw = words.split('|').filter_map(|w| {
-                let mut p = w.rsplitn(3, ':');
-                let (e, s) = (p.next()?.parse().ok()?, p.next()?.parse().ok()?);
-                Some((p.next()?.to_string(), s, e))
-            }).collect();
-            if let Some(l) = out.last_mut().filter(|l| !l.1.is_empty() && l.3.is_empty()) {
-                l.3 = raw;
+            let raw: Raw = words
+                .split('|')
+                .filter_map(|w| {
+                    let mut p = w.rsplitn(3, ':');
+                    let (e, s): (f32, f32) = (p.next()?.parse().ok()?, p.next()?.parse().ok()?);
+                    (s.is_finite() && e.is_finite()).then(|| (p.next().unwrap_or_default().to_string(), s, e))
+                })
+                .collect();
+            if let Some(l) = parsed.last_mut().filter(|l| !l.text.is_empty() && l.words.is_empty()) {
+                l.end = raw.iter().filter(|(_, s, e)| e >= s).map(|(_, _, e)| *e).reduce(f32::max);
+                l.words = raw;
             }
-            out.extend(words.rsplit(':').next().and_then(|e| e.parse::<f32>().ok()).map(|end| (end, String::new(), Voice::default(), vec![])));
             continue;
         }
         // Paxsenix's `[bg: <mm:ss.xx>word..]` line is timed by its first word tag.
@@ -316,10 +332,17 @@ fn parse_lrc(lrc: &str) -> (Vec<(f32, String)>, Vec<Voice>, Vec<Vec<Word>>, bool
             stamps.extend(rest.strip_prefix('<').and_then(|r| r.split_once('>')).and_then(|(t, _)| stamp(t)));
         }
         while let Some((tag, after)) = rest.strip_prefix('[').and_then(|r| r.split_once(']')) {
-            let stamp = stamp(tag);
-            // Metadata tags like [ar:..] carry no lyric text.
-            rest = if stamp.is_some() { after } else { "" };
-            stamps.extend(stamp);
+            if let Some(s) = stamp(tag) {
+                rest = after;
+                stamps.push(s);
+            } else if stamps.is_empty() {
+                // Metadata tags like [ar:..] at the start of an untimed line carry no lyric text.
+                rest = "";
+                break;
+            } else {
+                // After a timestamp, `[Chorus]` / `[All]` etc. is lyric text, not a metadata header.
+                break;
+            }
         }
         let (rest, mut voice) = if stamps.is_empty() { (rest, Voice::default()) } else { voice_tags(rest) };
         voice.bg |= bg_line.is_some();
@@ -351,27 +374,69 @@ fn parse_lrc(lrc: &str) -> (Vec<(f32, String)>, Vec<Voice>, Vec<Vec<Word>>, bool
         }
         let text = text.to_string();
         if stamps.is_empty() {
-            out.push((0., text, voice, vec![]));
+            parsed.push(Parsed { start: 0., text, voice, words: vec![], timed: false, end: None });
         } else {
-            synced = true;
-            out.extend(stamps.into_iter().map(|s| (s, text.clone(), voice, inline.clone())));
+            parsed.extend(stamps.into_iter().map(|s| Parsed { start: s, text: text.clone(), voice, words: inline.clone(), timed: true, end: None }));
         }
     }
+
+    // Lyrics are only genuinely synced if most non-empty lines carry timestamps and (for multi-line lyrics)
+    // they aren't all stuck at the exact same timestamp (e.g. `[00:00.00]` on every line from unsynced sources).
+    let non_empty = parsed.iter().filter(|l| !l.text.is_empty()).count();
+    let timed_non_empty = parsed.iter().filter(|l| l.timed && !l.text.is_empty()).count();
+    let first_t = parsed.iter().find(|l| l.timed && !l.text.is_empty()).map(|l| l.start);
+    let has_progression = non_empty <= 1 || first_t.is_some_and(|t0| parsed.iter().any(|l| l.timed && !l.text.is_empty() && (l.start - t0).abs() > 1e-3));
+    let synced = timed_non_empty > 0 && timed_non_empty * 2 >= non_empty && has_progression;
+
+    let mut out: Vec<Entry> = vec![];
     if synced {
-        out.sort_by(|a, b| a.0.total_cmp(&b.0));
-        // A bare timestamp marks an instrumental break (BitChord's `withInstrumentalGaps`): breaks under 4s, repeated ones and
-        // ones with no line after them are dropped, and a long run-up before the first line gets its own.
-        let all = std::mem::take(&mut out);
-        for (i, (s, t, v, w)) in all.iter().enumerate() {
-            let gap = t.is_empty() && all.get(i + 1).is_some_and(|n| n.0 - s >= 4.) && out.last().is_some_and(|l: &Entry| !l.1.is_empty());
-            if !t.is_empty() || gap {
-                // The last inline word has no tag after it: it ends with the line.
-                let end = all.get(i + 1).map_or(s + 1., |n| n.0);
-                out.push((*s, t.clone(), *v, w.iter().map(|(x, a, b)| (x.clone(), *a, if b.is_nan() { end } else { *b })).collect()));
+        // Drop untimed lines in a synced track (metadata remnants / blank lines) before sorting.
+        parsed.retain(|l| l.timed);
+        parsed.sort_by(|a, b| a.start.total_cmp(&b.start));
+
+        // Fill inline `<mm:ss.xx>` last-word NaN end times from the next entry strictly after that word's start.
+        for i in 0..parsed.len() {
+            if let Some(last_start) = parsed[i].words.last().filter(|w| w.2.is_nan()).map(|w| w.1) {
+                let end = parsed[i + 1..].iter().find(|n| !n.voice.bg && n.start > last_start).map_or(last_start + 1., |n| n.start);
+                for w in &mut parsed[i].words {
+                    if w.2.is_nan() {
+                        w.2 = end;
+                    }
+                }
+            }
+        }
+
+        // Insert instrumental breaks (empty lines) only during genuine >= 4s silences where NO earlier
+        // word-timed line (main or bg) is still singing, and a sung non-bg line follows.
+        let mut covered_until: f32 = 0.;
+        for i in 0..parsed.len() {
+            let next_lyric = parsed[i + 1..].iter().find(|n| !n.text.is_empty()).map(|n| n.start);
+            let has_next_main = parsed[i + 1..].iter().any(|n| !n.text.is_empty() && !n.voice.bg);
+            if !parsed[i].text.is_empty() {
+                covered_until = covered_until.max(parsed[i].start);
+                if let Some(end) = parsed[i].end {
+                    covered_until = covered_until.max(end);
+                }
+                out.push((parsed[i].start, parsed[i].text.clone(), parsed[i].voice, parsed[i].words.clone()));
+                if parsed[i].end.is_some() && has_next_main && next_lyric.is_some_and(|nt| nt - covered_until >= 4.) && out.last().is_some_and(|l| !l.1.is_empty()) {
+                    out.push((covered_until, String::new(), Voice::default(), vec![]));
+                }
+            } else {
+                // Explicit bare LRC timestamp (`[mm:ss.xx]`): valid break only if nothing is still singing past it.
+                let s = parsed[i].start;
+                if s >= covered_until && has_next_main && next_lyric.is_some_and(|nt| nt - s >= 4.) && out.last().is_some_and(|l| !l.1.is_empty()) {
+                    out.push((s, String::new(), Voice::default(), vec![]));
+                }
             }
         }
         if out.first().is_some_and(|l| l.0 >= 4. && !l.1.is_empty()) {
             out.insert(0, (0., String::new(), Voice::default(), vec![]));
+        }
+    } else {
+        for l in parsed {
+            if !l.text.is_empty() {
+                out.push((0., l.text, Voice::default(), vec![]));
+            }
         }
     }
     let mut lead = 0;
@@ -650,6 +715,43 @@ mod tests {
         let (lines, _, _, _) = super::parse_lrc("[00:01.00]one\n<one:1.0:2.5>\n[00:04.00]two\n<two:4.0:5.0>\n[00:20.00]three\n<three:20.0:21.0>");
         let got: Vec<_> = lines.iter().map(|l| (l.0, l.1.as_str())).collect();
         assert_eq!(got, [(1., "one"), (4., "two"), (5., ""), (20., "three")]);
+    }
+
+    #[test]
+    fn overlapping_lines_and_bg_do_not_inject_mid_line_breaks() {
+        // Main line sings 10..18 while its nested bg finishes at 12.5; next line starts at 19.
+        let (lines, _, _, synced) = super::parse_lrc(
+            "[00:10.00]hold long\n<hold:10.0:12.0|long:12.0:18.0>\n[00:10.00]{bg}(ooh)\n<(ooh):10.5:12.5>\n[00:19.00]next\n<next:19.0:20.0>\n[00:35.00]",
+        );
+        assert!(synced);
+        let got: Vec<_> = lines.iter().map(|l| (l.0, l.1.as_str())).collect();
+        // Intro break at 0, then NO break at 12.5 during `hold long` and NO trailing break at 20.0 before bare [00:35.00].
+        assert_eq!(got, [(0., ""), (10., "hold long"), (10., "ooh"), (19., "next")]);
+
+        // Overlapping duet: line 1 ends at 14 while line 2 sings 12..20, line 3 starts at 21 -> no break at 14.
+        let (lines, _, _, _) = super::parse_lrc(
+            "[00:10.00]first\n<first:10.0:14.0>\n[00:12.00]second\n<second:12.0:20.0>\n[00:21.00]third\n<third:21.0:22.0>",
+        );
+        let got: Vec<_> = lines.iter().map(|l| (l.0, l.1.as_str())).collect();
+        assert_eq!(got, [(0., ""), (10., "first"), (12., "second"), (21., "third")]);
+
+        // Bracketed text after a timestamp must stay lyric text instead of turning into a bare break.
+        let (lines, _, _, _) = super::parse_lrc("[00:01.00][All] sing\n[00:08.00]more");
+        let got: Vec<_> = lines.iter().map(|l| (l.0, l.1.as_str())).collect();
+        assert_eq!(got, [(1., "[All] sing"), (8., "more")]);
+    }
+
+    #[test]
+    fn stamps_with_three_parts() {
+        assert_eq!(super::stamp("00:12:50"), Some(12.5));
+        assert_eq!(super::stamp("1:02:03.5"), Some(3723.5));
+    }
+
+    #[test]
+    fn all_zero_timestamps_fall_back_to_unsynced() {
+        let (lines, _, _, synced) = super::parse_lrc("[00:00.00]line one\n[00:00.00]line two\n[00:00.00]line three");
+        assert!(!synced);
+        assert_eq!(lines.len(), 3);
     }
 
     #[test]

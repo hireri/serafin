@@ -167,6 +167,47 @@ fn artist_page_has_sections_the_full_discography_and_follow_state() {
 }
 
 #[test]
+fn artist_discography_pages_past_fifty_and_playlist_fetches_once() {
+    let (seen, options) = server(|r| {
+        if r.path == "/collection/v2/contains" {
+            return (200, "\u{8}\u{0}".into());
+        }
+        let v = r.json();
+        let dated = |id: &str, iso: &str, kind: &str| {
+            json!({"releases": {"items": [{"uri": format!("spotify:album:{id}"), "name": id, "type": kind, "date": {"isoString": iso}}]}})
+        };
+        match v["operationName"].as_str().unwrap() {
+            "queryArtistOverview" => data(json!({"artistUnion": {"profile": {"name": "A"},
+                "discography": {"albums": {"totalCount": 3, "items": [dated("feb", "2024-02-01T00:00:00Z", "ALBUM")]}}}})),
+            "queryArtistDiscographyAll" => match v["variables"]["offset"].as_u64().unwrap() {
+                0 => data(json!({"artistUnion": {"discography": {"all": {"totalCount": 3, "items": [
+                    dated("nov", "2024-11-01T00:00:00Z", "ALBUM"),
+                    dated("feb", "2024-02-01T00:00:00Z", "ALBUM"),
+                ]}}}})),
+                _ => data(json!({"artistUnion": {"discography": {"all": {"totalCount": 3, "items": [
+                    dated("old", "2020-05-01T00:00:00Z", "EP"),
+                ]}}}})),
+            },
+            "fetchPlaylist" => data(json!({"playlistV2": {"name": "Mix",
+                "content": {"totalCount": 1, "items": [{"itemV2": {"data": track()}}]}}})),
+            _ => (500, String::new()),
+        }
+    });
+    let spotify = open(&options);
+    let page = spotify.page(ItemKind::Artist, "a1").unwrap();
+    assert_eq!(ids(&page.sections[0].items), ["nov", "feb"]);
+    assert_eq!(page.sections[0].items[0].release_kind.as_deref(), Some("Album"));
+    assert_eq!(ids(&page.sections[1].items), ["old"]);
+    assert_eq!(page.sections[1].items[0].release_kind.as_deref(), Some("EP"));
+
+    seen.lock().unwrap().clear();
+    let pl = spotify.page(ItemKind::Playlist, "p1").unwrap();
+    assert_eq!((pl.item.title.as_str(), pl.tracks.len()), ("Mix", 1));
+    let fetches = seen.lock().unwrap().iter().filter(|r| r.json()["operationName"] == "fetchPlaylist").count();
+    assert_eq!(fetches, 1, "playlist header and first track page share one request");
+}
+
+#[test]
 fn playlists_liked_songs_and_home() {
     let (_, options) = server(|r| {
         let v = r.json();

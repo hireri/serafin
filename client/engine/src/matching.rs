@@ -245,6 +245,14 @@ impl Matches {
         (e.rules == RULES && (e.track.is_some() || now_ms().saturating_sub(e.at) < MISS_MS)).then(|| e.track.clone())
     }
 
+    pub fn clear(&self) -> crate::Result<()> {
+        self.entries.held().entries.clear();
+        match std::fs::remove_file(&self.file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("Can't clear match cache: {e}")),
+            _ => Ok(()),
+        }
+    }
+
     pub fn put(self: &Arc<Self>, key: String, track: Option<Track>) {
         self.entries.held().entries.insert(key, Entry { rules: RULES, track, at: now_ms() });
         // Matches come in bursts, so one save covers a couple of seconds of them.

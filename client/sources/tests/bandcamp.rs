@@ -125,6 +125,14 @@ fn artist_page_lists_releases() {
     assert_eq!((items[0].title.as_str(), items[0].id.clone()), ("LP", id(&format!("{base}/album/lp"))));
     assert_eq!(p.item.thumbnail.as_deref(), Some("https://f4.bcbits.com/img/a6_10.jpg"));
     assert_eq!(items[1].thumbnail.as_deref(), Some("https://f4.bcbits.com/img/a5_10.jpg"));
+
+    let rels = s.releases(&id(&base)).unwrap();
+    assert_eq!(
+        rels.iter().map(|r| (r.item.title.as_str(), r.item.release_kind.as_deref())).collect::<Vec<_>>(),
+        [("LP", Some("Album")), ("Song", Some("Single"))]
+    );
+    let single = s.page(ItemKind::Album, &rels[1].item.id).unwrap();
+    assert_eq!(single.tracks.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), ["Song"]);
 }
 
 #[test]

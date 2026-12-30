@@ -78,31 +78,105 @@ pub trait Source: Send + Sync {
         None
     }
 
+    /// Every release on the artist's page, newest first, without fetching each album's tracklist. Sources whose
+    /// releases include standalone tracks (e.g. SoundCloud, Bandcamp) or can skip non-release shelves override this.
+    fn releases(&self, artist: &str) -> Result<Vec<Page>> {
+        Ok(releases_from_sections(self.page(ItemKind::Artist, artist)?.sections))
+    }
+
     /// Every release on the artist's page with its tracks, newest first. "Appears on" and "Featured on" shelves are
     /// someone else's releases, so they are left out.
     fn discography(&self, artist: &str) -> Result<Vec<Page>> {
-        let mut seen = std::collections::HashSet::new();
-        let ids: Vec<String> = self
-            .page(ItemKind::Artist, artist)?
-            .sections
-            .into_iter()
-            .filter(|s| !["appears", "featured"].iter().any(|w| s.title.to_lowercase().contains(w)))
-            .flat_map(|s| s.items)
-            .filter(|i| i.kind == ItemKind::Album && seen.insert(i.id.clone()))
-            .map(|i| i.id)
-            .collect();
-        let mut out: Vec<Page> = vec![];
-        // Four at a time, so a long discography doesn't flood the server.
-        for chunk in ids.chunks(4) {
+        let releases = self.releases(artist)?;
+        let (mut ready, to_fetch): (Vec<Page>, Vec<String>) = {
+            let mut ready = vec![];
+            let mut ids = vec![];
+            for p in releases {
+                if !p.tracks.is_empty() {
+                    ready.push(p);
+                } else {
+                    ids.push(p.item.id);
+                }
+            }
+            (ready, ids)
+        };
+        if !to_fetch.is_empty() {
+            let next = std::sync::atomic::AtomicUsize::new(0);
+            let workers = to_fetch.len().min(4);
+            let mut fetched = vec![];
+            let mut first_err = None;
             std::thread::scope(|s| {
-                let jobs: Vec<_> = chunk.iter().map(|id| s.spawn(move || self.page(ItemKind::Album, id))).collect();
-                out.extend(jobs.into_iter().filter_map(|j| j.join().ok()?.ok()));
+                let handles: Vec<_> = (0..workers)
+                    .map(|_| {
+                        s.spawn(|| {
+                            let (mut pages, mut err) = (vec![], None);
+                            loop {
+                                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                let Some(id) = to_fetch.get(i) else { break };
+                                match self.page(ItemKind::Album, id) {
+                                    Ok(p) => pages.push((i, p)),
+                                    Err(e) => err = err.or(Some(e)),
+                                }
+                            }
+                            (pages, err)
+                        })
+                    })
+                    .collect();
+                for h in handles {
+                    if let Ok((pages, err)) = h.join() {
+                        fetched.extend(pages);
+                        first_err = first_err.take().or(err);
+                    }
+                }
             });
+            if fetched.is_empty() && ready.is_empty() {
+                if let Some(e) = first_err {
+                    return Err(e);
+                }
+            }
+            fetched.sort_by_key(|(i, _)| *i);
+            ready.extend(fetched.into_iter().map(|(_, p)| p));
         }
         let year = |p: &Page| p.item.subtitle.as_deref().and_then(|s| s.rsplit(" · ").next()?.parse::<u16>().ok());
-        out.sort_by_key(|p| std::cmp::Reverse(year(p)));
-        Ok(out)
+        ready.sort_by_key(|p| std::cmp::Reverse(year(p)));
+        Ok(ready)
     }
+}
+
+/// Extracts an artist's own album/single/EP releases from their page sections, newest first.
+/// Typed shelves ("Albums", "Singles & EPs", "Compilations") are scanned before generic ones ("Popular releases")
+/// so deduplication preserves each release's kind.
+pub(crate) fn releases_from_sections(sections: Vec<Section>) -> Vec<Page> {
+    let mut own: Vec<Section> = sections
+        .into_iter()
+        .filter(|s| !["appears", "featured"].iter().any(|w| s.title.to_lowercase().contains(w)))
+        .collect();
+    own.sort_by_key(|s| s.title.to_lowercase().contains("popular"));
+    let mut seen = std::collections::HashSet::new();
+    let mut out = vec![];
+    for s in own {
+        let lower = s.title.to_lowercase();
+        let hint = if lower.contains("single") || lower.contains(" ep") || lower.ends_with("ep") || lower.contains("eps") {
+            Some("Single")
+        } else if lower.contains("compilation") {
+            Some("Compilation")
+        } else if lower.contains("album") {
+            Some("Album")
+        } else {
+            None
+        };
+        for mut item in s.items {
+            if item.kind == ItemKind::Album && seen.insert(item.id.clone()) {
+                if item.release_kind.is_none() {
+                    item.release_kind = hint.map(str::to_string);
+                }
+                out.push(Page { item, ..Default::default() });
+            }
+        }
+    }
+    let year = |p: &Page| p.item.subtitle.as_deref().and_then(|s| s.rsplit(" · ").next()?.parse::<u16>().ok());
+    out.sort_by_key(|p| std::cmp::Reverse(year(p)));
+    out
 }
 
 pub trait Library {

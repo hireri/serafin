@@ -209,7 +209,8 @@ fn convert(v: &Value) -> Option<String> {
         if text.trim().is_empty() {
             continue;
         }
-        let ms = line["timestamp"].as_u64().unwrap_or(0);
+        let ms_of = |v: &Value| v.as_u64().or_else(|| v.as_f64().filter(|f| f.is_finite() && *f >= 0.0).map(|f| f.round() as u64));
+        let ms = ms_of(&line["timestamp"]).or_else(|| words.first().and_then(|w| ms_of(&w["timestamp"]))).unwrap_or(0);
         let voice = if line["background"] == true {
             "{bg}"
         } else if line["oppositeTurn"] == true {
@@ -218,10 +219,18 @@ fn convert(v: &Value) -> Option<String> {
             "{agent:v1}"
         };
         out += &format!("[{:02}:{:02}.{:02}]{voice}{text}\n", ms / 60000, ms / 1000 % 60, ms % 1000 / 10);
-        let secs = |w: &Value, k: &str| w[k].as_f64().unwrap_or(0.0) / 1000.0;
-        let timed: Vec<String> =
-            words.iter().filter_map(|w| Some(format!("{}:{:?}:{:?}", w["text"].as_str()?, secs(w, "timestamp"), secs(w, "endtime")))).collect();
-        out += &format!("<{}>\n", timed.join("|"));
+        let secs = |w: &Value, k: &str| w[k].as_f64().filter(|f| f.is_finite()).map(|f| f / 1000.0);
+        let timed: Vec<String> = words
+            .iter()
+            .filter_map(|w| {
+                let s = secs(w, "timestamp")?;
+                let e = secs(w, "endtime").unwrap_or(s).max(s);
+                Some(format!("{}:{:?}:{:?}", w["text"].as_str()?, s, e))
+            })
+            .collect();
+        if !timed.is_empty() {
+            out += &format!("<{}>\n", timed.join("|"));
+        }
     }
     Some(out)
 }

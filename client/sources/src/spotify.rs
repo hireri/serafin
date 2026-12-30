@@ -525,9 +525,9 @@ impl Inner {
         })
     }
 
-    fn saved(self: &Arc<Self>, filter: &str) -> Result<Vec<Value>> {
+    fn saved(self: &Arc<Self>, filter: &str, max: usize) -> Result<Vec<Value>> {
         let mut out = vec![];
-        while out.len() < 1_000 {
+        while out.len() < max {
             let data = self.query(
                 "libraryV3",
                 LIBRARY_HASH,
@@ -546,10 +546,10 @@ impl Inner {
         Ok(out)
     }
 
-    /// Liked Songs, then every playlist.
-    fn all_playlists(self: &Arc<Self>) -> Result<Vec<Item>> {
+    /// Liked Songs, then saved playlists (up to `max` raw library entries).
+    fn playlists_up_to(self: &Arc<Self>, max: usize) -> Result<Vec<Item>> {
         let mut out = vec![self.liked_item()];
-        out.extend(self.saved("Playlists")?.iter().filter_map(|row| {
+        out.extend(self.saved("Playlists", max)?.iter().filter_map(|row| {
             let id = row["_uri"].as_str()?.strip_prefix("spotify:playlist:")?;
             let mut item = self.playlist(&row["data"], Some(id))?;
             let owner = row["data"]["ownerV2"]["data"]["username"].as_str();
@@ -557,6 +557,11 @@ impl Inner {
             Some(item)
         }));
         Ok(out)
+    }
+
+    /// Liked Songs, then every playlist.
+    fn all_playlists(self: &Arc<Self>) -> Result<Vec<Item>> {
+        self.playlists_up_to(1_000)
     }
 
     fn liked_item(&self) -> Item {
@@ -622,20 +627,33 @@ impl Inner {
         });
         let overview = overview?;
         let e = &overview["artistUnion"];
-        // The overview stops at ten releases of each kind. ponytail: the newest 50; page further if a long catalogue is cut off.
+        // The overview stops at ten releases of each kind; page through queryArtistDiscographyAll when truncated.
         let truncated = ["albums", "singles", "compilations"].iter().any(|k| {
             let d = &e["discography"][k];
             d["totalCount"].as_u64().unwrap_or(0) > list(&d["items"]).count() as u64
         });
-        let all = truncated
-            .then(|| self.query("queryArtistDiscographyAll", DISCOGRAPHY_HASH, json!({ "uri": uri, "offset": 0, "limit": 50, "order": "DATE_DESC" })).ok())
-            .flatten()
-            .unwrap_or_default();
-        Ok(self.parse_artist(id, e, &all["artistUnion"]["discography"]["all"]["items"], subscribed))
+        let mut all = vec![];
+        if truncated {
+            let mut offset = 0usize;
+            while offset < 500 {
+                let Ok(reply) = self.query("queryArtistDiscographyAll", DISCOGRAPHY_HASH, json!({ "uri": uri, "offset": offset, "limit": 50, "order": "DATE_DESC" })) else {
+                    break;
+                };
+                let disc = &reply["artistUnion"]["discography"]["all"];
+                let page: Vec<Value> = list(&disc["items"]).cloned().collect();
+                let count = page.len();
+                all.extend(page);
+                offset += count;
+                if count == 0 || offset as u64 >= disc["totalCount"].as_u64().unwrap_or(0) {
+                    break;
+                }
+            }
+        }
+        Ok(self.parse_artist(id, e, &all, subscribed))
     }
 
     /// `all` is the full discography's rows, when the overview's lists were cut short.
-    fn parse_artist(&self, id: &str, e: &Value, all: &Value, subscribed: bool) -> Page {
+    fn parse_artist(&self, id: &str, e: &Value, all: &[Value], subscribed: bool) -> Page {
         let name = text(&e["profile"]["name"]).unwrap_or_else(|| "Artist".into());
         let item = Item {
             thumbnail: image(&e["visuals"]["avatarImage"]["sources"]),
@@ -645,28 +663,38 @@ impl Inner {
         let release = |r: &Value, own: bool| -> Option<Item> {
             let album = id_of(r, "album")?;
             let by = if own { name.clone() } else { names(&r["artists"]).join(", ") };
+            let release_kind = r["type"].as_str().and_then(|t| match t {
+                "ALBUM" => Some("Album"),
+                "SINGLE" => Some("Single"),
+                "EP" => Some("EP"),
+                "COMPILATION" => Some("Compilation"),
+                _ => None,
+            }).map(str::to_string);
             Some(Item {
                 subtitle: line(&[Some(by), year(r)]),
                 thumbnail: image(&r["coverArt"]["sources"]),
                 artist_id: if own { Some(id.into()) } else { id_of(&r["artists"]["items"][0], "artist") },
+                release_kind,
                 ..self.item(ItemKind::Album, album, text(&r["name"])?)
             })
         };
         // Discography lists group a release's editions; the first stands for them.
         let own = |key: &str, types: &[&str]| {
-            let rest = list(all).map(|g| &g["releases"]["items"][0]).filter(|r| r["type"].as_str().is_some_and(|t| types.contains(&t)));
+            let rest = all.iter().map(|g| &g["releases"]["items"][0]).filter(|r| r["type"].as_str().is_some_and(|t| types.contains(&t)));
             let mut seen = HashSet::new();
-            let mut out: Vec<Item> = list(&e["discography"][key]["items"])
+            let mut dated: Vec<(String, Item)> = list(&e["discography"][key]["items"])
                 .map(|g| &g["releases"]["items"][0])
                 .chain(rest)
-                .filter_map(|r| release(r, true))
-                .filter(|i| seen.insert(i.id.clone()))
+                .filter_map(|r| {
+                    let item = release(r, true)?;
+                    seen.insert(item.id.clone()).then(|| (date_key(r), item))
+                })
                 .collect();
-            // Newest first once the two lists are joined.
-            if list(all).next().is_some() {
-                out.sort_by_cached_key(|i| std::cmp::Reverse(i.subtitle.as_deref().and_then(|s| s.rsplit(" · ").next()).map(str::to_string)));
+            // Newest first once the two lists are joined, preserving exact date order within a year.
+            if !all.is_empty() {
+                dated.sort_by(|a, b| b.0.cmp(&a.0));
             }
-            out
+            dated.into_iter().map(|(_, i)| i).collect::<Vec<_>>()
         };
         let playlists = |v: &Value| list(v).filter_map(|r| self.playlist(&r["data"], None)).collect::<Vec<_>>();
         let top = list(&e["discography"]["topTracks"]["items"]).filter_map(|r| self.track(&r["track"], None, None)).map(|t| self.song(t)).collect();
@@ -699,18 +727,31 @@ impl Inner {
     }
 
     fn playlist_page(self: &Arc<Self>, id: &str) -> Result<Page> {
-        let item = if id == LIKED_ID {
-            self.liked_item()
-        } else {
-            let uri = format!("spotify:playlist:{id}");
-            let data = self.query("fetchPlaylist", PLAYLIST_HASH, json!({ "uri": uri, "offset": 0, "limit": 1, "enableWatchFeedEntrypoint": false }))?;
-            let header = &data["playlistV2"];
-            match self.playlist(header, Some(id)) {
-                Some(p) => Item { author: p.subtitle.clone(), author_avatar: image(&header["ownerV2"]["data"]["avatar"]["sources"]), ..p },
-                None => self.item(ItemKind::Playlist, id.into(), "Spotify playlist".into()),
-            }
+        if id == LIKED_ID {
+            return Ok(Page { item: self.liked_item(), tracks: self.tracks(id)?, ..Default::default() });
+        }
+        let uri = format!("spotify:playlist:{id}");
+        let first = self.query("fetchPlaylist", PLAYLIST_HASH, json!({ "uri": uri, "offset": 0, "limit": 100, "enableWatchFeedEntrypoint": false }))?;
+        let header = &first["playlistV2"];
+        let item = match self.playlist(header, Some(id)) {
+            Some(p) => Item { author: p.subtitle.clone(), author_avatar: image(&header["ownerV2"]["data"]["avatar"]["sources"]), ..p },
+            None => self.item(ItemKind::Playlist, id.into(), "Spotify playlist".into()),
         };
-        Ok(Page { item, tracks: self.tracks(id)?, ..Default::default() })
+        let page = &header["content"];
+        let mut tracks: Vec<Track> = list(&page["items"]).filter_map(|r| self.row(r)).collect();
+        let mut offset = page["items"].as_array().map_or(0, Vec::len) as u64;
+        let total = page["totalCount"].as_u64().unwrap_or(0);
+        while offset > 0 && offset < total && offset < 10_000 {
+            let data = self.query("fetchPlaylist", PLAYLIST_HASH, json!({ "uri": uri, "offset": offset, "limit": 100, "enableWatchFeedEntrypoint": false }))?;
+            let page = &data["playlistV2"]["content"];
+            let rows = page["items"].as_array().map_or(0, Vec::len) as u64;
+            tracks.extend(list(&page["items"]).filter_map(|r| self.row(r)));
+            offset += rows;
+            if rows == 0 || offset >= page["totalCount"].as_u64().unwrap_or(total) {
+                break;
+            }
+        }
+        Ok(Page { item, tracks, ..Default::default() })
     }
 
     /// One of Home's personal sections: its playlists, under Spotify's own title.
@@ -801,6 +842,15 @@ fn names(artists: &Value) -> Vec<String> {
 }
 fn year(e: &Value) -> Option<String> {
     e["date"]["year"].as_u64().map(|y| y.to_string()).or_else(|| Some(e["date"]["isoString"].as_str()?.chars().take(4).collect()))
+}
+fn date_key(e: &Value) -> String {
+    if let Some(iso) = e["date"]["isoString"].as_str().filter(|s| s.len() >= 4) {
+        return iso.chars().take(10).collect();
+    }
+    let y = e["date"]["year"].as_u64().unwrap_or(0);
+    let m = e["date"]["month"].as_u64().unwrap_or(0);
+    let d = e["date"]["day"].as_u64().unwrap_or(0);
+    if y > 0 { format!("{y:04}-{m:02}-{d:02}") } else { String::new() }
 }
 fn line(parts: &[Option<String>]) -> Option<String> {
     let parts: Vec<&str> = parts.iter().flatten().map(String::as_str).filter(|s| !s.is_empty()).collect();
@@ -996,7 +1046,7 @@ impl Source for Spotify {
         let shelves: Vec<Result<Section>> = std::thread::scope(|s| {
             let jobs = [
                 s.spawn(|| {
-                    let items = inner.all_playlists()?.into_iter().take(20).collect();
+                    let items = inner.playlists_up_to(20)?.into_iter().take(20).collect();
                     Ok(Section { title: "Jump back in".into(), items, shelf: Some("continue".into()), source: None })
                 }),
                 s.spawn(|| inner.shelf(MADE_FOR_YOU, "Made for you")),
@@ -1047,8 +1097,8 @@ impl Library for Spotify {
         Ok(match kind {
             ItemKind::Song => inner.tracks(LIKED_ID)?.into_iter().map(|t| inner.song(t)).collect(),
             ItemKind::Playlist => inner.all_playlists()?,
-            ItemKind::Album => inner.saved("Albums")?.iter().filter_map(|r| inner.album(&r["data"])).collect(),
-            ItemKind::Artist => inner.saved("Artists")?.iter().filter_map(|r| inner.artist_item(&r["data"])).collect(),
+            ItemKind::Album => inner.saved("Albums", 1_000)?.iter().filter_map(|r| inner.album(&r["data"])).collect(),
+            ItemKind::Artist => inner.saved("Artists", 1_000)?.iter().filter_map(|r| inner.artist_item(&r["data"])).collect(),
             _ => vec![],
         })
     }

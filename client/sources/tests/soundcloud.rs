@@ -17,7 +17,7 @@ fn reply(base: &str, path: &str) -> Option<String> {
     let tc = |url: &str, protocol: &str, preset: &str, mime: &str| {
         format!(r#"{{"url":"{base}/api/{url}","preset":"{preset}","format":{{"protocol":"{protocol}","mime_type":"{mime}"}}}}"#)
     };
-    let lp = format!(r#"{{"kind":"playlist","id":5,"title":"LP","is_album":true,{user}}}"#);
+    let lp = format!(r#"{{"kind":"playlist","id":5,"title":"LP","is_album":true,{user},"tracks":[{{"id":42}}]}}"#);
     let of = |items: &str| format!(r#"{{"collection":[{items}]}}"#);
     Some(match path {
         "/search/tracks" => of(&format!(
@@ -176,8 +176,15 @@ fn artist_page_is_shelves_not_a_track_list() {
 
 #[test]
 fn discography_has_albums_and_every_loose_track_across_pages() {
-    let (_, base) = server();
-    let d = open(&base, None).discography("7").unwrap();
+    let (state, base) = server();
+    let sc = open(&base, None);
+    let rels = sc.releases("7").unwrap();
+    assert_eq!(titles(&rels), ["Later", "Loose", "LP"]);
+    assert_eq!(rels[0].tracks[0].title, "Later");
+    assert!(rels[2].tracks.is_empty(), "albums stay lazy in releases()");
+    assert!(!sent(&state, "/api/playlists/5"), "releases() avoids N+1 playlist fetches");
+
+    let d = sc.discography("7").unwrap();
     assert_eq!(titles(&d), ["Later", "Loose", "LP"]);
     assert_eq!(d[0].item.id, "t-51");
     assert_eq!(d[0].item.subtitle.as_deref(), Some("Up · 2022"));

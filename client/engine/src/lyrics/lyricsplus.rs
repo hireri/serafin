@@ -51,7 +51,14 @@ fn lyricsplus(q: &Query, duration: &str, http: &ureq::Agent) -> Option<Value> {
     None
 }
 
+fn ms_of(v: &Value) -> Option<i64> {
+    v.as_i64()
+        .or_else(|| v.as_f64().filter(|f| f.is_finite()).map(|f| f.round() as i64))
+        .or_else(|| v.as_str()?.trim().parse::<f64>().ok().filter(|f| f.is_finite()).map(|f| f.round() as i64))
+}
+
 fn stamp(ms: i64) -> String {
+    let ms = ms.max(0);
     format!("[{:02}:{:02}.{:02}]", ms / 60000, ms % 60000 / 1000, ms % 1000 / 10)
 }
 
@@ -66,8 +73,8 @@ fn word_block(words: &[&Value]) -> String {
         .iter()
         .filter_map(|w| {
             let text = w["text"].as_str()?.trim();
-            let start = w["time"].as_i64().unwrap_or(0);
-            let end = start.saturating_add(w["duration"].as_i64().unwrap_or(0));
+            let start = ms_of(&w["time"])?;
+            let end = start.saturating_add(ms_of(&w["duration"]).unwrap_or(0).max(0));
             (!text.is_empty()).then(|| format!("{text}:{:?}:{:?}", start as f64 / 1000.0, end as f64 / 1000.0))
         })
         .collect();
@@ -80,6 +87,7 @@ fn by_word(reply: &Value) -> bool {
 
 fn to_lrc(reply: &Value) -> Option<String> {
     let lines = reply["lyrics"].as_array()?;
+    let unsynced = reply["type"].as_str().is_some_and(|t| t.eq_ignore_ascii_case("static") || t.eq_ignore_ascii_case("unsynced"));
     let singer = |l: &Value| l["element"]["singer"].as_str().map(str::to_lowercase);
     // v1, v2 and v1000 are kept; any other alias takes the first of v1/v2 that is free.
     let mut agents: Vec<(String, String)> = vec![];
@@ -95,7 +103,7 @@ fn to_lrc(reply: &Value) -> Option<String> {
     }
     let several = agents.len() > 1 || agents.first().is_some_and(|a| a.0 != "v1");
 
-    let (words_timed, mut out, mut last_was_bg) = (by_word(reply), String::new(), false);
+    let (words_timed, mut out, mut last_was_bg) = (!unsynced && by_word(reply), String::new(), false);
     for line in lines {
         let syllabus = line["syllabus"].as_array().map(Vec::as_slice).unwrap_or_default();
         let (bg, main): (Vec<&Value>, Vec<&Value>) = syllabus.iter().partition(|w| w["isBackground"] == true);
@@ -109,20 +117,29 @@ fn to_lrc(reply: &Value) -> Option<String> {
         };
         if !text.is_empty() {
             last_was_bg = false;
-            let agent = singer(line).and_then(|s| agents.iter().find(|a| a.0 == s)).filter(|_| several);
-            let tag = agent.map_or_else(String::new, |a| format!("{{agent:{}}}", a.1));
-            out += &format!("{}{tag}{text}\n", stamp(line["time"].as_i64().unwrap_or(0)));
-            if words_timed {
-                out += &word_block(&main);
+            if unsynced {
+                out += &format!("{text}\n");
+            } else {
+                let agent = singer(line).and_then(|s| agents.iter().find(|a| a.0 == s)).filter(|_| several);
+                let tag = agent.map_or_else(String::new, |a| format!("{{agent:{}}}", a.1));
+                let at = ms_of(&line["time"]).or_else(|| main.iter().filter_map(|w| ms_of(&w["time"])).min()).unwrap_or(0);
+                out += &format!("{}{tag}{text}\n", stamp(at));
+                if words_timed {
+                    out += &word_block(&main);
+                }
             }
         }
-        if let Some(start) = bg.iter().map(|w| w["time"].as_i64().unwrap_or(0)).min() {
+        if let Some(start) = bg.iter().filter_map(|w| ms_of(&w["time"])).min() {
             let text = if words_timed { join(&bg) } else { whole.to_string() };
             if !text.is_empty() {
-                out += &format!("{}{}{text}\n", stamp(start), if last_was_bg { "" } else { "{bg}" });
-                last_was_bg = true;
-                if words_timed {
-                    out += &word_block(&bg);
+                if unsynced {
+                    out += &format!("{text}\n");
+                } else {
+                    out += &format!("{}{}{text}\n", stamp(start), if last_was_bg { "" } else { "{bg}" });
+                    last_was_bg = true;
+                    if words_timed {
+                        out += &word_block(&bg);
+                    }
                 }
             }
         }

@@ -10,6 +10,8 @@ use std::time::Duration;
 const MAX_REQUESTS: usize = 50;
 /// Mixes ("RD…") can page forever.
 const MAX_MIX_REQUESTS: usize = 5;
+/// Discography grids ("MPAD…") return ~100 releases per page.
+const MAX_DISC_PAGES: usize = 10;
 
 pub(super) fn page(yt: &YouTube, kind: ItemKind, id: &str) -> Result<Page> {
     match kind {
@@ -291,6 +293,99 @@ fn avatar(yt: &YouTube, channel: &str) -> Option<String> {
     Some(url)
 }
 
+fn shelf_more(songs: &Value) -> Option<(&str, Option<&str>)> {
+    [
+        &songs["bottomEndpoint"]["browseEndpoint"],
+        &songs["title"]["runs"][0]["navigationEndpoint"]["browseEndpoint"],
+        &songs["moreContentButton"]["buttonRenderer"]["navigationEndpoint"]["browseEndpoint"],
+    ]
+    .into_iter()
+    .find_map(|ep| Some((ep["browseId"].as_str()?, ep["params"].as_str())))
+}
+
+fn carousel_more(carousel: &Value) -> Option<(&str, Option<&str>)> {
+    let header = &carousel["header"]["musicCarouselShelfBasicHeaderRenderer"];
+    [
+        &header["moreContentButton"]["buttonRenderer"]["navigationEndpoint"]["browseEndpoint"],
+        &header["title"]["runs"][0]["navigationEndpoint"]["browseEndpoint"],
+    ]
+    .into_iter()
+    .find_map(|ep| Some((ep["browseId"].as_str()?, ep["params"].as_str())))
+}
+
+fn release_kind_for(title: &str) -> Option<&'static str> {
+    let lower = title.to_lowercase();
+    if lower.contains("single") || lower.contains(" ep") || lower.ends_with("ep") || lower.contains("eps") {
+        Some("Single")
+    } else if lower.contains("album") {
+        Some("Album")
+    } else {
+        None
+    }
+}
+
+fn tag_release_kind(items: &mut [Item], section_title: &str) {
+    let Some(kind) = release_kind_for(section_title) else { return };
+    for item in items.iter_mut().filter(|i| i.kind == ItemKind::Album && i.release_kind.is_none()) {
+        item.release_kind = Some(kind.to_string());
+    }
+}
+
+/// Fetches the full list behind a carousel's "More" button (`gridRenderer`, `musicCarouselShelfRenderer`,
+/// or `musicPlaylistShelfRenderer` / `musicShelfRenderer`), following up to `max_pages` continuations.
+fn expand_carousel(yt: &YouTube, browse_id: &str, params: Option<&str>, max_pages: usize) -> Option<Vec<Item>> {
+    let reply = yt.browse(browse_id, params).ok()?;
+    let mut seen = HashSet::new();
+    let mut out = vec![];
+    let mut push_cards = |v: &Value| {
+        for card in find_all(v, "musicTwoRowItemRenderer").into_iter().chain(find_all(v, "musicResponsiveListItemRenderer")) {
+            if let Some(item) = card_item(yt, card) {
+                if seen.insert(item.id.clone()) {
+                    out.push(item);
+                }
+            }
+        }
+    };
+    if let Some(grid) = find(&reply, "gridRenderer") {
+        push_cards(&grid["items"]);
+        let mut token = next_token(&grid["items"], &grid["continuations"]);
+        let mut seen_tokens = HashSet::new();
+        while let Some(t) = token.take().filter(|t| seen_tokens.len() < max_pages && seen_tokens.insert(t.clone())) {
+            let Ok(next) = yt.post("browse", json!({ "continuation": t }), true) else { break };
+            let (more, appended) = (&next["continuationContents"], &next["onResponseReceivedActions"]);
+            push_cards(more);
+            push_cards(appended);
+            token = find(more, "nextContinuationData")
+                .and_then(|c| owned(&c["continuation"]))
+                .or_else(|| find_all(appended, "continuationItemRenderer").into_iter().find_map(parse::continuation))
+                .or_else(|| find_all(more, "continuationItemRenderer").into_iter().find_map(parse::continuation));
+        }
+    } else if let Some(s) = shelf(&reply) {
+        let rows = all_rows(yt, s, max_pages).ok()?;
+        for row in &rows {
+            if let Some(item) = card_item(yt, row) {
+                if seen.insert(item.id.clone()) {
+                    out.push(item);
+                }
+            }
+        }
+    } else if let Some(c) = find(&reply, "musicCarouselShelfRenderer") {
+        push_cards(&c["contents"]);
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+fn artist_song_item(yt: &YouTube, row: &Value, artist: &str, artist_id: &str) -> Option<Item> {
+    let mut t = row_track(yt, row)?;
+    if t.artists.is_empty() {
+        t.artists.push(artist.to_string());
+        t.artist_id = Some(artist_id.to_string());
+        t.artist_ids.push(artist_id.to_string());
+    }
+    t.thumbnail = t.thumbnail.map(parse::full_frame);
+    Some(parse::song_item(t))
+}
+
 fn artist(yt: &YouTube, id: &str) -> Result<Page> {
     let reply = yt.browse(id, None)?;
     let header = &reply["header"];
@@ -315,40 +410,80 @@ fn artist(yt: &YouTube, id: &str) -> Result<Page> {
         .find_map(|s| text(&s["musicDescriptionShelfRenderer"]["description"]))
         .or_else(|| text(&immersive["description"]));
 
+    // The artist page only lists the top five songs and ten cards per carousel inline; expand them alongside the avatar.
+    let more_endpoint = list(contents).find_map(|s| s.get("musicShelfRenderer").and_then(shelf_more));
+    let carousel_mores: Vec<(usize, &str, Option<&str>, usize)> = list(contents)
+        .enumerate()
+        .filter_map(|(i, s)| {
+            let c = s.get("musicCarouselShelfRenderer")?;
+            let (bid, params) = carousel_more(c)?;
+            let pages = if bid.starts_with("MPAD") { MAX_DISC_PAGES } else { 0 };
+            Some((i, bid, params, pages))
+        })
+        .collect();
+    let avatar_channel = channel_id.as_deref().or_else(|| Some(id).filter(|i| i.starts_with("UC")));
+    let (avatar_url, mut expanded_songs, mut expanded_carousels) = std::thread::scope(|s| {
+        let av = s.spawn(|| avatar_channel.and_then(|c| avatar(yt, c)));
+        let more = s.spawn(|| {
+            let (browse_id, params) = more_endpoint?;
+            let reply = yt.browse(browse_id, params).ok()?;
+            let rows = all_rows(yt, shelf(&reply)?, 2).ok()?;
+            let mut seen = HashSet::new();
+            let items: Vec<Item> = rows
+                .iter()
+                .filter_map(|r| artist_song_item(yt, r, &title, id))
+                .filter(|i| seen.insert(i.id.clone()))
+                .collect();
+            Some(items)
+        });
+        let carousels: Vec<_> = carousel_mores
+            .into_iter()
+            .map(|(i, bid, params, pages)| (i, s.spawn(move || expand_carousel(yt, bid, params, pages))))
+            .collect();
+        let expanded: std::collections::HashMap<usize, Vec<Item>> = carousels
+            .into_iter()
+            .filter_map(|(i, h)| Some((i, h.join().ok()??)))
+            .collect();
+        (av.join().ok().flatten(), more.join().ok().flatten(), expanded)
+    });
+
     let sections = list(contents)
-        .filter_map(|s| {
+        .enumerate()
+        .filter_map(|(i, s)| {
             let (songs, carousel) = (&s["musicShelfRenderer"], &s["musicCarouselShelfRenderer"]);
-            let (title, items): (String, Vec<Item>) = if songs.is_object() {
-                let items = list(&songs["contents"])
-                    .filter_map(|c| row_track(yt, &c["musicResponsiveListItemRenderer"]))
-                    .map(|mut t| {
-                        t.thumbnail = t.thumbnail.map(parse::full_frame);
-                        parse::song_item(t)
-                    })
+            let (section_title, mut items): (String, Vec<Item>) = if songs.is_object() {
+                let inline: Vec<Item> = list(&songs["contents"])
+                    .filter_map(|c| artist_song_item(yt, &c["musicResponsiveListItemRenderer"], &title, id))
                     .collect();
+                let items = if shelf_more(songs).is_some() && expanded_songs.as_ref().is_some_and(|m| m.len() > inline.len()) {
+                    expanded_songs.take().unwrap()
+                } else {
+                    inline
+                };
                 (first_run(&songs["title"]).unwrap_or_default(), items)
             } else {
                 let title = first_run(&carousel["header"]["musicCarouselShelfBasicHeaderRenderer"]["title"])?;
-                let items = list(&carousel["contents"])
+                let inline: Vec<Item> = list(&carousel["contents"])
                     .filter_map(|c| card_item(yt, c.get("musicTwoRowItemRenderer").unwrap_or(&c["musicResponsiveListItemRenderer"])))
                     .collect();
+                let items = match expanded_carousels.remove(&i) {
+                    Some(more) if more.len() > inline.len() => more,
+                    _ => inline,
+                };
                 (title, items)
             };
-            (!items.is_empty()).then(|| section(yt, title, items))
+            tag_release_kind(&mut items, &section_title);
+            (!items.is_empty()).then(|| section(yt, section_title, items))
         })
         .collect();
 
-    let thumbnail = channel_id
-        .as_deref()
-        .or_else(|| Some(id).filter(|i| i.starts_with("UC")))
-        .and_then(|c| avatar(yt, c))
-        .or_else(|| {
-            let url = picture.as_deref()?;
-            Some(match size(url) {
-                Some((start, end, ..)) => format!("{}=w1200-h1200{}", &url[..start], &url[end..]),
-                None => url.to_string(),
-            })
-        });
+    let thumbnail = avatar_url.or_else(|| {
+        let url = picture.as_deref()?;
+        Some(match size(url) {
+            Some((start, end, ..)) => format!("{}=w1200-h1200{}", &url[..start], &url[end..]),
+            None => url.to_string(),
+        })
+    });
 
     Ok(Page {
         item: Item {
@@ -368,6 +503,58 @@ fn artist(yt: &YouTube, id: &str) -> Result<Page> {
         sections,
         ..Default::default()
     })
+}
+
+/// Only the artist's own Albums and Singles & EPs, skipping avatar, top songs, videos and playlists.
+pub(super) fn releases(yt: &YouTube, id: &str) -> Result<Vec<Page>> {
+    let reply = yt.browse(id, None)?;
+    let contents = &reply["contents"]["singleColumnBrowseResultsRenderer"]["tabs"][0]["tabRenderer"]["content"]["sectionListRenderer"]["contents"];
+    let carousels: Vec<(String, &Value)> = list(contents)
+        .filter_map(|s| {
+            let c = s.get("musicCarouselShelfRenderer")?;
+            let title = first_run(&c["header"]["musicCarouselShelfBasicHeaderRenderer"]["title"])?;
+            let lower = title.to_lowercase();
+            let keep = !["appears", "featured"].iter().any(|w| lower.contains(w))
+                && (release_kind_for(&title).is_some()
+                    || carousel_more(c).is_some_and(|(bid, _)| bid.starts_with("MPAD"))
+                    || list(&c["contents"]).any(|entry| {
+                        card_item(yt, entry.get("musicTwoRowItemRenderer").unwrap_or(&entry["musicResponsiveListItemRenderer"]))
+                            .is_some_and(|i| i.kind == ItemKind::Album)
+                    }));
+            keep.then_some((title, c))
+        })
+        .collect();
+
+    let mut expanded = std::thread::scope(|s| {
+        let jobs: Vec<_> = carousels
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (_, c))| {
+                let (bid, params) = carousel_more(c)?;
+                let pages = if bid.starts_with("MPAD") { MAX_DISC_PAGES } else { 0 };
+                Some((i, s.spawn(move || expand_carousel(yt, bid, params, pages))))
+            })
+            .collect();
+        jobs.into_iter().filter_map(|(i, h)| Some((i, h.join().ok()??))).collect::<std::collections::HashMap<_, _>>()
+    });
+
+    let sections = carousels
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, (title, c))| {
+            let inline: Vec<Item> = list(&c["contents"])
+                .filter_map(|entry| card_item(yt, entry.get("musicTwoRowItemRenderer").unwrap_or(&entry["musicResponsiveListItemRenderer"])))
+                .collect();
+            let mut items = match expanded.remove(&i) {
+                Some(more) if more.len() > inline.len() => more,
+                _ => inline,
+            };
+            tag_release_kind(&mut items, &title);
+            (!items.is_empty()).then(|| section(yt, title, items))
+        })
+        .collect();
+
+    Ok(crate::releases_from_sections(sections))
 }
 
 /// The playlist's owner, from wherever this layout puts it.
@@ -456,12 +643,30 @@ fn podcast(yt: &YouTube, id: &str) -> Result<Page> {
     let title = first_run(&header["title"]).ok_or_else(missing)?;
     let author = first_run(&header["straplineTextOne"]);
     let author_id = owned(&header["straplineTextOne"]["runs"][0]["navigationEndpoint"]["browseEndpoint"]["browseId"]);
-    // Only the first batch of episodes, as before.
-    let tracks = shelf(&reply)
-        .into_iter()
-        .flat_map(|s| list(&s["contents"]))
-        .filter_map(|c| {
-            let r = &c["musicMultiRowListItemRenderer"];
+    let episodes = match shelf(&reply) {
+        Some(s) => {
+            let mut rows = vec![];
+            let mut take = |v: &Value| rows.extend(find_all(v, "musicMultiRowListItemRenderer").into_iter().cloned());
+            take(&s["contents"]);
+            let mut token = next_token(&s["contents"], &s["continuations"]);
+            let mut seen = HashSet::new();
+            while let Some(t) = token.take().filter(|t| seen.len() < MAX_REQUESTS && seen.insert(t.clone())) {
+                let next = yt.post("browse", json!({ "continuation": t }), true)?;
+                let (more, appended) = (&next["continuationContents"], &next["onResponseReceivedActions"]);
+                take(more);
+                take(appended);
+                token = find(more, "nextContinuationData")
+                    .and_then(|c| owned(&c["continuation"]))
+                    .or_else(|| find_all(appended, "continuationItemRenderer").into_iter().find_map(parse::continuation))
+                    .or_else(|| find_all(more, "continuationItemRenderer").into_iter().find_map(parse::continuation));
+            }
+            rows
+        }
+        None => vec![],
+    };
+    let tracks = episodes
+        .iter()
+        .filter_map(|r| {
             Some(Track {
                 id: owned(&r["onTap"]["watchEndpoint"]["videoId"])?,
                 title: first_run(&r["title"])?,

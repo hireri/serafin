@@ -208,17 +208,127 @@ fn artist() {
 }
 
 #[test]
-fn podcast() {
-    let (_, yt) = server(|_| {
-        let header = json!({ "musicResponsiveHeaderRenderer": { "title": runs(&["Show"]), "straplineTextOne": runs(&["Host"]) } });
-        let episode = json!({ "musicMultiRowListItemRenderer": {
-            "title": runs(&["Ep 1"]), "subtitle": runs(&["Today", " • ", "12:00"]), "thumbnail": thumb("t"),
-            "onTap": { "watchEndpoint": { "videoId": "e1" } },
+fn artist_expands_top_songs_shelf() {
+    let (seen, yt) = server(|body| {
+        if body["context"]["client"]["clientName"] == "WEB" {
+            return json!({ "metadata": { "channelMetadataRenderer": { "avatar": { "thumbnails": [{ "url": "face=s900" }] } } } });
+        }
+        match body["browseId"].as_str() {
+            Some("UCband") => {
+                let songs = json!({ "musicShelfRenderer": {
+                    "title": runs(&["Top songs"]),
+                    "contents": [row("v1", json!({ "runs": [link("Band", "UCband")] }))],
+                    "bottomEndpoint": { "browseEndpoint": { "browseId": "VLOLAK_top", "params": "p1" } },
+                } });
+                json!({
+                    "header": { "musicImmersiveHeaderRenderer": { "title": runs(&["Band"]) } },
+                    "contents": { "singleColumnBrowseResultsRenderer": { "tabs": [{ "tabRenderer": { "content": section_list(json!([songs])) } }] } },
+                })
+            }
+            Some("VLOLAK_top") if body["params"] == "p1" => shelf(json!([
+                row("v1", json!({ "runs": [link("Band", "UCband")] })),
+                row("v2", json!({ "runs": [link("Band", "UCband")] })),
+                row("v3", runs(&["10K plays"])),
+            ])),
+            _ => json!({}),
+        }
+    });
+    let page = yt.page(ItemKind::Artist, "UCband").unwrap();
+    let ids: Vec<&str> = page.sections[0].items.iter().map(|i| i.id.as_str()).collect();
+    assert_eq!(ids, ["v1", "v2", "v3"]);
+    assert_eq!(page.sections[0].items[2].subtitle.as_deref(), Some("Band"));
+    assert!(seen.lock().unwrap().iter().any(|b| b["browseId"] == "VLOLAK_top" && b["params"] == "p1"));
+}
+
+#[test]
+fn artist_expands_carousels_across_grid_continuations_and_releases() {
+    let (seen, yt) = server(|body| {
+        if body["context"]["client"]["clientName"] == "WEB" {
+            return json!({ "metadata": { "channelMetadataRenderer": { "avatar": { "thumbnails": [{ "url": "face=s900" }] } } } });
+        }
+        let card = |title: &str, id: &str, year: &str| json!({ "musicTwoRowItemRenderer": {
+            "title": runs(&[title]), "subtitle": runs(&["Album", " • ", year]),
+            "navigationEndpoint": browse(id, "MUSIC_PAGE_TYPE_ALBUM"),
         } });
-        two_column(header, json!([{ "musicShelfRenderer": { "contents": [episode] } }]))
+        let carousel = |title: &str, bid: &str, params: &str, items: Value| json!({ "musicCarouselShelfRenderer": {
+            "header": { "musicCarouselShelfBasicHeaderRenderer": {
+                "title": runs(&[title]),
+                "moreContentButton": { "buttonRenderer": { "navigationEndpoint": { "browseEndpoint": { "browseId": bid, "params": params } } } },
+            } },
+            "contents": items,
+        } });
+        match (body["browseId"].as_str(), body["params"].as_str(), body["continuation"].as_str()) {
+            (Some("UCband"), _, _) => {
+                let songs = json!({ "musicShelfRenderer": {
+                    "title": runs(&["Top songs"]),
+                    "contents": [row("v1", json!({ "runs": [link("Band", "UCband")] }))],
+                    "bottomEndpoint": { "browseEndpoint": { "browseId": "VLOLAK_top", "params": "ptop" } },
+                } });
+                json!({
+                    "header": { "musicImmersiveHeaderRenderer": { "title": runs(&["Band"]) } },
+                    "contents": { "singleColumnBrowseResultsRenderer": { "tabs": [{ "tabRenderer": { "content": section_list(json!([
+                        songs,
+                        carousel("Albums", "MPADUCband", "palb", json!([card("A1", "MPREb_1", "2024")])),
+                        carousel("Singles & EPs", "MPADUCband", "psng", json!([card("S1", "MPREb_s1", "2025")])),
+                    ])) } }] } },
+                })
+            }
+            (Some("MPADUCband"), Some("palb"), _) => json!({
+                "contents": { "singleColumnBrowseResultsRenderer": { "tabs": [{ "tabRenderer": { "content": section_list(json!([{
+                    "gridRenderer": {
+                        "items": [card("A1", "MPREb_1", "2024"), card("A2", "MPREb_2", "2022")],
+                        "continuations": [{ "nextContinuationData": { "continuation": "grid_p2" } }],
+                    }
+                }])) } }] } },
+            }),
+            (_, _, Some("grid_p2")) => json!({
+                "continuationContents": { "gridContinuation": {
+                    "items": [card("A3", "MPREb_3", "2020")],
+                } }
+            }),
+            (Some("MPADUCband"), Some("psng"), _) => json!({
+                "contents": { "singleColumnBrowseResultsRenderer": { "tabs": [{ "tabRenderer": { "content": section_list(json!([{
+                    "gridRenderer": { "items": [card("S1", "MPREb_s1", "2025"), card("S2", "MPREb_s2", "2023")] }
+                }])) } }] } },
+            }),
+            (Some("VLOLAK_top"), _, _) => shelf(json!([row("v1", json!({ "runs": [link("Band", "UCband")] })), row("v2", runs(&["Band"]))])),
+            _ => json!({}),
+        }
+    });
+
+    let page = yt.page(ItemKind::Artist, "UCband").unwrap();
+    let albums = page.sections.iter().find(|s| s.title == "Albums").unwrap();
+    let singles = page.sections.iter().find(|s| s.title == "Singles & EPs").unwrap();
+    assert_eq!(albums.items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["MPREb_1", "MPREb_2", "MPREb_3"]);
+    assert!(albums.items.iter().all(|i| i.release_kind.as_deref() == Some("Album")));
+    assert_eq!(singles.items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["MPREb_s1", "MPREb_s2"]);
+    assert!(singles.items.iter().all(|i| i.release_kind.as_deref() == Some("Single")));
+
+    seen.lock().unwrap().clear();
+    let rels = yt.releases("UCband").unwrap();
+    assert_eq!(rels.iter().map(|p| p.item.id.as_str()).collect::<Vec<_>>(), ["MPREb_s1", "MPREb_1", "MPREb_s2", "MPREb_2", "MPREb_3"]);
+    assert!(rels.iter().all(|p| p.tracks.is_empty()));
+    let calls = seen.lock().unwrap();
+    assert!(!calls.iter().any(|b| b["context"]["client"]["clientName"] == "WEB"), "releases skips avatar");
+    assert!(!calls.iter().any(|b| b["browseId"] == "VLOLAK_top"), "releases skips top songs");
+}
+
+#[test]
+fn podcast() {
+    let (_, yt) = server(|body| {
+        let ep = |title: &str, id: &str| json!({ "musicMultiRowListItemRenderer": {
+            "title": runs(&[title]), "subtitle": runs(&["Today", " • ", "12:00"]), "thumbnail": thumb("t"),
+            "onTap": { "watchEndpoint": { "videoId": id } },
+        } });
+        if body["continuation"] == "ep_p2" {
+            return appended(json!([ep("Ep 2", "e2")]));
+        }
+        let header = json!({ "musicResponsiveHeaderRenderer": { "title": runs(&["Show"]), "straplineTextOne": runs(&["Host"]) } });
+        two_column(header, json!([{ "musicShelfRenderer": { "contents": [ep("Ep 1", "e1"), more("ep_p2")] } }]))
     });
     let page = yt.page(ItemKind::Playlist, "MPSPshow").unwrap();
     assert_eq!((page.item.title.as_str(), page.item.author.as_deref()), ("Show", Some("Host")));
+    assert_eq!(page.tracks.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["e1", "e2"]);
     let e = &page.tracks[0];
     assert_eq!((e.id.as_str(), e.duration_sec, e.album.as_deref(), e.artists.join("")), ("e1", Some(720), Some("Show"), "Host".to_string()));
 }

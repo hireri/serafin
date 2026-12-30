@@ -82,9 +82,10 @@ fn saved_login() -> Option<Login> {
 
 /// The app's audio cache, shared with the encrypted files librespot fetches (they stay encrypted on disk).
 fn audio_cache() -> Option<Cache> {
-    let mb: u64 = std::env::var("SERAFIN_CACHE_MB").ok()?.parse().ok().filter(|&mb| mb > 0)?;
+    std::env::var("SERAFIN_CACHE_MB").ok()?.parse().ok().filter(|&mb: &u64| mb > 0)?;
     let dir = PathBuf::from(std::env::var_os("METROLIST_DATA")?).join("cache").join("audio").join("spotify");
-    Cache::new(None::<PathBuf>, None, Some(dir), Some(mb << 20)).ok()
+    // No limit of its own: given one, librespot deletes down to it on start. The app keeps the whole cache in bounds.
+    Cache::new(None::<PathBuf>, None, Some(dir), None).ok()
 }
 
 /// One session for all streams, replaced when Spotify drops it.

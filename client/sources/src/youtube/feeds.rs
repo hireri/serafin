@@ -140,7 +140,19 @@ fn new_releases(yt: &YouTube) -> Result<Option<Section>> {
         c["header"]["musicCarouselShelfBasicHeaderRenderer"]["moreContentButton"]["buttonRenderer"]["navigationEndpoint"]["browseEndpoint"]["browseId"]
             == "FEmusic_new_releases_albums"
     });
-    let items: Vec<Item> = carousel.into_iter().flat_map(|c| parse::list(&c["contents"])).filter_map(|c| card(c, &yt.config.id)).collect();
+    let inline: Vec<Item> = carousel.into_iter().flat_map(|c| parse::list(&c["contents"])).filter_map(|c| card(c, &yt.config.id)).collect();
+    let full: Vec<Item> = carousel
+        .and_then(|_| yt.browse("FEmusic_new_releases_albums", None).ok())
+        .map(|full| {
+            parse::find_all(&full, "gridRenderer")
+                .into_iter()
+                .flat_map(|g| parse::list(&g["items"]))
+                .filter_map(|c| card(c, &yt.config.id))
+                .filter(|i| i.kind == ItemKind::Album)
+                .collect()
+        })
+        .unwrap_or_default();
+    let items = if full.len() > inline.len() { full } else { inline };
     Ok((!items.is_empty()).then(|| Section { title: "New releases".into(), items, ..Default::default() }))
 }
 
@@ -260,7 +272,9 @@ fn queued(entry: &Value, source: &str) -> Option<Track> {
         track.id = id.to_string();
     }
     // The menu may name other videos' types, so only the row's own endpoint counts.
-    track.video = parse::find(&r["navigationEndpoint"], "musicVideoType").and_then(Value::as_str).is_some_and(|t| t != "MUSIC_VIDEO_TYPE_ATV");
+    track.video = parse::find(&r["navigationEndpoint"], "musicVideoType")
+        .and_then(Value::as_str)
+        .is_some_and(|t| !["MUSIC_VIDEO_TYPE_ATV", "MUSIC_VIDEO_TYPE_PODCAST_EPISODE"].contains(&t));
     track.thumbnail = track.thumbnail.map(parse::full_frame);
     Some(track)
 }
