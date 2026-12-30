@@ -1,6 +1,6 @@
 {
   "name": "Serafin",
-  "iconURL": "https://raw.githubusercontent.com/hireri/serafin/v0.3.0-rc5/client/egui-app/assets/logo/serafin-app-icon-glass-256.png",
+  "iconURL": "https://raw.githubusercontent.com/hireri/serafin/v0.3.0-rc6/client/egui-app/assets/logo/serafin-app-icon-glass-256.png",
   "website": "https://github.com/hireri/serafin",
   "tintColor": "A24BFF",
   "apps": [
@@ -9,7 +9,7 @@
       "bundleIdentifier": "fish.aveline.serafin",
       "developerName": "hireri",
       "localizedDescription": "A music player for YouTube Music, Spotify, SoundCloud and local files. Alpha software, expect bugs.",
-      "iconURL": "https://raw.githubusercontent.com/hireri/serafin/v0.3.0-rc5/client/egui-app/assets/logo/serafin-app-icon-glass-256.png",
+      "iconURL": "https://raw.githubusercontent.com/hireri/serafin/v0.3.0-rc6/client/egui-app/assets/logo/serafin-app-icon-glass-256.png",
       "tintColor": "A24BFF",
       "category": "entertainment",
       "appPermissions": {
@@ -21,6 +21,15 @@
         }
       },
       "versions": [
+        {
+          "version": "0.3.0",
+          "buildVersion": "61",
+          "date": "2026-12-30T00:38:48Z",
+          "downloadURL": "https://github.com/hireri/serafin/releases/download/v0.3.0-rc6/Serafin-v0.3.0-rc6.ipa",
+          "size": 26805951,
+          "minOSVersion": "15.0",
+          "localizedDescription": "Release notes: https://github.com/hireri/serafin/releases/tag/v0.3.0-rc6"
+        },
         {
           "version": "0.3.0",
           "buildVersion": "59",
