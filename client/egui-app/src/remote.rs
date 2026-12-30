@@ -219,11 +219,18 @@ impl App {
         self.devs.moving.as_ref().is_some_and(|m| m.dev == sync::device())
     }
 
-    /// Name and kind of the device being mirrored.
+    /// The device being mirrored, and whether it is a computer: "Your PC" or "Your phone", its own name only where there are
+    /// several of the kind.
     pub fn mirror_of(&self) -> Option<(String, bool)> {
         let dev = self.pl.remote.as_deref()?;
         let p = self.devs.peers.iter().find(|p| p.dev == dev);
-        Some((p.map_or_else(|| "another device".into(), |p| p.who.name.clone()), p.is_none_or(|p| p.who.kind != "phone")))
+        let pc = p.is_none_or(|p| p.who.kind != "phone");
+        let name = match p {
+            None => "Another device".into(),
+            Some(p) if self.devs.peers.iter().filter(|o| (o.who.kind != "phone") == pc).count() > 1 => p.who.name.clone(),
+            Some(_) => if pc { "Your PC" } else { "Your phone" }.into(),
+        };
+        Some((name, pc))
     }
 
     /// What a tap on a device card does: `None` is this device. Moves the queue there, or asks the speaker to send it.
@@ -784,7 +791,7 @@ impl App {
                     }
                     open && hit.clicked() && !dim
                 };
-                let this = if crate::phone::is_phone() { "This phone" } else { "This computer" };
+                let this = if crate::phone::is_phone() { "This phone" } else { "This PC" };
                 if dev(ui, "pop-here", y, if crate::phone::is_phone() { icon!("phone") } else { icon!("desktop") }, this, &here, !mirroring, false, moving_here) && mirroring {
                     pick = Some(None);
                 }

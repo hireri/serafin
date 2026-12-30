@@ -122,6 +122,18 @@ fn insets(_: &Context) -> (f32, f32) {
     (34., 24.)
 }
 
+/// The display cutout (notch, camera hole) in points as the system reports it: how far it reaches in from the left, top, right and
+/// bottom of the window. Nothing on the desktop.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub fn cutout(ctx: &Context) -> [f32; 4] {
+    crate::host::cutout_px().map(|p| p / ctx.pixels_per_point())
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn cutout(_: &Context) -> [f32; 4] {
+    [0.; 4]
+}
+
 /// The radius of the screen's corners in points, 0 when square. Cached like the insets.
 #[cfg(target_os = "android")]
 pub fn corner(ctx: &Context) -> f32 {

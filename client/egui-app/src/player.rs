@@ -1701,7 +1701,11 @@ impl Player {
             match rx.try_recv() {
                 Err(TryRecvError::Empty) => return,
                 Ok(Ok(tracks)) => {
-                    let new: Vec<Song> = tracks.iter().filter(|t| !self.queue.iter().any(|s| s.id == t.id)).map(|t| Song { auto: true, ..song_of(t) }).collect();
+                    let new: Vec<Song> = tracks
+                        .iter()
+                        .filter(|t| !crate::data::hidden(t.explicit, t.video) && !self.queue.iter().any(|s| s.id == t.id))
+                        .map(|t| Song { auto: true, ..song_of(t) })
+                        .collect();
                     self.queue.extend(new);
                 }
                 Ok(Err(e)) => crate::toast::error(format!("Can't load more songs: {e}")),
@@ -1970,6 +1974,14 @@ impl Player {
         let name = cur.provider.clone();
         if let Some(k) = self.song().map(|t| crate::data::song_key(&t.track())) {
             self.lyr_pick.insert(k, name);
+        }
+    }
+
+    /// A lyrics provider picked for `key` on another device: remembered, and used now if that song is playing.
+    pub fn apply_lyr_pick(&mut self, key: &str, provider: String) {
+        self.lyr_pick.insert(key.into(), provider);
+        if self.song().is_some_and(|s| crate::data::song_key(&s.track()) == key) {
+            (self.lyr, self.lyr_touched) = (Lyr::Idle, false);
         }
     }
 
@@ -2334,11 +2346,11 @@ pub(crate) enum FromTap {
 }
 
 /// What is playing from where, on two lines or `inline` on one, in `area` and aligned by `align` (0 left, 0.5 centre,
-/// 1 right); true when tapped. It carries a shadow as it may sit on a cover.
+/// 1 right); true when tapped. On a cover the caller picks an `ink` that shows on it.
 pub(crate) fn from_header(ui: &mut egui::Ui, label: &(&'static str, String, FromTap), area: Rect, align: f32, inline: bool, ink: Color32, scale: f32) -> bool {
     let p = ui.painter().clone();
     let mut hit = Rect::NOTHING;
-    let lines = [(label.0, font_w(9.5 * scale, Weight::Semi), ink.gamma_multiply(0.7)), (label.1.as_str(), font_w(12.5 * scale, Weight::Semi), ink)];
+    let lines = [(label.0, font_w(9.5 * scale, Weight::Semi), ink.gamma_multiply(0.75)), (label.1.as_str(), font_w(12.5 * scale, Weight::Semi), ink)];
     let [kind_w, name_w] = lines.each_ref().map(|l| crate::gfx::text_w(&p, l.0, l.1.clone()).min(area.width()));
     let gap = 6. * scale;
     let both = (kind_w + gap + name_w).min(area.width());
@@ -2350,7 +2362,6 @@ pub(crate) fn from_header(ui: &mut egui::Ui, label: &(&'static str, String, From
             let x = [left, left + kind_w + gap][i];
             (at, w) = (pos2(x, area.center().y), w.min(left + both - x));
         }
-        trunc(&p, at + vec2(0., 1.), w + 0.5, text, font.clone(), Color32::from_black_alpha(if ink.r() > 128 { ink.a() / 2 } else { 0 }));
         hit = hit.union(trunc(&p, at, w + 0.5, text, font, col));
     }
     if label.2 == FromTap::Nothing {
@@ -2976,6 +2987,31 @@ impl App {
             let k = ease_in_out(p.e.clamp(0., 1.));
             fade_up(&ui.painter().clone(), Rect::from_min_size(c.min, vec2(c.width(), pt + 70.)), Color32::from_black_alpha((110. * (1. - va) * k) as u8));
         }
+        // The header on a full-bleed cover: ink by how bright the cover is right there, on a soft fade of the opposite shade.
+        let on_cover = if url.is_some() { (1. - va) * (1. - fl) } else { 0. };
+        let top_light = ctx.calm_value(ui_id.with("pl-top-ink"), top.as_deref().is_some_and(|u| self.g.top_light(u)) as u8 as f32, 0.4);
+        if !phone && on_cover > 0. && self.pl.from_label().is_some() {
+            let veil = Color32::BLACK.lerp_to_gamma(Color32::WHITE, top_light).gamma_multiply(0.55 * on_cover * open);
+            let r = Rect::from_min_size(cr.min, vec2(cr.width(), 110.));
+            // Eased, so that its end doesn't show, and clear of the card's round corners.
+            let mut m = egui::Mesh::default();
+            const N: u32 = 24;
+            for i in 0..=N {
+                // Rows bunch up at the top, where the corner curves.
+                let k = (i as f32 / N as f32).powi(2);
+                let y = r.min.y + r.height() * k;
+                let inset = { let d = (top_r as f32 - (y - r.min.y)).max(0.); top_r as f32 - (top_r as f32 * top_r as f32 - d * d).max(0.).sqrt() };
+                let col = veil.gamma_multiply((1. - k) * (1. - k) * (1. + 2. * k));
+                m.colored_vertex(pos2(r.min.x + inset, y), col);
+                m.colored_vertex(pos2(r.max.x - inset, y), col);
+                if i > 0 {
+                    let n = 2 * i;
+                    m.indices.extend([n - 2, n - 1, n + 1, n - 2, n + 1, n]);
+                }
+            }
+            ui.painter().add(m);
+        }
+        let from_ink = it.tx.lerp_to_gamma(Color32::WHITE.lerp_to_gamma(Color32::from_gray(18), top_light), on_cover);
         if open < 0.02 {
             corners(behind);
             return;
@@ -3354,10 +3390,10 @@ impl App {
             let y = y - 9. * a;
             if let Some(label) = from_label.as_ref().filter(|_| a > 0.) {
                 let area = Rect::from_center_size(pos2(c.center().x, y + 19.), vec2(w - 24., 18.));
-                from_click = from_header(ui, label, area, 0.5, true, it.tx.gamma_multiply(a), 1.08);
+                from_click = from_header(ui, label, area, 0.5, true, from_ink.gamma_multiply(a), 1.08);
             }
             let at = pos2(c.center().x, y);
-            p.rect_filled(Rect::from_center_size(at, vec2(38., 5.)), rad(2.5), it.tx.gamma_multiply(0.5));
+            p.rect_filled(Rect::from_center_size(at, vec2(38., 5.)), rad(2.5), from_ink.gamma_multiply(0.5));
             collapse = press(ui, "pl-collapse", Rect::from_center_size(at, vec2(96., 32.))).clicked();
         }
         let mut slot_i = 1.;
@@ -3426,14 +3462,14 @@ impl App {
                 let k = (1. - va * 2.).clamp(0., 1.);
                 if k > 0. {
                     let area = Rect::from_center_size(pos2(c.center().x, hide_at.y + 34.), vec2(w - 24., 18.));
-                    from_click = from_header(ui, label, area, 0.5, true, it.tx.gamma_multiply(k), 1.);
+                    from_click = from_header(ui, label, area, 0.5, true, from_ink.gamma_multiply(k), 1.);
                 }
             } else {
                 // Beside the header buttons.
                 let n = slot_i + if show_devs { 1. } else { 0. };
                 let end = hide_at.x + step_x * (n - 1.) - 16.;
                 if end - 10. - x0 > 40. {
-                    from_click = from_header(ui, label, Rect::from_x_y_ranges(x0..=end - 10., hide_at.y - 16.0..=hide_at.y + 16.), 0., false, it.tx, 1.);
+                    from_click = from_header(ui, label, Rect::from_x_y_ranges(x0..=end - 10., hide_at.y - 16.0..=hide_at.y + 16.), 0., false, from_ink, 1.);
                 }
             }
         }

@@ -116,6 +116,39 @@ pub fn insets_px() -> [f32; 4] {
     v
 }
 
+/// The display cutout (notch, camera hole) as the system reports it, in physical pixels as (left, top, right, bottom): how far into
+/// each side of the window it reaches. Zero where there is none, and below Android 9, which has no API for it. Held for a moment: it changes
+/// with the rotation.
+pub fn cutout_px() -> [f32; 4] {
+    static C: Mutex<Option<(Instant, [f32; 4])>> = Mutex::new(None);
+    let mut c = C.lock().unwrap();
+    if let Some((at, v)) = *c {
+        if at.elapsed() < Duration::from_millis(300) {
+            return v;
+        }
+    }
+    let v = with_activity(|env, act| {
+        if env.get_static_field("android/os/Build$VERSION", "SDK_INT", "I")?.i()? < 28 {
+            return Ok([0.; 4]);
+        }
+        let window = env.call_method(act, "getWindow", "()Landroid/view/Window;", &[])?.l()?;
+        let decor = env.call_method(&window, "getDecorView", "()Landroid/view/View;", &[])?.l()?;
+        let wi = env.call_method(&decor, "getRootWindowInsets", "()Landroid/view/WindowInsets;", &[])?.l()?;
+        if wi.is_null() {
+            return Ok([0.; 4]);
+        }
+        let cut = env.call_method(&wi, "getDisplayCutout", "()Landroid/view/DisplayCutout;", &[])?.l()?;
+        if cut.is_null() {
+            return Ok([0.; 4]);
+        }
+        let mut side = |name: &str| -> jni::errors::Result<f32> { Ok(env.call_method(&cut, name, "()I", &[])?.i()? as f32) };
+        Ok([side("getSafeInsetLeft")?, side("getSafeInsetTop")?, side("getSafeInsetRight")?, side("getSafeInsetBottom")?])
+    })
+    .unwrap_or([0.; 4]);
+    *c = Some((Instant::now(), v));
+    v
+}
+
 /// The screen's corner radius in physical pixels (the top left one stands for all). 0 below Android 13, which keeps
 /// pages square.
 pub fn corner_px() -> f32 {
@@ -281,9 +314,17 @@ fn start_parked_tick() {
     });
 }
 
+/// Kotlin's `PlaybackService.onTaskRemoved`, on the main thread right before `killProcess`: delete any active Discord
+/// headless session synchronously (on its background worker, bounded to 2.5s) so presence doesn't linger for 20 minutes.
+#[no_mangle]
+pub extern "system" fn Java_fish_aveline_serafin_Playback_nativeClearDiscord(_env: jni::JNIEnv, _class: jni::objects::JClass) {
+    crate::discord_phone::clear_now();
+}
+
 /// Kotlin's `SerafinActivity.onStop`, on the main thread: wake `android_main` so changed prefs are saved before a recents swipe.
 #[no_mangle]
 pub extern "system" fn Java_fish_aveline_serafin_Playback_nativeStop(_env: jni::JNIEnv, _class: jni::objects::JClass) {
+    crate::discord_phone::flush_clear();
     SAVE_NOW.store(true, Ordering::Relaxed);
     if let Some(a) = app() {
         a.create_waker().wake();
@@ -917,6 +958,25 @@ pub fn material_colours() -> Option<[egui::Color32; 7]> {
         *c = Some((Instant::now(), got));
     }
     c.and_then(|c| c.1)
+}
+
+/// Whether the system is in dark mode.
+pub fn night() -> Option<bool> {
+    use android_activity::ndk::configuration::UiModeNight;
+    match app()?.config().ui_mode_night() {
+        UiModeNight::Yes => Some(true),
+        UiModeNight::No => Some(false),
+        _ => None,
+    }
+}
+
+/// Hands `theme.toml` to a text editor; false if there is none.
+pub fn open_theme(path: &std::path::Path) -> bool {
+    with_activity(|env, act| {
+        let s = env.new_string(path.to_string_lossy())?;
+        env.call_method(act, "openTheme", "(Ljava/lang/String;)Z", &[(&s).into()])?.z()
+    })
+    .unwrap_or(false)
 }
 
 pub fn copy_text(text: &str) {

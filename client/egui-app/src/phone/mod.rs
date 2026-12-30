@@ -292,6 +292,8 @@ impl App {
         self.context_menu(&ctx);
         self.phone_party_sheets(&ctx);
         self.delete_modal(&ctx);
+        self.clear_modal(&ctx);
+        self.history_modal(&ctx);
         self.playlist_picker(&ctx);
         self.name_modal(&ctx);
         self.login_sheet(&ctx);

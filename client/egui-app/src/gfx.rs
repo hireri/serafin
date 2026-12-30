@@ -2546,6 +2546,8 @@ struct Art {
     /// The [`mesh`] behind the card's queue and lyrics, as `card` and `alt`.
     mesh: [(TextureHandle, std::sync::Arc<SampleGrid>); 2],
     light: bool,
+    /// Whether the picture itself is bright along its top, where a player's header sits on it.
+    top_light: bool,
     tone: Option<(f32, f32)>,
     /// The [`picture`] it was made from.
     of: String,
@@ -2562,6 +2564,7 @@ struct Backdrop {
     alt_px: SampleGrid,
     mesh: [ColorImage; 2],
     light: bool,
+    top_light: bool,
     tone: Option<(f32, f32)>,
 }
 
@@ -2732,7 +2735,7 @@ impl Gfx {
             let px = std::sync::Arc::new(SampleGrid::from_image(&m));
             (load("backdrop-mesh", m), px)
         });
-        self.arts.insert(url.to_owned(), Art { mesh, tex: load("backdrop", b.dim), card: load("backdrop-card", b.card), alt: load("backdrop-alt", b.alt), card_px: b.card_px.into(), alt_px: b.alt_px.into(), light: b.light, tone: b.tone, of: picture(&uri), at, used: self.tick });
+        self.arts.insert(url.to_owned(), Art { mesh, tex: load("backdrop", b.dim), card: load("backdrop-card", b.card), alt: load("backdrop-alt", b.alt), card_px: b.card_px.into(), alt_px: b.alt_px.into(), light: b.light, top_light: b.top_light, tone: b.tone, of: picture(&uri), at, used: self.tick });
     }
 
     /// How far in what is drawn from the backdrop or tone at `url` is, 0..1: they arrive after the cover, and would pop.
@@ -2786,6 +2789,11 @@ impl Gfx {
         self.arts.get(url).is_some_and(|a| force.unwrap_or(a.light))
     }
 
+    /// Whether the cover is bright along its top edge.
+    pub fn top_light(&self, url: &str) -> bool {
+        self.arts.get(url).is_some_and(|a| a.top_light)
+    }
+
     /// Whether the cover's own backdrop is the bright kind (stats hero).
     pub fn light(&self, url: &str) -> bool {
         self.arts.get(url).is_some_and(|a| a.light)
@@ -2802,6 +2810,8 @@ fn make_backdrop(bytes: &[u8]) -> Option<Backdrop> {
     let side = img.width().min(img.height());
     let sq = image::imageops::crop_imm(&img, (img.width() - side) / 2, (img.height() - side) / 2, side, side).to_image();
     let tone = tone(sq.pixels().map(|p| [p[0], p[1], p[2]]));
+    let strip = side as usize * (side as usize * 3 / 10).max(1);
+    let top_light = sq.pixels().take(strip).map(|p| oklab([p[0], p[1], p[2]]).0).sum::<f32>() / strip as f32 > LIGHT_AT;
     let row = side as usize * 4;
     let mut both = sq.as_raw().clone();
     both.extend(sq.as_raw().chunks_exact(row).rev().flatten());
@@ -2811,7 +2821,7 @@ fn make_backdrop(bytes: &[u8]) -> Option<Backdrop> {
     let [card, alt] = [light, !light].map(|l| map_pixels(&out, |p| card_pixel(p, l)));
     let field = mesh(&sq);
     let mesh = [light, !light].map(|l| map_pixels(&field, |p| card_pixel(p, l)));
-    Some(Backdrop { mesh, dim: map_pixels(&out, dim), card_px: SampleGrid::from_image(&card), alt_px: SampleGrid::from_image(&alt), card, alt, light, tone })
+    Some(Backdrop { mesh, dim: map_pixels(&out, dim), card_px: SampleGrid::from_image(&card), alt_px: SampleGrid::from_image(&alt), card, alt, light, top_light, tone })
 }
 
 /// The cover as a soft colour field (after BitChord's artwork mesh): the average colour of each cell of a coarse grid,

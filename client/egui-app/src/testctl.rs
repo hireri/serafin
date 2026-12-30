@@ -55,6 +55,12 @@ pub fn poll(app: &mut App, ctx: &Context) {
                 app.pl.play_tracks(ctx, &tracks, start, false, None);
                 "ok".into()
             }
+            // A song with this picture, played from a playlist.
+            (Some("cover"), Some(url)) => {
+                let track = Track { id: url.into(), title: "Paper Lanterns".into(), artists: vec!["Test Artist".into()], source: "youtube".into(), duration_sec: Some(200), thumbnail: Some(url.into()), ..Default::default() };
+                app.pl.play_tracks(ctx, &[track], 0, false, Some(crate::data::Origin::new("playlists", "x", "Offline listening")));
+                "ok".into()
+            }
             (Some("next"), _) => {
                 app.pl.next(ctx);
                 "ok".into()
@@ -194,6 +200,17 @@ pub fn poll(app: &mut App, ctx: &Context) {
                 "ok".into()
             }
             // Linking: `code`-like secret of the group, joining one, who is known, and unlinking the first one named so.
+            (Some("pin"), Some(id)) => {
+                app.pin_flipped.push(id.into());
+                "ok".into()
+            }
+            // Changes shared settings as another device would: `share {"lyrics_off":["KuGou"]}`.
+            (Some("share"), Some(json)) => {
+                let set: Vec<_> = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(json).unwrap_or_default().into_iter().collect();
+                app.apply_engine_settings(ctx, &set);
+                "ok".into()
+            }
+            (Some("shares"), _) => format!("pins={:?} engine={:?}", app.pin_flipped, app.engine_settings(ctx).map(|d| d.shared())),
             (Some("newcode"), _) => crate::sync::new_code(),
             (Some("pair"), Some(c)) => format!("{:?}", crate::sync::pair(c)),
             (Some("group"), _) => format!("secret={} known={:?}", crate::sync::code().unwrap_or("-".into()), crate::sync::known().iter().map(|k| (k.name.clone(), k.follows())).collect::<Vec<_>>()),

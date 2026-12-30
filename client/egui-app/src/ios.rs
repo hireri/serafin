@@ -20,7 +20,7 @@ mod glyphs;
 pub use glyphs::rasterizer;
 pub use look::{follow_system_look, system_still};
 pub use text::{ime_close, ime_menu, ime_open, ime_place, ime_set};
-pub use files::{ask_to_notify, device, documents_url, moved_home, music_folder, notify, open_url, pick_image};
+pub use files::{ask_to_notify, device, documents, documents_url, night, moved_home, music_folder, notify, open_url, pick_image};
 pub use camera::{open_app_settings, poll_scan, stop_scan};
 pub use system::{airplay, copy_image, haptic, outputs, save_image, set_app_icon, set_awake, set_liked, set_playing, set_system_volume, system_volume, take_cmds};
 pub use login::{close_login, finish_login, login_host, login_state, place_login, sign_in, start_login};
@@ -60,6 +60,13 @@ pub fn set_bars_hidden(hidden: bool) {
 /// What the notch and the home bar cover, in pixels: left, top, right, bottom.
 pub fn insets_px() -> [f32; 4] {
     *INSETS.lock().unwrap()
+}
+
+/// What the notch covers, in pixels: left, top, right, bottom. In landscape the system's safe area at the sides is the notch
+/// (the home indicator is the bottom, which is no cutout).
+pub fn cutout_px() -> [f32; 4] {
+    let [l, t, r, _] = insets_px();
+    [l, t, r, 0.]
 }
 
 /// Height of the keyboard in pixels.
@@ -114,6 +121,9 @@ unsafe fn gl_symbol(name: &CStr) -> *const c_void {
 }
 
 static SCREEN_HZ: AtomicU32 = AtomicU32::new(60);
+/// Set when `UIUpdateLink` fires for a display refresh so `about_to_wait` draws right inside that commit window
+/// instead of letting `drew + frame_time` defer past the 8.33 ms deadline on 120 Hz screens.
+static UPDATE_TICK: AtomicBool = AtomicBool::new(false);
 
 objc2::define_class!(
     #[unsafe(super(objc2::runtime::NSObject))]
@@ -121,9 +131,11 @@ objc2::define_class!(
     struct Ticker;
 
     impl Ticker {
-        // Nothing to do: the call wakes the run loop, so `about_to_wait` comes right after.
+        // Wakes the run loop and marks a fresh display-refresh commit window for `about_to_wait`.
         #[unsafe(method(tick:))]
-        fn tick(&self, _link: &AnyObject) {}
+        fn tick(&self, _link: &AnyObject) {
+            UPDATE_TICK.store(true, Relaxed);
+        }
     }
 );
 
@@ -190,7 +202,19 @@ impl Surface {
         let _: () = msg_send![&*layer, setOpaque: Bool::YES];
         let parent: Obj = msg_send![&*view, layer];
         let _: () = msg_send![&*parent, addSublayer: &*layer];
-        let update: Option<Obj> = objc2::runtime::AnyClass::get(c"UIUpdateLink").filter(|_| SCREEN_HZ.load(Relaxed) > 60).and_then(|c| msg_send![c, updateLinkForView: &*view]);
+        let update = Self::make_update_link(&view);
+        let gl = Arc::new(glow::Context::from_loader_function_cstr(|n| gl_symbol(n)));
+        let canvas = gl.create_renderbuffer()?;
+        CANVAS.store(gl.create_framebuffer()?.0.get(), Relaxed);
+        let mut s = Surface { context, layer, view, queue, gl, canvas, size: [0; 2], shared: Vec::new(), at: 0, update, hurrying: false };
+        s.resize(window);
+        Ok(s)
+    }
+
+    unsafe fn make_update_link(view: &Obj) -> Option<Obj> {
+        let update: Option<Obj> = objc2::runtime::AnyClass::get(c"UIUpdateLink")
+            .filter(|_| SCREEN_HZ.load(Relaxed) > 60)
+            .and_then(|c| msg_send![c, updateLinkForView: &**view]);
         if let Some(u) = &update {
             let ticker: Retained<Ticker> = msg_send![<Ticker as objc2::ClassType>::class(), new];
             let _: () = msg_send![&**u, addActionWithTarget: &*ticker, selector: objc2::sel!(tick:)];
@@ -199,12 +223,7 @@ impl Surface {
             // The link may hold it weakly.
             std::mem::forget(ticker);
         }
-        let gl = Arc::new(glow::Context::from_loader_function_cstr(|n| gl_symbol(n)));
-        let canvas = gl.create_renderbuffer()?;
-        CANVAS.store(gl.create_framebuffer()?.0.get(), Relaxed);
-        let mut s = Surface { context, layer, view, queue, gl, canvas, size: [0; 2], shared: Vec::new(), at: 0, update, hurrying: false };
-        s.resize(window);
-        Ok(s)
+        update
     }
 
     unsafe fn resize(&mut self, window: &Window) {
@@ -277,6 +296,8 @@ impl Surface {
 
     /// Asks for all of a 120 Hz screen while things move; iOS keeps an app at 60 until something in it says it needs more.
     /// On an iPhone 17 (iOS 27) this was the fastest of five ways: frames drawn on a `CADisplayLink`'s ticks came at 20.
+    /// Matches Trial D (`requiresContinuousUpdates = YES`, toggling `setEnabled` here), driven by `Touch` events +
+    /// 300 ms holdover as well as `repaint_delay < 50ms` so finger drags (which don't call `request_repaint`) keep 120 Hz active.
     unsafe fn hurry(&mut self, on: bool) {
         if on == self.hurrying {
             return;
@@ -287,10 +308,20 @@ impl Surface {
         }
     }
 
+    unsafe fn set_foreground(&mut self, on: bool) {
+        if on && self.update.is_none() {
+            self.update = Self::make_update_link(&self.view);
+        }
+        if !on {
+            self.hurry(false);
+        }
+    }
+
     /// Shows what is on the canvas.
     unsafe fn present(&mut self) {
         let (gl, [w, h]) = (&self.gl, self.size.map(|v| v as i32));
         // The GPU gets going on the frame now, rather than once the screen is free.
+        // Mandatory on iOS: removing this pre-flush regresses p95 frame time by ~10% (p99 ~2x) on device.
         gl.flush();
         if self.shared.is_empty() {
             return;
@@ -347,6 +378,10 @@ struct Runner {
     drew: Instant,
     /// How long after one frame the next may start: just under one refresh of the screen, 60 or 120 a second.
     frame_time: Duration,
+    /// Whether a finger is currently touching the screen (touch drags don't call `request_repaint`, so `UIUpdateLink`
+    /// must stay in continuous 120 Hz mode while held and briefly after release).
+    touch_down: bool,
+    active_until: Instant,
 }
 
 impl Runner {
@@ -374,7 +409,15 @@ impl Runner {
         crate::tray::set_ctx(Some(self.ctx.clone()));
         watch_keyboard(window.scale_factor());
         files::watch_links();
-        println!("ios: a screen of {fps} Hz");
+        let plist_120: bool = unsafe {
+            let app: Obj = msg_send![class!(NSBundle), mainBundle];
+            let key: Option<Obj> = msg_send![&*app, objectForInfoDictionaryKey: &*NSString::from_str("CADisableMinimumFrameDurationOnPhone")];
+            key.is_some_and(|v| {
+                let b: Bool = msg_send![&*v, boolValue];
+                b.as_bool()
+            })
+        };
+        println!("ios: a screen of {fps} Hz (update_link={}, plist_120hz={plist_120})", surface.update.is_some());
         window.request_redraw();
         self.shown = Some(Shown { window, surface, painter, batch, input, info: Default::default() });
         Ok(())
@@ -454,8 +497,12 @@ impl Runner {
         }
         let tidy = system::tidy_volume();
         if let Some(v) = out.viewport_output.get(&egui::ViewportId::ROOT) {
-            unsafe { s.surface.hurry(v.repaint_delay < Duration::from_millis(50)) };
-            if let Some(at) = Instant::now().checked_add(v.repaint_delay) {
+            let now = Instant::now();
+            if v.repaint_delay < Duration::from_millis(50) {
+                self.active_until = self.active_until.max(now + Duration::from_millis(300));
+            }
+            unsafe { s.surface.hurry(self.touch_down || now < self.active_until) };
+            if let Some(at) = now.checked_add(v.repaint_delay) {
                 self.wake_at(at);
             }
         }
@@ -504,13 +551,36 @@ impl ApplicationHandler<Instant> for Runner {
             WindowEvent::RedrawRequested => return self.draw(),
             WindowEvent::Occluded(hidden) => {
                 self.background = *hidden;
-                // Back from the Settings app, perhaps.
+                // Back from the Settings app, perhaps (including Low Power Mode or refresh-rate changes).
                 if !*hidden {
                     follow_system_look();
+                    let fps: isize = unsafe {
+                        let screen: Obj = msg_send![class!(UIScreen), mainScreen];
+                        msg_send![&*screen, maximumFramesPerSecond]
+                    };
+                    self.frame_time = Duration::from_secs_f64(0.96 / fps.max(60) as f64);
+                    SCREEN_HZ.store(fps.max(60) as u32, Relaxed);
+                    unsafe { s.surface.set_foreground(true) };
                 }
                 if *hidden {
-                    unsafe { s.surface.hurry(false) };
+                    self.touch_down = false;
+                    crate::discord_phone::flush_clear();
+                    unsafe { s.surface.set_foreground(false) };
                     unsafe { s.surface.gl.finish() };
+                }
+            }
+            WindowEvent::Touch(t) => {
+                use winit::event::TouchPhase;
+                let now = Instant::now();
+                self.active_until = self.active_until.max(now + Duration::from_millis(300));
+                match t.phase {
+                    TouchPhase::Started | TouchPhase::Moved => {
+                        self.touch_down = true;
+                        unsafe { s.surface.hurry(true) };
+                    }
+                    TouchPhase::Ended | TouchPhase::Cancelled => {
+                        self.touch_down = false;
+                    }
                 }
             }
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } if !self.background => unsafe { s.surface.resize(&s.window) },
@@ -540,13 +610,28 @@ impl ApplicationHandler<Instant> for Runner {
             return el.set_control_flow(ControlFlow::WaitUntil(now + Duration::from_millis(250)));
         }
         // ponytail: paced by a timer a little ahead of the screen's refresh; `present` waits for the screen when that is too early.
+        // On 120 Hz screens, a fresh `UIUpdateLink` tick opens the exact commit window for this refresh, so draw immediately
+        // if a frame is already due instead of letting `drew + frame_time` push past the 8.33 ms deadline into the next 60 Hz slot.
         let frame_time = self.frame_time;
         let pace = |drew: Instant, at: Instant| at.max(drew + frame_time);
-        if self.next.is_some_and(|at| pace(self.drew, at) <= now) {
+        let ticked = UPDATE_TICK.swap(false, Relaxed);
+        let due_now = self.next.is_some_and(|at| pace(self.drew, at) <= now || (ticked && at <= now && now.saturating_duration_since(self.drew) >= frame_time / 2));
+        if due_now {
             self.next = None;
             self.draw();
         }
-        el.set_control_flow(self.next.map_or(ControlFlow::Wait, |at| ControlFlow::WaitUntil(pace(self.drew, at))));
+        let now = Instant::now();
+        let mut wake = self.next.map(|at| pace(self.drew, at));
+        if let Some(s) = self.shown.as_mut() {
+            if s.surface.hurrying && !self.touch_down {
+                if now >= self.active_until {
+                    unsafe { s.surface.hurry(false) };
+                } else {
+                    wake = Some(wake.map_or(self.active_until, |w| w.min(self.active_until)));
+                }
+            }
+        }
+        el.set_control_flow(wake.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 }
 
@@ -617,7 +702,8 @@ pub fn run(stream: Stream) {
         Ok(el) => el,
         Err(e) => return eprintln!("ios: event loop: {e}"),
     };
-    let mut runner = Runner { proxy: el.create_proxy(), ctx: Default::default(), frame: eframe::Frame::_new_kittest(), app: Rc::default(), shown: None, background: false, next: None, drew: Instant::now(), frame_time: Duration::from_millis(16) };
+    let now = Instant::now();
+    let mut runner = Runner { proxy: el.create_proxy(), ctx: Default::default(), frame: eframe::Frame::_new_kittest(), app: Rc::default(), shown: None, background: false, next: None, drew: now, frame_time: Duration::from_millis(16), touch_down: false, active_until: now };
     if let Err(e) = el.run_app(&mut runner) {
         eprintln!("ios: {e}");
     }

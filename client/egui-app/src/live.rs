@@ -468,7 +468,7 @@ impl App {
         let hero_h = self.hero_box(ui.ctx(), card).0;
         let inset = self.page_top_inset();
         let artist = self.route == Route::Artist;
-        let top = secs.iter().position(|s| artist && s.title == "Top songs" && s.items.iter().all(|i| i.r#type == "song"));
+        let top = secs.iter().position(|s| artist && matches!(s.title.as_str(), "Top songs" | "Songs") && s.items.iter().all(|i| i.r#type == "song"));
         let out = sa.show(&mut lui, |ui| {
             ui.spacing_mut().item_spacing = vec2(0., 0.);
             ui.add_space(hero_h + 18.);
@@ -499,7 +499,8 @@ impl App {
     /// An artist's Top songs as a list, with their latest release beside it, or below where there is no room.
     fn top_songs(&mut self, ui: &mut egui::Ui, (l, w, full): (f32, f32, f32), items: &[Item], latest: Option<(&Item, String)>) {
         let t = self.t;
-        let tracks: Vec<Track> = items.iter().take(5).map(Item::track).collect();
+        let tracks: Vec<Track> = items.iter().map(Item::track).collect();
+        let shown = tracks.len().min(5);
         let (x, cw) = (l + 8., w - 16.);
         let pic = (cw * 0.27).clamp(190., 300.);
         let side = latest.is_some() && cw >= 620.;
@@ -507,11 +508,11 @@ impl App {
         let hd = self.shelf_head(ui, x, lw, full, "Top songs");
         let rh = if self.opts.compact { 34. } else { crate::page::ROW_H };
         let look = Look { cover_w: 0., open: false, album: false };
-        let rows_h = tracks.len() as f32 * rh;
+        let rows_h = shown as f32 * rh;
         let (_, r) = ui.allocate_space(vec2(full, if side { rows_h.max(pic + 58.) } else { rows_h }));
         let mut rui = App::region(ui, Rect::from_min_size(pos2(x - 10., r.min.y), vec2(lw + 32., rows_h)));
         rui.spacing_mut().item_spacing = vec2(0., 0.);
-        let acts = self.track_rows(&mut rui, "top-songs", &tracks, 0..tracks.len(), (x - 10., x + lw + 10.), rh, look);
+        let acts = self.track_rows(&mut rui, "top-songs", &tracks, 0..shown, (x - 10., x + lw + 10.), rh, look);
         self.apply_acts(ui, &tracks, acts, look);
         ui.add_space(16.);
         let Some((it, line)) = latest else { return };
@@ -942,7 +943,7 @@ impl App {
     }
 
     /// The greeting, what to resume beside the first shelf, then a carousel per remaining shelf.
-    /// Light over the top of a page from the cover or banner at `url`; with Ambient glow on it swells with the music. `top` is where it
+    /// Light over the top of a page from the cover or banner at `url`; it swells with the music if set to. `top` is where it
     /// starts, so it scrolls away with the page; `area` is what it may cover. Goes in the slot `bed` when what lies over it is already painted.
     pub(crate) fn page_light(&mut self, ui: &egui::Ui, bed: Option<egui::layers::ShapeIdx>, area: Rect, top: f32, url: Option<&str>) {
         let Some(url) = url.filter(|_| self.opts.tint) else { return };
@@ -1691,12 +1692,31 @@ fn release_kind(tracks: &[Track]) -> &'static str {
     }
 }
 
+/// Display label for a release: prefers the source's own classification (so chips don't jump as tracks load),
+/// upgrading generic "Single" to "EP" once track counts say so.
+fn release_label(item: &Item, tracks: &[Track]) -> &'static str {
+    match item.release_kind.as_deref() {
+        Some("Album") => "Album",
+        Some("Compilation") => "Compilation",
+        Some("EP") => "EP",
+        Some("Single") => if !tracks.is_empty() && release_kind(tracks) == "EP" { "EP" } else { "Single" },
+        _ if !tracks.is_empty() => release_kind(tracks),
+        _ => "Album",
+    }
+}
+
+fn is_album_release(item: &Item, tracks: &[Track]) -> bool {
+    matches!(release_label(item, tracks), "Album" | "Compilation")
+}
+
 const DISCO_CHIPS: [&str; 3] = ["All", "Albums", "Singles and EPs"];
 /// A release's header row: cover, title, details and play button.
 const DISCO_HEAD: f32 = 124.;
+/// Max album tracklist fetches in flight at once while scrolling Discography.
+const DISCO_IN_FLIGHT: usize = 4;
 
 impl App {
-    /// Every release of an artist, newest first, each with its track list under it (rows are only drawn while on screen).
+    /// Every release of an artist, newest first, lazy-loading each release's track list as it nears the viewport.
     pub fn discography_page(&mut self, ui: &mut egui::Ui, card: Rect, artist_id: &str) {
         let t = self.t;
         let name = self.data.detail(ui.ctx(), "artists", artist_id).ready().map(|d| d.item.title.clone()).unwrap_or_default();
@@ -1717,11 +1737,55 @@ impl App {
         if chip != cur {
             ui.ctx().data_mut(|m| m.insert_temp(chip_id, chip));
         }
-        let shown: Vec<&crate::data::Detail> = all.iter().filter(|d| match chip {
-            1 => release_kind(&d.tracks) == "Album",
-            2 => release_kind(&d.tracks) != "Album",
-            _ => true,
-        }).collect();
+
+        // Snapshot already-loaded album details without starting new requests, so heights & chip filters stay stable.
+        enum TracksState {
+            Ready(Arc<[Track]>),
+            Loading,
+            Failed(String),
+            Pending,
+        }
+        let mut in_flight = 0usize;
+        let mut known = self.disco.take().filter(|(v, _)| Arc::ptr_eq(v, &all)).map(|(_, m)| m).unwrap_or_default();
+        let resolved: Vec<(&crate::data::Detail, TracksState)> = all
+            .iter()
+            .map(|d| {
+                let st = if let Some(tracks) = known.get(&d.item.id) {
+                    TracksState::Ready(tracks.clone())
+                } else if !d.tracks.is_empty() {
+                    TracksState::Ready(known.entry(d.item.id.clone()).or_insert_with(|| d.tracks.as_slice().into()).clone())
+                } else if let Some(r) = self.data.peek_detail("albums", &d.item.id) {
+                    match &*r.lock() {
+                        State::Ready(loaded) => TracksState::Ready(known.entry(d.item.id.clone()).or_insert_with(|| loaded.tracks.as_slice().into()).clone()),
+                        State::Loading => {
+                            in_flight += 1;
+                            TracksState::Loading
+                        }
+                        State::Failed(e) => TracksState::Failed(e.clone()),
+                        State::Idle => TracksState::Pending,
+                    }
+                } else {
+                    TracksState::Pending
+                };
+                (d, st)
+            })
+            .collect();
+        self.disco = Some((all.clone(), known));
+
+        let shown: Vec<_> = resolved
+            .into_iter()
+            .filter(|(d, st)| {
+                let tracks: &[Track] = match st {
+                    TracksState::Ready(t) => t,
+                    _ => &[],
+                };
+                match chip {
+                    1 => is_album_release(&d.item, tracks),
+                    2 => !is_album_release(&d.item, tracks),
+                    _ => true,
+                }
+            })
+            .collect();
         if shown.is_empty() {
             return self.note(ui, card, top + 44., "No releases here.");
         }
@@ -1730,13 +1794,22 @@ impl App {
         let (tl, tr) = (card.min.x + page_x() - 10., card.max.x - page_x() + 10.);
         let rh = if self.opts.compact { 34. } else { crate::page::ROW_H };
         let look = Look { cover_w: 0., open: false, album: false };
+        let mut to_load: Vec<String> = vec![];
         let out = ScrollArea::vertical().id_salt(("disco", artist_id, chip)).auto_shrink(false).show_viewport(&mut lui, |ui, vp| {
             ui.spacing_mut().item_spacing = vec2(0., 0.);
             let mut y = 0.;
-            for d in &shown {
-                let h = DISCO_HEAD + d.tracks.len() as f32 * rh + 28.;
+            for (d, st) in &shown {
+                let rows_h = match st {
+                    TracksState::Ready(tracks) if !tracks.is_empty() => tracks.len() as f32 * rh,
+                    _ => rh,
+                };
+                let h = DISCO_HEAD + rows_h + 28.;
+                let near = y + h >= vp.min.y - 200. && y <= vp.max.y + 600.;
                 let visible = y + h >= vp.min.y && y <= vp.max.y;
                 y += h;
+                if near && matches!(st, TracksState::Pending) && in_flight + to_load.len() < DISCO_IN_FLIGHT {
+                    to_load.push(d.item.id.clone());
+                }
                 if !visible {
                     ui.add_space(h);
                     continue;
@@ -1757,28 +1830,60 @@ impl App {
                     if open.clicked() {
                         self.open_album(&d.item.id);
                     }
+                    let tracks: &[Track] = match st {
+                        TracksState::Ready(ts) => ts,
+                        _ => &[],
+                    };
                     let year = d.item.subtitle.as_deref().and_then(|s| s.rsplit(" · ").next()).filter(|y| is_year(y));
-                    let meta = [Some(release_kind(&d.tracks)), year].into_iter().flatten().map(String::from).chain([summary(&d.tracks)]).collect::<Vec<_>>().join(" · ");
+                    let mut meta_parts: Vec<String> = [Some(release_label(&d.item, tracks)), year].into_iter().flatten().map(String::from).collect();
+                    if !tracks.is_empty() {
+                        meta_parts.push(summary(tracks));
+                    }
+                    let meta = meta_parts.join(" · ");
                     trunc(&p, pos2(tx, art.min.y + 54.), (card.max.x - page_x() - tx).max(0.), &meta, font(13.), t.tm);
                     let pb = Rect::from_center_size(pos2(tx + 16., art.max.y - 16.), vec2(32., 32.));
-                    let pr = ui.interact(pb, ui.scope_id().with("play"), egui::Sense::click());
-                    p.circle_filled(pb.center(), 16., if pr.is_pointer_button_down_on() { t.ax.gamma_multiply(0.85) } else { t.ax });
-                    icon(ui, icon!("play"), pb.center(), 18., t.on_ax);
-                    if pr.hovered() {
+                    let ready = !tracks.is_empty();
+                    let pr = ui.interact(pb, ui.scope_id().with("play"), if ready { egui::Sense::click() } else { egui::Sense::hover() });
+                    let fill = if !ready { t.s2 } else if pr.is_pointer_button_down_on() { t.ax.gamma_multiply(0.85) } else { t.ax };
+                    p.circle_filled(pb.center(), 16., fill);
+                    icon(ui, icon!("play"), pb.center(), 18., if ready { t.on_ax } else { t.tf });
+                    if ready && pr.hovered() {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                     }
-                    if pr.clicked() {
+                    if ready && pr.clicked() {
                         self.touch_page();
                         let here = self.origin_here(ui.ctx());
-                        self.pl.play_tracks(ui.ctx(), &d.tracks, 0, false, here);
+                        self.pl.play_tracks(ui.ctx(), tracks, 0, false, here);
                     }
-                    let acts = self.track_rows(ui, "disco", &d.tracks, 0..d.tracks.len(), (tl, tr), rh, look);
-                    self.apply_acts(ui, &d.tracks, acts, look);
+                    match st {
+                        TracksState::Ready(ts) if !ts.is_empty() => {
+                            let acts = self.track_rows(ui, "disco", ts, 0..ts.len(), (tl, tr), rh, look);
+                            self.apply_acts(ui, ts, acts, look);
+                        }
+                        TracksState::Ready(_) => {
+                            let (_, r) = ui.allocate_space(vec2(list.width(), rh));
+                            trunc(ui.painter(), pos2(tl + 10., r.center().y), tr - tl - 20., "No playable tracks.", font(13.), t.tf);
+                        }
+                        TracksState::Failed(err) => {
+                            let (_, r) = ui.allocate_space(vec2(list.width(), rh));
+                            trunc(ui.painter(), pos2(tl + 10., r.center().y), tr - tl - 20., err, font(13.), t.tf);
+                            if ui.interact(r, ui.scope_id().with("retry"), egui::Sense::click()).clicked() {
+                                to_load.push(d.item.id.clone());
+                            }
+                        }
+                        TracksState::Loading | TracksState::Pending => {
+                            let (_, r) = ui.allocate_space(vec2(list.width(), rh));
+                            trunc(ui.painter(), pos2(tl + 10., r.center().y), tr - tl - 20., "Loading tracks…", font(13.), t.tf);
+                        }
+                    }
                     ui.add_space(28.);
                 });
             }
             ui.add_space(crate::gfx::MINI_GUTTER);
         });
+        for id in to_load {
+            let _ = self.data.detail(ui.ctx(), "albums", &id);
+        }
         scroll_fades(&lui, &out, self.page_bg());
     }
 }

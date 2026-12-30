@@ -4318,6 +4318,7 @@ dependencies = [
  "winit",
  "winresource",
  "x25519-dalek",
+ "zbus 5.19.0",
 ]
 
 [[package]]

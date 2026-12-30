@@ -289,7 +289,7 @@ impl App {
         ui.interact(panel, ui.scope_id().with("cinema-side"), Sense::click_and_drag());
         ui.painter().rect_filled(panel, 0., th.s1);
         let lyrics = self.phone.cinema.held == Beside::Lyrics;
-        let (x0, x1, y) = (panel.min.x + 20., panel.max.x - if tall { 20. } else { 28. }, panel.min.y + HEAD / 2.);
+        let (x0, x1, y) = (panel.min.x + 20., panel.max.x - if tall { 20. } else { 28f32.max(cut(ui.ctx())[1] + 8.) }, panel.min.y + HEAD / 2.);
         let p = ui.painter().clone();
         if glyph_button(ui, "cin-close", pos2(x1 - 10., y), 44., icon!("x"), 18., th.tx).clicked() {
             self.phone.cinema.beside = Beside::Nothing;
@@ -329,7 +329,7 @@ impl App {
         if !live {
             ui.disable();
         }
-        let (x0, x1) = edges(r, k, tall);
+        let (x0, x1) = edges(r, k, tall, cut(ui.ctx()));
         let y = r.max.y - BAR;
         let w = x1 - x0;
         let dur = self.pl.dur();
@@ -365,7 +365,7 @@ impl App {
             ui.disable();
         }
         let p = ui.painter().clone();
-        let (x0, x1) = edges(r, k, tall);
+        let (x0, x1) = edges(r, k, tall, cut(&ctx));
         let top = r.min.y + if tall { 60. } else { 34. };
         let mut used = false;
 
@@ -449,11 +449,17 @@ fn arc_glow(p: &egui::Painter, edge: egui::Pos2, side: f32, reach: f32, round: f
 }
 
 /// Where the controls over `r` begin and end.
-fn edges(r: Rect, k: f32, tall: bool) -> (f32, f32) {
+fn edges(r: Rect, k: f32, tall: bool, [cl, cr]: [f32; 2]) -> (f32, f32) {
     if tall {
         return (r.min.x + 20., r.max.x - 20.);
     }
-    (r.min.x + SIDE, r.max.x - lerp(SIDE..=16., k))
+    (r.min.x + SIDE.max(cl + 8.), r.max.x - lerp(SIDE.max(cr + 8.)..=16., k))
+}
+
+/// How far the camera reaches into the left and right edges, as the system reports it.
+fn cut(ctx: &egui::Context) -> [f32; 2] {
+    let c = crate::phone::layout::cutout(ctx);
+    [c[0], c[2]]
 }
 
 #[cfg(test)]

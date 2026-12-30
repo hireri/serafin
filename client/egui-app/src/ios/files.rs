@@ -110,7 +110,21 @@ pub fn pick_image() -> Option<PathBuf> {
     Some(file)
 }
 
-fn documents() -> PathBuf {
+/// Whether the system is in dark mode. UI thread.
+pub fn night() -> Option<bool> {
+    unsafe {
+        let screen: Obj = msg_send![class!(UIScreen), mainScreen];
+        let traits: Obj = msg_send![&*screen, traitCollection];
+        let style: isize = msg_send![&*traits, userInterfaceStyle];
+        match style {
+            1 => Some(false),
+            2 => Some(true),
+            _ => None,
+        }
+    }
+}
+
+pub fn documents() -> PathBuf {
     PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Documents")
 }
 
@@ -150,6 +164,11 @@ define_class!(
             crate::discord_phone::set_link(link);
             super::wake_ui();
             Bool::YES
+        }
+
+        #[unsafe(method(applicationWillTerminate:))]
+        fn will_terminate(&self, _app: &AnyObject) {
+            crate::discord_phone::clear_now();
         }
     }
 );

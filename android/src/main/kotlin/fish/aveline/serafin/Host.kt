@@ -100,7 +100,9 @@ class SerafinApp : android.app.Application() {
     override fun onCreate() {
         super.onCreate()
         android.system.Os.setenv("SERAFIN_LOGIN_HELPER", File(applicationInfo.nativeLibraryDir, "libserafin_login.so").path, true)
-        System.setProperty("metrolist.dataDir", File(filesDir, "config/serafin").path)
+        val dataDir = File(filesDir, "config/serafin").path
+        android.system.Os.setenv("METROLIST_DATA", dataDir, true)
+        System.setProperty("metrolist.dataDir", dataDir)
         AppContext.context = this
         AppContext.connectivity = getSystemService(ConnectivityManager::class.java)
         timber.log.Timber.enabled = (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
@@ -582,6 +584,16 @@ class SerafinActivity : NativeActivity() {
         startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, ImageProvider.APK).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK))
     }.isSuccess
 
+    /** Rust: opens the theme file in a text editor, which may save to it. */
+    fun openTheme(path: String): Boolean = runCatching {
+        ImageProvider.theme = File(path)
+        val uri = android.net.Uri.Builder().scheme("content").authority("$packageName.images").appendPath(ImageProvider.THEME).build()
+        val access = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        // Editors differ in which of the two they answer to.
+        runCatching { startActivity(Intent(Intent.ACTION_EDIT).setDataAndType(uri, "text/plain").addFlags(access)) }
+            .recoverCatching { startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "text/plain").addFlags(access)) }.getOrThrow()
+    }.isSuccess
+
     fun closeLogin() = runOnUiThread { Login.current?.dismiss() }
 
     fun loginHost(): String = Login.host
@@ -779,12 +791,14 @@ class ImageProvider : android.content.ContentProvider() {
     companion object {
         const val UPDATE = "Serafin.apk"
         const val APK = "application/vnd.android.package-archive"
+        const val THEME = "theme.toml"
+        @Volatile var theme: File? = null
     }
 
     /** `update.rs` puts the update beside the app's other caches. */
     private fun file(uri: android.net.Uri): File {
         val name = uri.lastPathSegment?.takeIf { !it.contains('/') && !it.contains("..") } ?: throw java.io.FileNotFoundException()
-        val f = if (name == UPDATE) File(context!!.filesDir, "config/serafin/cache/update/$name") else File(File(context!!.cacheDir, "clip"), name)
+        val f = if (name == THEME) theme ?: throw java.io.FileNotFoundException(name) else if (name == UPDATE) File(context!!.filesDir, "config/serafin/cache/update/$name") else File(File(context!!.cacheDir, "clip"), name)
         return f.takeIf { it.isFile } ?: throw java.io.FileNotFoundException(name)
     }
 
@@ -793,10 +807,12 @@ class ImageProvider : android.content.ContentProvider() {
         "png" -> "image/png"
         "webp" -> "image/webp"
         "apk" -> APK
+        "toml" -> "text/plain"
         else -> "image/jpeg"
     }
     override fun openFile(uri: android.net.Uri, mode: String): android.os.ParcelFileDescriptor =
-        android.os.ParcelFileDescriptor.open(file(uri), android.os.ParcelFileDescriptor.MODE_READ_ONLY)
+        // Only the theme file is ever written to, by an editor `openTheme` let in.
+        android.os.ParcelFileDescriptor.open(file(uri), if (uri.lastPathSegment == THEME) android.os.ParcelFileDescriptor.parseMode(mode) else android.os.ParcelFileDescriptor.MODE_READ_ONLY)
     override fun query(uri: android.net.Uri, p: Array<out String>?, s: String?, a: Array<out String>?, o: String?): android.database.Cursor? {
         val f = runCatching { file(uri) }.getOrNull() ?: return null
         // Some makers' installers ask for these before they open the file.
@@ -824,6 +840,9 @@ object Playback {
 
     /** Implemented in Rust (android.rs); queues the command for the UI thread. */
     @JvmStatic external fun nativeCommand(code: Int, arg: Float)
+
+    /** Implemented in Rust (android.rs): clear any active Discord mobile session before the process is killed. */
+    @JvmStatic external fun nativeClearDiscord()
 
     /** Implemented in Rust (android.rs): the activity is going to the background, so flush changed prefs to disk. */
     @JvmStatic external fun nativeStop()
@@ -1033,6 +1052,7 @@ class DaemonService : Service() {
 
     /** Swiped from recents: stop playback and end the process, so the next launch is a cold start. */
     override fun onTaskRemoved(rootIntent: Intent?) {
+        runCatching { Playback.nativeClearDiscord() }
         val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         prefs.getInt(NEXT_ICON, -1).takeIf { it >= 0 }?.let {
             prefs.edit().putInt(APP_ICON, it).remove(NEXT_ICON).commit()

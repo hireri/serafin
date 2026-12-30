@@ -2342,7 +2342,8 @@ impl App {
         let anchored = crate::liquid::popover_anchor(scr, self.party_btn, vec2(POP_W, h.max(1.)));
         let (x0, full_y) = (anchored.min.x, anchored.min.y);
         let full_rect = Rect::from_min_size(anchored.min, vec2(POP_W, h));
-        if open && h > 0. && ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !full_rect.contains(p) && (!has_btn || !self.party_btn.contains(p)))) {
+        // Not on the press that opened it from the settings.
+        if open && h > 0. && self.party_open != Some(now) && ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !full_rect.contains(p) && (!has_btn || !self.party_btn.contains(p)))) {
             self.party_open = None;
             open = false;
         }

@@ -18,6 +18,7 @@ mod eq_panel;
 mod cache;
 mod covers;
 mod svg;
+mod system_theme;
 mod connect;
 mod history;
 mod scrobble;
@@ -56,6 +57,8 @@ mod profile;
 mod radio_cover;
 mod phone;
 mod player;
+mod lyrics_sync;
+mod search_sync;
 mod settings;
 mod settings_sync;
 mod settings_window;
@@ -172,6 +175,7 @@ impl eframe::App for Carry {
         #[cfg(feature = "testctl")]
         testctl::input(raw);
         raw.time = raw.time.map(|t| CLOCK.lock().unwrap().at(t));
+        system_theme::fill(ctx, raw);
         // egui makes the font atlas this wide, and uploads and copies it by whole rows: at a phone GPU's 16384 that is 16 MB
         // for 256 rows of glyphs.
         let rows = if ctx.cumulative_pass_nr() > 0 { ctx.fonts(|f| f.font_image_size()[1]) } else { 0 };

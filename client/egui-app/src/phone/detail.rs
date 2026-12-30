@@ -395,12 +395,8 @@ impl App {
         let Some((hue, chroma)) = tone else { return app };
         let mut t = Theme::tinted((hue, chroma), app.dark);
         t.s0 = if app.dark { oklch(0.2, (chroma * 0.4).min(0.045), hue) } else { oklch(0.93, (chroma * 0.3).min(0.03), hue) };
-        // Muted keeps the cover's colour in the accent and the glow, not in the surfaces.
-        t = self.mute(t);
-        if app.dark && self.opts.pure_black {
-            t = t.pure_black();
-        }
-        app.lerp(&t, k)
+        // Untinted backgrounds keep the cover's colour in the accent and the glow.
+        app.lerp(&self.surfaces(t), k)
     }
 
     /// The colour the picture dissolves into, a richer step of the page's own that eases back to it further down.
@@ -883,7 +879,7 @@ impl App {
         let mut latest = if kind == "artists" { crate::live::latest_release(&p.sections) } else { None };
         for s in &p.sections {
             // Under the top songs, or first where there are none.
-            if s.title != "Top songs" {
+            if !matches!(s.title.as_str(), "Top songs" | "Songs") {
                 self.latest_row(ui, rect, latest.take());
             }
             self.detail_section(ui, rect, vp, s, kind == "artists");
@@ -942,13 +938,18 @@ impl App {
 
     /// `tracks` as swipe rows, only the visible ones drawn; a tap plays the list from there.
     pub(crate) fn track_block(&mut self, ui: &mut Ui, rect: Rect, vp: Rect, tracks: &[Track], key: &str, album: Option<&str>) {
+        self.track_block_shown(ui, rect, vp, tracks, tracks.len(), key, album);
+    }
+
+    fn track_block_shown(&mut self, ui: &mut Ui, rect: Rect, vp: Rect, tracks: &[Track], shown: usize, key: &str, album: Option<&str>) {
+        let shown = shown.min(tracks.len());
         let (rh, _) = self.row_metrics();
         // Only an album is split by disc.
-        let breaks = album.map_or_else(Vec::new, |_| disc_breaks(tracks));
+        let breaks = album.map_or_else(Vec::new, |_| disc_breaks(&tracks[..shown]));
         let extra = breaks.len() as f32 * DISC_H;
-        let (_, body) = ui.allocate_space(vec2(rect.width(), tracks.len() as f32 * rh + extra));
+        let (_, body) = ui.allocate_space(vec2(rect.width(), shown as f32 * rh + extra));
         let mut play = None;
-        let seen = visible_rows(ui, vp, body, rh, tracks.len());
+        let seen = visible_rows(ui, vp, body, rh, shown);
         // Dividers push rows down, so earlier ones than the range says can be on screen.
         for n in seen.start.saturating_sub((extra / rh).ceil() as usize)..seen.end {
             let above = breaks.partition_point(|&b| b <= n) as f32 * DISC_H;
@@ -974,9 +975,9 @@ impl App {
 
     fn detail_section(&mut self, ui: &mut Ui, rect: Rect, vp: Rect, s: &Section, top_songs: bool) {
         let songs: Vec<Track> = s.items.iter().filter(|i| i.r#type == "song").map(|i| i.track()).collect();
-        if top_songs && s.title == "Top songs" && songs.len() == s.items.len() {
+        if top_songs && matches!(s.title.as_str(), "Top songs" | "Songs") && songs.len() == s.items.len() {
             self.section_head(ui, rect, &s.title, None, false);
-            return self.track_block(ui, rect, vp, &songs, "top", None);
+            return self.track_block_shown(ui, rect, vp, &songs, 5, "top", None);
         }
         let items: Vec<&Item> = s.items.iter().collect();
         if !items.is_empty() {

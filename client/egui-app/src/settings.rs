@@ -15,17 +15,12 @@ use serde_json::json;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-/// Where the app's colours come from. Exactly one applies at a time.
-#[derive(Clone, Copy, PartialEq, Default, Debug, Serialize, Deserialize)]
+/// Where the app's colours came from before that was `music_colour`, `wallpaper` and `theme_file`; only read.
+#[derive(Clone, Copy, PartialEq, Debug, Deserialize)]
 pub enum Colours {
-    /// The accent preset.
     Accent,
-    /// The playing cover; the accent preset while the queue is empty.
-    #[default]
     Artwork,
-    /// `theme.toml` over a neutral base.
     Custom,
-    /// Android 12+: the wallpaper's Material You colours; the accent preset elsewhere.
     System,
 }
 
@@ -55,14 +50,23 @@ pub struct Opts {
     pub tint: bool,
     /// 0 follow the system, 1 light, 2 dark.
     pub mode: u8,
-    pub colours: Colours,
-    /// The two toggles `colours` replaced; only read, so `sanitize` can carry an old file over.
+    /// The app colour, an index into `PRESETS`.
+    pub colour: u8,
+    /// The app takes the playing cover's colour.
+    pub music_colour: bool,
+    /// Android 12+: the wallpaper's Material You colours stand in for `colour`.
+    pub wallpaper: bool,
+    /// Every colour comes from `theme.toml`.
+    pub theme_file: bool,
+    /// What the four above replaced, oldest last; only read, so `sanitize` can carry an old file over.
+    #[serde(skip_serializing)]
+    colours: Option<Colours>,
+    #[serde(skip_serializing)]
+    accent: Option<u8>,
     #[serde(skip_serializing)]
     custom: bool,
     #[serde(skip_serializing)]
     auto_theme: bool,
-    /// Index into `PRESETS`.
-    pub accent: u8,
     /// Spotify songs stream from Spotify instead of playing their YouTube Music match.
     pub spotify_direct: bool,
     /// Spotify apps can see and control this player.
@@ -103,8 +107,10 @@ pub struct Opts {
     pub notify_ended: bool,
     /// Only notify while the window is not in the foreground.
     pub notify_background: bool,
-    /// Audio cache limit in MB; 0 turns the cache off.
+    /// What the whole disk cache may take, in MB (one of `CACHE`).
     pub cache_mb: u16,
+    /// Keep played audio in it.
+    pub cache_audio: bool,
     /// Folders Local Music reads.
     pub local_dirs: Vec<String>,
     /// The system's Music folder has been added once; removing it sticks.
@@ -255,7 +261,7 @@ pub struct Opts {
 
 impl Default for Opts {
     fn default() -> Self {
-        Opts { compact: false, hide_off: false, home_layout: 0, tint: true, mode: 0, colours: Colours::Artwork, custom: false, auto_theme: true, accent: 0, spotify_direct: false, spotify_connect: false, crossfade: 0, gapless: true, endless: true, video: true, video_h: VIDEO_HEIGHTS[0], pip: true, discord: true, discord_paused: false, discord_party: true, discord_join: false, discord_type: 0, discord_status: 0, discord_link: 0, discord_link2: 0, party_auto_accept: false, party_auto_sync: true, party_fallback: true, notify_requests: true, notify_people: true, notify_ended: true, notify_background: true, cache_mb: 512, local_dirs: Vec::new(), local_seeded: false, shuffle_local: false, hide_explicit: false, hide_video: false, show_bio: true, show_subs: true, show_monthly: true, artist_banner: true, stripes: true, pure_black: false, muted: false, normalize: true, independent_volume: false, font: String::new(), romaji: false, lyrics_best: true, lyrics_size: 100, lyrics_center: false, lyrics_follow: true, lyrics_tap_seek: true, reduce_motion: false, close_tray: true, start_minimized: false, autostart: false, seek_step: 5, vol_step: 5, no_dupes: true, add_top: false, keep_search: true, ui_scale: 100, opacity: 100, scroll_speed: 100, target_lufs: -14, eq: Default::default(), eq_tone: Default::default(), eq_mode: None, eq_presets: Vec::new(), remember_modes: true, sleep_fade: false, sleep_extend: true, sleep_auto: false, sleep_at: 23 * 60, sleep_wk: false, sleep_at_wk: 24 * 60 - 30, sleep_log: Vec::new(), sleep_told: 0, progressive_seek: false, image_cache: 96, hide_recents: false, hide_moods: false, hide_top_picks: false, hide_shorts: false, music_only: false, search_chips: true, search_recents: true, search_browse: true, search_top_played: true, auto_playlists: true, auto_update: true, restore_queue: true, skip_on_error: true, output: String::new(), viz_style: 1, viz_logo: true, logo: 1, viz_ambient: false, viz_wave: false, viz_fps: 60, cover_style: 0, immersive_style: 0, immersive_window: false, sync_player_theme: false, crop_videos: false, liquid_glass: true, glass_tint: 6, glass_blur: 6, glass_bend: 6, player_glass_buttons: false, custom_titlebar: true, often: Default::default() }
+        Opts { compact: false, hide_off: false, home_layout: 0, tint: true, mode: 0, colour: 0, music_colour: true, wallpaper: false, theme_file: false, colours: None, accent: None, custom: false, auto_theme: true, spotify_direct: false, spotify_connect: false, crossfade: 0, gapless: true, endless: true, video: true, video_h: VIDEO_HEIGHTS[0], pip: true, discord: true, discord_paused: false, discord_party: true, discord_join: false, discord_type: 0, discord_status: 0, discord_link: 0, discord_link2: 0, party_auto_accept: false, party_auto_sync: true, party_fallback: true, notify_requests: true, notify_people: true, notify_ended: true, notify_background: true, cache_mb: 512, cache_audio: true, local_dirs: Vec::new(), local_seeded: false, shuffle_local: false, hide_explicit: false, hide_video: false, show_bio: true, show_subs: true, show_monthly: true, artist_banner: true, stripes: true, pure_black: false, muted: false, normalize: true, independent_volume: false, font: String::new(), romaji: false, lyrics_best: true, lyrics_size: 100, lyrics_center: false, lyrics_follow: true, lyrics_tap_seek: true, reduce_motion: false, close_tray: true, start_minimized: false, autostart: false, seek_step: 5, vol_step: 5, no_dupes: true, add_top: false, keep_search: true, ui_scale: 100, opacity: 100, scroll_speed: 100, target_lufs: -14, eq: Default::default(), eq_tone: Default::default(), eq_mode: None, eq_presets: Vec::new(), remember_modes: true, sleep_fade: false, sleep_extend: true, sleep_auto: false, sleep_at: 23 * 60, sleep_wk: false, sleep_at_wk: 24 * 60 - 30, sleep_log: Vec::new(), sleep_told: 0, progressive_seek: false, image_cache: 96, hide_recents: false, hide_moods: false, hide_top_picks: false, hide_shorts: false, music_only: false, search_chips: true, search_recents: true, search_browse: true, search_top_played: true, auto_playlists: true, auto_update: true, restore_queue: true, skip_on_error: true, output: String::new(), viz_style: 1, viz_logo: true, logo: 1, viz_ambient: false, viz_wave: false, viz_fps: 60, cover_style: 0, immersive_style: 0, immersive_window: false, sync_player_theme: false, crop_videos: false, liquid_glass: cfg!(any(target_os = "android", target_os = "ios")), glass_tint: 6, glass_blur: 6, glass_bend: 6, player_glass_buttons: false, custom_titlebar: true, often: Default::default() }
     }
 }
 
@@ -284,6 +290,17 @@ struct Proxy {
 }
 
 impl Daemon {
+    /// The engine's settings linked devices share, by their name there (`settings_sync`).
+    pub(crate) fn shared(&self) -> [(String, serde_json::Value); 4] {
+        // In the engine's own order, so that the same ones off always read the same.
+        let off: Vec<&String> = self.lyrics.providers.iter().filter(|n| self.lyrics.enabled.get(*n) == Some(&false)).collect();
+        [("content_language".into(), json!(self.content_language)), ("content_country".into(), json!(self.content_country)), ("lyrics_order".into(), json!(self.lyrics.order)), ("lyrics_off".into(), json!(off))]
+    }
+
+    pub(crate) fn shared_defaults(&self) -> [(String, serde_json::Value); 4] {
+        [("content_language".into(), json!(SYSTEM)), ("content_country".into(), json!(SYSTEM)), ("lyrics_order".into(), json!(self.lyrics.providers)), ("lyrics_off".into(), json!([]))]
+    }
+
     /// The proxy as a URL ureq takes (`None` when it is off). The player request already goes through it, and
     /// googlevideo serves a signed stream URL only to the address that asked for it, so audio has to leave through
     /// the same one. The daemon stores `host:port`; `socks` support needs ureq's `socks-proxy` feature.
@@ -306,6 +323,8 @@ impl Daemon {
 #[derive(Deserialize, Clone, Default)]
 #[serde(default)]
 struct LyricsCfg {
+    /// In the order they come in.
+    providers: Vec<String>,
     enabled: HashMap<String, bool>,
     order: Vec<String>,
 }
@@ -399,7 +418,7 @@ impl Tab {
             Tab::Artist => "Artist page",
             Tab::Source => "Source",
             Tab::AddSource => "Add a server",
-            Tab::SyncWhat => "Settings",
+            Tab::SyncWhat => "Synced settings",
             Tab::Keys => "Keyboard shortcuts",
             Tab::Import => "Import playlists",
         }
@@ -682,7 +701,7 @@ impl Page {
 
 /// Rows that only mean something with a mouse, a keyboard or a window; the phone page leaves them out.
 const DESKTOP_ONLY: &[&str] = &[
-    "Interface scale", "Scroll speed", "Pulse the logo", "Visualizer frame rate", "Fullscreen inside the window", "Font",
+    "Interface scale", "Scroll speed", "Logo pulses with the bass", "Visualizer frame rate", "Fullscreen inside the window", "Font",
     "Window opacity", "Custom title bar", "Keep playing in the tray", "Start minimized", "Launch on login", "Output device", "Seek step", "Progressive seek", "Volume step",
 ];
 
@@ -700,13 +719,18 @@ The name and picture you set in Settings are stored on this device. They're sent
 Parties are end-to-end encrypted: the invite link carries the key, and only people you let in can read what the party plays, who's in it, or anyone's name and picture. The party server (party.aveline.fish) only passes encrypted messages between members and never stores them. It sees your IP address and an anonymous ID for the party.
 
 **Linked devices**
-History, settings and playback across your devices are encrypted on your device with a key only your linked devices have. The server passes it to your other devices while they're online and never stores it. It sees your IP address and an anonymous ID for your devices, nothing more. Unlinking removes the key from this device.
+History, searches, lyrics choices, settings and playback across your devices are encrypted on your device with a key only your linked devices have. The server passes it to your other devices while they're online and never stores it. It sees your IP address and an anonymous ID for your devices, nothing more. Unlinking removes the key from this device.
 
 **Network**
 Connections to the party server pass through Cloudflare.
 
 **Questions**
 To ask what the server holds about you, or to have it removed, contact the operator at aveline.fish.";
+
+/// Lyrics providers without a switch.
+fn always_asked(name: &str) -> bool {
+    name.starts_with("YouTube") || name == "Spotify"
+}
 
 fn flash_id() -> egui::Id {
     egui::Id::unique("settings-flash")
@@ -926,10 +950,63 @@ impl App {
     /// Applies `edit` to the loaded settings at once and sends only `body` (the changed field) to the daemon;
     /// the reply replaces the settings, a refusal refetches them.
     fn put(&self, ui: &egui::Ui, body: serde_json::Value, edit: impl FnOnce(&mut Daemon)) {
+        self.put_engine(ui.ctx(), body, edit);
+    }
+
+    /// The engine's settings once they are loaded.
+    pub(crate) fn engine_settings(&self, ctx: &egui::Context) -> Option<Arc<Daemon>> {
+        self.data.settings.ensure(ctx, || crate::backend::get("/settings"));
+        match &*self.data.settings.lock() {
+            State::Ready(d) => Some(d.clone()),
+            _ => None,
+        }
+    }
+
+    /// Takes over the engine's settings among `set`, which another device changed. What this version doesn't know is left out:
+    /// the engine would refuse all of it.
+    pub(crate) fn apply_engine_settings(&self, ctx: &egui::Context, set: &[(String, serde_json::Value)]) {
+        let Some(old) = self.engine_settings(ctx) else { return };
+        let names = |v: &serde_json::Value| serde_json::from_value::<Vec<String>>(v.clone()).unwrap_or_default();
+        let (mut d, mut body) = ((*old).clone(), json!({}));
+        for (k, v) in set {
+            let code = v.as_str().unwrap_or_default();
+            match k.as_str() {
+                "content_language" if code == SYSTEM || d.languages.iter().any(|l| l.code == code) => {
+                    d.content_language = code.into();
+                    body["contentLanguage"] = v.clone();
+                }
+                "content_country" if code == SYSTEM || d.countries.iter().any(|c| c.code == code) => {
+                    d.content_country = code.into();
+                    body["contentCountry"] = v.clone();
+                }
+                "lyrics_order" => {
+                    let mut order = names(v);
+                    order.retain(|n| d.lyrics.providers.contains(n));
+                    order.extend(old.lyrics.order.iter().filter(|n| !order.contains(n)).cloned().collect::<Vec<_>>());
+                    body["lyrics"]["order"] = json!(order);
+                    d.lyrics.order = order;
+                }
+                "lyrics_off" => {
+                    let off = names(v);
+                    for n in old.lyrics.providers.iter().filter(|n| !always_asked(n)) {
+                        d.lyrics.enabled.insert(n.clone(), !off.contains(n));
+                        body["lyrics"]["enabled"][n] = json!(!off.contains(n));
+                    }
+                }
+                _ => {}
+            }
+        }
+        // All in one go: the replies to several could come back in the wrong order.
+        if body != json!({}) {
+            self.put_engine(ctx, body, |now| *now = d);
+        }
+    }
+
+    fn put_engine(&self, ctx: &egui::Context, body: serde_json::Value, edit: impl FnOnce(&mut Daemon)) {
         if let State::Ready(d) = &mut *self.data.settings.lock() {
             edit(Arc::make_mut(d));
         }
-        let (data, ctx) = (self.data.clone(), ui.ctx().clone());
+        let (data, ctx) = (self.data.clone(), ctx.clone());
         std::thread::spawn(move || {
             match crate::backend::put_json::<_, Daemon>("/settings", &body) {
                 Ok(v) => *data.settings.lock() = State::Ready(Arc::new(v)),
@@ -1486,58 +1563,23 @@ impl App {
         }
     }
 
-    #[allow(unused_variables)]
     fn appearance_theme(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
         let right = pg.right();
         self.sec(ui, pg, "Theme");
-        if let Some((_, body)) = self.block(ui, pg, "Mode", "Light, dark, or follow the system", 100.) {
+        if Self::visible(pg, "Theme", "mode light dark system") {
+            self.begin_card(ui, pg);
+            let inset = if pg.narrow { 16. } else { 20. };
+            let body = Rect::from_min_max(pos2(pg.x0 + inset, pg.y + inset), pos2(pg.x1 - inset, pg.y + inset + 92.));
+            pg.mark = pos2(body.min.x + 3. * 132. + 8., body.min.y + 36.);
             self.revert(ui, pg, |o, d| o.mode = d.mode);
             self.mode_tiles(ui, body);
+            (pg.rows, pg.card_rows, pg.y) = (pg.rows + 1, pg.card_rows + 1, body.max.y + 12.);
         }
-        if let Some(cy) = self.row(ui, pg, "Colours", "Custom reads theme.toml") {
-            self.revert(ui, pg, |o, d| o.colours = d.colours);
-            const SOURCES: [Colours; 4] = [Colours::Accent, Colours::Artwork, Colours::Custom, Colours::System];
-            let n = if system_colours().is_some() { 4 } else { 3 };
-            let cur = SOURCES[..n].iter().position(|c| *c == self.opts.colours).unwrap_or(1);
-            let sel = segmented(ui, &self.t, "colours", right, cy, &["Accent", "Artwork", "Custom", "System"][..n], cur);
-            if sel != cur {
-                self.opts.colours = SOURCES[sel];
-                self.reload_custom();
-            }
-        }
-        let cols = (((pg.x1 - pg.x0 - 40.) / 40.).floor() as usize).clamp(1, PRESETS.len());
-        if let Some((card, body)) = self.block(ui, pg, "Accent colour", "Also used by Artwork while the queue is empty", PRESETS.len().div_ceil(cols) as f32 * 40.) {
-            self.revert(ui, pg, |o, d| o.accent = d.accent);
-            for (i, (name, ..)) in PRESETS.iter().enumerate() {
-                let c = pos2(body.min.x + 18. + (i % cols) as f32 * 40., body.min.y + 18. + (i / cols) as f32 * 40.);
-                let hit = press(ui, ("accent", i), Rect::from_center_size(c, vec2(36., 36.)));
-                let k = ui.ctx().calm_bool_ease(ui.scope_id().with(("accent-on", i)), self.opts.accent as usize == i, 0.18, ease_out);
-                let p = ui.painter();
-                p.circle_filled(c, 13., crate::theme::Theme::preset(i as u8, true).ax);
-                p.circle_stroke(c, 17., egui::Stroke::new(2., self.t.tx.gamma_multiply(k)));
-                if hit.clicked() {
-                    self.opts.accent = i as u8;
-                }
-                hit.tip(&self.t, name);
-            }
-            let why = match self.opts.colours {
-                Colours::Custom => Some("Custom colours are on; the accent isn’t used"),
-                Colours::System if system_colours().is_some() => Some("System colours are on; the accent isn’t used"),
-                _ => None,
-            };
-            let id = ui.scope_id().with(("settings-gate", "accent"));
-            let k = ui.ctx().calm_bool_ease(id, why.is_some(), 0.2, ease_out);
-            self.gate_rect(ui, card.shrink2(vec2(0., 1.)), self.card_style(pg).0, id, k, why);
-        }
-        if let Some(cy) = self.row(ui, pg, "Muted colours", "Grey surfaces, colour only in the accents") {
-            self.revert(ui, pg, |o, d| o.muted = d.muted);
-            toggle(ui, &self.t, "muted", right, cy, &mut self.opts.muted);
-            self.gate(ui, pg, cy, "muted", (self.opts.colours == Colours::Custom).then_some("Custom colours are on"));
-        }
-        if let Some(cy) = self.row(ui, pg, "Pure black", "") {
+        let file = self.opts.theme_file.then_some("Set by the theme file");
+        if let Some(cy) = self.row(ui, pg, "Pure black", "In dark mode") {
             self.revert(ui, pg, |o, d| o.pure_black = d.pure_black);
             toggle(ui, &self.t, "pure-black", right, cy, &mut self.opts.pure_black);
-            self.gate(ui, pg, cy, "pure-black", (self.opts.mode == 1).then_some("Needs dark mode"));
+            self.gate(ui, pg, cy, "pure-black", file);
         }
         if let Some(cy) = self.row(ui, pg, "Font", "Empty for Allo") {
             let id = ui.scope_id().with("font-buf");
@@ -1557,6 +1599,71 @@ impl App {
             ui.data_mut(|d| d.insert_temp(id, buf));
         }
     }
+    fn appearance_colour(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
+        let right = pg.right();
+        let file = self.opts.theme_file.then_some("Set by the theme file");
+        self.sec(ui, pg, "Colour");
+        if let Some(cy) = self.row(ui, pg, "App colour", "") {
+            self.revert(ui, pg, |o, d| (o.colour, o.wallpaper) = (d.colour, d.wallpaper));
+            let cur = self.wallpaper().is_none().then_some(self.opts.colour as usize);
+            if let Some(i) = swatches(ui, &self.t, right, cy, cur) {
+                (self.opts.colour, self.opts.wallpaper) = (i as u8, false);
+            }
+            self.gate(ui, pg, cy, "colour", file);
+        }
+        if system_colours().is_some() {
+            if let Some(cy) = self.row(ui, pg, "Follow wallpaper", "Updates when your wallpaper does") {
+                self.revert(ui, pg, |o, d| o.wallpaper = d.wallpaper);
+                toggle(ui, &self.t, "wallpaper", right, cy, &mut self.opts.wallpaper);
+                self.gate(ui, pg, cy, "wallpaper", file);
+            }
+        }
+        if let Some(cy) = self.row(ui, pg, "Change with the music", "Uses the cover’s colour while a song plays") {
+            self.revert(ui, pg, |o, d| o.music_colour = d.music_colour);
+            toggle(ui, &self.t, "music-colour", right, cy, &mut self.opts.music_colour);
+            self.gate(ui, pg, cy, "music-colour", file);
+        }
+        if let Some(cy) = self.row(ui, pg, "Tint backgrounds", "Off keeps them grey") {
+            self.revert(ui, pg, |o, d| o.muted = d.muted);
+            let mut on = !self.opts.muted;
+            toggle(ui, &self.t, "tint-backgrounds", right, cy, &mut on);
+            self.opts.muted = !on;
+            self.gate(ui, pg, cy, "tint-backgrounds", file);
+        }
+        self.sec(ui, pg, "Glow");
+        if let Some(cy) = self.row(ui, pg, "Glow behind pages", "Light from the cover") {
+            self.revert(ui, pg, |o, d| (o.tint, o.viz_ambient) = (d.tint, d.viz_ambient));
+            if phone() {
+                toggle(ui, &self.t, "glow", right, cy, &mut self.opts.tint);
+            } else {
+                let cur = if !self.opts.tint { 0 } else { 1 + self.opts.viz_ambient as usize };
+                let sel = segmented(ui, &self.t, "glow", right, cy, &["Off", "Still", "Moves with music"], cur);
+                if sel != cur {
+                    (self.opts.tint, self.opts.viz_ambient) = (sel > 0, sel == 2);
+                }
+            }
+        }
+    }
+
+    fn theme_file(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
+        let right = pg.right();
+        self.sec(ui, pg, "Advanced");
+        let desc = if self.opts.theme_file { "theme.toml sets every colour" } else { "Set every colour yourself in theme.toml" };
+        if let Some(cy) = self.row(ui, pg, "Use a theme file", desc) {
+            self.revert(ui, pg, |o, d| o.theme_file = d.theme_file);
+            if toggle(ui, &self.t, "theme-file", right, cy, &mut self.opts.theme_file) {
+                self.reload_custom();
+            }
+            if phone() {
+                // The switch has the row itself.
+                ui.data_mut(|d| d.insert_temp(row_id().with("used"), true));
+            }
+            if button(ui, &self.t, "open-theme", right - 60., cy, "Open file") {
+                open_theme(ui.ctx());
+            }
+        }
+    }
+
     #[allow(unused_variables)]
     fn appearance_density(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
         let right = pg.right();
@@ -1580,10 +1687,6 @@ impl App {
                 self.opts.scroll_speed = SCROLL[sel];
                 set_scroll_speed(ui.ctx(), self.opts.scroll_speed);
             }
-        }
-        if let Some(cy) = self.row(ui, pg, "Ambient colour", "Artwork glow behind pages") {
-            self.revert(ui, pg, |o, d| o.tint = d.tint);
-            toggle(ui, &self.t, "tint", right, cy, &mut self.opts.tint);
         }
         if let Some(cy) = self.row(ui, pg, "Reduce motion", "No lyrics blur either") {
             self.revert(ui, pg, |o, d| o.reduce_motion = d.reduce_motion);
@@ -1611,9 +1714,9 @@ impl App {
             self.revert(ui, pg, |o, d| o.immersive_window = d.immersive_window);
             toggle(ui, &self.t, "immersive-window", right, cy, &mut self.opts.immersive_window);
         }
-        if let Some(cy) = self.row(ui, pg, "Sync player theme", "Follows light/dark, not the cover") {
+        if let Some(cy) = self.row(ui, pg, "Light or dark player", "") {
             self.revert(ui, pg, |o, d| o.sync_player_theme = d.sync_player_theme);
-            toggle(ui, &self.t, "sync-player-theme", right, cy, &mut self.opts.sync_player_theme);
+            self.opts.sync_player_theme = segmented(ui, &self.t, "sync-player-theme", right, cy, &["Match cover", "Match app"], self.opts.sync_player_theme as usize) == 1;
         }
         if let Some(cy) = self.row(ui, pg, "Square video thumbnails", "In lists and cards") {
             self.revert(ui, pg, |o, d| o.crop_videos = d.crop_videos);
@@ -1839,14 +1942,9 @@ impl App {
             let n = if crate::viz_pm::available() { crate::viz::STYLES.len() } else { crate::viz::STYLES.len() - 1 };
             self.opts.viz_style = dropdown(ui, &self.t, "viz-style", right, cy, &crate::viz::STYLES[..n], (self.opts.viz_style as usize).min(n - 1)) as u8;
         }
-        if let Some(cy) = self.row(ui, pg, "Pulse the logo", "Beats with the bass") {
+        if let Some(cy) = self.row(ui, pg, "Logo pulses with the bass", "") {
             self.revert(ui, pg, |o, d| o.viz_logo = d.viz_logo);
             toggle(ui, &self.t, "viz-logo", right, cy, &mut self.opts.viz_logo);
-        }
-        if let Some(cy) = self.row(ui, pg, "Ambient glow", "Page glow moves with the music") {
-            self.revert(ui, pg, |o, d| o.viz_ambient = d.viz_ambient);
-            toggle(ui, &self.t, "viz-ambient", right, cy, &mut self.opts.viz_ambient);
-            self.gate(ui, pg, cy, "viz-ambient", (!self.opts.tint).then_some("Needs Ambient colour"));
         }
         if let Some(cy) = self.row(ui, pg, "Visualizer frame rate", "") {
             self.revert(ui, pg, |o, d| o.viz_fps = d.viz_fps);
@@ -2490,7 +2588,7 @@ impl App {
         if let Some(cy) = self.row(ui, pg, "Your servers", &desc) {
             self.gate(ui, pg, cy, "lyr-servers", servers.is_empty().then_some("No server is connected"));
         }
-        let items: Vec<Rank> = d.lyrics.order.iter().map(|name| Rank { id: name, title: name, desc: if name == "Spotify" { "Spotify songs only".into() } else { String::new() }, icon: None, on: d.lyrics.enabled.get(name).copied().unwrap_or(true), fixed: name.starts_with("YouTube") || name == "Spotify" }).collect();
+        let items: Vec<Rank> = d.lyrics.order.iter().map(|name| Rank { id: name, title: name, desc: if name == "Spotify" { "Spotify songs only".into() } else { String::new() }, icon: None, on: d.lyrics.enabled.get(name).copied().unwrap_or(true), fixed: always_asked(name) }).collect();
         let act = self.ranked(ui, pg, "lyr", &items, |_, _, _, _| {});
         if let Some((i, on)) = act.toggled {
             let name = &d.lyrics.order[i];
@@ -2528,6 +2626,11 @@ impl App {
             }
             self.gate(ui, pg, cy, "report-history", offline);
         }
+        if let Some(cy) = self.row(ui, pg, "Clear listening history", "Deletes your plays and stats") {
+            if danger_button(ui, &self.t, "clear-history", right, cy, "Clear") {
+                self.history_ask = true;
+            }
+        }
     }
 
     /// What the search page remembers.
@@ -2556,9 +2659,7 @@ impl App {
             m @ 1..=59 => format!("Synced {m} min ago"),
             m => format!("Synced {} h ago", m / 60),
         });
-        let desc = if !st.linked {
-            "Syncs plays and settings".to_string()
-        } else if st.error.as_deref().is_some_and(|e| !e.is_empty()) {
+        let status = if st.error.as_deref().is_some_and(|e| !e.is_empty()) {
             "Can't reach the server, retrying".to_string()
         } else if st.peers == 0 {
             ago.map_or("Waiting for your other device".into(), |a| format!("{a} · other device offline"))
@@ -2566,45 +2667,32 @@ impl App {
             format!("{} · {} other device{} online", ago.unwrap_or("Syncing".into()), st.peers, if st.peers == 1 { "" } else { "s" })
         };
         if st.linked {
-            let (mut history, settings, mut playback) = (crate::sync::history_on(), crate::sync::settings_on(), crate::sync::playback_on());
-            self.sec(ui, pg, "Shared between them");
-            if let Some(cy) = self.row(ui, pg, "Sync listening history", "") {
-                if toggle(ui, &self.t, "sync-history", right, cy, &mut history) {
-                    crate::sync::set_history(history);
-                }
+            self.sync_what(ui, pg);
+            self.info(ui, pg, &status);
+        }
+        self.sec(ui, pg, "Devices");
+        let cards = self.dev_cards();
+        for d in if st.linked { crate::sync::known() } else { vec![] } {
+            self.device_row(ui, pg, &d, cards.iter().find(|c| c.dev == d.dev));
+        }
+        let (title, desc) = if st.linked { ("Link another device", "Shows a code for it") } else { ("Link your devices", "Syncs history, settings and playback") };
+        if let Some(cy) = self.art_row(ui, pg, (icon!("b-plus"), Color32::from_rgb(0xb9, 0xa6, 0x9c)), title, desc) {
+            if button(ui, &self.t, "sync-link", right, cy, if st.linked { "Show code" } else { "Link" }) {
+                self.link = Some(crate::link::Link::Show(crate::sync::new_code()));
             }
-            let left = crate::settings_sync::CATEGORIES.len() - crate::sync::settings_skipped().len();
-            if pg.narrow {
-                if let Some(v) = self.feature_row(ui, pg, Tab::SyncWhat, "Settings", &format!("Shares {left} of {} kinds", crate::settings_sync::CATEGORIES.len()), Some(settings)) {
-                    crate::sync::set_settings(v);
-                }
-            }
-            if let Some(cy) = self.row(ui, pg, "Playback across devices", "Control your other devices") {
-                if toggle(ui, &self.t, "sync-playback", right, cy, &mut playback) {
-                    crate::sync::set_playback(playback);
-                }
-            }
-            if !pg.narrow && pg.q.is_empty() {
-                self.sync_what(ui, pg);
-            }
+        }
+        self.enter_code(ui, pg);
+        // The phone has them a page further in, behind the Settings row.
+        if !pg.narrow && pg.q.is_empty() {
+            self.sync_which(ui, pg);
+        }
+        if st.linked {
             self.sec(ui, pg, "This device");
             if let Some(cy) = self.row(ui, pg, "Unlink this device", "Your data stays here") {
                 if danger_button(ui, &self.t, "sync-unlink", right, cy, "Unlink") {
                     self.link = Some(crate::link::Link::Unlink);
                 }
             }
-        }
-        self.sec(ui, pg, "Other devices");
-        if let Some(cy) = self.art_row(ui, pg, (icon!("b-plus"), Color32::from_rgb(0xb9, 0xa6, 0x9c)), if st.linked { "Link another device" } else { "Link your devices" }, &desc) {
-            if button(ui, &self.t, "sync-link", right, cy, if st.linked { "Show code" } else { "Link" }) {
-                self.link = Some(crate::link::Link::Show(crate::sync::new_code()));
-            }
-        }
-        self.enter_code(ui, pg);
-        // Last, as they can be many.
-        let cards = self.dev_cards();
-        for d in if st.linked { crate::sync::known() } else { vec![] } {
-            self.device_row(ui, pg, &d, cards.iter().find(|c| c.dev == d.dev));
         }
     }
 
@@ -2679,27 +2767,55 @@ impl App {
         }
     }
 
-    /// Which settings the linked devices share.
+    /// What the linked devices share, each with its switch.
     fn sync_what(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
+        use crate::sync;
+        let right = pg.right();
+        let (mut history, mut searches, mut settings, mut playback) = (sync::history_on(), sync::searches_on(), sync::settings_on(), sync::playback_on());
+        self.sec(ui, pg, "Shared between them");
+        if let Some(cy) = self.row(ui, pg, "Playback", "See and control what plays on the others") {
+            if toggle(ui, &self.t, "sync-playback", right, cy, &mut playback) {
+                sync::set_playback(playback);
+            }
+        }
+        if let Some(cy) = self.row(ui, pg, "Listening history", "Plays and stats") {
+            if toggle(ui, &self.t, "sync-history", right, cy, &mut history) {
+                sync::set_history(history);
+            }
+        }
+        if let Some(cy) = self.row(ui, pg, "Search history", "Recent searches") {
+            if toggle(ui, &self.t, "sync-searches", right, cy, &mut searches) {
+                sync::set_searches(searches);
+            }
+            self.gate(ui, pg, cy, "sync-searches", (!self.opts.keep_search).then_some("Needs Remember searches"));
+        }
+        let (all, off) = (crate::settings_sync::CATEGORIES.len(), sync::settings_skipped().len());
+        let kinds = if off == 0 { "All kinds".to_string() } else { format!("{} of {all} kinds", all - off.min(all)) };
+        if pg.narrow {
+            if let Some(v) = self.feature_row(ui, pg, Tab::SyncWhat, "Settings", &kinds, Some(settings)) {
+                sync::set_settings(v);
+            }
+        } else if let Some(cy) = self.row(ui, pg, "Settings", &kinds) {
+            if toggle(ui, &self.t, "sync-settings", right, cy, &mut settings) {
+                sync::set_settings(settings);
+            }
+        }
+    }
+
+    /// Which kinds of settings this device shares.
+    fn sync_which(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
         if !crate::sync::status().linked {
             return;
         }
-        let (right, mut settings) = (pg.right(), crate::sync::settings_on());
-        self.sec(ui, pg, "Shared settings");
-        if let Some(cy) = self.row(ui, pg, "Sync settings", "") {
-            if toggle(ui, &self.t, "sync-settings", right, cy, &mut settings) {
-                crate::sync::set_settings(settings);
-            }
-        }
-        self.sec(ui, pg, "Which ones");
-        let skipped = crate::sync::settings_skipped();
+        let (right, settings, skipped) = (pg.right(), crate::sync::settings_on(), crate::sync::settings_skipped());
+        self.sec(ui, pg, Tab::SyncWhat.title());
         for (name, covers, _) in crate::settings_sync::CATEGORIES {
-            if let Some(cy) = self.row(ui, pg, &format!("Sync {}", name.to_lowercase()), covers) {
+            if let Some(cy) = self.row(ui, pg, name, covers) {
                 let mut on = !skipped.iter().any(|s| s == name);
                 if toggle(ui, &self.t, name, right, cy, &mut on) {
                     crate::sync::set_category(name, on);
                 }
-                self.gate(ui, pg, cy, name, (!settings).then_some("Needs Sync settings"));
+                self.gate(ui, pg, cy, name, (!settings).then_some("Needs Settings, under Your devices"));
             }
         }
     }
@@ -2736,27 +2852,37 @@ impl App {
         }
     }
 
-    /// How much audio is kept on disk.
-    #[allow(unused_variables)]
+    /// The one limit of the disk cache, what goes in it, and emptying it.
     fn st_cache(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
         let right = pg.right();
-        self.sec(ui, pg, "Audio cache");
-        let used = crate::cache::usage() as f64 / (1 << 20) as f64;
-        let limit_desc = if self.opts.cache_mb == 0 { format!("Off · {used:.0} MB still on disk") } else { format!("{used:.0} MB of {} MB used", self.opts.cache_mb) };
-        if let Some(cy) = self.row(ui, pg, "Cache limit", &limit_desc) {
+        self.sec(ui, pg, "Cache");
+        let before = (self.opts.cache_mb, self.opts.cache_audio);
+        if let Some(cy) = self.row(ui, pg, "Cache limit", "Audio, covers, pages and lyrics together") {
             self.revert(ui, pg, |o, d| o.cache_mb = d.cache_mb);
-            const CACHE: [u16; 5] = [0, 256, 512, 1024, 2048];
-            let labels = ["Off", "256 MB", "512 MB", "1 GB", "2 GB"];
+            let labels = ["256 MB", "512 MB", "1 GB", "2 GB", "5 GB"];
             let sel = segmented(ui, &self.t, "cache-mb", right, cy, &labels, CACHE.iter().position(|m| *m == self.opts.cache_mb).unwrap_or(usize::MAX));
-            if CACHE.get(sel).is_some_and(|m| *m != self.opts.cache_mb) {
-                self.opts.cache_mb = CACHE[sel];
-                crate::cache::set_limit_mb(self.opts.cache_mb);
+            if let Some(mb) = CACHE.get(sel) {
+                self.opts.cache_mb = *mb;
             }
         }
-        if let Some(cy) = self.row(ui, pg, "Clear audio cache", "") {
-            if danger_button(ui, &self.t, "cache-clear", right, cy, "Clear") {
-                crate::cache::clear();
-                crate::toast::info("Audio cache cleared");
+        if let Some(cy) = self.row(ui, pg, "Keep played audio", "Replays without downloading again") {
+            self.revert(ui, pg, |o, d| o.cache_audio = d.cache_audio);
+            toggle(ui, &self.t, "cache-audio", right, cy, &mut self.opts.cache_audio);
+        }
+        if before != (self.opts.cache_mb, self.opts.cache_audio) {
+            crate::cache::set_limit(self.opts.cache_mb, self.opts.cache_audio);
+        }
+        if crate::cache::full() {
+            let over = crate::cache::breakdown(ui.ctx()).map_or(0, |s| s.caches()).saturating_sub((self.opts.cache_mb as u64) << 20);
+            if let Some(cy) = self.row(ui, pg, "Over the limit", "Nothing new is saved until you free up space") {
+                if danger_button(ui, &self.t, "cache-prune", right, cy, &format!("Free up {}", bytes(over))) {
+                    crate::cache::prune();
+                }
+            }
+        }
+        if let Some(cy) = self.row(ui, pg, "Clear cache", "Everything in it loads again when needed") {
+            if button(ui, &self.t, "clear-cache-open", right, cy, "Choose…") {
+                self.clear_ask = Some(ClearPick::default());
             }
         }
     }
@@ -2825,9 +2951,9 @@ impl App {
     #[allow(unused_variables)]
     fn st_cover(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
         let right = pg.right();
-        self.sec(ui, pg, "Cover memory");
+        self.sec(ui, pg, "Memory");
         let (n, bytes) = crate::gfx::cover_usage(ui.ctx());
-        if let Some(cy) = self.row(ui, pg, "Covers to keep", &format!("{n} loaded now, {:.0} MB of memory", bytes as f64 / (1 << 20) as f64)) {
+        if let Some(cy) = self.row(ui, pg, "Covers kept ready", &format!("{n} loaded now, {:.0} MB of memory", bytes as f64 / (1 << 20) as f64)) {
             self.revert(ui, pg, |o, d| o.image_cache = d.image_cache);
             let labels = ["48", "96", "192", "384"];
             let sel = segmented(ui, &self.t, "image-cache", right, cy, &labels, IMAGE_CACHE.iter().position(|m| *m == self.opts.image_cache).unwrap_or(usize::MAX));
@@ -2836,13 +2962,119 @@ impl App {
                 crate::gfx::set_cover_limit(*v);
             }
         }
-        if let Some(cy) = self.row(ui, pg, "Clear saved covers", "") {
-            if danger_button(ui, &self.t, "image-clear", right, cy, "Clear") {
-                crate::gfx::clear_covers(ui.ctx());
-                crate::covers::clear_disk();
-                crate::toast::info("Saved covers cleared");
+    }
+
+    /// The "Clear cache" dialog: tick what to remove, then Clear or Cancel. A sheet on the phone.
+    pub(crate) fn clear_modal(&mut self, ctx: &egui::Context) {
+        use crate::phone::sheet;
+        const ID: &str = "clear-cache";
+        let phone = crate::phone::is_phone();
+        let shown = if phone { crate::modal::kept(ctx, ID, self.clear_ask) } else { self.clear_ask };
+        let Some(mut pick) = shown else { return };
+        let b = crate::cache::breakdown(ctx);
+        let s = b.unwrap_or_default();
+        let size = |n: u64| if b.is_some() { bytes(n) } else { "…".into() };
+        let info = [size(s.audio), size(s.covers), size(s.pages)];
+        let t = self.t;
+        let mut answer = None;
+        let closed = if phone {
+            let mut open = self.clear_ask.is_some();
+            sheet::sheet(ctx, &t, ID, &mut open, |ui| {
+                sheet::title(ui, &t, "Clear cache");
+                sheet::message(ui, &t, "Choose what to remove.", 15.);
+                for i in 0..3 {
+                    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 52.), Sense::hover());
+                    pick_row(ui, &t, i, r, CACHED[i], &info[i], &mut pick.0[i]);
+                }
+                answer = crate::modal::sheet_actions(ui, &t, "Clear", crate::modal::Kind::Danger, pick.0.iter().any(|b| *b));
+            });
+            !open
+        } else {
+            crate::modal::show(ctx, &t, ID, 380., |c| {
+                c.title(icon!("mtrash"), "Clear cache");
+                c.text("Choose what to remove.", true);
+                for i in 0..3 {
+                    let r = Rect::from_min_size(pos2(c.l - 8., c.y), vec2(c.w + 16., 44.));
+                    pick_row(c.ui, &t, i, r, CACHED[i], &info[i], &mut pick.0[i]);
+                    c.y += 44.;
+                }
+                c.y += 4.;
+                answer = c.actions("Clear", crate::modal::Kind::Danger, pick.0.iter().any(|b| *b));
+            })
+        };
+        // Already answered and only sliding away.
+        if self.clear_ask.is_none() {
+            return;
+        }
+        if answer == Some(true) {
+            self.clear_picked(ctx, pick);
+        }
+        if answer.is_some() || closed {
+            self.clear_ask = None;
+        } else {
+            self.clear_ask = Some(pick);
+        }
+    }
+
+    fn clear_picked(&mut self, ctx: &egui::Context, pick: ClearPick) {
+        let [audio, covers, pages] = pick.0;
+        if audio {
+            crate::cache::clear();
+        }
+        if covers {
+            crate::gfx::clear_covers(ctx);
+            crate::covers::clear_disk();
+        }
+        if pages {
+            crate::cache::clear_pages_and_metadata();
+            self.data.trim_caches();
+            self.data.home.reset();
+            self.data.explore.reset();
+        }
+        crate::cache::remeasure();
+        crate::toast::info("Cache cleared");
+    }
+
+    /// Asks before the listening history goes: it is the user's own and can't be loaded again, unlike a cache.
+    pub(crate) fn history_modal(&mut self, ctx: &egui::Context) {
+        use crate::phone::sheet;
+        const ID: &str = "clear-history";
+        const TITLE: &str = "Clear listening history?";
+        let phone = crate::phone::is_phone();
+        if !self.history_ask && !(phone && sheet::visible(ctx, ID)) {
+            return;
+        }
+        let text = if crate::sync::linked() && crate::sync::history_on() {
+            "Your plays and stats will be deleted on all your linked devices. This can't be undone."
+        } else {
+            "Your plays and stats will be deleted from this device. This can't be undone."
+        };
+        let (t, mut open, mut answer) = (self.t, self.history_ask, None);
+        if phone {
+            sheet::sheet(ctx, &t, ID, &mut open, |ui| {
+                sheet::title(ui, &t, TITLE);
+                sheet::message(ui, &t, text, 15.);
+                answer = crate::modal::sheet_actions(ui, &t, "Clear", crate::modal::Kind::Danger, true);
+            });
+        } else {
+            open = !crate::modal::show(ctx, &t, ID, 340., |c| {
+                c.title(icon!("mtrash"), TITLE);
+                c.text(text, true);
+                answer = c.actions("Clear", crate::modal::Kind::Danger, true);
+            });
+        }
+        if self.history_ask && answer == Some(true) {
+            match crate::sync::clear_plays() {
+                Ok(()) => {
+                    let _ = std::fs::remove_file(crate::backend::data_dir().join("pending-plays.tsv"));
+                    self.data.history.reset();
+                    crate::cache::invalidate_breakdown();
+                    crate::toast::info("Listening history cleared");
+                }
+                Err(e) => crate::toast::error(e),
             }
         }
+        self.history_ask = open && answer.is_none();
     }
     #[allow(unused_variables)]
     fn st_files(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
@@ -2865,60 +3097,53 @@ impl App {
             }
         }
     }
-    /// Storage at a glance: the total Serafin keeps, one segmented bar (iOS style) splitting it into its parts, then each part
-    /// with its size and the drive's free space. The bar spans Serafin's own total: against a whole drive every part is a sliver.
+    /// Storage at a glance: how full the cache is against its limit, split into its parts, then what no limit applies to.
     fn space(&self, ui: &egui::Ui, pg: &mut Page) {
-        const NAMES: [&str; 4] = ["Music cache", "Album covers", "Local music", "Downloads"];
         const ROW: f32 = 30.;
-        if !Self::visible(pg, "Storage overview", "space used available free music cache album covers local music downloads") {
+        if !Self::visible(pg, "Storage overview", "space used available free music audio cache limit album covers pages lyrics local downloads") {
             return;
         }
         let b = crate::cache::breakdown(ui.ctx());
-        let sizes = b.unwrap_or_default();
-        let used: u64 = sizes[..4].iter().sum();
+        let s = b.unwrap_or_default();
+        let sizes = [s.audio, s.covers, s.pages];
+        let limit = (self.opts.cache_mb as u64) << 20;
         self.sec(ui, pg, "Storage");
         self.close(ui, pg);
         self.head(ui, pg);
         let (p, t) = (ui.painter(), self.t);
-        let card = Rect::from_min_size(pos2(pg.x0, pg.y), vec2(pg.x1 - pg.x0, 20. + 34. + 18. + 12. + 16. + ROW * 5. + 14.));
+        let card = Rect::from_min_size(pos2(pg.x0, pg.y), vec2(pg.x1 - pg.x0, 20. + 34. + 18. + 12. + 16. + ROW * 6. + 22.));
         pg.rows += 1;
         pg.y = card.max.y + 22.;
-        p.rect_filled(card, round(16., 26.), t.s2);
-        let (x0, x1) = (card.min.x + 20., card.max.x - 20.);
+        p.rect_filled(card, self.card_style(pg).0, self.card_style(pg).1);
+        let inset = if pg.narrow { 16. } else { 20. };
+        let (x0, x1) = (card.min.x + inset, card.max.x - inset);
+        let (name, small) = if pg.narrow { (15., 13.) } else { (13., 13.) };
         let top = card.min.y + 20.;
-        let big = p.text(pos2(x0, top), Align2::LEFT_TOP, if b.is_some() { bytes(used) } else { "…".into() }, font_w(28., Weight::Semi), t.tx);
-        p.text(pos2(big.max.x + 8., big.max.y - 5.), Align2::LEFT_BOTTOM, "used by Serafin", font(13.), t.tm);
-        let cols: [egui::Color32; 4] = std::array::from_fn(|i| crate::theme::oklch(if t.dark { 0.74 } else { 0.62 }, 0.14, t.hue + 75. * i as f32));
+        let big = p.text(pos2(x0, top), Align2::LEFT_TOP, if b.is_some() { bytes(s.caches()) } else { "…".into() }, font_w(28., Weight::Semi), t.tx);
+        p.text(pos2(big.max.x + 8., big.max.y - 5.), Align2::LEFT_BOTTOM, format!("of {} cache limit", bytes(limit)), font(small), t.tm);
+        let cols: [egui::Color32; 3] = std::array::from_fn(|i| crate::theme::oklch(if t.dark { 0.74 } else { 0.62 }, 0.14, t.hue + 64. * i as f32));
         let bar = Rect::from_min_max(pos2(x0, top + 34. + 18.), pos2(x1, top + 34. + 18. + 12.));
         p.rect_filled(bar, rad(6.), t.s3);
-        const MIN: f32 = 10.;
-        let parts: Vec<usize> = (0..4).filter(|i| sizes[*i] > 0).collect();
-        let mut x = bar.min.x;
-        for (k, &i) in parts.iter().enumerate() {
-            let last = k + 1 == parts.len();
-            // Every part keeps a floor wide enough to show its rounded end, however tiny it is next to the others.
-            let w = if last { bar.max.x - x } else { MIN + (bar.width() - MIN * parts.len() as f32) * sizes[i] as f32 / used.max(1) as f32 };
-            let (l, r) = (6 * (k == 0) as u8, 6 * last as u8);
-            p.rect_filled(Rect::from_min_size(pos2(x, bar.min.y), vec2(w, bar.height())), egui::CornerRadius { nw: l, sw: l, ne: r, se: r }, cols[i]);
-            x += w;
-            if !last {
-                p.rect_filled(Rect::from_min_size(pos2(x - 1., bar.min.y), vec2(2., bar.height())), 0., t.s2);
-            }
+        for (i, (l, r)) in bar_parts(sizes, limit, bar.width()).into_iter().enumerate().filter(|(_, (l, r))| r > l) {
+            let (cl, cr) = (6 * (l <= 0.) as u8, 6 * (r >= bar.width() - 0.5) as u8);
+            p.rect_filled(Rect::from_min_max(pos2(bar.min.x + l, bar.min.y), pos2(bar.min.x + r, bar.max.y)), egui::CornerRadius { nw: cl, sw: cl, ne: cr, se: cr }, cols[i]);
+            p.rect_filled(Rect::from_min_max(pos2(bar.min.x + r - 1., bar.min.y), pos2(bar.min.x + r + 1. - 2. * (cr > 0) as u8 as f32, bar.max.y)), 0., self.card_style(pg).1);
         }
         let size = |n: u64| if b.is_some() { bytes(n) } else { "–".into() };
         let mut cy = bar.max.y + 16. + ROW / 2.;
-        for (i, name) in NAMES.iter().enumerate() {
+        for i in 0..3 {
             p.circle_filled(pos2(x0 + 5., cy), 5., cols[i]);
-            p.text(pos2(x0 + 20., cy), Align2::LEFT_CENTER, *name, font(13.), t.tx);
-            let share = if used > 0 && sizes[i] > 0 { format!("{:.0}%", 100. * sizes[i] as f32 / used as f32) } else { String::new() };
-            let sr = p.text(pos2(x1, cy), Align2::RIGHT_CENTER, size(sizes[i]), font_w(13., Weight::Semi), t.tx);
-            p.text(pos2(sr.min.x - 12., cy), Align2::RIGHT_CENTER, share, font(12.), t.tf);
+            p.text(pos2(x0 + 20., cy), Align2::LEFT_CENTER, CACHED[i], font(name), t.tx);
+            p.text(pos2(x1, cy), Align2::RIGHT_CENTER, size(sizes[i]), font_w(name, Weight::Semi), t.tx);
             cy += ROW;
         }
-        p.hline(x0..=x1, cy - ROW / 2. + 2., egui::Stroke::new(1., t.s3.gamma_multiply(0.6)));
-        cy += 4.;
-        p.text(pos2(x0, cy), Align2::LEFT_CENTER, "Free on this drive", font(13.), t.tm);
-        p.text(pos2(x1, cy), Align2::RIGHT_CENTER, size(sizes[4]), font_w(13., Weight::Semi), t.tm);
+        p.hline(x0..=x1, cy - ROW / 2. + 4., egui::Stroke::new(1., t.s3.gamma_multiply(0.6)));
+        cy += 8.;
+        for (what, n) in [("Downloads, not limited", s.downloads), ("Local music, not limited", s.local), ("Free on this drive", s.free)] {
+            p.text(pos2(x0, cy), Align2::LEFT_CENTER, what, font(name), t.tm);
+            p.text(pos2(x1, cy), Align2::RIGHT_CENTER, size(n), font_w(name, Weight::Semi), t.tm);
+            cy += ROW;
+        }
     }
 
     fn backup_path() -> std::path::PathBuf {
@@ -3268,9 +3493,12 @@ impl App {
         self.sec(ui, pg, "Discord");
         #[cfg(any(target_os = "android", target_os = "ios"))]
         let off = self.discord_account(ui, pg).or(off);
-        if let Some(cy) = self.row(ui, pg, "Discord activity", "") {
-            self.revert(ui, pg, |o, d| o.discord = d.discord);
-            toggle(ui, &t, "discord", pg.right(), cy, &mut self.opts.discord);
+        // On the desktop page the switch is in the list of services at the top.
+        if pg.narrow || !pg.q.is_empty() {
+            if let Some(cy) = self.row(ui, pg, "Discord activity", "") {
+                self.revert(ui, pg, |o, d| o.discord = d.discord);
+                toggle(ui, &t, "discord", pg.right(), cy, &mut self.opts.discord);
+            }
         }
         self.discord_preview(ui, pg);
         self.sec(ui, pg, "What it shows");
@@ -3289,7 +3517,6 @@ impl App {
             toggle(ui, &t, "discord-paused", pg.right(), cy, &mut self.opts.discord_paused);
             self.gate(ui, pg, cy, "dc-paused", off.or(phone.then_some("On a phone the song always clears when you pause")));
         }
-        self.sec(ui, pg, "Buttons");
         // Same list for both; the stored value is the index into `KINDS`, the screen order puts the song links first.
         const SHOW: [usize; 5] = [0, 3, 1, 2, 4];
         let names: Vec<&str> = SHOW.iter().map(|&k| crate::discord::KINDS[k]).collect();
@@ -3305,16 +3532,47 @@ impl App {
             self.opts.discord_link2 = SHOW[dropdown(ui, &t, "discord-link2", pg.right(), cy, &names, sel)] as u8;
             self.gate(ui, pg, cy, "dc-link2", off);
         }
-        self.sec(ui, pg, "Listening parties");
-        if let Some(cy) = self.row(ui, pg, "Show listening party", "") {
-            self.revert(ui, pg, |o, d| o.discord_party = d.discord_party);
-            toggle(ui, &t, "discord-party", pg.right(), cy, &mut self.opts.discord_party);
-            self.gate(ui, pg, cy, "dc-party", off);
+    }
+
+    /// What the page is about, at its top: each service with its switch, or the way to sign in to it.
+    fn share_services(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
+        let (t, right, ctx) = (self.t, pg.right(), ui.ctx().clone());
+        self.sec(ui, pg, "Show what you play on");
+        if let Some(cy) = self.row(ui, pg, "Discord", "Your song on your profile") {
+            self.revert(ui, pg, |o, d| o.discord = d.discord);
+            toggle(ui, &t, "discord", right, cy, &mut self.opts.discord);
         }
-        if let Some(cy) = self.row(ui, pg, "Allow joining from Discord", "Needs the Playing type") {
-            self.revert(ui, pg, |o, d| o.discord_join = d.discord_join);
-            toggle(ui, &t, "discord-join", pg.right(), cy, &mut self.opts.discord_join);
-            self.gate(ui, pg, cy, "dc-join", off.or(phone.then_some("Discord only offers joining from Serafin on a computer")).or((!self.opts.discord_party).then_some("Needs Show listening party")).or((self.opts.discord_type == 0).then_some("Discord only offers invites on the Playing activity type")));
+        if let (Some(c), Some(cy)) = (self.scrobbler.cfg(), self.row(ui, pg, "Last.fm", "Scrobbles what you play")) {
+            let mut on = c.enabled;
+            if self.scrobbler.waiting() {
+                ui.painter().text(pos2(right, cy), Align2::RIGHT_CENTER, "Approve in your browser", font(12.), t.tm);
+            } else if !c.logged_in {
+                if button(ui, &t, "share-lfm", right, cy, "Sign in") {
+                    if c.configured {
+                        self.scrobbler.start_login(&ctx);
+                    } else {
+                        crate::toast::info("Add a Last.fm API key below first");
+                    }
+                }
+            } else if toggle(ui, &t, "share-lfm-on", right, cy, &mut on) {
+                self.scrobbler.set(&ctx, json!({ "enabled": on }), |c| c.enabled = on);
+            }
+        }
+        if let (Some(c), Some(cy)) = (self.scrobbler.lb(), self.row(ui, pg, "ListenBrainz", "Submits what you play")) {
+            let mut on = c.enabled;
+            if self.scrobbler.lb_waiting() {
+                ui.painter().text(pos2(right, cy), Align2::RIGHT_CENTER, "Approve in your browser", font(12.), t.tm);
+            } else if !c.logged_in {
+                if button(ui, &t, "share-lb", right, cy, "Sign in") {
+                    if c.configured {
+                        self.scrobbler.start_lb_login(&ctx);
+                    } else {
+                        crate::toast::info("No ListenBrainz client id: see listenbrainz.properties in the data folder");
+                    }
+                }
+            } else if toggle(ui, &t, "share-lb-on", right, cy, &mut on) {
+                self.scrobbler.lb_call(&ctx, "PUT", "/listenbrainz", json!({ "enabled": on }));
+            }
         }
     }
 
@@ -3331,16 +3589,16 @@ impl App {
             Some(s) => crate::discord::buttons(o, s.source(), s.id(), s.vid(), artist, title),
             None => crate::discord::buttons(o, "yt", "", "x", artist, title),
         };
-        let party = o.discord_party;
+        let party = o.discord_party && self.party.room.is_some();
         let playing = o.discord_type == 1;
         let name = if o.discord_status == 2 && !album.is_empty() { album } else { "Serafin" };
         let card_h = 106. + if links.is_empty() { 0. } else { 4. + links.len() as f32 * 40. };
         let h = 8. + 64. + card_h + 14.;
-        let Some((_, body)) = self.block(ui, pg, "Preview", "How friends see it. Plays the current song", h) else { return };
+        let Some((_, body)) = self.block(ui, pg, "Preview", "How friends see it", h) else { return };
         let (p, on) = (ui.painter(), if self.opts.discord { 1. } else { 0.45 });
         let a = |c: Color32| c.gamma_multiply(on);
         let (panel_bg, card_bg, white, muted, btn) = (a(Color32::from_rgb(43, 45, 49)), a(Color32::from_rgb(30, 31, 34)), a(Color32::from_rgb(242, 243, 245)), a(Color32::from_rgb(181, 186, 193)), a(Color32::from_rgb(78, 80, 88)));
-        let w = body.width().min(380.);
+        let w = body.width();
         let panel = Rect::from_min_size(body.min + vec2(0., 8.), vec2(w, h - 8.));
         p.rect_filled(panel, rad(10.), panel_bg);
         // Member list row: avatar, name, and the status line the setting picks.
@@ -3363,12 +3621,15 @@ impl App {
         p.text(c + vec2(0., 6.), Align2::LEFT_CENTER, format!("{verb} {name}"), font_w(12., Weight::Bold), muted);
         let img = Rect::from_min_size(c + vec2(0., 20.), vec2(60., 60.));
         p.rect_filled(img, rad(8.), a(self.t.axc));
+        if thumb.is_none() || on < 1. {
+            icon(ui, icon!("song"), img.center(), 26., a(self.t.ax));
+        }
         if let Some(u) = thumb.filter(|_| on == 1.) {
             paint_cover(ui, u, img, rad(8.), Color32::WHITE);
         }
         let tx = img.max.x + 12.;
         let tw = card.max.x - 12. - tx;
-        let n_party = 3;
+        let n_party = self.party.room.as_ref().map_or(1, |r| r.members.iter().filter(|m| m.connected).count());
         let mut y = img.min.y + 9.;
         trunc(p, pos2(tx, y), tw, title, font_w(14., Weight::Bold), white);
         y += 17.;
@@ -3425,6 +3686,9 @@ impl App {
                 }
             }
             Tab::Discord => {
+                if flat {
+                    self.share_services(ui, pg);
+                }
                 self.discord_settings(ui, pg);
                 if flat {
                     self.lastfm(ui, pg);
@@ -3436,20 +3700,23 @@ impl App {
             Tab::Sound => self.playback_sound(ui, pg),
             Tab::Look => {
                 self.appearance_theme(ui, pg);
+                self.appearance_colour(ui, pg);
                 self.appearance_glass(ui, pg);
                 if !pg.narrow {
                     if flat {
                         self.appearance_density(ui, pg);
                     }
                     self.app_icon_section(ui, pg);
-                    return self.general_interface(ui, pg);
+                    self.general_interface(ui, pg);
+                    return self.theme_file(ui, pg);
                 }
                 self.sec(ui, pg, "More");
                 self.link_row(ui, pg, Tab::Player, "Player", "Artwork, fullscreen", "");
                 self.link_row(ui, pg, Tab::Visualizer, "Visualizer", "", crate::viz::STYLES[(self.opts.viz_style as usize).min(crate::viz::STYLES.len() - 1)]);
-                self.link_row(ui, pg, Tab::Lists, "Lists & motion", "Row density, ambient colour", "");
+                self.link_row(ui, pg, Tab::Lists, "Lists & motion", "Row density, reduce motion", "");
                 self.app_icon_section(ui, pg);
                 self.general_interface(ui, pg);
+                self.theme_file(ui, pg);
             }
             Tab::Player => {
                 self.appearance_player(ui, pg);
@@ -3500,8 +3767,8 @@ impl App {
             Tab::Source => self.source_page(ui, pg),
             Tab::AddSource => self.add_source(ui, pg),
             Tab::Devices => self.sync_devices(ui, pg),
-            Tab::SyncWhat => self.sync_what(ui, pg),
-            Tab::Party => self.party_notifications(ui, pg),
+            Tab::SyncWhat => self.sync_which(ui, pg),
+            Tab::Party => self.party_page(ui, pg),
             Tab::Storage => {
                 self.space(ui, pg);
                 self.st_cache(ui, pg);
@@ -3679,38 +3946,74 @@ impl App {
     }
 
     /// Listening party behaviour and its notifications.
-    fn party_notifications(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
+    /// The party itself first, then what happens in yours, in anyone's, and when to be told.
+    fn party_page(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
+        let (t, right) = (self.t, pg.right());
         self.sec(ui, pg, "Listening party");
-        if let Some(cy) = self.row(ui, pg, "Let people in automatically", "") {
-            self.revert(ui, pg, |o, d| o.party_auto_accept = d.party_auto_accept);
-            toggle(ui, &self.t, "party-auto", pg.right(), cy, &mut self.opts.party_auto_accept);
+        let (title, desc, open) = match &self.party.room {
+            Some(r) => {
+                let n = r.members.iter().filter(|m| m.connected).count();
+                let host = r.members.iter().find(|m| m.host).map_or("Someone", |m| m.name.as_str());
+                let whose = if r.is_host() { "Your party".to_string() } else { format!("{host}'s party") };
+                (whose, format!("{n} of {} listening", crate::party::MAX), "Open")
+            }
+            None => ("Listen together".to_string(), "Same song, same time, with friends".to_string(), "Start or join"),
+        };
+        if let Some(cy) = self.art_row(ui, pg, (icon!("b-party"), Color32::from_rgb(0xff, 0x6f, 0xae)), &title, &desc) {
+            if button(ui, &t, "party-open", right, cy, open) {
+                if crate::phone::is_phone() {
+                    crate::phone::party_ui::open_room_sheet(self);
+                } else {
+                    self.settings_at = None;
+                    self.party_open = Some(ui.input(|i| i.time));
+                }
+            }
         }
-        if let Some(cy) = self.row(ui, pg, "Stay in sync automatically", "") {
+        self.sec(ui, pg, "Your parties");
+        if let Some(cy) = self.row(ui, pg, "Let people in automatically", "Anyone with the link, without asking") {
+            self.revert(ui, pg, |o, d| o.party_auto_accept = d.party_auto_accept);
+            toggle(ui, &t, "party-auto", right, cy, &mut self.opts.party_auto_accept);
+        }
+        let phone = cfg!(any(target_os = "android", target_os = "ios"));
+        let off = (!self.opts.discord).then_some("Discord activity is off");
+        if let Some(cy) = self.row(ui, pg, "Show on Discord", "That you're in a party") {
+            self.revert(ui, pg, |o, d| o.discord_party = d.discord_party);
+            toggle(ui, &t, "discord-party", right, cy, &mut self.opts.discord_party);
+            self.gate(ui, pg, cy, "dc-party", off);
+        }
+        if let Some(cy) = self.row(ui, pg, "Join from Discord", "Friends can ask to join there") {
+            self.revert(ui, pg, |o, d| o.discord_join = d.discord_join);
+            toggle(ui, &t, "discord-join", right, cy, &mut self.opts.discord_join);
+            self.gate(ui, pg, cy, "dc-join", off.or(phone.then_some("Discord only offers joining from Serafin on a computer")).or((!self.opts.discord_party).then_some("Needs Show on Discord")).or((self.opts.discord_type == 0).then_some("Needs the Playing activity type, in the Discord settings")));
+        }
+        self.sec(ui, pg, "While you listen");
+        if let Some(cy) = self.row(ui, pg, "Stay in sync automatically", "Catches up when you drift") {
             self.revert(ui, pg, |o, d| o.party_auto_sync = d.party_auto_sync);
-            toggle(ui, &self.t, "party-sync", pg.right(), cy, &mut self.opts.party_auto_sync);
+            toggle(ui, &t, "party-sync", right, cy, &mut self.opts.party_auto_sync);
         }
         if let Some(cy) = self.row(ui, pg, "Fill in unavailable songs", "From your other sources") {
             self.revert(ui, pg, |o, d| o.party_fallback = d.party_fallback);
-            toggle(ui, &self.t, "party-fallback", pg.right(), cy, &mut self.opts.party_fallback);
+            toggle(ui, &t, "party-fallback", right, cy, &mut self.opts.party_fallback);
         }
-        self.sec(ui, pg, "Notify me about");
+        self.sec(ui, pg, "Notifications");
         if let Some(cy) = self.row(ui, pg, "Join requests", "") {
             self.revert(ui, pg, |o, d| o.notify_requests = d.notify_requests);
-            toggle(ui, &self.t, "notify-requests", pg.right(), cy, &mut self.opts.notify_requests);
+            toggle(ui, &t, "notify-requests", right, cy, &mut self.opts.notify_requests);
+            self.gate(ui, pg, cy, "notify-requests", self.opts.party_auto_accept.then_some("People are let in automatically"));
         }
         if let Some(cy) = self.row(ui, pg, "People joining or leaving", "") {
             self.revert(ui, pg, |o, d| o.notify_people = d.notify_people);
-            toggle(ui, &self.t, "notify-people", pg.right(), cy, &mut self.opts.notify_people);
+            toggle(ui, &t, "notify-people", right, cy, &mut self.opts.notify_people);
         }
         if let Some(cy) = self.row(ui, pg, "The party ending", "") {
             self.revert(ui, pg, |o, d| o.notify_ended = d.notify_ended);
-            toggle(ui, &self.t, "notify-ended", pg.right(), cy, &mut self.opts.notify_ended);
+            toggle(ui, &t, "notify-ended", right, cy, &mut self.opts.notify_ended);
         }
         let silent = !(self.opts.notify_requests || self.opts.notify_people || self.opts.notify_ended);
-        if let Some(cy) = self.row(ui, pg, "Only when Serafin is in the background", "") {
+        if let Some(cy) = self.row(ui, pg, "When to notify", "") {
             self.revert(ui, pg, |o, d| o.notify_background = d.notify_background);
-            toggle(ui, &self.t, "notify-background", pg.right(), cy, &mut self.opts.notify_background);
-            self.gate(ui, pg, cy, "notify-background", silent.then_some("Needs a party notification turned on"));
+            self.opts.notify_background = segmented(ui, &t, "notify-when", right, cy, &["Always", "In the background"], self.opts.notify_background as usize) == 1;
+            self.gate(ui, pg, cy, "notify-when", silent.then_some("Needs a party notification turned on"));
         }
     }
 
@@ -3736,7 +4039,8 @@ impl App {
                     }
                 }
             } else {
-                if let Some(cy) = self.row(ui, pg, "Sign in", "") {
+                let listed = !pg.narrow && pg.q.is_empty();
+                if let Some(cy) = (!listed).then(|| self.row(ui, pg, "Sign in", "")).flatten() {
                     if button(ui, &t, "lfm-sign-in", right, cy, "Sign in") {
                         if c.configured {
                             self.scrobbler.start_login(&ctx);
@@ -3784,6 +4088,10 @@ impl App {
             ("sendLikes", "Send likes", "", c.send_likes),
         ];
         for (i, (key, title, d, on)) in toggles.into_iter().enumerate() {
+            // On the desktop page it is in the list at the top.
+            if i == 0 && !pg.narrow && pg.q.is_empty() {
+                continue;
+            }
             let Some(cy) = self.row(ui, pg, title, d) else { continue };
             let mut v = on;
             if toggle(ui, &t, key, right, cy, &mut v) {
@@ -3793,10 +4101,10 @@ impl App {
                     _ => c.send_likes = v,
                 });
             }
-            self.gate(ui, pg, cy, key, (i > 0 && !c.enabled).then_some("Needs Scrobble songs"));
+            self.gate(ui, pg, cy, key, (i > 0 && !c.enabled).then_some("Needs scrobbling turned on"));
         }
         // The play timer is shared with ListenBrainz.
-        let idle = (!c.enabled && !self.scrobbler.lb().is_some_and(|l| l.logged_in && l.enabled)).then_some("Needs Scrobble songs");
+        let idle = (!c.enabled && !self.scrobbler.lb().is_some_and(|l| l.logged_in && l.enabled)).then_some("Needs scrobbling turned on");
         if let Some(cy) = self.row(ui, pg, "Scrobble after", "") {
             const PCT: [f32; 4] = [0.3, 0.5, 0.7, 0.9];
             let cur = PCT.iter().position(|p| (p - c.delay_percent).abs() < 0.01).unwrap_or(usize::MAX);
@@ -3831,6 +4139,11 @@ impl App {
         let (t, right) = (self.t, pg.right());
         let Some(c) = self.scrobbler.lb() else { return };
         let ctx = ui.ctx().clone();
+        // On the desktop page signing in and the switch are in the list at the top.
+        let listed = !pg.narrow && pg.q.is_empty();
+        if listed && !c.logged_in && !self.scrobbler.lb_waiting() {
+            return;
+        }
         self.sec(ui, pg, "ListenBrainz");
         if !c.logged_in {
             if self.scrobbler.lb_waiting() {
@@ -3858,12 +4171,15 @@ impl App {
         }
         let toggles = [("enabled", "lb-enabled", "Scrobble songs", "", c.enabled), ("nowPlaying", "lb-now", "Send now playing", "", c.now_playing)];
         for (key, id, title, d, on) in toggles {
+            if listed && key == "enabled" {
+                continue;
+            }
             let Some(cy) = self.row(ui, pg, title, d) else { continue };
             let mut v = on;
             if toggle(ui, &t, id, right, cy, &mut v) {
                 self.scrobbler.lb_call(&ctx, "PUT", "/listenbrainz", json!({ key: v }));
             }
-            self.gate(ui, pg, cy, id, (key == "nowPlaying" && !c.enabled).then_some("Needs Scrobble songs"));
+            self.gate(ui, pg, cy, id, (key == "nowPlaying" && !c.enabled).then_some("Needs scrobbling turned on"));
         }
     }
 
@@ -3985,7 +4301,7 @@ impl App {
         self.pl.engine.set_normalize(o.normalize);
         self.pl.engine.set_target(o.target_lufs);
         self.pl.engine.set_eq(o.eq_now());
-        crate::cache::set_limit_mb(o.cache_mb);
+        crate::cache::set_limit(o.cache_mb, o.cache_audio);
         o.apply_globals();
         crate::data::HIDE_EXPLICIT.store(o.hide_explicit, std::sync::atomic::Ordering::Relaxed);
         crate::data::HIDE_VIDEO.store(o.hide_video, std::sync::atomic::Ordering::Relaxed);
@@ -4065,24 +4381,34 @@ impl Opts {
         self.seek_step = nearest(self.seek_step, &SEEK);
         self.vol_step = nearest(self.vol_step, &VOL);
         self.image_cache = nearest(self.image_cache, &IMAGE_CACHE);
+        // 0 was the audio cache's "Off".
+        if self.cache_mb == 0 {
+            (self.cache_mb, self.cache_audio) = (Opts::default().cache_mb, false);
+        }
+        self.cache_mb = nearest(self.cache_mb, &CACHE);
         self.crossfade = self.crossfade.min(12);
         self.sleep_at %= 1440;
         self.sleep_at_wk %= 1440;
         self.sleep_log.truncate(30);
         self.viz_style = self.viz_style.min(crate::viz::STYLES.len() as u8 - 1);
         self.mode = self.mode.min(2);
-        self.accent = self.accent.min(PRESETS.len() as u8 - 1);
-        if self.custom {
-            self.colours = Colours::Custom;
-        } else if !self.auto_theme {
-            self.colours = Colours::Accent;
+        if let Some(old) = self.accent.take() {
+            // Blue came with the app, so with covers deciding it was never picked.
+            self.colour = if old == 0 && self.colours == Some(Colours::Artwork) { 0 } else { [1, 0, 6, 5, 4, 4, 3, 2, 1, 7].get(old as usize).copied().unwrap_or(0) };
         }
+        if let Some(old) = self.colours.take() {
+            (self.music_colour, self.wallpaper, self.theme_file) = (matches!(old, Colours::Artwork | Colours::Custom), old == Colours::System, old == Colours::Custom);
+        }
+        self.theme_file |= self.custom;
+        self.music_colour &= self.auto_theme;
         (self.custom, self.auto_theme) = (false, true);
+        self.colour = self.colour.min(PRESETS.len() as u8 - 1);
     }
 }
 
 const LOUD: [i8; 3] = [-19, -14, -11];
 const SEEK: [u8; 3] = [5, 10, 15];
+const CACHE: [u16; 5] = [256, 512, 1024, 2048, 5120];
 const IMAGE_CACHE: [u16; 4] = [48, 96, 192, 384];
 const VOL: [u8; 3] = [2, 5, 10];
 
@@ -4150,6 +4476,97 @@ pub(crate) fn toggle(ui: &egui::Ui, t: &crate::theme::Theme, key: &str, right: f
         *on = !*on;
     }
     hit.clicked()
+}
+
+/// The app colours in a row, `cur` ringed; the one clicked. They end at `right`, or span the phone's row under its title.
+fn swatches(ui: &egui::Ui, t: &crate::theme::Theme, right: f32, cy: f32, cur: Option<usize>) -> Option<usize> {
+    let (n, mut out) = (PRESETS.len(), None);
+    let (row, d) = if phone() { (under(ui, 44.), 34.) } else { (Rect::from_min_max(pos2(right - (n as f32 * 40. - 10.), cy - 20.), pos2(right, cy + 20.)), 28.) };
+    if !phone() {
+        // As in `segmented`, so the row's text keeps clear.
+        let id = row_id().with(("wide", row_title(ui).as_str()));
+        ui.data_mut(|m| m.insert_temp(id, row.width()));
+    }
+    let d = f32::min(d, row.width() / n as f32 - 6.);
+    let step = (row.width() - d) / (n - 1) as f32;
+    for (i, (name, ..)) in PRESETS.iter().enumerate() {
+        let c = pos2(row.min.x + d / 2. + i as f32 * step, row.center().y);
+        let hit = press(ui, ("colour", i), Rect::from_center_size(c, vec2(step.min(44.), row.height())));
+        let k = ui.ctx().calm_bool_ease(ui.scope_id().with(("colour-on", i)), cur == Some(i), 0.18, ease_out);
+        let col = crate::theme::Theme::preset(i as u8, true).ax;
+        let p = ui.painter();
+        p.circle_filled(c, d / 2. * (1. - 0.08 * held(ui, &hit)), col);
+        p.circle_stroke(c, d / 2. + 1. + 3. * k, egui::Stroke::new(2., col.gamma_multiply(k)));
+        if hit.clicked() {
+            out = Some(i);
+        }
+        hit.tip(t, name);
+    }
+    out
+}
+
+/// Opens `theme.toml` in an editor.
+fn open_theme(ctx: &egui::Context) {
+    let path = crate::theme::ensure_file();
+    #[cfg(target_os = "android")]
+    if !crate::android::open_theme(&path) {
+        crate::toast::info("No app on this phone can open text files");
+    }
+    #[cfg(target_os = "ios")]
+    ctx.open_url(egui::OpenUrl::same_tab(crate::ios::documents_url()));
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    ctx.open_url(egui::OpenUrl::same_tab(format!("file://{}", path.display())));
+    let _ = (ctx, path);
+}
+
+/// The parts of the disk cache.
+const CACHED: [&str; 3] = ["Audio", "Album covers", "Pages & lyrics"];
+
+/// Which of `CACHED` the "Clear cache" dialog has ticked.
+#[derive(Clone, Copy)]
+pub(crate) struct ClearPick(pub [bool; 3]);
+
+impl Default for ClearPick {
+    fn default() -> Self {
+        ClearPick([true; 3])
+    }
+}
+
+/// Where each of `sizes` begins and ends in a bar `w` wide that stands for `limit`, or for all of them where they are over it.
+/// A part there is anything of stays wide enough to see.
+fn bar_parts(sizes: [u64; 3], limit: u64, w: f32) -> [(f32, f32); 3] {
+    const MIN: f32 = 4.;
+    let n = sizes.iter().filter(|s| **s > 0).count() as f32;
+    let full = limit.max(sizes.iter().sum()).max(1) as f32;
+    let mut x = 0.;
+    sizes.map(|s| {
+        let l = x;
+        if s > 0 {
+            x += MIN + (w - MIN * n) * s as f32 / full;
+        }
+        (l, x)
+    })
+}
+
+/// A checkbox row of the "Clear cache" dialog: its name on the left, what it holds on the right.
+fn pick_row(ui: &mut egui::Ui, t: &crate::theme::Theme, i: usize, r: Rect, name: &str, info: &str, on: &mut bool) {
+    let hit = press(ui, ("clear-pick", i), r);
+    if hit.clicked() {
+        *on = !*on;
+    }
+    let p = ui.painter().clone();
+    if hit.hovered() {
+        p.rect_filled(r, rad(10.), t.tx.gamma_multiply(0.06));
+    }
+    let bx = Rect::from_center_size(pos2(r.min.x + 22., r.center().y), vec2(20., 20.));
+    if *on {
+        p.rect_filled(bx, rad(6.), t.ax);
+        icon(ui, icon!("check"), bx.center(), 14., t.on_ax);
+    } else {
+        p.rect_stroke(bx, rad(6.), egui::Stroke::new(1.5, t.tf), egui::StrokeKind::Inside);
+    }
+    let sw = p.text(pos2(r.max.x - 14., r.center().y), Align2::RIGHT_CENTER, info, font(13.), t.tm).width();
+    trunc(&p, pos2(bx.max.x + 14., r.center().y), r.width() - 70. - sw, name, font_w(15., Weight::Medium), t.tx);
 }
 
 /// Pill button at the right edge; true on press.
@@ -4444,13 +4861,27 @@ mod colour_tests {
     use super::*;
 
     #[test]
-    fn old_toggles_become_one_colour_source() {
-        for (custom, auto_theme, want) in [(false, true, Colours::Artwork), (false, false, Colours::Accent), (true, true, Colours::Custom), (true, false, Colours::Custom)] {
-            let mut o = Opts { custom, auto_theme, ..Opts::default() };
+    fn old_colour_settings_carry_over() {
+        // (old file, colour, music, wallpaper, theme file)
+        for (old, want) in [
+            (r#"{}"#, (0, true, false, false)),
+            (r#"{"colours":"Artwork","accent":0}"#, (0, true, false, false)),
+            (r#"{"colours":"Artwork","accent":3}"#, (5, true, false, false)),
+            (r#"{"colours":"Accent","accent":0}"#, (1, false, false, false)),
+            (r#"{"colours":"Accent","accent":9}"#, (7, false, false, false)),
+            (r#"{"colours":"System","accent":6}"#, (3, false, true, false)),
+            (r#"{"colours":"Custom","accent":0}"#, (1, true, false, true)),
+            (r#"{"custom":true}"#, (0, true, false, true)),
+            (r#"{"auto_theme":false}"#, (0, false, false, false)),
+        ] {
+            let mut o: Opts = serde_json::from_str(old).unwrap();
             o.sanitize();
-            assert!(o.colours == want, "custom {custom} auto {auto_theme} -> {:?}", o.colours);
+            let got = |o: &Opts| (o.colour, o.music_colour, o.wallpaper, o.theme_file);
+            assert_eq!(got(&o), want, "{old}");
+            // Saved and read again, nothing moves.
+            let mut o: Opts = serde_json::from_value(serde_json::to_value(&o).unwrap()).unwrap();
             o.sanitize();
-            assert!(o.colours == want, "a second pass must not change it");
+            assert_eq!(got(&o), want, "{old} again");
         }
     }
 }
@@ -4488,6 +4919,14 @@ mod often_tests {
 
 #[cfg(test)]
 mod rank_tests {
+    #[test]
+    fn the_cache_bar_spans_the_limit() {
+        let p = super::bar_parts([256 << 20, 1, 0], 512 << 20, 200.);
+        assert!((p[0].1 - 100.).abs() < 5. && p[1].1 - p[1].0 >= 4. && p[2].0 == p[2].1);
+        // Over the limit, and full of slivers, it still ends with the bar.
+        assert!((super::bar_parts([900, 100, 1], 500, 200.)[2].1 - 200.).abs() < 0.01);
+    }
+
     #[test]
     fn preview_matches_the_move() {
         for from in 0..4 {

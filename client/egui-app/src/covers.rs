@@ -12,7 +12,6 @@ use std::time::{Duration, SystemTime};
 
 /// Downloads at once; also how many idle connections are kept, so a burst doesn't open one per picture.
 const WORKERS: usize = 12;
-const DISK_LIMIT: u64 = 200 << 20;
 const MAX_FILE: u64 = 20 << 20;
 /// Servers whose picture URLs never change content. A user's own server may put a new picture behind the same URL (and its
 /// URLs carry a sign-in), so those stay in memory only.
@@ -48,7 +47,7 @@ pub fn fetch(url: &str) -> Result<Vec<u8>, String> {
     let kept = file(url);
     if let Some(f) = &kept {
         if let Ok(bytes) = std::fs::read(f) {
-            // The trim drops the ones unused the longest.
+            // The cache drops what was unused the longest.
             let _ = std::fs::File::options().write(true).open(f).and_then(|h| h.set_modified(SystemTime::now()));
             return Ok(bytes);
         }
@@ -56,7 +55,7 @@ pub fn fetch(url: &str) -> Result<Vec<u8>, String> {
     let mut bytes = vec![];
     agent().get(url).call().map_err(|e| e.to_string())?.into_reader().take(MAX_FILE).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
     // Only pictures: a captive portal's page must not be kept in a cover's place.
-    if let Some(f) = kept.filter(|_| image::guess_format(&bytes).is_ok()) {
+    if let Some(f) = kept.filter(|_| !crate::cache::full() && image::guess_format(&bytes).is_ok()) {
         write(&f, &bytes);
     }
     Ok(bytes)
@@ -68,25 +67,17 @@ fn write(f: &Path, bytes: &[u8]) {
     let done = std::fs::create_dir_all(root()).and_then(|()| std::fs::write(&part, bytes)).and_then(|()| std::fs::rename(&part, f));
     if done.is_err() {
         let _ = std::fs::remove_file(&part);
+    } else {
+        crate::cache::added(bytes.len());
     }
 }
 
 pub fn clear_disk() {
-    let _ = std::fs::remove_dir_all(root());
-}
-
-/// Drops the pictures unused the longest until the rest fit. Run once per launch.
-fn trim(dir: &Path, limit: u64) {
-    let Ok(all) = std::fs::read_dir(dir) else { return };
-    let mut all: Vec<_> = all.flatten().filter_map(|e| e.metadata().ok().map(|m| (m.modified().unwrap_or(SystemTime::UNIX_EPOCH), m.len(), e.path()))).collect();
-    all.sort_unstable_by_key(|f| std::cmp::Reverse(f.0));
-    let mut total = 0;
-    for (_, size, path) in all {
-        total += size;
-        if total > limit {
-            let _ = std::fs::remove_file(path);
-        }
+    let cache = crate::backend::data_dir().join("cache");
+    for d in ["covers", "radio", "now-playing"] {
+        let _ = std::fs::remove_dir_all(cache.join(d));
     }
+    crate::cache::invalidate_breakdown();
 }
 
 type Entry = Poll<Result<Arc<[u8]>, String>>;
@@ -103,7 +94,6 @@ struct Loader(Arc<Shared>);
 
 pub fn install(ctx: &egui::Context) {
     ctx.add_bytes_loader(Arc::new(Loader::default()));
-    std::thread::spawn(|| trim(&root(), DISK_LIMIT));
 }
 
 fn work(shared: &Shared, ctx: &egui::Context) {
@@ -189,19 +179,5 @@ mod tests {
         for url in ["https://music.example.com/rest/getCoverArt?u=me&t=secret", "http://127.0.0.1:4000/cover", "https://evilscdn.co/x", "https://example.com/i.scdn.co/x"] {
             assert_eq!(file(url), None, "{url}");
         }
-    }
-
-    #[test]
-    fn the_trim_keeps_the_latest_used() {
-        let dir = std::env::temp_dir().join(format!("serafin-covers-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        for (name, age) in [("old", 30), ("mid", 20), ("new", 10)] {
-            std::fs::write(dir.join(name), [0; 10]).unwrap();
-            std::fs::File::options().write(true).open(dir.join(name)).unwrap().set_modified(SystemTime::now() - Duration::from_secs(age)).unwrap();
-        }
-        trim(&dir, 20);
-        let left = ["old", "mid", "new"].map(|n| dir.join(n).exists());
-        std::fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(left, [false, true, true]);
     }
 }

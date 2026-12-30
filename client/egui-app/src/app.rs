@@ -13,7 +13,7 @@ use crate::data::{Data, Item, Origin, RadioSeed, State, Track};
 use std::sync::Arc;
 use crate::media::{Cmd, Media};
 use crate::player::Player;
-use crate::settings::{Colours, Opts};
+use crate::settings::Opts;
 use crate::theme::Theme;
 use eframe::egui::{self, lerp, Color32, pos2, vec2, Context, Id, Key, Modifiers, PointerButton, Rect, Ui, UiBuilder};
 use serde::{Deserialize, Serialize};
@@ -154,7 +154,7 @@ pub struct App {
     pub theme_anim: (Theme, Theme, f64),
     /// Tone of the last cover that resolved (inner `None`: grey or unreadable); `None` while the queue has no cover.
     art_tone: Option<Option<(f32, f32)>>,
-    /// `theme.toml`, loaded while custom colours are on.
+    /// `theme.toml`, loaded while it is used.
     custom: Option<crate::theme::Custom>,
     /// Modified time of `theme.toml` when `custom` was last read.
     custom_seen: Option<std::time::SystemTime>,
@@ -301,6 +301,13 @@ pub struct App {
     started: bool,
     /// Playlist waiting on the delete popup: (id, label).
     pub(crate) delete_ask: Option<(String, String, String)>,
+    /// The "Clear cache" dialog of Storage settings, with what is ticked.
+    pub(crate) clear_ask: Option<crate::settings::ClearPick>,
+    /// The "Clear listening history" question is open.
+    pub(crate) history_ask: bool,
+    /// The releases on the Discography page and the tracks seen of each, kept for as long as the page is: the shared page cache is
+    /// smaller than a long discography, and a release that lost its tracks would shrink and make the page jump.
+    pub(crate) disco: Option<(Arc<Vec<crate::data::Detail>>, std::collections::HashMap<String, Arc<[Track]>>)>,
     /// Songs waiting for a playlist to be picked from the "Add to playlist" menu, and where it opened.
     pub pl_pick: Option<(egui::Pos2, Vec<Track>)>,
     /// The picker offers only "New playlist…" (from the Library's + or a selection).
@@ -511,7 +518,7 @@ impl App {
         }
         pl.engine.set_crossfade(prefs.opts.crossfade as f32);
         pl.engine.set_gapless(prefs.opts.gapless);
-        crate::cache::set_limit_mb(prefs.opts.cache_mb);
+        crate::cache::set_limit(prefs.opts.cache_mb, prefs.opts.cache_audio);
         crate::local::set_dirs(&prefs.opts.local_dirs);
         prefs.opts.apply_globals();
         pl.engine.set_normalize(prefs.opts.normalize);
@@ -525,7 +532,7 @@ impl App {
             t,
             theme_anim: (t, t, 0.),
             art_tone: pl.song().and(prefs.tone).map(Some),
-            custom: (prefs.opts.colours == Colours::Custom).then(crate::theme::load_custom).flatten(),
+            custom: prefs.opts.theme_file.then(crate::theme::load_custom).flatten(),
             custom_seen: crate::theme::mtime(),
             g: Gfx::new(),
             lib_open: prefs.lib_open,
@@ -621,6 +628,9 @@ impl App {
             seek_run: (0., f64::NEG_INFINITY, 0),
             started: false,
             delete_ask: None,
+            clear_ask: None,
+            history_ask: false,
+            disco: None,
             pl_pick: None,
             pl_new_only: false,
             name_ask: None,
@@ -1434,7 +1444,7 @@ impl App {
     }
 
     pub fn reload_custom(&mut self) {
-        self.custom = (self.opts.colours == Colours::Custom).then(crate::theme::load_custom).flatten();
+        self.custom = self.opts.theme_file.then(crate::theme::load_custom).flatten();
         self.custom_seen = crate::theme::mtime();
     }
 
@@ -1944,6 +1954,8 @@ impl App {
         self.syncplay_tick(ctx);
         self.connect_tick(ctx);
         self.settings_sync_tick(ctx);
+        self.search_sync_tick(ctx);
+        self.lyrics_sync_tick(ctx);
         self.often_tick(ctx);
         self.remote_tick(ctx);
         let mut cmds = crate::tray::take_cmds();
@@ -2056,35 +2068,38 @@ impl App {
         }
     }
 
-    /// The theme the app settles on in light or dark: the chosen colour source alone, then Pure black.
+    /// The theme the app settles on in light or dark: the theme file as written, or the cover's colour while a song has one,
+    /// else the wallpaper's or the app colour.
     pub(crate) fn theme_for(&self, dark: bool) -> Theme {
-        let accent = || Theme::preset(self.opts.accent, dark);
-        let t = match self.opts.colours {
-            Colours::Accent => accent(),
-            Colours::System => crate::settings::system_colours().map_or_else(accent, |c| Theme::material(c, dark)),
-            Colours::Artwork => match self.art_tone {
-                Some(Some(tone)) => Theme::tinted(tone, dark),
-                Some(None) => Theme::idle(dark),
-                None => accent(),
-            },
-            Colours::Custom => {
-                let base = Theme::idle(dark);
-                self.custom.as_ref().map_or(base, |c| base.custom(c))
-            }
+        if self.opts.theme_file {
+            let base = Theme::idle(dark);
+            return self.custom.as_ref().map_or(base, |c| base.custom(c));
+        }
+        let own = || self.wallpaper().map_or_else(|| Theme::preset(self.opts.colour, dark), |c| Theme::material(c, dark));
+        let t = match self.art_tone {
+            Some(Some(tone)) if self.opts.music_colour => Theme::tinted(tone, dark),
+            _ => own(),
         };
-        // Custom colours are taken as written.
-        let t = if self.opts.colours == Colours::Custom { t } else { self.mute(t) };
-        if dark && self.opts.pure_black { t.pure_black() } else { t }
+        self.surfaces(t)
     }
 
-    pub(crate) fn mute(&self, t: Theme) -> Theme {
-        if self.opts.muted { t.muted() } else { t }
+    /// The wallpaper's colours while they are followed.
+    pub(crate) fn wallpaper(&self) -> Option<[Color32; 7]> {
+        self.opts.wallpaper.then(crate::settings::system_colours).flatten()
     }
 
+    /// `t` with Tint backgrounds and Pure black applied, which a theme file stands in for.
+    pub(crate) fn surfaces(&self, t: Theme) -> Theme {
+        if self.opts.theme_file {
+            return t;
+        }
+        let t = if self.opts.muted { t.muted() } else { t };
+        if t.dark && self.opts.pure_black { t.pure_black() } else { t }
+    }
 
-    /// The hue and chroma of the colour picked for the app, which ambient light then takes too; `None` while colours follow the artwork.
+    /// The hue and chroma of the app's own colour, which ambient light then takes too; `None` while colours change with the music.
     pub(crate) fn accent_tone(&self) -> Option<(f32, f32)> {
-        (self.opts.colours != Colours::Artwork).then(|| {
+        (self.opts.theme_file || !self.opts.music_colour).then(|| {
             let ax = self.theme_for(self.t.dark).ax;
             let (_, a, b) = crate::theme::oklab([ax.r(), ax.g(), ax.b()]);
             (b.atan2(a).to_degrees().rem_euclid(360.), a.hypot(b))
@@ -2104,7 +2119,8 @@ impl App {
     pub(crate) fn follow_track(&mut self, ctx: &Context) {
         self.pl.poll_lyrics(ctx);
         self.pl.warm_lyrics(ctx);
-        crate::tray::set_dark(ctx.system_theme() != Some(egui::Theme::Light));
+        // Linux panels are mostly dark whatever the apps are.
+        crate::tray::set_dark(cfg!(target_os = "linux") || ctx.system_theme() != Some(egui::Theme::Light));
         let cur = self.pl.song().and_then(|s| s.thumbnail.clone());
         for u in [cur.clone(), self.pl.next_song().and_then(|s| s.thumbnail.clone())].into_iter().flatten() {
             self.g.fetch(ctx, &u);
@@ -2115,7 +2131,7 @@ impl App {
             Some(u) => self.art_tone = self.g.tone(u).or(self.art_tone),
         }
         // Pick up edits to theme.toml while it is on.
-        if self.opts.colours == Colours::Custom {
+        if self.opts.theme_file {
             // A stat at most every 400 ms, not every frame.
             let (now, id) = (ctx.input(|i| i.time), Id::unique("theme-stat"));
             if now - ctx.data(|d| d.get_temp::<f64>(id)).unwrap_or(f64::NEG_INFINITY) >= 0.35 {
@@ -2281,10 +2297,14 @@ impl eframe::App for App {
 
     // eframe is built without glow there, which leaves the argument out.
     #[cfg(target_os = "ios")]
-    fn on_exit(&mut self) {}
+    fn on_exit(&mut self) {
+        crate::discord_phone::clear_now();
+    }
 
     #[cfg(not(target_os = "ios"))]
     fn on_exit(&mut self, _gl: Option<&egui_glow::glow::Context>) {
+        #[cfg(target_os = "android")]
+        crate::discord_phone::clear_now();
         self.sp.close();
         crate::history::flush(&mut self.history);
         crate::sync::goodbye();
@@ -2531,6 +2551,8 @@ impl eframe::App for App {
         self.devices_popover(&ctx);
         self.palette(&ctx);
         self.delete_modal(&ctx);
+        self.clear_modal(&ctx);
+        self.history_modal(&ctx);
         self.playlist_picker(&ctx);
         self.name_modal(&ctx);
         self.link_modal(&ctx);

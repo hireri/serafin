@@ -241,7 +241,8 @@ pub(crate) struct WideCard {
 /// The sideways phone or tablet player, in points. A short screen has the cover beside the controls, and the lyrics or queue
 /// in the cover's place; a tall one matches that side-by-side layout when no panel is open, and stacks cover and controls on
 /// the left when lyrics or queue opens beside them. `VOL` is the volume row on a tablet, or the bottom mode row on a short screen.
-fn hand_layout(panel: bool, wide: Option<f32>, bleed: bool, w: f32, h: f32, [top, bottom]: [f32; 2]) -> [f32; N] {
+fn hand_layout(panel: bool, wide: Option<f32>, bleed: bool, w: f32, h: f32, [top, bottom]: [f32; 2], [cl, cr]: [f32; 2]) -> [f32; N] {
+    // The lyrics and the queue keep clear of the camera: the display cutout the system reports, on whichever side it is.
     if h < 600. {
         let (y0, y1) = (top.min(16.) + 20., h - bottom.min(16.) - 12.);
         const GAP: f32 = 38.;
@@ -249,11 +250,11 @@ fn hand_layout(panel: bool, wide: Option<f32>, bleed: bool, w: f32, h: f32, [top
         if bleed {
             let mw = (h * 1.15).min(w * 0.56);
             let lx = (mw * 0.86).max(w * 0.46);
-            let lw = (w - lx - 28.).clamp(250., 430.);
+            let lw = (w - lx - 28f32.max(cr + 8.)).clamp(250., 430.);
             let mid = y0 + avail_h / 2.;
             let k = (avail_h.min(360.) / 343.).clamp(0.76, 1.08);
-            let qx = 20.;
-            let qw = (lx - 40.).max(200.);
+            let qx = 20f32.max(cl + 8.);
+            let qw = (lx - 20. - qx).max(200.);
             return [
                 0., 0., mw, h,
                 lx, lw,
@@ -275,13 +276,14 @@ fn hand_layout(panel: bool, wide: Option<f32>, bleed: bool, w: f32, h: f32, [top
                 (side, side)
             }
         };
-        let lw = (w - 48. - GAP - mw).clamp(250., 420.);
-        let x = ((w - mw - GAP - lw) / 2.).max(24.);
+        let (ml, mr) = (24f32.max(cl + 8.), 24f32.max(cr + 8.));
+        let lw = (w - ml - mr - GAP - mw).clamp(250., 420.);
+        let x = ((w - mw - GAP - lw) / 2.).clamp(ml, (w - mr - mw - GAP - lw).max(ml));
         let lx = x + mw + GAP;
         let mid = y0 + avail_h / 2.;
         let k = (avail_h.min(360.) / 343.).clamp(0.76, 1.08);
-        let qx = 20.;
-        let qw = (lx - 40.).max(mw);
+        let qx = 20f32.max(cl + 8.);
+        let qw = (lx - 20. - qx).max(mw);
         return [
             x, mid - mh / 2., mw, mh,
             lx, lw,
@@ -295,7 +297,7 @@ fn hand_layout(panel: bool, wide: Option<f32>, bleed: bool, w: f32, h: f32, [top
     }
     let (y0, y1) = (top.min(24.) + 20., h - bottom.min(20.) - 14.);
     let avail_h = (y1 - y0).max(300.);
-    let margin = (w * 0.042).clamp(28., 48.);
+    let margin = (w * 0.042).clamp(28., 48.).max(cl.max(cr) + 8.);
     let gutter = (w * 0.045).clamp(32., 56.);
     let panel_lw = (w * 0.37).clamp(300., 440.).min(w - 2. * margin);
     let px = margin + panel_lw + gutter;
@@ -596,6 +598,13 @@ impl App {
         } else {
             [0.; 2]
         };
+        // How far the camera reaches into the left and right edges, from the system rather than a guess.
+        let cut = if hand {
+            let c = crate::phone::layout::cutout(&ctx);
+            [c[0], c[2]]
+        } else {
+            [0.; 2]
+        };
 
         // Backdrop: a new cover replaces the shown one only once its blur and size have loaded, so the media morphs to the
         // new cover's shape as the new cover crossfades in, never with the old one stretched into it.
@@ -645,7 +654,7 @@ impl App {
         let lk = tween(&ctx, egui::Id::unique("im-lyr"), lyr as u8 as f32, secs, ease_out_soft);
         let qk = tween(&ctx, egui::Id::unique("im-que"), que as u8 as f32, secs, ease_out_soft);
         let bleed = hand && b.h < 600. && self.opts.cover_style != 1 && wide.is_none();
-        let at = |l, q| if hand { hand_layout(l || q, wide, bleed, b.w, b.h, insets) } else { layout(youtube, l, q, wide, b.w, b.h) };
+        let at = |l, q| if hand { hand_layout(l || q, wide, bleed, b.w, b.h, insets, cut) } else { layout(youtube, l, q, wide, b.w, b.h) };
         // Every number eases on its own, so a cover turning into a video moves as smoothly as a panel opening.
         let target = at(lyr, que);
         let v: [f32; N] = std::array::from_fn(|i| tween(&ctx, egui::Id::unique(("im-v", i)), target[i], secs, ease_out_soft));
@@ -1419,7 +1428,10 @@ impl App {
         let from_a = (1. - q * 2.).clamp(0., 1.);
         if let Some(label) = self.pl.from_label().filter(|_| from_a > 0.01) {
             let area = Rect::from_center_size(at(rect.width() / 2., 25.), vec2(rect.width() - 48., 16.));
-            open_from = super::from_header(ui, &label, area, 0.5, true, white(0.92 * from_a), 1.0);
+            // Straight on the cover unless it is framed or a video.
+            let bright = self.opts.cover_style != 1 && self.pl.song().and_then(|s| s.thumbnail.as_deref()).is_some_and(|u| self.g.top_light(u) && super::cover_aspect(&ctx, u, vec2(rect.width(), rect.width())).is_none_or(|a| a <= 1.2));
+            let ink = if bright { Color32::from_gray(18).gamma_multiply(0.92 * from_a) } else { white(0.92 * from_a) };
+            open_from = super::from_header(ui, &label, area, 0.5, true, ink, 1.0);
         }
 
         let (title, artist) = self.pl.song().map_or_else(Default::default, |s| (s.title.clone(), s.artist_line().to_string()));
@@ -1675,7 +1687,7 @@ mod tests {
                 (false, Some(16. / 9.), false),
                 (true, Some(16. / 9.), false),
             ] {
-                let v = hand_layout(panel, wide, bleed, w, h, [0., 0.]);
+                let v = hand_layout(panel, wide, bleed, w, h, [0., 0.], [0., 0.]);
                 let bottom = if h < 600. { v[VOL] + 24. } else { v[VOL] + 68. };
                 assert!(v[MEDIA] >= 0. && v[MEDIA] + v[MEDIA + 2] <= w, "{w}x{h} {panel} {wide:?} bleed={bleed} cover");
                 assert!(v[MEDIA + 1] >= 0. && v[MEDIA + 1] + v[MEDIA + 3] <= h, "{w}x{h} {panel} {wide:?} bleed={bleed} cover y");

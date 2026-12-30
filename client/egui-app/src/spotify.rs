@@ -45,7 +45,7 @@ fn helper() -> Result<(u16, String), String> {
         }
     }
     let mut cmd = Command::new(crate::backend::login_helper());
-    cmd.arg("spotify-play").env("METROLIST_DATA", crate::backend::data_dir()).env("SERAFIN_CACHE_MB", crate::cache::limit_mb().to_string()).stdin(Stdio::piped()).stdout(Stdio::piped());
+    cmd.arg("spotify-play").env("METROLIST_DATA", crate::backend::data_dir()).env("SERAFIN_CACHE_MB", crate::cache::audio_limit_mb().to_string()).stdin(Stdio::piped()).stdout(Stdio::piped());
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000); // CREATE_NO_WINDOW
     let mut child = cmd.spawn().map_err(|e| format!("cannot start the Spotify helper: {e}"))?;
@@ -110,6 +110,8 @@ pub fn stop() {
 /// Blocking: 44.1 kHz stereo f32le of track `id` from `start` seconds. `gain` is the loudness pregain in dB, or none to leave levels alone.
 pub fn open(id: &str, start: f32, gain: Option<f32>) -> Result<BufReader<TcpStream>, String> {
     let (port, key) = helper()?;
+    // Its files count towards the cache limit too.
+    std::thread::spawn(crate::cache::check);
     let io = |e: std::io::Error| format!("Spotify stream: {e}");
     let mut conn = TcpStream::connect(("127.0.0.1", port)).map_err(io)?;
     conn.set_read_timeout(Some(Duration::from_secs(40))).map_err(io)?;

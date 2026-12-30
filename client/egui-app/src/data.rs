@@ -272,6 +272,8 @@ pub struct Item {
     pub savable: bool,
     /// Library-backed sources (Jellyfin, Navidrome): explicit server-reported favorite state. `None` for catalog sources.
     pub saved: Option<bool>,
+    /// Albums/releases only: "Album", "Single", "EP", or "Compilation" when known from the source.
+    pub release_kind: Option<String>,
 }
 
 /// Content filters from the settings page (upstream `HideExplicitKey` / `HideVideoSongsKey`); applied as responses arrive.
@@ -961,7 +963,8 @@ impl Detail {
         if !self.tracks.is_empty() {
             return self.tracks.clone();
         }
-        self.sections.iter().flat_map(|s| &s.items).filter(|i| i.r#type == "song").map(|i| i.track()).collect()
+        let mut seen = HashSet::new();
+        self.sections.iter().flat_map(|s| &s.items).filter(|i| i.r#type == "song" && seen.insert(i.id.as_str())).map(|i| i.track()).collect()
     }
 }
 
@@ -1274,6 +1277,10 @@ impl<V> Cache<V> {
         Self { map: HashMap::new(), tick: 0, cap }
     }
 
+    pub fn peek(&self, key: &str) -> Option<&V> {
+        self.map.get(key).map(|(_, v)| v)
+    }
+
     pub fn get(&mut self, key: &str) -> Option<&V> {
         let (used, v) = self.map.get_mut(key)?;
         self.tick += 1;
@@ -1400,6 +1407,12 @@ impl Data {
             saving_radio: Default::default(),
             saved_radio: Default::default(),
         }
+    }
+
+    /// Returns an already-tracked detail handle without starting a fetch or perturbing LRU order.
+    pub fn peek_detail(&self, kind: &'static str, id: &str) -> Option<Arc<Remote<Detail>>> {
+        let key = format!("{kind}/{id}");
+        self.details.lock().unwrap().peek(&key).cloned()
     }
 
     /// `kind` is the endpoint segment: albums | artists | playlists, or `spotify` for an imported playlist.
@@ -1880,6 +1893,7 @@ impl Data {
         self.explore.ensure(ctx, || {
             let mut v: Vec<Section> = backend::get("/youtube/explore")?;
             v.iter_mut().for_each(|s| s.source = Some("youtube".into()));
+            clean_sections(&mut v);
             Ok(v)
         });
     }
@@ -1907,11 +1921,11 @@ impl Data {
         r
     }
 
-    /// Every album, EP and single of an artist with its tracks, newest first.
+    /// Every album, EP and single of an artist, newest first (album tracks load lazily as they scroll into view).
     pub fn discography(&self, ctx: &Context, artist_id: &str) -> Arc<Remote<Vec<Detail>>> {
         let r = self.discos.lock().unwrap().get_or_insert_with(artist_id.to_string(), || Arc::new(Remote::new()));
-        let path = format!("/music/discography/{}", backend::enc(artist_id));
-        r.ensure(ctx, move || backend::get::<Vec<Detail>>(&path).map(|v| v.into_iter().map(Detail::clean).filter(|d| !d.tracks.is_empty()).collect()));
+        let path = format!("/music/releases/{}", backend::enc(artist_id));
+        r.ensure(ctx, move || backend::get::<Vec<Detail>>(&path).map(|v| v.into_iter().map(Detail::clean).collect()));
         r
     }
 
@@ -1928,8 +1942,20 @@ impl Data {
 
     /// Drops what was fetched under the old content filters so it is fetched again (Spotify imports keep their match progress).
     pub fn refilter(&self) {
+        PAGES_GEN.fetch_add(1, Ordering::SeqCst);
+        if !cfg!(test) {
+            if let Ok(rd) = std::fs::read_dir(pages_dir()) {
+                for entry in rd.flatten() {
+                    let keep = entry.file_name().to_str().is_some_and(|n| n == "library.json" || n.starts_with("spotify%2F"));
+                    if !keep {
+                        let _ = std::fs::remove_file(entry.path());
+                    }
+                }
+            }
+        }
         self.discos.lock().unwrap().clear();
         self.home.reset();
+        self.explore.reset();
         self.details.lock().unwrap().retain(|k, _| k.starts_with("spotify/"));
         self.searches.lock().unwrap().clear();
         self.item_searches.lock().unwrap().clear();

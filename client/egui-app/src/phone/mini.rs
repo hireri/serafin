@@ -567,7 +567,7 @@ impl App {
                 let extra = thumb.max.x - rect.min.x - (ART_AT.x + ART) * s;
                 let (title, artist) = self.pl.song().map_or((String::new(), String::new()), |s| (s.title.clone(), s.artist_line().to_string()));
                 let artist = match self.mirror_of() {
-                    Some((name, _)) => format!("On {name} · {artist}"),
+                    Some((name, _)) => format!("On {} · {artist}", name.replacen("Your ", "your ", 1).replacen("Another ", "another ", 1)),
                     None => artist,
                 };
                 let url = self.pl.song().and_then(|s| s.thumbnail.clone());

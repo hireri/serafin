@@ -13,7 +13,6 @@ pub struct Custom {
 
 const TEMPLATE: &str = "# Serafin custom theme. Only uncommented lines override the neutral base colours.
 # Names: s0 s1 s2 s3 (window, sidebar, panel, hover), tx tm tf (text), ax on_ax axc (accent, text on accent, accent container)
-# With Pure black on, dark s0 and s1 are pulled towards black after these apply.
 [dark]
 # s0 = \"#121214\"
 # ax = \"#8ab4ff\"
@@ -24,6 +23,10 @@ const TEMPLATE: &str = "# Serafin custom theme. Only uncommented lines override 
 ";
 
 pub fn theme_path() -> std::path::PathBuf {
+    // Where the Files app shows it.
+    #[cfg(target_os = "ios")]
+    return crate::ios::documents().join("theme.toml");
+    #[cfg(not(target_os = "ios"))]
     crate::backend::data_dir().join("theme.toml")
 }
 
@@ -31,13 +34,19 @@ pub fn mtime() -> Option<std::time::SystemTime> {
     std::fs::metadata(theme_path()).and_then(|m| m.modified()).ok()
 }
 
-/// Reads `theme.toml`, writing a starter file first if there is none. Errors are toasted and give `None`.
-pub fn load_custom() -> Option<Custom> {
+/// Where `theme.toml` is, with a starter file written if there is none.
+pub fn ensure_file() -> std::path::PathBuf {
     let p = theme_path();
     if !p.exists() {
-        let _ = std::fs::create_dir_all(p.parent()?);
+        let _ = p.parent().map(std::fs::create_dir_all);
         let _ = std::fs::write(&p, TEMPLATE);
     }
+    p
+}
+
+/// Reads `theme.toml`. Errors are toasted and give `None`.
+pub fn load_custom() -> Option<Custom> {
+    let p = ensure_file();
     match std::fs::read_to_string(&p).map_err(|e| e.to_string()).and_then(|s| toml::from_str(&s).map_err(|e| e.message().to_string())) {
         Ok(c) => Some(c),
         Err(e) => {
@@ -53,19 +62,17 @@ fn hex(s: &str) -> Option<Color32> {
     Some(Color32::from_rgb((n >> 16) as u8, (n >> 8) as u8, n as u8))
 }
 
-/// Hand-tuned accent presets: (name, hue, accent chroma, surface chroma). Chroma is tuned per hue because
+/// The app colours to pick from: (name, hue, accent chroma, surface chroma). Chroma is tuned per hue because
 /// yellows and cyans clip in sRGB sooner than blues and reds, and warm surfaces need less tint to read as neutral.
-pub const PRESETS: [(&str, f32, f32, f32); 10] = [
+pub const PRESETS: [(&str, f32, f32, f32); 8] = [
+    ("Sera purple", 303., 0.16, 0.014),
     ("Blue", 265., 0.13, 0.012),
-    ("Violet", 295., 0.14, 0.014),
-    ("Pink", 350., 0.14, 0.012),
-    ("Red", 25., 0.15, 0.012),
-    ("Orange", 55., 0.14, 0.011),
-    ("Amber", 85., 0.13, 0.010),
-    ("Green", 150., 0.13, 0.010),
     ("Teal", 190., 0.10, 0.009),
-    ("Sky", 235., 0.12, 0.011),
-    ("Monochrome", 0., 0., 0.),
+    ("Green", 150., 0.13, 0.010),
+    ("Amber", 85., 0.13, 0.010),
+    ("Red", 25., 0.15, 0.012),
+    ("Pink", 350., 0.14, 0.012),
+    ("Grey", 0., 0., 0.),
 ];
 
 #[derive(Clone, Copy, PartialEq)]
@@ -106,12 +113,12 @@ impl Theme {
         Theme { hue, dark, tx, tm, tf, ax, on_ax, axc, s0: c(s[0], nc), s1: c(s[1], nc), s2: c(s[2], nc), s3: c(s[3], nc) }
     }
 
-    /// Near-grey surfaces with a blue accent: grey covers, and the base under custom colours.
+    /// Near-grey surfaces with a blue accent: the base under a theme file.
     pub fn idle(dark: bool) -> Self {
         Theme::new(265., 0.12, 0.003, dark)
     }
 
-    /// Accent preset `i` of `PRESETS`.
+    /// Colour `i` of `PRESETS`.
     pub fn preset(i: u8, dark: bool) -> Self {
         let (_, hue, ac, nc) = PRESETS[(i as usize).min(PRESETS.len() - 1)];
         Theme::new(hue, ac, nc, dark)

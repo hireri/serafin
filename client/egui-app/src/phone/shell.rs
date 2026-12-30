@@ -17,7 +17,7 @@ pub const DOCK_SIDE: f32 = 19.;
 /// The collapsed circles stand further in.
 pub const DOCK_SIDE_INLINE: f32 = 28.;
 /// The dock and the mini player over it get no wider than this.
-pub const DOCK_MAX: f32 = 560.;
+pub const DOCK_MAX: f32 = 540.;
 /// Gap between the dock's bottom and the screen's bottom edge when the gesture bar is the mockup's 24.
 pub const DOCK_GAP: f32 = 30.;
 pub const DOCK_MINI_GAP: f32 = 14.;

@@ -45,6 +45,21 @@ struct Cfg {
     /// Share settings with the other devices (`settings_sync`).
     #[serde(default = "yes")]
     settings: bool,
+    /// Share recent search history with the other devices (`search_sync`); opt-in.
+    #[serde(default)]
+    searches: bool,
+    /// Only read, for `renamed`: sharing picked lyrics providers was a switch of its own.
+    #[serde(default = "yes", skip_serializing)]
+    lyrics: bool,
+    /// `settings_skipped` has today's names.
+    #[serde(default)]
+    renamed: bool,
+    /// When the synced listening history was last cleared (epoch ms): plays up to then are gone on every linked device.
+    #[serde(default)]
+    plays_cleared: i64,
+    /// When this device was linked. Histories cleared before that are not its own.
+    #[serde(default)]
+    linked_at: i64,
     /// The `settings_sync::CATEGORIES` left out, by name.
     #[serde(default)]
     settings_skipped: Vec<String>,
@@ -100,7 +115,7 @@ struct Note {
 
 impl Default for Cfg {
     fn default() -> Self {
-        Cfg { secret: None, device: String::new(), history: true, playback: true, settings: true, settings_skipped: Vec::new(), device_name: String::new(), own_key: String::new(), known: Vec::new(), moves: Vec::new() }
+        Cfg { secret: None, device: String::new(), history: true, playback: true, settings: true, searches: false, lyrics: true, renamed: true, plays_cleared: 0, linked_at: 0, settings_skipped: Vec::new(), device_name: String::new(), own_key: String::new(), known: Vec::new(), moves: Vec::new() }
     }
 }
 
@@ -208,9 +223,21 @@ pub(crate) enum Msg {
         /// The sender shares settings.
         #[serde(default)]
         sets: bool,
+        /// The sender shares recent search history.
+        #[serde(default)]
+        srch: bool,
+        /// `Cfg::plays_cleared`, while the sender shares its history.
+        #[serde(default)]
+        cleared: i64,
     },
+    /// The listening history up to `at` was cleared.
+    PlaysCleared { at: i64 },
     /// The sender's shared settings, each with when it was changed.
     Settings { set: crate::settings_sync::Fields },
+    /// The sender's recent search history, with timestamps and tombstones.
+    Searches { state: crate::search_sync::State },
+    /// The sender's hand-picked lyrics providers, per song, each with when it was picked.
+    LyrPicks { picks: crate::lyrics_sync::Picks },
     /// The shared profile: the latest edit on any device wins. `avatar` is hex PNG.
     Profile { name: String, #[serde(default)] avatar: Option<String>, at: i64 },
     Plays { plays: Vec<Play> },
@@ -302,6 +329,9 @@ fn path() -> std::path::PathBuf {
 fn load() -> Cfg {
     CFG.lock().unwrap().get_or_insert_with(|| {
         let mut c: Cfg = std::fs::read(path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        if !c.renamed {
+            (c.settings_skipped, c.renamed) = (crate::settings_sync::renamed(&c.settings_skipped, c.lyrics), true);
+        }
         if c.device.is_empty() {
             c.device = hex(&random::<8>());
         }
@@ -464,6 +494,21 @@ pub fn playback_on() -> bool {
 
 pub fn settings_on() -> bool {
     load().settings
+}
+
+pub fn searches_on() -> bool {
+    load().searches
+}
+
+/// Whether the lyrics providers picked for single songs are shared, with the rest of the lyrics settings.
+pub fn lyrics_on() -> bool {
+    let c = load();
+    c.settings && !c.settings_skipped.iter().any(|n| n == crate::settings_sync::LYRICS)
+}
+
+pub fn set_searches(on: bool) {
+    edit(|c| c.searches = on);
+    poke();
 }
 
 pub fn settings_skipped() -> Vec<String> {
@@ -670,7 +715,7 @@ fn prune(q: &mut Vec<(Instant, Msg)>, now: Instant) {
     let mut i = 0;
     while i < q.len() {
         let kind = std::mem::discriminant(&q[i].1);
-        let latest_only = matches!(q[i].1, Msg::Settings { .. } | Msg::Profile { .. } | Msg::Ping { .. } | Msg::Now { .. }) || matches!(&q[i].1, Msg::Party { to, .. } if to.is_empty());
+        let latest_only = matches!(q[i].1, Msg::Settings { .. } | Msg::Searches { .. } | Msg::LyrPicks { .. } | Msg::Profile { .. } | Msg::Ping { .. } | Msg::Now { .. }) || matches!(&q[i].1, Msg::Party { to, .. } if to.is_empty());
         let Some(j) = (i + 1..q.len()).rev().find(|&j| latest_only && std::mem::discriminant(&q[j].1) == kind) else {
             i += 1;
             continue;
@@ -698,7 +743,7 @@ pub fn new_code() -> String {
         return s;
     }
     let s = hex(&random::<32>());
-    edit(|c| c.secret = Some(s.clone()));
+    edit(|c| (c.secret, c.linked_at, c.plays_cleared) = (Some(s.clone()), epoch_ms(), 0));
     start();
     s
 }
@@ -709,6 +754,7 @@ pub fn pair(code: &str) -> Result<(), String> {
     edit(|c| {
         if c.secret.as_ref() != Some(&s) {
             c.known.clear();
+            (c.linked_at, c.plays_cleared) = (epoch_ms(), 0);
         }
         c.secret = Some(s);
     });
@@ -845,6 +891,40 @@ fn local_plays() -> Result<Vec<Play>, String> {
     backend::get("/history/plays")
 }
 
+/// Clears the listening history, on the linked devices too while it is synced (they would send it all back otherwise).
+pub fn clear_plays() -> Result<(), String> {
+    let now = epoch_ms();
+    drop_plays(now)?;
+    if linked() && history_on() {
+        edit(|c| c.plays_cleared = now);
+        send_msg(Msg::PlaysCleared { at: now });
+    }
+    Ok(())
+}
+
+fn drop_plays(until: i64) -> Result<(), String> {
+    backend::delete(&format!("/history/plays?before={until}"))?;
+    history::mark_logged();
+    Ok(())
+}
+
+impl Cfg {
+    /// Whether a clear at `at` on another device is news here.
+    fn takes_clear(&self, at: i64) -> bool {
+        self.history && at > self.plays_cleared && at >= self.linked_at
+    }
+}
+
+/// Another device cleared the history up to `at`. Left for its next hello when it can't be done now.
+fn cleared_elsewhere(at: i64) {
+    if load().takes_clear(at) {
+        match drop_plays(at) {
+            Ok(()) => edit(|c| c.plays_cleared = c.plays_cleared.max(at)),
+            Err(e) => eprintln!("sync: {e}"),
+        }
+    }
+}
+
 fn send(ws: &mut Ws, key: &[u8; 32], m: &Msg) -> Result<(), String> {
     let body = serde_json::to_vec(m).map_err(|e| e.to_string())?;
     ws.send(Message::Binary(seal(key, &body).into())).map_err(|e| e.to_string())
@@ -910,7 +990,7 @@ pub(crate) fn dial(url: &str) -> Result<tungstenite::WebSocket<MaybeTlsStream<st
 fn hello(ws: &mut Ws, key: &[u8; 32], me: &str, reply: bool) -> Result<(), String> {
     let hist = history_on();
     let have = if hist { local_plays().map(|p| newest(&p, me)).unwrap_or_default() } else { HashMap::new() };
-    send(ws, key, &Msg::Hello { dev: me.into(), have, reply, hist, who: who(), pat: crate::profile::stamp(), sets: settings_on() })
+    send(ws, key, &Msg::Hello { dev: me.into(), have, reply, hist, who: who(), pat: crate::profile::stamp(), sets: settings_on(), srch: searches_on(), cleared: if hist { load().plays_cleared } else { 0 } })
 }
 
 fn worker(gen: u64, secret: String, me: String, poller: &Poller) {
@@ -1059,13 +1139,14 @@ fn pump(ws: &mut Ws, poller: &Poller, t: Timing, mut turn: impl FnMut(&mut Ws, O
 
 fn handle(ws: &mut Ws, key: &[u8; 32], me: &str, gen: u64, heard: &mut HashSet<String>, clocks: &mut Clocks, m: Msg) -> Result<(), String> {
     match m {
-        Msg::Hello { dev, have, reply, hist, who, pat, sets } => {
+        Msg::Hello { dev, have, reply, hist, who, pat, sets, srch, cleared } => {
             heard.insert(dev.clone());
             remember(&dev, &who);
             inbox(Msg::Ping { dev, who, at: 0 });
             // Plays only follow when something is missing, so a hello is also the "in sync" moment.
             set(gen, |s| (s.peers, s.last_sync) = (heard.len() as u32, Some(SystemTime::now())));
             if hist && history_on() {
+                cleared_elsewhere(cleared);
                 if let Ok(plays) = local_plays() {
                     for chunk in missing(&plays, &have, me).chunks(BATCH) {
                         send(ws, key, &Msg::Plays { plays: chunk.to_vec() })?;
@@ -1076,6 +1157,12 @@ fn handle(ws: &mut Ws, key: &[u8; 32], me: &str, gen: u64, heard: &mut HashSet<S
                 send(ws, key, &profile_msg())?;
             }
             if let Some(m) = (sets && settings_on()).then(crate::settings_sync::message).flatten() {
+                send(ws, key, &m)?;
+            }
+            if let Some(m) = (srch && searches_on()).then(crate::search_sync::message).flatten() {
+                send(ws, key, &m)?;
+            }
+            if let Some(m) = lyrics_on().then(crate::lyrics_sync::message).flatten() {
                 send(ws, key, &m)?;
             }
             if !reply {
@@ -1089,6 +1176,10 @@ fn handle(ws: &mut Ws, key: &[u8; 32], me: &str, gen: u64, heard: &mut HashSet<S
         }
         Msg::Settings { set } if settings_on() => crate::settings_sync::receive(set),
         Msg::Settings { .. } => {}
+        Msg::Searches { state } if searches_on() => crate::search_sync::receive(state),
+        Msg::Searches { .. } => {}
+        Msg::LyrPicks { picks } if lyrics_on() => crate::lyrics_sync::receive(picks),
+        Msg::LyrPicks { .. } => {}
         Msg::Ping { dev, who, at } => {
             clocks.offset(&dev, at, epoch_ms());
             remember(&dev, &who);
@@ -1149,9 +1240,11 @@ fn handle(ws: &mut Ws, key: &[u8; 32], me: &str, gen: u64, heard: &mut HashSet<S
             }
         }
         Msg::Now { .. } | Msg::Cmd { .. } | Msg::Transfer { .. } | Msg::Pull { .. } | Msg::Party { .. } | Msg::Ask { .. } | Msg::Picture { .. } => {}
+        Msg::PlaysCleared { at } => cleared_elsewhere(at),
         Msg::Plays { .. } if !history_on() => {}
         Msg::Plays { plays } => {
-            let plays: Vec<Play> = plays.into_iter().filter(|p| p.dev.is_some()).collect();
+            let since = load().plays_cleared;
+            let plays: Vec<Play> = plays.into_iter().filter(|p| p.dev.is_some() && p.at > since).collect();
             match backend::post_json::<_, Added>("/history/import", &plays) {
                 Ok(a) => {
                     if a.added > 0 {
@@ -1169,6 +1262,14 @@ fn handle(ws: &mut Ws, key: &[u8; 32], me: &str, gen: u64, heard: &mut HashSet<S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_clear_from_before_linking_leaves_this_history_alone() {
+        let c = Cfg { linked_at: 100, plays_cleared: 200, ..Default::default() };
+        assert!(c.takes_clear(300) && !c.takes_clear(200));
+        assert!(!Cfg { plays_cleared: 0, ..c.clone() }.takes_clear(50));
+        assert!(!Cfg { history: false, ..c }.takes_clear(300));
+    }
 
     fn play(at: i64, dev: Option<&str>) -> Play {
         Play { at, track: serde_json::json!({"id": at.to_string()}), dev: dev.map(Into::into) }

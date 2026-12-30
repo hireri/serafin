@@ -103,14 +103,14 @@ fn icon_for(d: &OutputDevice) -> &'static str {
 }
 
 fn label_for(d: &OutputDevice) -> String {
-    if !d.name.trim().is_empty() {
+    if d.kind != OutputKind::Phone && !d.name.trim().is_empty() {
         return d.name.clone();
     }
     match d.kind {
         OutputKind::Wired => "Wired headphones".into(),
         OutputKind::Usb => "USB audio".into(),
         OutputKind::Hdmi => "HDMI".into(),
-        _ => crate::sync::device_name(),
+        _ => "This phone".into(),
     }
 }
 

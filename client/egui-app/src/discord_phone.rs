@@ -1,7 +1,7 @@
 // Discord presence on a phone, where there is no desktop client to talk to: the user signs in once and each song is sent as a
 // headless session (see `discord_web`). A session exists only while a song plays, so pausing takes the activity away.
 
-use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{channel, sync_channel, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -17,11 +17,70 @@ const REDIRECT: &str = "serafin://discord";
 /// Discord drops a session after 20 minutes, so a longer song is sent again before that.
 const RENEW: Duration = Duration::from_secs(15 * 60);
 
+/// Pausing clears quickly so a backgrounded/interrupted phone app doesn't get suspended before the hide request leaves.
+const CLEAR_GAP: Duration = Duration::from_millis(1200);
+/// Bounded wait when the OS is terminating the app so we clear presence without risking ANR / watchdog kills.
+const EXIT_WAIT: Duration = Duration::from_millis(2500);
+
 static LINK: Mutex<Option<String>> = Mutex::new(None);
+static WORKER: Mutex<Option<Sender<Job>>> = Mutex::new(None);
 
 /// The `serafin://discord?code=…` link the browser comes back with.
 pub fn set_link(uri: String) {
     *LINK.lock().unwrap() = Some(uri);
+}
+
+/// Immediately clears any active Discord headless session and waits briefly for the delete request to land.
+/// Safe to call from Android's `onTaskRemoved`, iOS's `applicationWillTerminate:`, or `App::on_exit`.
+/// If the UI worker isn't running (e.g. OxygenOS killed the UI process and respawned a fresh PID just to run
+/// `DaemonService.onTaskRemoved`), falls back to reading `discord.json` directly and deleting the saved session.
+pub fn clear_now() {
+    let (done_tx, done_rx) = sync_channel(1);
+    if let Some(tx) = WORKER.lock().unwrap().clone() {
+        if tx.send(Job::ClearNow(done_tx)).is_ok() {
+            let _ = done_rx.recv_timeout(EXIT_WAIT);
+        }
+        return;
+    }
+    std::thread::spawn(move || {
+        clear_saved_from_disk(&file());
+        let _ = done_tx.send(());
+    });
+    let _ = done_rx.recv_timeout(EXIT_WAIT);
+}
+
+fn clear_saved_from_disk(path: &std::path::Path) {
+    let Some(mut saved): Option<Saved> = std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()) else {
+        return;
+    };
+    let Some(old) = saved.session.clone() else { return };
+    let cleared = match web::hide(&saved.access, &old) {
+        Ok(()) | Err(Fail::Bad(_)) => true,
+        Err(Fail::Auth) => match web::refresh(APP_ID, &saved.refresh) {
+            Ok(t) => {
+                saved.access = t.access;
+                if !t.refresh.is_empty() {
+                    saved.refresh = t.refresh;
+                }
+                matches!(web::hide(&saved.access, &old), Ok(()) | Err(Fail::Bad(_)))
+            }
+            Err(_) => false,
+        },
+        Err(_) => false,
+    };
+    if cleared {
+        saved.session = None;
+        if let Ok(b) = serde_json::to_vec(&saved) {
+            let _ = serafin_engine::store::replace(path, &b);
+        }
+    }
+}
+
+/// If playback is already paused and a clear is debouncing, send it immediately before the OS suspends the process.
+pub fn flush_clear() {
+    if let Some(tx) = WORKER.lock().unwrap().clone() {
+        let _ = tx.send(Job::FlushClear);
+    }
 }
 
 /// What `discord.json` keeps. The session is in it so one left by a killed app is taken down on the next start.
@@ -45,6 +104,8 @@ enum Job {
     SignOut,
     Show(Value),
     Clear,
+    FlushClear,
+    ClearNow(SyncSender<()>),
 }
 
 pub struct Discord {
@@ -109,6 +170,7 @@ impl Discord {
         let saved: Option<Saved> = std::fs::read(file()).ok().and_then(|b| serde_json::from_slice(&b).ok());
         let state = Arc::new(Mutex::new(State { signed_in: saved.is_some(), user: saved.as_ref().and_then(|s| s.user.clone()), error: None }));
         let (tx, rx) = channel();
+        *WORKER.lock().unwrap() = Some(tx.clone());
         let st = state.clone();
         std::thread::spawn(move || Worker { saved, state: st }.run(rx));
         Discord { state, tx, login: None, shown: None }
@@ -204,18 +266,40 @@ impl Worker {
         let mut want: Option<Value> = None;
         // A session left behind by a killed app has to go.
         let mut dirty = self.saved.as_ref().is_some_and(|s| s.session.is_some());
+        let mut closing = false;
         let mut next = Instant::now();
         let mut backoff = Duration::from_secs(15);
         loop {
-            let due = dirty || (want.is_some() && self.saved.is_some());
+            let due = !closing && (dirty || (want.is_some() && self.saved.is_some()));
             let job = if due {
                 rx.recv_timeout(next.saturating_duration_since(Instant::now()))
             } else {
                 rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
             };
             match job {
-                Ok(Job::Show(a)) => want = Some(a),
+                Ok(Job::Show(a)) => {
+                    if closing {
+                        continue;
+                    }
+                    want = Some(a);
+                }
                 Ok(Job::Clear) => want = None,
+                Ok(Job::FlushClear) => {
+                    if want.is_none() && (dirty || self.saved.as_ref().is_some_and(|s| s.session.is_some())) {
+                        let result = self.send(None);
+                        dirty = result.is_err() && self.saved.is_some();
+                        next = Instant::now() + GAP;
+                    }
+                    continue;
+                }
+                Ok(Job::ClearNow(done)) => {
+                    closing = true;
+                    want = None;
+                    dirty = false;
+                    let _ = self.send(None);
+                    let _ = done.send(());
+                    continue;
+                }
                 Ok(Job::SignIn(login, code)) => self.sign_in(&login, &code),
                 Ok(Job::SignOut) => {
                     want = None;
@@ -243,8 +327,11 @@ impl Worker {
                 }
             }
             // A change goes out soon, unless Discord asked for a pause or the last try failed.
+            let delay = if want.is_none() { CLEAR_GAP } else { GAP };
             if !dirty {
-                next = next.min(Instant::now() + GAP);
+                next = next.min(Instant::now() + delay);
+            } else if want.is_none() {
+                next = next.min(Instant::now() + CLEAR_GAP);
             }
             dirty = true;
         }
