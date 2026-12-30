@@ -87,7 +87,7 @@ fn outputs() -> Vec<OutputDevice> {
 
 fn icon_for(d: &OutputDevice) -> &'static str {
     match d.kind {
-        OutputKind::Phone => icon!("phone"),
+        OutputKind::Phone => crate::remote::device_icon(&crate::sync::device_name(), false),
         OutputKind::Wired => icon!("headphones"),
         OutputKind::Usb => icon!("usb"),
         OutputKind::Bluetooth => match d.form {
@@ -136,20 +136,20 @@ struct CaptionSwap {
 }
 
 /// Icon and name, centred on `at`; crossfades cleanly when the active output changes. A tap opens the sheet.
-/// `mirror`: the device being played on (name, is a computer), which replaces the local output.
-pub fn caption(ui: &mut Ui, t: &Theme, at: Pos2, max_w: f32, mirror: Option<(String, bool)>) {
+/// `mirror`: the device being played on (name, icon), which replaces the local output.
+pub fn caption(ui: &mut Ui, t: &Theme, at: Pos2, max_w: f32, mirror: Option<(String, &'static str)>) {
     caption_ex(ui, t, at, max_w, 1., false, mirror);
 }
 
 /// Left-aligned variant of [`caption`] at `scale` (used on tablet landscape so it matches the panel icons' weight).
-pub fn caption_left(ui: &mut Ui, t: &Theme, left_mid: Pos2, max_w: f32, scale: f32, mirror: Option<(String, bool)>) {
+pub fn caption_left(ui: &mut Ui, t: &Theme, left_mid: Pos2, max_w: f32, scale: f32, mirror: Option<(String, &'static str)>) {
     caption_ex(ui, t, left_mid, max_w, scale, true, mirror);
 }
 
-fn caption_ex(ui: &mut Ui, t: &Theme, at: Pos2, max_w: f32, scale: f32, left_align: bool, mirror: Option<(String, bool)>) {
+fn caption_ex(ui: &mut Ui, t: &Theme, at: Pos2, max_w: f32, scale: f32, left_align: bool, mirror: Option<(String, &'static str)>) {
     let ctx = ui.ctx().clone();
     let now = match mirror {
-        Some((name, pc)) => (name, if pc { icon!("desktop") } else { icon!("phone") }, true),
+        Some((name, ic)) => (name, ic, true),
         None => {
             let (n, i) = current();
             (n, i, false)

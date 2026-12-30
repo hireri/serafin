@@ -110,7 +110,7 @@ pub struct Devices {
     /// Popover: when it opened, and the button it hangs from.
     pub open: Option<f64>,
     /// The device the bottom bar last named, drawn until it has slid away.
-    bar_last: Option<(String, bool)>,
+    bar_last: Option<(String, &'static str)>,
     pub btn: Option<Rect>,
 }
 
@@ -148,6 +148,15 @@ fn line(t: &Track) -> String {
     if t.artists.is_empty() { t.title.clone() } else { format!("{} — {}", t.title, t.artists.join(", ")) }
 }
 
+/// The icon of a device called `name`. One called Fish is a fish.
+pub fn device_icon(name: &str, pc: bool) -> &'static str {
+    match pc {
+        _ if name.trim().eq_ignore_ascii_case("fish") => icon!("fish"),
+        true => icon!("desktop"),
+        false => icon!("phone"),
+    }
+}
+
 /// One device as the pickers show it.
 pub struct Card {
     pub dev: String,
@@ -164,7 +173,7 @@ pub struct Card {
 
 impl Card {
     pub fn icon(&self) -> &'static str {
-        if self.pc { icon!("desktop") } else { icon!("phone") }
+        device_icon(&self.name, self.pc)
     }
 }
 
@@ -219,9 +228,9 @@ impl App {
         self.devs.moving.as_ref().is_some_and(|m| m.dev == sync::device())
     }
 
-    /// The device being mirrored, and whether it is a computer: "Your PC" or "Your phone", its own name only where there are
+    /// The device being mirrored, and its icon: "Your PC" or "Your phone", its own name only where there are
     /// several of the kind.
-    pub fn mirror_of(&self) -> Option<(String, bool)> {
+    pub fn mirror_of(&self) -> Option<(String, &'static str)> {
         let dev = self.pl.remote.as_deref()?;
         let p = self.devs.peers.iter().find(|p| p.dev == dev);
         let pc = p.is_none_or(|p| p.who.kind != "phone");
@@ -230,7 +239,7 @@ impl App {
             Some(p) if self.devs.peers.iter().filter(|o| (o.who.kind != "phone") == pc).count() > 1 => p.who.name.clone(),
             Some(_) => if pc { "Your PC" } else { "Your phone" }.into(),
         };
-        Some((name, pc))
+        Some((name, device_icon(p.map_or("", |p| &p.who.name), pc)))
     }
 
     /// What a tap on a device card does: `None` is this device. Moves the queue there, or asks the speaker to send it.
@@ -792,7 +801,7 @@ impl App {
                     open && hit.clicked() && !dim
                 };
                 let this = if crate::phone::is_phone() { "This phone" } else { "This PC" };
-                if dev(ui, "pop-here", y, if crate::phone::is_phone() { icon!("phone") } else { icon!("desktop") }, this, &here, !mirroring, false, moving_here) && mirroring {
+                if dev(ui, "pop-here", y, device_icon(&sync::device_name(), !crate::phone::is_phone()), this, &here, !mirroring, false, moving_here) && mirroring {
                     pick = Some(None);
                 }
                 y += row;
@@ -841,14 +850,14 @@ const RADIUS: f32 = 12.;
 /// Desktop: while another device plays, a floating pill along the bottom of the window (`full`) with its name at the right that
 /// opens the device picker. Slides up by `k` (0 to 1), and back down as `mirror` goes (the last name stays for the way out);
 /// returns the window above it.
-pub fn remote_bar(ui: &mut egui::Ui, t: &crate::theme::Theme, devs: &mut Devices, mirror: Option<(String, bool)>, full: Rect, k: f32) -> Rect {
+pub fn remote_bar(ui: &mut egui::Ui, t: &crate::theme::Theme, devs: &mut Devices, mirror: Option<(String, &'static str)>, full: Rect, k: f32) -> Rect {
     // The page and the player card already keep their own margin above it.
     let room = (BAR_H + BAR_GAP) * k;
     let rest = Rect::from_min_max(full.min, pos2(full.max.x, full.max.y - room));
     if mirror.is_some() {
         devs.bar_last = mirror;
     }
-    let Some((name, pc)) = devs.bar_last.clone() else { return rest };
+    let Some((name, ic)) = devs.bar_last.clone() else { return rest };
     // Rises from below the window edge, so it is never drawn over the page while it is still sliding.
     let top = full.max.y - BAR_GAP - BAR_H + (BAR_H + BAR_GAP) * (1. - k);
     let bar = Rect::from_min_size(pos2(full.min.x + BAR_GAP, top), vec2(full.width() - 2. * BAR_GAP, BAR_H));
@@ -864,7 +873,7 @@ pub fn remote_bar(ui: &mut egui::Ui, t: &crate::theme::Theme, devs: &mut Devices
     let down = if resp.is_pointer_button_down_on() { 0.1 } else { 0. };
     p.rect_filled(r, rad(RADIUS), t.on_ax.gamma_multiply(0.14 * lit + down));
     let y = bar.center().y;
-    icon(ui, if pc { icon!("desktop") } else { icon!("phone") }, pos2(r.min.x + 20., y), 14., t.on_ax);
+    icon(ui, ic, pos2(r.min.x + 20., y), 14., t.on_ax);
     trunc(&p, pos2(r.min.x + 34., y), tw, &name, font, t.on_ax);
     // The picker hangs from whichever button opened it; the header button is drawn too, so only a press may set the anchor.
     if resp.clicked() {

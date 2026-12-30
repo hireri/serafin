@@ -1511,7 +1511,7 @@ impl App {
             self.phone.anim.card_queue = !self.phone.anim.card_queue;
         }
         let (out_ic, out_col) = match self.mirror_of() {
-            Some((_, pc)) => (if pc { icon!("desktop") } else { icon!("phone") }, th.ax),
+            Some((_, ic)) => (ic, th.ax),
             None => (crate::phone::output_ui::current().1, white(0.78)),
         };
         if glyph_button(ui, "card-out", bx(2), 42., out_ic, 20., out_col).clicked() {
