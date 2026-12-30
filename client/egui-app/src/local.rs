@@ -235,7 +235,8 @@ fn scan(dirs: &[String], old: &[Entry]) -> Vec<Entry> {
             let mtime = m.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_secs();
             let id = p.to_str()?;
             match known.get(id) {
-                Some(e) if e.mtime == mtime && e.size == m.len() => Some((*e).clone()),
+                // Its cover is kept in the cache, which may have dropped it; reading the file again makes a new one.
+                Some(e) if e.mtime == mtime && e.size == m.len() && e.track.thumbnail.as_deref().and_then(|t| t.strip_prefix("file://")).is_none_or(|c| Path::new(c).is_file()) => Some((*e).clone()),
                 _ => read(&p, mtime, m.len()),
             }
         })
