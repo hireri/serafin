@@ -3545,8 +3545,9 @@ impl App {
         }
         if let (Some(c), Some(cy)) = (self.scrobbler.cfg(), self.row(ui, pg, "Last.fm", "Scrobbles what you play")) {
             let mut on = c.enabled;
-            if self.scrobbler.waiting() {
-                ui.painter().text(pos2(right, cy), Align2::RIGHT_CENTER, "Approve in your browser", font(12.), t.tm);
+            if let Some(a) = self.scrobbler.approval() {
+                let text = if a.error.is_some() { "Couldn't open your browser" } else { "Approve in your browser" };
+                ui.painter().text(pos2(right, cy), Align2::RIGHT_CENTER, text, font(12.), t.tm);
             } else if !c.logged_in {
                 if button(ui, &t, "share-lfm", right, cy, "Sign in") {
                     if c.configured {
@@ -3561,8 +3562,9 @@ impl App {
         }
         if let (Some(c), Some(cy)) = (self.scrobbler.lb(), self.row(ui, pg, "ListenBrainz", "Submits what you play")) {
             let mut on = c.enabled;
-            if self.scrobbler.lb_waiting() {
-                ui.painter().text(pos2(right, cy), Align2::RIGHT_CENTER, "Approve in your browser", font(12.), t.tm);
+            if let Some(a) = self.scrobbler.lb_approval() {
+                let text = if a.error.is_some() { "Couldn't open your browser" } else { "Approve in your browser" };
+                ui.painter().text(pos2(right, cy), Align2::RIGHT_CENTER, text, font(12.), t.tm);
             } else if !c.logged_in {
                 if button(ui, &t, "share-lb", right, cy, "Sign in") {
                     if c.configured {
@@ -4027,11 +4029,15 @@ impl App {
         let ctx = ui.ctx().clone();
         self.sec(ui, pg, "Last.fm");
         if !c.logged_in {
-            if self.scrobbler.waiting() {
+            if let Some(a) = self.scrobbler.approval() {
                 self.scrobbler.poll_login(&ctx, false);
-                if let Some(cy) = self.row(ui, pg, "Waiting for approval", "Approve on Last.fm") {
-                    if button(ui, &t, "lfm-done", right, cy, "I've approved it") {
-                        self.scrobbler.poll_login(&ctx, true);
+                let (title, desc) = a.error.as_deref().map_or(("Waiting for Last.fm", "Approve on Last.fm"), |e| ("Couldn't open Last.fm", e));
+                if let Some(cy) = self.row(ui, pg, title, desc) {
+                    match buttons(ui, &t, right, cy, &[("lfm-done", "I've approved it"), ("lfm-open", "Open again"), ("lfm-copy", "Copy link")]) {
+                        Some(0) => self.scrobbler.poll_login(&ctx, true),
+                        Some(1) => self.scrobbler.reopen(&ctx),
+                        Some(_) => copy_link(&ctx, &a.url),
+                        None => {}
                     }
                 }
                 if let Some(cy) = self.row(ui, pg, "Cancel sign-in", "") {
@@ -4147,11 +4153,15 @@ impl App {
         }
         self.sec(ui, pg, "ListenBrainz");
         if !c.logged_in {
-            if self.scrobbler.lb_waiting() {
+            if let Some(a) = self.scrobbler.lb_approval() {
                 self.scrobbler.poll_lb_login(&ctx);
-                if let Some(cy) = self.row(ui, pg, "Waiting for approval", "Approve on MetaBrainz") {
-                    if button(ui, &t, "lb-cancel", right, cy, "Cancel") {
-                        self.scrobbler.cancel_lb_login(&ctx);
+                let (title, desc) = a.error.as_deref().map_or(("Waiting for ListenBrainz", "Approve on MetaBrainz"), |e| ("Couldn't open ListenBrainz", e));
+                if let Some(cy) = self.row(ui, pg, title, desc) {
+                    match buttons(ui, &t, right, cy, &[("lb-cancel", "Cancel"), ("lb-open", "Open again"), ("lb-copy", "Copy link")]) {
+                        Some(0) => self.scrobbler.cancel_lb_login(&ctx),
+                        Some(1) => self.scrobbler.reopen_lb(&ctx),
+                        Some(_) => copy_link(&ctx, &a.url),
+                        None => {}
                     }
                 }
             } else if let Some(cy) = self.row(ui, pg, "Sign in", "") {
@@ -4575,6 +4585,36 @@ fn button(ui: &egui::Ui, t: &crate::theme::Theme, key: &str, right: f32, cy: f32
     pill_button(ui, t, key, right, cy, text, false)
 }
 
+/// Several `button`s on one row as (key, text), the first at the right end (on a phone, on top); the one clicked. The row's
+/// title must be the only one like it on the page: the room its text leaves is remembered by it.
+fn buttons(ui: &egui::Ui, t: &crate::theme::Theme, right: f32, cy: f32, of: &[(&str, &str)]) -> Option<usize> {
+    let (mut x, mut out) = (right, None);
+    for (i, (key, text)) in of.iter().enumerate() {
+        if button(ui, t, key, x, cy, text) {
+            out = Some(i);
+        }
+        x -= text_w(ui.painter(), text, font_w(13., Weight::Semi)) + 32. + 8.;
+    }
+    if !phone() {
+        keep_clear(ui, right - x - 8.);
+    }
+    out
+}
+
+fn copy_link(ctx: &egui::Context, url: &str) {
+    ctx.copy_text(url.into());
+    crate::toast::info("Link copied");
+}
+
+/// Remembers the width of the current row's control, so the row's text keeps clear of it.
+fn keep_clear(ui: &egui::Ui, took: f32) {
+    let id = row_id().with(("wide", row_title(ui).as_str()));
+    if ui.data(|d| d.get_temp::<f32>(id)) != Some(took) {
+        ui.data_mut(|d| d.insert_temp(id, took));
+        ui.ctx().request_repaint();
+    }
+}
+
 /// Like `button` but fires on release, for actions that throw something away.
 fn danger_button(ui: &egui::Ui, t: &crate::theme::Theme, key: &str, right: f32, cy: f32, text: &str) -> bool {
     pill_button(ui, t, key, right, cy, text, true)
@@ -4659,11 +4699,7 @@ fn segmented(ui: &egui::Ui, t: &crate::theme::Theme, key: &str, right: f32, cy: 
     if cy > top && cy < b {
         let pad = if crate::glass::liquid_on() { 26. } else { 28. };
         let took = opts.iter().map(|o| text_w(ui.painter(), o, font_w(13., Weight::Medium)) + pad).sum::<f32>() + 4.;
-        let id = row_id().with(("wide", row_title(ui).as_str()));
-        if ui.data(|d| d.get_temp::<f32>(id)) != Some(took) {
-            ui.data_mut(|d| d.insert_temp(id, took));
-            ui.ctx().request_repaint();
-        }
+        keep_clear(ui, took);
     }
     if crate::glass::liquid_on() {
         return crate::liquid::segmented_desktop(ui, t, ("settings", key), right, cy, opts, sel);

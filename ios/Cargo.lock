@@ -4315,6 +4315,7 @@ dependencies = [
  "tray-icon",
  "tungstenite",
  "ureq 2.12.1",
+ "webbrowser",
  "winit",
  "winresource",
  "x25519-dalek",

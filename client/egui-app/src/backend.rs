@@ -558,19 +558,18 @@ pub struct Status {
     pub spotify: Service,
 }
 
-/// Opens a service's web page to approve this app on: the browser, or on Android the sign-in sheet.
-pub fn approve_page(ctx: &eframe::egui::Context, service: &str, page: &str) -> Result<(), String> {
+/// Blocking: opens a service's web page to approve this app on: the browser, or on a phone the sign-in sheet.
+pub fn approve_page(service: &str, page: &str) -> Result<(), String> {
     #[cfg(any(target_os = "android", target_os = "ios"))]
     {
-        let _ = ctx;
         let at = engine().address()?;
         return crate::host::start_login(service, page, &at.url, &at.token);
     }
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         let _ = service;
-        ctx.open_url(eframe::egui::OpenUrl::new_tab(page));
-        Ok(())
+        // Not `Context::open_url`, which only logs a failure.
+        webbrowser::open(page).map_err(|e| e.to_string())
     }
 }
 
