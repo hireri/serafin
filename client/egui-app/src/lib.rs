@@ -13,6 +13,7 @@ mod arrive;
 mod testctl;
 mod audio;
 mod eq;
+mod fade_gl;
 mod eq_pad;
 mod eq_panel;
 mod cache;
@@ -67,6 +68,8 @@ mod sources;
 mod spotify;
 mod sync;
 mod remote;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod prof;
 mod syncplay;
 mod stats;
 mod theme;
@@ -195,8 +198,14 @@ impl eframe::App for Carry {
     fn ui(&mut self, ui: &mut egui::Ui, f: &mut eframe::Frame) {
         #[cfg(target_os = "android")]
         android::frame();
+        #[cfg(feature = "testctl")]
+        testctl::frame(ui.ctx(), f);
         if let Some(a) = self.0.borrow_mut().as_mut() {
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            prof::begin(ui, f);
             eframe::App::ui(a, ui, f);
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            prof::end(a, ui.ctx(), f);
         }
     }
 }
@@ -261,6 +270,7 @@ pub fn run() -> eframe::Result {
         let setup = !phone::is_phone() && app.borrow().as_ref().map_or_else(onboarding::due, |a| a.in_setup());
         let view = egui::ViewportBuilder::default();
         let opts = eframe::NativeOptions {
+            system_font_fallback: false,
             // Asked for by hand, setup must not open at the size the window was left at.
             persist_window: std::env::var_os("SERAFIN_ONBOARDING").is_none(),
             // Setup only: it would override where the app's window was left. Windows opens new windows at the top left.
@@ -306,7 +316,7 @@ pub fn run() -> eframe::Result {
                 let show = Rc::new(Cell::new(false));
                 let (shared, flag) = (app.clone(), show.clone());
                 tray::set_mini(true);
-                let opts = eframe::NativeOptions { viewport: float::viewport(), ..Default::default() };
+                let opts = eframe::NativeOptions { viewport: float::viewport(), system_font_fallback: false, ..Default::default() };
                 eframe::run_native("Serafin mini", opts, Box::new(move |cc| {
                     if let Some(a) = shared.borrow_mut().as_mut() {
                         a.rebind(cc);

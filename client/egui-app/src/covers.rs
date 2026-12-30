@@ -53,7 +53,12 @@ pub fn fetch(url: &str) -> Result<Vec<u8>, String> {
         }
     }
     let mut bytes = vec![];
-    agent().get(url).call().map_err(|e| e.to_string())?.into_reader().take(MAX_FILE).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    let answer = match agent().get(url).call() {
+        Ok(a) => a,
+        // Offline, the largest copy may still be here from before lists asked for small ones.
+        Err(e) => return file(&crate::gfx::sized_url(url, 800)).and_then(|f| std::fs::read(f).ok()).ok_or_else(|| e.to_string()),
+    };
+    answer.into_reader().take(MAX_FILE).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
     // Only pictures: a captive portal's page must not be kept in a cover's place.
     if let Some(f) = kept.filter(|_| !crate::cache::full() && image::guess_format(&bytes).is_ok()) {
         write(&f, &bytes);

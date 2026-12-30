@@ -503,7 +503,7 @@ void main() {
 "#;
 const UNIFORMS_STAT: [&str; 3] = ["u_tex", "u_rect", "u_lod"];
 
-// Compute-shader backdrop probe for GLES 3.1+ / GL 4.3+: writes packed RGBA8 directly into an SSBO to avoid `glReadPixels`.
+// Compute-shader backdrop probe for Android with GLES 3.1+: writes packed RGBA8 directly into an SSBO to avoid `glReadPixels`.
 #[cfg(not(target_os = "ios"))]
 const STAT_COMP: &str = r#"
 precision highp float;
@@ -859,16 +859,12 @@ unsafe fn current_fbo(gl: &glow::Context) -> Option<glow::Framebuffer> {
 
 #[cfg(not(target_os = "ios"))]
 unsafe fn build_stat_comp(gl: &glow::Context) -> Result<(glow::Program, [Option<glow::UniformLocation>; 4]), String> {
+    // For the phones' tiled GPUs. On a desktop GPU the probes' frames took twice as long this way as with `STAT_FRAG`.
     let ver = gl.version();
-    let ok = if ver.is_embedded {
-        ver.major > 3 || (ver.major == 3 && ver.minor >= 1)
-    } else {
-        ver.major > 4 || (ver.major == 4 && ver.minor >= 3)
-    };
-    if !ok {
-        return Err("compute shaders require GLES 3.1+ or GL 4.3+".into());
+    if !cfg!(target_os = "android") || !ver.is_embedded || (ver.major, ver.minor) < (3, 1) {
+        return Err("not used here".into());
     }
-    let head = if ver.is_embedded { "#version 310 es\n" } else { "#version 430 core\n" };
+    let head = "#version 310 es\n";
     let cs = gl.create_shader(glow::COMPUTE_SHADER)?;
     gl.shader_source(cs, &format!("{head}{STAT_COMP}"));
     gl.compile_shader(cs);
@@ -1281,7 +1277,9 @@ unsafe fn draw_stat_probes(
         st.stat_comp = Some(match build_stat_comp(gl) {
             Ok(p) => Ok(p),
             Err(e) => {
-                eprintln!("glass stat compute shader unavailable, using frag+PBO: {e}");
+                if cfg!(target_os = "android") {
+                    eprintln!("glass stat compute shader unavailable, using frag+PBO: {e}");
+                }
                 Err(())
             }
         });
@@ -1443,7 +1441,7 @@ unsafe fn blur_chain(
     prev_scissor: [i32; 4],
     probes: &[(u64, Rect)],
 ) {
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(target_os = "android"))]
     let _ = invalidate;
     if st.blur.is_none() {
         match build(gl, BLUR_FRAG, &["u_tex", "u_dst", "u_lo", "u_hi"]) {
@@ -1479,9 +1477,13 @@ unsafe fn blur_chain(
         gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_BASE_LEVEL, i - 1);
         gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAX_LEVEL, i - 1);
         gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(tex), i);
-        #[cfg(any(target_os = "android", target_os = "ios"))]
+        #[cfg(target_os = "android")]
         if invalidate {
             // Tell TBDR GPUs (Adreno/Mali) to skip loading old mip contents from RAM into tile memory.
+            gl.invalidate_framebuffer(glow::FRAMEBUFFER, &[glow::COLOR_ATTACHMENT0]);
+        }
+        #[cfg(target_os = "ios")]
+        if full_screen {
             gl.invalidate_framebuffer(glow::FRAMEBUFFER, &[glow::COLOR_ATTACHMENT0]);
         }
         gl.viewport(0, 0, w, h);

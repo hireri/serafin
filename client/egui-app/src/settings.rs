@@ -549,6 +549,7 @@ const SHORTCUTS: &[(&str, &[&str])] = &[
     ("Back", &["Alt", "←"]),
     ("Forward", &["Alt", "→"]),
     ("Command palette", &["Ctrl", "K"]),
+    ("Performance overlay", &["Ctrl", "Shift", "D"]),
     ("Quit", &["Ctrl", "Q"]),
 ];
 

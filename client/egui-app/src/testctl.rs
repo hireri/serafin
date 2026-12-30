@@ -23,6 +23,29 @@ pub fn input(raw: &mut eframe::egui::RawInput) {
 
 static LINES: Mutex<Option<Receiver<String>>> = Mutex::new(None);
 
+/// Milliseconds of work per frame since `perf` last asked, when that was, and what asked for the frames.
+static PERF: Mutex<(Vec<f32>, Option<std::time::Instant>, std::collections::BTreeMap<String, u32>)> = Mutex::new((Vec::new(), None, std::collections::BTreeMap::new()));
+
+pub fn frame(ctx: &Context, f: &eframe::Frame) {
+    let mut p = PERF.lock().unwrap();
+    p.0.extend(f.info().cpu_usage.map(|s| s * 1000.));
+    for c in ctx.repaint_causes() {
+        *p.2.entry(format!("{}:{}", c.file.rsplit("/src/").next().unwrap_or(c.file), c.line)).or_default() += 1;
+    }
+}
+
+fn perf() -> String {
+    let mut p = PERF.lock().unwrap();
+    let mut ms = std::mem::take(&mut p.0);
+    let secs = p.1.replace(std::time::Instant::now()).map_or(f32::NAN, |t| t.elapsed().as_secs_f32());
+    let mut why: Vec<_> = std::mem::take(&mut p.2).into_iter().collect();
+    why.sort_by_key(|w| std::cmp::Reverse(w.1));
+    why.truncate(6);
+    ms.sort_by(f32::total_cmp);
+    let at = |q: f32| ms.get((ms.len() as f32 * q) as usize).copied().unwrap_or(0.);
+    format!("PERF {:.0} fps, ms per frame: median {:.1} p95 {:.1} max {:.1}; {why:?}", ms.len() as f32 / secs, at(0.5), at(0.95), ms.last().unwrap_or(&0.))
+}
+
 pub fn poll(app: &mut App, ctx: &Context) {
     let mut slot = LINES.lock().unwrap();
     let rx = slot.get_or_insert_with(|| {
@@ -177,14 +200,20 @@ pub fn poll(app: &mut App, ctx: &Context) {
                 "ok".into()
             }
             (Some("key"), Some(k)) => {
-                let key = if k == "back" { eframe::egui::Key::BrowserBack } else { eframe::egui::Key::Escape };
-                EVENTS.lock().unwrap().push_back(eframe::egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() });
+                let key = if k == "prof" { eframe::egui::Key::D } else if k == "back" { eframe::egui::Key::BrowserBack } else { eframe::egui::Key::Escape };
+                EVENTS.lock().unwrap().push_back(eframe::egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: if k == "prof" { eframe::egui::Modifiers::CTRL | eframe::egui::Modifiers::SHIFT } else { Default::default() } });
                 "ok".into()
             }
             (Some("mode"), Some(m)) => {
                 app.opts.mode = m.parse().unwrap_or(0);
                 "ok".into()
             }
+            (Some("themefile"), Some(v)) => {
+                app.opts.theme_file = v == "on";
+                app.reload_custom();
+                "ok".into()
+            }
+            (Some("perf"), _) => perf(),
             (Some("glass"), Some(v)) => {
                 app.opts.liquid_glass = v == "on";
                 crate::glass::set_liquid(v == "on");

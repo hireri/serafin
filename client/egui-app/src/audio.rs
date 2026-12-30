@@ -1199,6 +1199,19 @@ impl Engine {
         }
     }
 
+    /// Opens the device stream ahead of the first [`Engine::load`], off the calling thread: it took 0.2 s of a frame there.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub fn warm(&self) {
+        let (cell, Some((dev, cfg))) = (self.stream.clone(), self.device.clone()) else { return };
+        if cell.get().is_some() {
+            return;
+        }
+        let shared = self.shared.clone();
+        thread::spawn(move || {
+            cell.get_or_init(|| build_stream(&dev, &cfg, shared).map_err(|e| eprintln!("audio: {e}")).ok());
+        });
+    }
+
     fn stream(&self) -> Option<&cpal::Stream> {
         self.stream
             .get_or_init(|| {

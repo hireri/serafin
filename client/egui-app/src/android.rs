@@ -233,7 +233,7 @@ fn android_main(app: AndroidApp) {
     let ctx: Rc<RefCell<Option<egui::Context>>> = Rc::default();
     let mut win = {
         let (shared, ctx) = (shared.clone(), ctx.clone());
-        eframe::create_native("Serafin", eframe::NativeOptions::default(), Box::new(move |cc| {
+        eframe::create_native("Serafin", eframe::NativeOptions { system_font_fallback: false, ..Default::default() }, Box::new(move |cc| {
             let mut slot = shared.borrow_mut();
             match slot.as_mut() {
                 Some(a) => a.rebind(cc),

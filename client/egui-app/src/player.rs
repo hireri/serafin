@@ -1368,6 +1368,8 @@ impl Player {
         }
         self.queued = None;
         self.engine.stop();
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        self.engine.warm();
         self.loaded = false;
         self.playing = true;
         self.pos = at;

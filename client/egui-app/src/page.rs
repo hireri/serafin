@@ -315,8 +315,11 @@ impl App {
         let bottom = ctx.calm_bool(out.id.with("fade-bottom"), y + r.height() < out.content_size.y - 0.5, 0.15);
         let h = self.top_fade_h(r.height());
         if let Some(bed) = ctx.data(|d| d.get_temp::<egui::layers::ShapeIdx>(light_bed())).filter(|_| Self::lit_glass(ctx)) {
-            // Past the light's, the mark's and the banner's slots everything is content.
-            return crate::gfx::fade_content(ui, bed.0 + 3, r, [h, 44., 0., 0.], [top, bottom, 0., 0.]);
+            // Past the light's, the mark's, the banner's and the fade's own two slots everything is content.
+            if crate::fade_gl::strips(ui, egui::layers::ShapeIdx(bed.0 + 3), r, [h, 44.], [top, bottom]) {
+                return;
+            }
+            return crate::gfx::fade_content(ui, bed.0 + 5, r, [h, 44., 0., 0.], [top, bottom, 0., 0.]);
         }
         let p = ui.painter();
         if top > 0. {
@@ -360,6 +363,9 @@ impl App {
             wp.set_clip_rect(win);
             wp.set(mark, crate::finish::mark_background(&wp, win));
         }
+        p.add(egui::Shape::Noop);
+        // Two more for `fade_gl`, over all of those.
+        p.add(egui::Shape::Noop);
         p.add(egui::Shape::Noop);
         ui.ctx().data_mut(|d| d.insert_temp(light_bed(), bed));
         match self.route {

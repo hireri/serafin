@@ -42,6 +42,16 @@ fn draws(face: &FontInfo, data: &[u8], c: char) -> bool {
     })
 }
 
+/// egui's own search, with its slow part done ahead in the background: it opens each family the first time it gets to it, which
+/// stopped the screen for a tenth of a second at the first unusual character.
+pub fn system() -> std::sync::Arc<dyn FontProvider> {
+    let fonts = std::sync::Arc::new(egui_system_font_provider::SystemFontProvider::new());
+    let ahead = fonts.clone();
+    // No font has this character, so it goes through them all.
+    std::thread::spawn(move || ahead.font_for(&FallbackRequest { cluster: "\u{10FFFF}", family: &eframe::egui::FontFamily::Proportional }));
+    fonts
+}
+
 impl FontProvider for AnyFont {
     fn font_for(&self, ask: &FallbackRequest<'_>) -> Option<FontInsert> {
         let c = ask.cluster.chars().next()?;

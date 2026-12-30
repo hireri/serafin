@@ -171,9 +171,8 @@ pub fn install(ctx: &Context) {
         ctx.include_bytes(*uri, *bytes);
     }
     set_fonts(ctx, "");
-    // eframe adds this one by itself; the iPhone has no eframe window.
-    #[cfg(target_os = "ios")]
-    ctx.add_font_provider(std::sync::Arc::new(egui_system_font_provider::SystemFontProvider::new()));
+    // In place of eframe's own, which is turned off where the window is made.
+    ctx.add_font_provider(crate::fonts::system());
     ctx.add_font_provider(std::sync::Arc::new(crate::fonts::AnyFont::new()));
     #[cfg(target_os = "ios")]
     ctx.add_glyph_rasterizer(crate::ios::rasterizer());
@@ -1799,6 +1798,9 @@ fn fade_alpha(p: egui::Pos2, area: Rect, depth: [f32; 4], strength: [f32; 4]) ->
     let dist = [p.y - area.min.y, area.max.y - p.y, p.x - area.min.x, area.max.x - p.x];
     (0..4).filter(|&i| depth[i] > 0.).fold(1., |a, i| {
         let from = if i == 0 { 0.2 } else { 0. };
+        if dist[i] >= depth[i] {
+            return a;
+        }
         let k = ((dist[i] / depth[i] - from) / (1. - from)).clamp(0., 1.);
         a * (1. - strength[i] * (1. - k * k * (3. - 2. * k)))
     })
@@ -1834,13 +1836,14 @@ fn fade_shapes(ctx: &Context, layer: egui::LayerId, start: usize, wanted: impl F
 fn mask(m: &mut egui::Mesh, lines: &[(usize, f32)], part: Option<Layer>, alpha: impl Fn(egui::Pos2) -> f32) {
     // Most shapes reach only a few of the lines, and cutting never moves these bounds.
     let b = m.calc_bounds();
-    for &(axis, at) in lines {
-        if b.min[axis] < at && at <= b.max[axis] {
-            split_at(m, axis, at);
-        }
-    }
+    let lines: Vec<(usize, f32)> = lines.iter().copied().filter(|&(axis, at)| b.min[axis] < at && at <= b.max[axis]).collect();
+    split_at(m, &lines);
     for v in &mut m.vertices {
-        let (by, now) = (alpha(v.pos), v.color.a() as f32 / 255.);
+        let by = alpha(v.pos);
+        if by >= 1. && part.is_none() {
+            continue;
+        }
+        let now = v.color.a() as f32 / 255.;
         v.color = v.color.gamma_multiply(match part {
             Some(l) if now > 0. => l.faded(now, by) / now,
             _ => by,
@@ -1848,32 +1851,64 @@ fn mask(m: &mut egui::Mesh, lines: &[(usize, f32)], part: Option<Layer>, alpha: 
     }
 }
 
-/// Cuts every triangle crossing the line at `at` on `axis` (0: x, 1: y) along it, leaving the picture as it was but with vertices on that line.
-fn split_at(m: &mut egui::Mesh, axis: usize, at: f32) {
-    let sides = |m: &egui::Mesh, t: &[u32]| [0, 1, 2].map(|k| m.vertices[t[k] as usize].pos[axis] < at);
-    let whole = |s: [bool; 3]| s[0] == s[1] && s[1] == s[2];
+/// Cuts every triangle crossing one of `lines` (axis 0: x, 1: y) along it, leaving the picture as it was but with vertices on
+/// the lines. Goes over the mesh once however many lines there are: this runs on whole pages every frame.
+fn split_at(m: &mut egui::Mesh, lines: &[(usize, f32)]) {
+    if lines.is_empty() {
+        return;
+    }
+    let crossed = |v: &[egui::epaint::Vertex], t: &[u32]| {
+        let [a, b, c] = [0, 1, 2].map(|k| v[t[k] as usize].pos);
+        let (lo, hi) = (a.min(b).min(c), a.max(b).max(c));
+        lines.iter().any(|&(axis, at)| lo[axis] < at && at <= hi[axis])
+    };
     // The triangles before the first one cut stay where they are.
-    let Some(first) = m.indices.chunks_exact(3).position(|t| !whole(sides(m, t))) else { return };
+    let Some(first) = m.indices.chunks_exact(3).position(|t| crossed(&m.vertices, t)) else { return };
     let rest = m.indices.split_off(first * 3);
     m.indices.reserve(rest.len() + rest.len() / 2);
+    let (mut now, mut next): (Vec<[u32; 3]>, Vec<[u32; 3]>) = (vec![], vec![]);
+    // Neighbours in a rounded picture's fan are cut on the edge they share: the latest cuts, as (from, to, line) and the vertex.
+    let (mut made, mut at_made) = ([([u32::MAX; 3], 0); 32], 0);
     for t in rest.chunks_exact(3) {
-        let above = sides(m, t);
-        if whole(above) {
+        if !crossed(&m.vertices, t) {
             m.indices.extend_from_slice(t);
             continue;
         }
-        // `a` is the corner alone on its side of the line.
-        let k = (0..3).find(|&k| above[k] != above[(k + 1) % 3] && above[k] != above[(k + 2) % 3]).unwrap_or(0);
-        let [a, b, c] = [0, 1, 2].map(|i| t[(k + i) % 3]);
-        let mut cut = |to: u32| {
-            let (p, q) = (m.vertices[a as usize], m.vertices[to as usize]);
-            let f = (at - p.pos[axis]) / (q.pos[axis] - p.pos[axis]);
-            let mix = |i: usize| egui::lerp(p.color[i] as f32..=q.color[i] as f32, f).round() as u8;
-            m.vertices.push(egui::epaint::Vertex { pos: p.pos.lerp(q.pos, f), uv: p.uv.lerp(q.uv, f), color: Color32::from_rgba_premultiplied(mix(0), mix(1), mix(2), mix(3)) });
-            m.vertices.len() as u32 - 1
-        };
-        let (ab, ac) = (cut(b), cut(c));
-        m.indices.extend([a, ab, ac, ab, b, c, ab, c, ac]);
+        now.clear();
+        now.push([t[0], t[1], t[2]]);
+        for (line, &(axis, at)) in lines.iter().enumerate() {
+            next.clear();
+            for &t in &now {
+                let above = t.map(|i| m.vertices[i as usize].pos[axis] < at);
+                if above[0] == above[1] && above[1] == above[2] {
+                    next.push(t);
+                    continue;
+                }
+                // `a` is the corner alone on its side of the line.
+                let k = (0..3).find(|&k| above[k] != above[(k + 1) % 3] && above[k] != above[(k + 2) % 3]).unwrap_or(0);
+                let [a, b, c] = [0, 1, 2].map(|i| t[(k + i) % 3]);
+                let mut cut = |to: u32| {
+                    let edge = [a.min(to), a.max(to), line as u32];
+                    if let Some(&(_, v)) = made.iter().find(|m| m.0 == edge) {
+                        return v;
+                    }
+                    let (p, q) = (m.vertices[edge[0] as usize], m.vertices[edge[1] as usize]);
+                    let f = (at - p.pos[axis]) / (q.pos[axis] - p.pos[axis]);
+                    // Without `round`, a function call on x86-64, and only for the few edges that change colour.
+                    let mix = |i: usize| (egui::lerp(p.color[i] as f32..=q.color[i] as f32, f) + 0.5) as u8;
+                    let color = if p.color == q.color { p.color } else { Color32::from_rgba_premultiplied(mix(0), mix(1), mix(2), mix(3)) };
+                    m.vertices.push(egui::epaint::Vertex { pos: p.pos.lerp(q.pos, f), uv: p.uv.lerp(q.uv, f), color });
+                    let v = m.vertices.len() as u32 - 1;
+                    made[at_made % made.len()] = (edge, v);
+                    at_made += 1;
+                    v
+                };
+                let (ab, ac) = (cut(b), cut(c));
+                next.extend([[a, ab, ac], [ab, b, c], [ab, c, ac]]);
+            }
+            std::mem::swap(&mut now, &mut next);
+        }
+        m.indices.extend(now.iter().flatten());
     }
 }
 
@@ -2027,8 +2062,18 @@ pub fn preload_cover(ctx: &Context, url: &str, size: egui::Vec2) {
     let _ = cover_texture(ctx, url, size);
 }
 
-/// Rewrites a YouTube `=wN-hN` or `=sN` size suffix so its longer side is `px`, keeping the aspect ratio (video thumbnails are 16:9); other URLs pass through.
+/// Spotify's album covers come in three sizes, told apart by the start of the picture's id.
+const SPOTIFY_COVERS: [(u32, &str); 3] = [(64, "/image/ab67616d00004851"), (300, "/image/ab67616d00001e02"), (u32::MAX, "/image/ab67616d0000b273")];
+
+/// Rewrites a YouTube `=wN-hN` or `=sN` size suffix so its longer side is `px`, keeping the aspect ratio (video thumbnails are 16:9),
+/// and a Spotify album cover to the smallest that has `px`; other URLs pass through.
 pub fn sized_url(url: &str, px: u32) -> String {
+    if url.starts_with("https://i.scdn.co/") {
+        if let Some((_, now)) = SPOTIFY_COVERS.iter().find(|(_, id)| url.contains(id)) {
+            let fit = SPOTIFY_COVERS.iter().find(|(side, _)| px <= *side).unwrap();
+            return url.replacen(now, fit.1, 1);
+        }
+    }
     // Google's other form, for square pictures: `=s576`, perhaps with more behind a dash.
     if let Some((base, rest)) = url.rsplit_once("=s").filter(|_| url.contains("googleusercontent.com/") || url.contains("ggpht.com/")) {
         let n = rest.bytes().take_while(u8::is_ascii_digit).count();
@@ -3099,6 +3144,9 @@ mod tests {
         assert_eq!(picture("https://yt3.googleusercontent.com/abc=s576"), picture("https://yt3.googleusercontent.com/abc=s1200"));
         assert_eq!(sized_url("https://yt3.ggpht.com/abc=s48-c-k", 128), "https://yt3.ggpht.com/abc=s128-c-k");
         assert_eq!(picture("https://i.scdn.co/image/abc"), "https://i.scdn.co/image/abc");
+        let spotify = |id: &str| format!("https://i.scdn.co/image/ab67616d{id}f00d");
+        assert_eq!([64, 128, 300, 320, 544].map(|px| sized_url(&spotify("0000b273"), px)), ["00004851", "00001e02", "00001e02", "0000b273", "0000b273"].map(spotify));
+        assert_eq!(picture(&spotify("0000b273")), picture(&spotify("00001e02")));
     }
 
     #[test]
@@ -3122,13 +3170,31 @@ mod tests {
             let [a, b, c] = [0, 1, 2].map(|k| m.vertices[t[k] as usize].pos);
             ((b - a).x * (c - a).y - (b - a).y * (c - a).x).abs() / 2.
         }).sum::<f32>();
-        split_at(&mut m, 1, 25.);
+        split_at(&mut m, &[(1, 25.)]);
         assert!((area(&m) - 1000.).abs() < 0.01);
         // No triangle straddles the line any more.
         assert!(m.indices.chunks_exact(3).all(|t| {
             let ys = [0, 1, 2].map(|k| m.vertices[t[k] as usize].pos.y);
             ys.iter().all(|y| *y <= 25.) || ys.iter().all(|y| *y >= 25.)
         }));
+    }
+
+    #[test]
+    fn splitting_along_many_lines_at_once_gives_the_same_picture() {
+        let mut m = pill_union_mesh(&[Rect::from_min_size(egui::pos2(3., 2.), egui::vec2(90., 40.))], Color32::from_rgb(200, 90, 30), 0.5);
+        m.add_colored_rect(Rect::from_min_size(egui::pos2(0., 60.), egui::vec2(10., 9.)), Color32::WHITE);
+        let lines = fade_lines(Rect::from_min_size(Pos2::ZERO, egui::vec2(100., 70.)), [44., 0., 48., 20.], [true, false, true, true]);
+        let mut each = m.clone();
+        lines.iter().for_each(|&l| split_at(&mut each, &[l]));
+        split_at(&mut m, &lines);
+        let drawn = |m: &egui::Mesh| m.indices.iter().map(|&i| m.vertices[i as usize]).collect::<Vec<_>>();
+        assert!(drawn(&m).len() > 1000);
+        // Neighbours share the vertex of a cut, so an edge may be cut from its other end: the same but for float rounding.
+        assert_eq!(drawn(&m).len(), drawn(&each).len());
+        for (a, b) in drawn(&m).iter().zip(drawn(&each)) {
+            assert!(a.pos.distance(b.pos) < 1e-3 && a.uv.distance(b.uv) < 1e-5, "{a:?} {b:?}");
+            assert!((0..4).all(|i| a.color[i].abs_diff(b.color[i]) <= 1), "{a:?} {b:?}");
+        }
     }
 
     #[test]

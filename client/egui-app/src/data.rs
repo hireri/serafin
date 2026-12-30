@@ -558,18 +558,23 @@ impl SpotifyMatcher {
     fn request(&self, ctx: &Context, id: &str, detail: &Arc<Remote<Detail>>, rows: Vec<usize>) {
         let mut desired = BTreeSet::new();
         if let State::Ready(d) = &mut *detail.lock() {
-            let d = Arc::make_mut(d);
+            let mut fresh = vec![];
             for i in rows {
-                let Some(t) = d.tracks.get_mut(i) else { continue };
+                let Some(t) = d.tracks.get(i) else { continue };
                 // Direct playback needs no match; the import page (bare ids) still does.
                 if t.source != "spotify" || t.unavailable || t.matched || (crate::spotify::direct() && t.id.starts_with("spotify:")) {
                     continue;
                 }
                 if !t.resolving {
-                    t.resolving = true;
-                    ctx.request_repaint();
+                    fresh.push(i);
                 }
                 desired.insert(i);
+            }
+            // The page holds the list too, so changing it copies all of it: only when a row is new, as this runs every frame.
+            if !fresh.is_empty() {
+                let d = Arc::make_mut(d);
+                fresh.into_iter().for_each(|i| d.tracks[i].resolving = true);
+                ctx.request_repaint();
             }
         }
         let mut windows = self.windows.lock().unwrap();

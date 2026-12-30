@@ -354,6 +354,11 @@ fn mesh_shape(prog: MeshCache, clip: Rect, mesh: Mesh, alpha: f32, colour: bool)
 
 const FRAG: &str = "precision mediump float;\nout vec4 o;\nvoid main() { o = vec4(0.0); }\n";
 
+/// Over everything else.
+pub fn top_layer() -> LayerId {
+    LayerId::new(Order::Debug, egui::Id::unique("window-alpha"))
+}
+
 /// The last pass of window opacity: premultiplies the finished frame's colour by its alpha channel.
 pub fn window_alpha(ctx: &egui::Context) {
     if alpha() >= 1. {
@@ -377,7 +382,7 @@ pub fn window_alpha(ctx: &egui::Context) {
         }
     });
     let rect = ctx.viewport_rect();
-    let mut painter = ctx.layer_painter(LayerId::new(Order::Debug, egui::Id::unique("window-alpha")));
+    let mut painter = ctx.layer_painter(top_layer());
     painter.set_clip_rect(rect);
     painter.add(egui::PaintCallback { rect, callback: Arc::new(cb) });
 }
