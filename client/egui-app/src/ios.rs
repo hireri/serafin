@@ -57,6 +57,13 @@ pub fn set_bars_hidden(hidden: bool) {
     BARS_HIDDEN.store(hidden, Relaxed);
 }
 
+static DARK_ICONS: AtomicBool = AtomicBool::new(false);
+
+/// Dark icons in the status bar, for a light page. The home bar picks its own colour.
+pub fn set_bar_icons(status: bool, _nav: bool) {
+    DARK_ICONS.store(status, Relaxed);
+}
+
 /// What the notch and the home bar cover, in pixels: left, top, right, bottom.
 pub fn insets_px() -> [f32; 4] {
     *INSETS.lock().unwrap()
@@ -433,6 +440,13 @@ impl Runner {
             if APPLIED.swap(want, Relaxed) != want {
                 s.window.set_prefers_status_bar_hidden(want);
                 s.window.set_prefers_home_indicator_hidden(want);
+            }
+            // Neither at first, when the icons go by the system's own light or dark.
+            static ICONS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(2);
+            let dark = DARK_ICONS.load(Relaxed);
+            if ICONS.swap(dark as u8, Relaxed) != dark as u8 {
+                use winit::platform::ios::StatusBarStyle as S;
+                s.window.set_preferred_status_bar_style(if dark { S::DarkContent } else { S::LightContent });
             }
         }
         let scale = s.window.scale_factor() as f32;

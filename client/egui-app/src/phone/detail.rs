@@ -13,6 +13,12 @@ use crate::theme::{oklch, Theme};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, Rect, Response, ScrollArea, Sense, Ui};
 
 const BAR_H: f32 = TOP;
+/// Whether the page is still scrolled so far up that its header is behind the status bar.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub(super) fn hero_on_top(ctx: &egui::Context) -> bool {
+    super::scroll::page_scroll(ctx).offset < ctx.data(|d| d.get_temp::<f32>(hero_id())).unwrap_or(260.) - BAR_H
+}
+
 /// The hero's measured height this frame, so the pinned bar knows where the header ends.
 fn hero_id() -> egui::Id {
     egui::Id::unique("phone-detail-hero-h")

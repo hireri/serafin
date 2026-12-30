@@ -181,7 +181,8 @@ impl App {
     /// The profile picture in its own round of glass, floating at the page's top right. Opens Settings.
     pub(crate) fn phone_top_bar(&mut self, ui: &mut Ui, bar: Rect) {
         let t = self.t;
-        let ui = &mut App::region(ui, bar);
+        // Not cut to the bar: the glass's shadow reaches past it.
+        let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(bar));
         let cy = bar.center().y;
         let me = Rect::from_center_size(pos2(bar.max.x - 12. - 22., cy), vec2(44., 44.));
         let id = ui.scope_id().with("me");

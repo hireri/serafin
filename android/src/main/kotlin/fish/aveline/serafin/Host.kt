@@ -195,6 +195,37 @@ class SerafinApp : android.app.Application() {
 class SerafinActivity : NativeActivity() {
     private companion object {
         var newest: SerafinActivity? = null
+        /** Whether the status bar's and the navigation bar's icons are dark. Kept here for the next activity. */
+        @Volatile var darkIcons = false to false
+    }
+
+    /** `uiMode` is in the manifest's `configChanges`, so the activity lives on through a change of light and dark. */
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        tellNight(newConfig)
+    }
+
+    private fun tellNight(c: android.content.res.Configuration) {
+        val night = c.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK
+        if (night != android.content.res.Configuration.UI_MODE_NIGHT_UNDEFINED) Playback.nativeNight(night == android.content.res.Configuration.UI_MODE_NIGHT_YES)
+    }
+
+    /** Rust: dark icons for a light page, white ones for a dark page or a cover. */
+    fun setBarIcons(status: Boolean, nav: Boolean) {
+        darkIcons = status to nav
+        runOnUiThread { applyBarIcons() }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun applyBarIcons() {
+        val (status, nav) = darkIcons
+        if (Build.VERSION.SDK_INT >= 30) {
+            val (s, n) = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS to android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            window.insetsController?.setSystemBarsAppearance((if (status) s else 0) or (if (nav) n else 0), s or n)
+        } else {
+            val (s, n) = android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR to android.view.View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+            window.decorView.run { systemUiVisibility = (systemUiVisibility and (s or n).inv()) or (if (status) s else 0) or (if (nav) n else 0) }
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -224,6 +255,9 @@ class SerafinActivity : NativeActivity() {
         windowManager.defaultDisplay.supportedModes.filter { it.physicalWidth == cur.physicalWidth && it.physicalHeight == cur.physicalHeight }.maxByOrNull { it.refreshRate }?.let { best ->
             window.attributes = window.attributes.also { it.preferredDisplayModeId = best.modeId; it.preferredRefreshRate = best.refreshRate }
         }
+        tellNight(resources.configuration)
+        window.decorView // `insetsController` needs it.
+        applyBarIcons()
         // The keyboard height goes to Rust when it changes, so the UI need not ask for it every frame.
         if (Build.VERSION.SDK_INT >= 30) {
             window.decorView.setOnApplyWindowInsetsListener { v, insets ->
@@ -846,6 +880,9 @@ object Playback {
 
     /** Implemented in Rust (android.rs): the activity is going to the background, so flush changed prefs to disk. */
     @JvmStatic external fun nativeStop()
+
+    /** Implemented in Rust (android.rs): the system went over to dark or light. */
+    @JvmStatic external fun nativeNight(on: Boolean)
 
     /** Implemented in Rust (android.rs): the activity is going away, so the UI thread must leave its loop. */
     @JvmStatic external fun nativeDestroy()

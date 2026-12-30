@@ -190,7 +190,16 @@ impl App {
         self.phone_back_peek(&ctx, system, invoked);
         let swipe = self.phone_back_swipe(&ctx, full, system);
         #[cfg(any(target_os = "android", target_os = "ios"))]
-        crate::host::set_bars_hidden(layout::rail(full));
+        {
+            crate::host::set_bars_hidden(layout::rail(full));
+            let player = self.phone.anim.e() > 0.5;
+            // The page's own picture runs up behind the status bar, unless it is framed; an artist's banner never is.
+            let picture = has_detail_header(self.phone.dock.searching, self.route, self.sel.is_some())
+                && (self.opts.cover_style != 1 || self.route == crate::app::Route::Artist)
+                && detail::hero_on_top(&ctx);
+            let light = !t.dark && (!player || self.opts.sync_player_theme);
+            crate::host::set_bar_icons(light && (player || !picture), light);
+        }
         let m = layout::metrics(&ctx, full);
         let lift = (m.bottom - 24.).max(0.);
         // The keyboard height glides; the activity pushes it and wakes a frame, else it is polled while search is open.

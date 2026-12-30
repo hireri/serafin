@@ -960,9 +960,35 @@ pub fn material_colours() -> Option<[egui::Color32; 7]> {
     c.and_then(|c| c.1)
 }
 
+/// 0 until Kotlin says, 1 light, 2 dark.
+static NIGHT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Kotlin's `SerafinActivity.tellNight`.
+#[no_mangle]
+pub extern "system" fn Java_fish_aveline_serafin_Playback_nativeNight(_env: jni::JNIEnv, _class: jni::objects::JClass, on: jni::sys::jboolean) {
+    let now = if on != 0 { 2 } else { 1 };
+    if NIGHT.swap(now, Ordering::Relaxed) != now {
+        wake_ui();
+    }
+}
+
+/// Dark icons in the status bar and in the navigation bar, for a light page.
+pub fn set_bar_icons(status: bool, nav: bool) {
+    static LAST: AtomicUsize = AtomicUsize::new(0);
+    let now = status as usize | (nav as usize) << 1;
+    if LAST.swap(now, Ordering::Relaxed) != now {
+        call_activity("setBarIcons", "(ZZ)V", &[jni::objects::JValue::Bool(status as u8), jni::objects::JValue::Bool(nav as u8)]);
+    }
+}
+
 /// Whether the system is in dark mode.
 pub fn night() -> Option<bool> {
     use android_activity::ndk::configuration::UiModeNight;
+    // The configuration below keeps what it was at launch: a change gives the activity new resources, and it reads the old ones.
+    match NIGHT.load(Ordering::Relaxed) {
+        0 => {}
+        n => return Some(n == 2),
+    }
     match app()?.config().ui_mode_night() {
         UiModeNight::Yes => Some(true),
         UiModeNight::No => Some(false),
