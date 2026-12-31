@@ -483,6 +483,29 @@ pub fn back_swipe(ctx: &Context, screen: Rect, can: impl FnOnce(Pos2) -> bool) -
     out
 }
 
+/// [`back_swipe`] for a page inside the sheet at `rect`, which the one for the screen leaves alone. `None` is also a swipe let
+/// go too early.
+pub fn sheet_back(ctx: &Context, rect: Rect) -> Option<Back> {
+    let mut p = pan(ctx);
+    let o = p.origin?;
+    if p.axis != 1 || !rect.contains(o) || p.strip.is_some() {
+        return None;
+    }
+    let dx = p.last.x - o.x - SLOP;
+    let far = dx > rect.width() * 0.35;
+    if p.up {
+        return ((far && p.v.x > -125.) || (p.v.x > 400. && dx > 25.)).then_some(Back::Commit);
+    }
+    if far != p.armed {
+        p.armed = far;
+        if far {
+            super::gesture::haptic(super::gesture::Haptic::Tick);
+        }
+        ctx.data_mut(|d| d.insert_temp(key().with("pan"), p));
+    }
+    (dx > 0.).then(|| Back::Held((dx / rect.width()).min(1.)))
+}
+
 /// True when the press that just began landed on a [`keep_vertical`] handle.
 pub fn on_handle(ctx: &Context) -> bool {
     pan(ctx).hit_handle

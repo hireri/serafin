@@ -232,7 +232,7 @@ fn playlists_liked_songs_and_home() {
     let spotify = open(&options);
     let library = spotify.library().unwrap().saved(ItemKind::Playlist).unwrap();
     assert_eq!(ids(&library), ["liked", "p1"]);
-    assert!(library[1].mine && !library[1].savable);
+    assert!(library[1].mine && library[1].editable && !library[1].savable);
 
     let page = spotify.page(ItemKind::Playlist, "p1").unwrap();
     assert_eq!((page.item.author.as_deref(), page.item.author_avatar.as_deref()), (Some("Al"), Some("me")));
@@ -423,6 +423,15 @@ fn creating_a_playlist_saves_it_fills_it_and_reads_the_library_again() {
     assert_eq!((last["items"][0]["uri"].as_str(), last["addLast"].as_bool()), (Some("spotify:track:t100"), Some(true)));
     assert_eq!(playlists.delete("liked"), Err(Error::Unsupported));
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn songs_are_moved_in_front_of_others() {
+    let (seen, options) = server(|r| writes(r, ""));
+    let spotify = open(&options);
+    (&spotify as &dyn Source).playlists().unwrap().reorder("new", &[("b".into(), Some("a".into())), ("a".into(), None)]).unwrap();
+    let movs: Vec<_> = seen.lock().unwrap().iter().map(|r| r.json()["deltas"][0]["ops"][0]["mov"].clone()).collect();
+    assert_eq!(movs, [json!({"items": [{"uri": "spotify:track:b"}], "addBeforeItem": {"uri": "spotify:track:a"}}), json!({"items": [{"uri": "spotify:track:a"}], "addLast": true})]);
 }
 
 #[test]

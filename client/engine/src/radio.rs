@@ -48,22 +48,26 @@ pub fn of(live: &Arc<Live>, others: &[Arc<Live>], seed: Seed) -> Result<Vec<Trac
 }
 
 fn mix(live: &Arc<Live>, others: &[Arc<Live>], kind: ItemKind, id: &str) -> Result<Vec<Track>> {
-    let mut seeds = seeds(live, kind, id)?;
+    let (l, others) = (live.clone(), others.to_vec());
+    Ok(blend(seeds(live, kind, id)?, move |t: Track| {
+        let artist = t.artists.into_iter().next().unwrap_or_default();
+        of(&l, &others, Seed { kind: ItemKind::Song, id: t.id, title: t.title, artist }).unwrap_or_default()
+    }))
+}
+
+/// Radios of a few of `seeds`, a song from each in turn.
+fn blend(mut seeds: Vec<Track>, radio: impl Fn(Track) -> Vec<Track> + Send + Sync + 'static) -> Vec<Track> {
     for i in 0..seeds.len().min(SEEDS) {
         let j = i + getrandom::u64().unwrap_or(0) as usize % (seeds.len() - i);
         seeds.swap(i, j);
     }
     seeds.truncate(SEEDS);
-    let (l, others) = (live.clone(), others.to_vec());
-    let radios = fan(seeds, SEED_PATIENCE, move |t: Track| {
-        let artist = t.artists.into_iter().next().unwrap_or_default();
-        of(&l, &others, Seed { kind: ItemKind::Song, id: t.id, title: t.title, artist }).unwrap_or_default()
-    });
+    let radios = fan(seeds, SEED_PATIENCE, radio);
     let mut tracks = interleave(radios.into_iter().flatten().collect());
     let mut seen = HashSet::new();
     tracks.retain(|t| seen.insert(t.id.clone()));
     tracks.truncate(50);
-    Ok(tracks)
+    tracks
 }
 
 /// The songs on the page, with the source's own ids. An artist without top songs offers the first album's.
@@ -104,6 +108,16 @@ fn borrow(others: &[Arc<Live>], title: &str, artist: &str) -> Result<Vec<Track>>
 }
 
 impl Engine {
+    /// The radio of a playlist whose songs come from anywhere.
+    pub(crate) fn blend(self: &Arc<Self>, tracks: Vec<Track>) -> Vec<Track> {
+        let me = self.clone();
+        blend(tracks, move |t| {
+            let artist = t.artists.into_iter().next().unwrap_or_default();
+            let of = |(source, id): (String, String)| me.radio(&source, Seed { kind: ItemKind::Song, id, title: t.title, artist });
+            me.split(&t.id).and_then(of).unwrap_or_default()
+        })
+    }
+
     /// `source` may be off (an imported Spotify list, say): its songs still get a radio, without that service being asked.
     pub(crate) fn radio(&self, source: &str, seed: Seed) -> Result<Vec<Track>> {
         let mut others: Vec<Arc<Live>> = self.registry.enabled()?.into_iter().map(|(_, l)| l).filter(|l| l.id != source && l.source.radio().is_some()).collect();

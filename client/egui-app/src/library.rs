@@ -62,10 +62,14 @@ impl LibItem {
     }
 
     pub fn from_item(kind: usize, i: crate::data::Item) -> LibItem {
-        let label = ["", "Playlist", "Album", "Artist"][kind];
         let by = i.subtitle.clone().unwrap_or_default();
-        let shown = if kind == 2 && by.is_empty() { crate::data::UNKNOWN_ARTIST } else { by.as_str() };
-        let sub = if kind == 3 || shown.is_empty() { label.to_string() } else { format!("{label} · {shown}") };
+        // A playlist says how many songs it has, an album whose it is.
+        let sub = match kind {
+            3 => "Artist",
+            2 if by.is_empty() => crate::data::UNKNOWN_ARTIST,
+            1 => by.rsplit(" · ").next().unwrap_or(""),
+            _ => by.as_str(),
+        }.to_string();
         LibItem { id: i.id, thumb: i.thumbnail, title: i.title, sub, by, kind, editable: i.editable, off: i.unavailable.then(|| i.reason.unwrap_or_default()), source: i.source }
     }
 
@@ -145,7 +149,7 @@ impl App {
             // Nothing saved: the playlist is not worth a row.
             self.lib_items.retain(|i| i.id != OFFLINE);
         } else {
-            let sub = format!("Playlist · {songs} song{}", if songs == 1 { "" } else { "s" });
+            let sub = crate::playlist::songs(songs);
                         match self.lib_items.iter_mut().find(|i| i.id == OFFLINE) {
                 Some(i) => i.sub = sub,
                 None => self.lib_items.push(LibItem { id: OFFLINE.into(), thumb: None, title: "Offline listening".into(), sub, by: String::new(), kind: 1, editable: false, off: None, source: None }),
@@ -288,13 +292,13 @@ impl App {
         // These fade with the width both ways. Only an open sidebar takes their clicks; otherwise they are just paint.
         let live = self.lib_open && open_t > 0.55;
         if ta > 0.01 {
-            if !self.sources.with_cap("playlist_write").is_empty() {
+            {
                 let (c, col) = (pos2(x1 - 52., y + 16.), t.tm.gamma_multiply(ta));
                 if live {
                     let r = icon_button(ui, &t, "lib-new", c, 32., icon!("plus"), 16., col);
                     crate::tip::tip(&r, &base_t, "New playlist", false);
                     if r.clicked() {
-                        self.new_playlist(pos2(x1 - 52., y + 36.), vec![]);
+                        self.new_playlist(vec![]);
                     }
                 } else {
                     icon(ui, icon!("plus"), c, 16., col);
@@ -340,7 +344,7 @@ impl App {
                 self.focus_lib_search = false;
             }
             if ui.memory(|m| m.has_focus(search_id)) {
-                p.rect_stroke(sr, rad(sr_rad), egui::Stroke::new(1.75, t.ax), egui::StrokeKind::Inside);
+                focus_edge(&p, sr, rad(sr_rad), &t);
             }
             let te = ui.put(edit, egui::TextEdit::singleline(&mut self.lib_search).id(search_id).frame(egui::Frame::NONE).align(egui::Align2::LEFT_CENTER)
                 .font(font(12.5)).hint_text(egui::RichText::new("Search your library").color(t.tm)).desired_width(edit.width()));
@@ -413,7 +417,6 @@ impl App {
         let order = self.lib_order();
 
         // Only a list that mixes sources badges each row (items from a source that is off always do); a single-source list needs no repeating.
-        let lib_mixed = crate::sources::mixed(order.iter().filter(|&&i| self.lib_items[i].id != OFFLINE).map(|&i| self.lib_items[i].source.as_deref().unwrap_or("yt")));
 
         // List: virtualized by row; grids pack several items per row. Collapsed always shows the icon list.
         // View switches fade the list out, swap, then fade it in; reversing mid-fade just reverses the fade.
@@ -441,6 +444,7 @@ impl App {
         let mut open_item: Option<(Route, &'static str, String)> = None;
         let mut play_req: Option<crate::data::Item> = None;
         let mut menu_at: Option<(egui::Pos2, Target)> = None;
+        let mut drop_on = None;
         let list = Rect::from_min_max(pos2(rect.min.x, y), pos2(rect.max.x, rect.max.y - if liquid { 10. } else { 0. }));
         let mut lui = App::region(ui, list);
         lui.spacing_mut().item_spacing = vec2(0., 0.);
@@ -460,7 +464,13 @@ impl App {
                         let on = if offline { self.route == Route::Downloads } else { on_item && self.sel.as_ref().is_some_and(|(k, i)| *k == it.endpoint() && *i == it.id) };
                         let ax = x0 + if view == LibView::Grid { 3. } else { 0. } + c as f32 * (cw + gap);
                         let cell = Rect::from_min_size(pos2(ax, row.min.y), vec2(cw, if view == LibView::Grid { cw } else { row_h }));
-                        let hit = tonal(ui, &t, ("li", ix), cell, if view == LibView::Grid { 8. } else { row_rad }, (on && view != LibView::Grid).then_some(sel_fill));
+                        // Songs dragged over a playlist that can take them.
+                        let over = self.pl_carry.is_some() && it.kind == 1 && it.editable && !off && ui.rect_contains_pointer(cell);
+                        if over {
+                            drop_on = Some((it.id.clone(), it.title.clone(), it.source.clone().unwrap_or_else(|| "yt".into())));
+                        }
+                        let fill = if over { Some(base_t.ax.gamma_multiply(0.35)) } else { (on && view != LibView::Grid).then_some(sel_fill) };
+                        let hit = tonal(ui, &t, ("li", ix), cell, if view == LibView::Grid { 8. } else { row_rad }, fill);
                         if let Some(why) = &it.off {
                             crate::tip::tip(&hit, &base_t, why, false);
                         } else {
@@ -530,17 +540,15 @@ impl App {
                             let tr = trunc(&tp, pos2(tx, ty), tw, &it.title, font_w(13., Weight::Medium), t.tx);
                             let sx = tr.max.x + 6.;
                             let sx = sx + pin_mark(sx, ty, t.ax);
-                            let dx = self.source_mark_if(ui, ((lib_mixed || off) && !offline).then_some(it.source.as_deref().unwrap_or("yt")), off, sx, ty, t.tm);
-                            trunc(&tp, pos2(sx + dx, ty), (tx + tw - sx - dx).max(0.), &format!("· {}", it.sub), font(12.), t.tm);
+                            trunc(&tp, pos2(sx, ty), (tx + tw - sx).max(0.), &format!("· {}", it.sub), font(12.), t.tm);
                         } else {
-                            let dy = if view == LibView::List { 8. } else { 9. };
+                            let dy = if it.sub.is_empty() && !pinned { 0. } else { 8. };
                             let fade = if view == LibView::List { ta } else { 1. };
                             if fade > 0.01 && tw > 4. {
                                 trunc(&tp, pos2(tx, ty - if view == LibView::List { dy } else { 0. }), tw, &it.title, font_w(13., Weight::Medium), t.tx.gamma_multiply(fade));
-                                let sy = ty + if view == LibView::List { 9. } else { 17. };
+                                let sy = ty + if view == LibView::List { dy + 1. } else { 17. };
                                 let pw = pin_mark(tx, sy, t.ax.gamma_multiply(fade));
-                                let dx = pw + if fade > 0.5 { self.source_mark_if(ui, ((lib_mixed || off) && !offline).then_some(it.source.as_deref().unwrap_or("yt")), off, tx + pw, sy, t.tm) } else { 0. };
-                                trunc(&tp, pos2(tx + dx, sy), (tw - dx).max(0.), &it.sub, font(12.), t.tm.gamma_multiply(fade));
+                                trunc(&tp, pos2(tx + pw, sy), (tw - pw).max(0.), &it.sub, font(12.), t.tm.gamma_multiply(fade));
                             }
                         }
                     }
@@ -548,6 +556,9 @@ impl App {
             });
         if !liquid {
             scroll_fades(&lui, &out, t.s0);
+        }
+        if let Some(c) = &mut self.pl_carry {
+            c.over = drop_on;
         }
         if let Some((r, kind, id)) = open_item {
             if r == Route::Downloads {

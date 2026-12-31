@@ -556,7 +556,7 @@ impl App {
                         Rect::from_min_max(pos2(boxr.min.x + 6., boxr.min.y + 6.), pos2(boxr.max.x - 6., boxr.min.y + INPUT_H - 6.))
                     };
                     let ring_rad = if search { (ring_r.height() * 0.5).min((cr - 3.).max(6.)) } else { (cr - 6.).max(6.) };
-                    ui.painter().rect_stroke(ring_r, rad(ring_rad), Stroke::new(1.75, t.ax.gamma_multiply(0.85)), StrokeKind::Inside);
+                    focus_edge(ui.painter(), ring_r, rad(ring_rad), &t);
                 }
                 let (lx, ex) = if search { (shown.min.x + 20., shown.min.x + 36.) } else { (x0 + 24., x0 + 42.) };
                 icon(ui, icon!("search"), pos2(lx, ic), 16., t.tm);

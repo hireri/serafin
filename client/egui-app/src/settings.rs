@@ -529,7 +529,8 @@ const LYR_SIZES: [u8; 3] = [85, 100, 125];
 /// Mirrors the bindings in `App::keys` (plus the palette); each key is its own chip.
 const SHORTCUTS: &[(&str, &[&str])] = &[
     ("Play / pause", &["Space"]),
-    ("Undo a queue removal or clear", &["Ctrl", "Z"]),
+    ("Undo", &["Ctrl", "Z"]),
+    ("Redo", &["Ctrl", "Shift", "Z"]),
     ("Next track", &["Ctrl", "→"]),
     ("Previous track", &["Ctrl", "←"]),
     ("Seek forward", &["→"]),
@@ -2791,6 +2792,12 @@ impl App {
                 sync::set_history(history);
             }
         }
+        let mut lists = sync::playlists_on();
+        if let Some(cy) = self.row(ui, pg, "Serafin playlists", "Playlists made in Serafin, and changes to them") {
+            if toggle(ui, &self.t, "sync-playlists", right, cy, &mut lists) {
+                sync::set_playlists(lists);
+            }
+        }
         if let Some(cy) = self.row(ui, pg, "Search history", "Recent searches") {
             if toggle(ui, &self.t, "sync-searches", right, cy, &mut searches) {
                 sync::set_searches(searches);
@@ -3843,7 +3850,7 @@ impl App {
         let id = ui.scope_id().with("profile-name");
         ui.painter().rect_filled(field, round(12., 20.), t.s1);
         if ui.memory(|m| m.has_focus(id)) {
-            ui.painter().rect_stroke(field, round(12., 20.), egui::Stroke::new(2., t.ax), egui::StrokeKind::Inside);
+            focus_edge(ui.painter(), field, round(12., 20.), &t);
         }
         // Held only while typing and shared by both tabs that show the field, so neither goes stale nor loses an edit to a tab switch.
         let buf_id = egui::Id::unique("profile-name-buf");
@@ -4581,7 +4588,7 @@ fn pick_row(ui: &mut egui::Ui, t: &crate::theme::Theme, i: usize, r: Rect, name:
     }
     let p = ui.painter().clone();
     if hit.hovered() {
-        p.rect_filled(r, rad(10.), t.tx.gamma_multiply(0.06));
+        hover_fill(ui, r, 10., t, t.tx.gamma_multiply(0.06));
     }
     let bx = Rect::from_center_size(pos2(r.min.x + 22., r.center().y), vec2(20., 20.));
     if *on {
@@ -4784,7 +4791,7 @@ fn picker_pill(ui: &egui::Ui, t: &crate::theme::Theme, key: impl std::hash::Hash
     let hit = press(ui, key, r);
     let k = ui.ctx().calm_bool_ease(ui.scope_id().with(("settings-pick-hot", key)), hit.hovered(), 0.12, ease_out);
     let p = ui.painter();
-    p.rect_filled(r, rad(10.), t.s3.gamma_multiply(k));
+    if k > 0.005 { hover_fill(ui, r, 10., t, t.s3.gamma_multiply(k)); }
     trunc(p, pos2(r.min.x + 10., cy), w + 1., text, f, t.tm.lerp_to_gamma(t.tx, k));
     let (c, s) = (pos2(right - 5., cy), egui::Stroke::new(1.8, t.tm));
     p.line_segment([c + vec2(-4., -2.), c + vec2(0., 2.)], s);
@@ -4873,7 +4880,7 @@ fn text_field(ui: &mut egui::Ui, t: &crate::theme::Theme, key: &str, right: f32,
     let id = ui.scope_id().with(("settings-field", key));
     ui.painter().rect_filled(r, cr, bg);
     if ui.memory(|m| m.has_focus(id)) {
-        ui.painter().rect_stroke(r, cr, egui::Stroke::new(2., t.ax), egui::StrokeKind::Inside);
+        focus_edge(ui.painter(), r, cr, &t);
     }
     let edit = r.shrink2(vec2(12., 0.));
     let te = ui.put(edit, egui::TextEdit::singleline(&mut *buf).id(id).frame(egui::Frame::NONE).font(fs).password(password).align(Align2::LEFT_CENTER).desired_width(edit.width()));

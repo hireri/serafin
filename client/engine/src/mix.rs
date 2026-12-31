@@ -140,13 +140,16 @@ impl Engine {
         let configs = self.registry.configs()?;
         let rows = fan(configs, Duration::from_secs(60), move |c| me.library_row(&c, &plural));
         let rows: Vec<(Vec<Item>, Option<String>)> = rows.into_iter().flatten().collect();
-        if rows.iter().all(|r| r.0.is_empty()) {
+        let own = if kind_of(kind)? == ItemKind::Playlist { self.own.list()? } else { vec![] };
+        if own.is_empty() && rows.iter().all(|r| r.0.is_empty()) {
             if let Some(why) = rows.iter().find_map(|r| r.1.clone()) {
                 return Err(why);
             }
         }
         let have: HashSet<_> = rows.iter().flat_map(|r| &r.0).filter(|i| !i.unavailable).map(key).collect();
-        Ok(dedupe(rows.into_iter().flat_map(|r| r.0).filter(|i| !i.unavailable || !have.contains(&key(i))).collect()))
+        let theirs = dedupe(rows.into_iter().flat_map(|r| r.0).filter(|i| !i.unavailable || !have.contains(&key(i))).collect());
+        // Not deduplicated: a copy of a service's playlist is called the same.
+        Ok(own.into_iter().chain(theirs).collect())
     }
 
     fn library_row(&self, c: &SourceConfig, kind: &str) -> (Vec<Item>, Option<String>) {

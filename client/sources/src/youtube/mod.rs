@@ -261,6 +261,12 @@ impl Playlists for YouTube {
     fn remove(&self, id: &str, tracks: &[String]) -> Result<()> {
         account::remove_from_playlist(self, id, tracks)
     }
+    fn describe(&self, id: &str, text: &str) -> Result<()> {
+        account::describe_playlist(self, id, text)
+    }
+    fn reorder(&self, id: &str, moves: &[crate::Move]) -> Result<()> {
+        account::reorder_playlist(self, id, moves)
+    }
 }
 impl Images for YouTube {
     fn set_image(&self, kind: ItemKind, id: &str, bytes: &[u8], mime: &str) -> Result<()> {

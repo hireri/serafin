@@ -1,5 +1,5 @@
 use serafin_sources::{soundcloud::SoundCloud, *};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
 
@@ -59,6 +59,9 @@ fn reply(base: &str, path: &str) -> Option<String> {
         ),
         "/tracks/42/related" => of(&track(50, "Loose")),
         "/users/7/playlists_without_albums" | "/users/1/track_likes" | "/users/1/playlist_likes" | "/users/1/playlists_without_albums" => of(""),
+        "/playlists/9" => r#"{"id":9,"kind":"playlist","title":"Mine","track_count":3,"tracks":[{"id":1},{"id":2},{"id":3}]}"#.into(),
+        "/playlists/8" => r#"{"id":8,"kind":"playlist","title":"Mine","track_count":3,"tracks":[{"id":1}]}"#.into(),
+        "/playlists" => r#"{"id":77}"#.into(),
         "/me/followings/7" | "/users/1/track_likes/50" | "/users/1/playlist_likes/5" | "/users/1/playlist_likes/6" => "{}".into(),
         _ => return None,
     })
@@ -76,9 +79,15 @@ fn server() -> (Arc<Mutex<State>>, String) {
             let mut first = String::new();
             reader.read_line(&mut first).unwrap();
             let mut line = String::new();
+            let mut length = 0;
             while reader.read_line(&mut line).unwrap() > 2 {
+                if let Some(n) = line.to_lowercase().strip_prefix("content-length:") {
+                    length = n.trim().parse().unwrap();
+                }
                 line.clear();
             }
+            let mut sent = vec![0; length];
+            reader.read_exact(&mut sent).unwrap();
             let mut words = first.split(' ');
             let (method, target) = (words.next().unwrap_or_default(), words.next().unwrap_or_default());
             let (path, query) = target.split_once('?').unwrap_or((target, ""));
@@ -89,7 +98,7 @@ fn server() -> (Arc<Mutex<State>>, String) {
             } else if path == "/assets/app.js" {
                 (200, format!(r#"var x={{client_id:"{}"}}"#, st.valid_id))
             } else {
-                st.seen.push(format!("{method} {target}"));
+                st.seen.push(format!("{method} {target} {}", String::from_utf8_lossy(&sent)));
                 if !query.contains(&format!("client_id={}", st.valid_id)) {
                     (401, "{}".into())
                 } else {
@@ -258,4 +267,28 @@ fn likes_go_through_the_login_helper_when_there_is_one() {
     assert!(!sent(&state, "PUT "));
     s.helper = Some("false".into());
     assert_eq!(s.favorites().unwrap().set(ItemKind::Song, "50", true), Err(Error::Server("SoundCloud like failed".into())));
+}
+
+#[test]
+fn edits_playlists() {
+    let (state, base) = server();
+    assert!(open(&base, None).playlists().is_none());
+    let s = open(&base, Some("t"));
+    let p = s.playlists().unwrap();
+    let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    assert_eq!(p.create("New", "", &ids(&["1", "2"])).unwrap(), "77");
+    assert!(sent(&state, "POST /api/playlists?") && sent(&state, r#""tracks":[1,2]"#));
+    p.add("9", &ids(&["4", "1"]), true).unwrap();
+    assert!(sent(&state, r#"{"playlist":{"tracks":[4,1,2,3]}}"#));
+    p.remove("9", &ids(&["2"])).unwrap();
+    assert!(sent(&state, r#"{"playlist":{"tracks":[1,3]}}"#));
+    p.reorder("9", &[("3".into(), Some("1".into()))]).unwrap();
+    assert!(sent(&state, r#"{"playlist":{"tracks":[3,1,2]}}"#));
+    p.rename("9", "Other").unwrap();
+    assert!(sent(&state, r#"{"playlist":{"title":"Other"}}"#));
+    p.delete("9").unwrap();
+    assert!(sent(&state, "DELETE /api/playlists/9?"));
+    // Two of its songs can't be read: writing the list back would remove them.
+    assert!(p.add("8", &ids(&["4"]), false).is_err());
+    assert!(!sent(&state, "PUT /api/playlists/8"));
 }

@@ -33,7 +33,6 @@ impl App {
         let t = self.t;
         self.sync_library(ui.ctx());
         let order = self.lib_order();
-        let lib_mixed = crate::sources::mixed(order.iter().filter(|&&i| self.lib_items[i].id != OFFLINE).map(|&i| self.lib_items[i].source.as_deref().unwrap_or("yt")));
         let mut open: Option<(Route, &'static str, String)> = None;
         let mut sort_sheet = self.lib_menu;
         let area = super::home::dev_scroll(ScrollArea::vertical().id_salt("phone-library").auto_shrink(false).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden));
@@ -54,12 +53,12 @@ impl App {
                 self.shuffle_library(ui.ctx());
             }
             bx -= 48.;
-            if !self.sources.with_cap("playlist_write").is_empty() {
+            {
                 let (add, agel) = liquid::plain_press_button(ui, &t, "lib-new", Rect::from_center_size(pos2(bx, cy), vec2(40., 40.)), 20., t.s2, false);
                 icon_scaled(ui, icon!("plus"), agel.rect.center(), 20., agel.scale, t.tx);
                 crate::gfx::hold_hint(&add, icon!("plus"));
             if add.clicked() {
-                    self.new_playlist(pos2(bx, cy + 22.), vec![]);
+                    self.new_playlist(vec![]);
                 }
             }
             // Local Music and Downloads
@@ -139,16 +138,14 @@ impl App {
                 let tw = row.max.x - tx;
                 let dim = if off { 0.55 } else { 1. };
                 let pinned = self.is_pinned(&it.id);
-                let src = ((lib_mixed || off) && !offline).then_some(it.source.as_deref().unwrap_or("yt"));
                 if !away {
-                    trunc(ui.painter(), pos2(tx, row.center().y - 10.), tw, &it.title, font_w(15., Weight::Semi), t.tx.gamma_multiply(dim));
+                    trunc(ui.painter(), pos2(tx, row.center().y - if it.sub.is_empty() && !pinned { 0. } else { 10. }), tw, &it.title, font_w(15., Weight::Semi), t.tx.gamma_multiply(dim));
                     let mut x = tx;
                     let sy = row.center().y + 11.;
                     if pinned {
                         icon(ui, icon!("pin"), pos2(x + 6., sy), 12., t.ax);
                         x += 16.;
                     }
-                    x += self.source_mark_if(ui, src, off, x, sy, t.tm);
                     trunc(ui.painter(), pos2(x, sy), (tx + tw - x).max(0.), &it.sub, font(13.), t.tm.gamma_multiply(dim));
                 }
                 squish(ui, from, row.center(), 1. - 0.02 * k);
@@ -161,7 +158,6 @@ impl App {
                     (s.url, s.thumb, s.badge, s.gray) = (it.thumb.clone(), true, badge, off);
                     (s.art, s.corners, s.round, s.glass) = (Some(art), rad(ar), it.round(), row.expand2(vec2(6., 0.)));
                     (s.text, s.sub, s.pin) = (Some(Rect::from_min_size(pos2(tx, row.center().y - 24.), vec2(tw, 48.))), it.sub.clone(), pinned);
-                    s.mark = src.filter(|_| off || self.sources.multi()).and_then(crate::live::source_icon);
                     (s.ink, s.dim, s.give, s.press, s.bg) = (t.tx, dim, 0.02 * k, press, wash);
                     super::lift::note(ui.ctx(), hit.id, opens, s);
                 }

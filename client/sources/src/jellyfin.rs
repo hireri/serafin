@@ -566,7 +566,10 @@ impl Playlists for Jellyfin {
     fn add(&self, id: &str, tracks: &[String], top: bool) -> Result<()> {
         let path = format!("/Playlists/{}/Items", enc(id));
         let user = self.uid()?;
-        self.call("POST", &path, &[("ids", &tracks.join(",")), ("userId", &user)], None)?;
+        // They go in the address, which servers cut off at 8 KB.
+        for some in tracks.chunks(100) {
+            self.call("POST", &path, &[("ids", &some.join(",")), ("userId", &user)], None)?;
+        }
         if !top {
             return Ok(());
         }
@@ -588,10 +591,19 @@ impl Playlists for Jellyfin {
             .filter(|e| str_of(e, "Id").is_some_and(|i| tracks.contains(&i)))
             .filter_map(|e| str_of(e, "PlaylistItemId"))
             .collect();
-        if entries.is_empty() {
-            return Ok(());
+        entries.chunks(100).try_for_each(|some| self.call("DELETE", &path, &[("entryIds", &some.join(","))], None).map(drop))
+    }
+
+    fn reorder(&self, id: &str, moves: &[crate::Move]) -> Result<()> {
+        let path = format!("/Playlists/{}/Items", enc(id));
+        let mut rows = self.list(&path, &[("userId", &self.uid()?)])?;
+        for m in moves {
+            if let Some((_, to)) = crate::shift(&mut rows, m, |r, id| r["Id"].as_str() == Some(id)) {
+                let entry = str_of(&rows[to], "PlaylistItemId").unwrap_or_default();
+                self.call("POST", &format!("{path}/{}/Move/{to}", enc(&entry)), &[], None)?;
+            }
         }
-        self.call("DELETE", &path, &[("entryIds", &entries.join(","))], None).map(drop)
+        Ok(())
     }
 }
 

@@ -51,6 +51,7 @@ const ICONS: &[(&str, &[u8])] = &[
     ("bytes://icons/msave.svg", include_bytes!("../assets/icons/msave.svg")),
     ("bytes://icons/munsave.svg", include_bytes!("../assets/icons/munsave.svg")),
     ("bytes://icons/mtrash.svg", include_bytes!("../assets/icons/mtrash.svg")),
+    ("bytes://icons/pencil.svg", include_bytes!("../assets/icons/pencil.svg")),
     ("bytes://icons/mlink.svg", include_bytes!("../assets/icons/mlink.svg")),
     ("bytes://icons/mgear.svg", include_bytes!("../assets/icons/mgear.svg")),
     ("bytes://icons/macct.svg", include_bytes!("../assets/icons/macct.svg")),
@@ -898,7 +899,7 @@ pub fn glass_button(ui: &Ui, t: &Theme, key: impl std::hash::Hash + std::fmt::De
     let resp = press(ui, key, Rect::from_center_size(center, egui::vec2(size, size)));
     let a = if resp.is_pointer_button_down_on() { 0.18 } else if resp.hovered() { 0.1 } else { 0. };
     if a > 0. {
-        ui.painter().circle_filled(center, size / 2., t.tx.gamma_multiply(a));
+        hover_fill(ui, Rect::from_center_size(center, egui::vec2(size, size)), size / 2., t, t.tx.gamma_multiply(a));
     }
     icon_scaled(ui, uri, center, glyph, starred(ui, resp.id, uri), color);
     hold_hint(&resp, uri);
@@ -914,13 +915,33 @@ pub fn tonal(ui: &Ui, t: &Theme, key: impl std::hash::Hash + std::fmt::Debug, re
         Some(b) => Some(b.lerp_to_gamma(t.tx, 0.09 * hot + 0.07 * down)),
         None => (hot > 0.005).then(|| t.s2.lerp_to_gamma(t.s3, down).gamma_multiply(hot)),
     };
-    if let Some(c) = fill {
+    let glass = crate::glass::liquid_on() && !crate::phone::is_phone();
+    let hover = crate::liquid::SurfaceColors::glass_fill(t.dark as u8 as f32).gamma_multiply(0.8 * hot + 0.8 * down);
+    if let Some(c) = if glass { base.or((hot + down > 0.).then_some(hover)) } else { fill } {
         ui.painter().rect_filled(rect, rad(r), c);
+    }
+    if glass && base.is_some() && hot + down > 0. {
+        ui.painter().rect_filled(rect, rad(r), Color32::from_white_alpha((255. * (0.05 * hot + 0.08 * down)) as u8));
     }
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     resp
+}
+
+/// What a row or a plain button under the pointer gets: `flat`, or with glass on rust-glass's fill for these, even and
+/// see-through. Glass itself does not answer the pointer, only a press.
+pub fn hover_fill(ui: &Ui, r: Rect, radius: f32, t: &Theme, flat: Color32) {
+    let glass = crate::glass::liquid_on() && !crate::phone::is_phone();
+    let fill = if glass { crate::liquid::SurfaceColors::glass_fill(t.dark as u8 as f32).gamma_multiply(0.8) } else { flat };
+    ui.painter().rect_filled(r, rad(radius), fill);
+}
+
+/// Around a text field that is typed in: a fine line, the same over every ground. Glass has a rim of its own, so nothing there.
+pub fn focus_edge(p: &Painter, r: Rect, radius: impl Into<egui::CornerRadius>, t: &Theme) {
+    if !crate::glass::liquid_on() {
+        p.rect_stroke(r, radius, egui::Stroke::new(1., t.tx.gamma_multiply(0.2)), egui::StrokeKind::Inside);
+    }
 }
 
 /// Hit area with a pointer cursor and no fill; for controls drawn over the player's artwork.
@@ -1619,6 +1640,21 @@ fn blob_texture(ctx: &Context, fill: Color32, variant: u64) -> egui::TextureHand
 /// A slot for the cover at `url`, in greyscale when `gray`. Blobs until it has one, or if there is none to come.
 pub fn paint_slot(ui: &Ui, url: Option<&str>, rect: Rect, corners: CornerRadius, gray: bool) {
     paint_slot_at(ui, url, rect, corners, gray, rect.size());
+}
+
+/// Up to three covers fanned out behind each other, grey and faint, in a square of `side` around `c`: things that are there but
+/// can't be used now.
+pub fn cover_stack(ui: &mut Ui, urls: &[Option<String>], c: Pos2, side: f32) {
+    let n = urls.len().min(3);
+    let mut u = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_center_size(c, egui::vec2(side, side))));
+    u.set_opacity(ui.opacity() * 0.5);
+    for (i, url) in urls[..n].iter().enumerate().rev() {
+        let (s, step) = (side * (0.74 - 0.1 * i as f32), side * 0.15);
+        let x = c.x - (n - 1) as f32 * step / 2. + i as f32 * step + (side * 0.74 - s) / 2.;
+        let r = Rect::from_center_size(egui::pos2(x, c.y), egui::vec2(s, s));
+        paint_slot(&u, url.as_deref(), r, rad(side * 0.14), true);
+        u.painter().rect_stroke(r, rad(side * 0.14), egui::Stroke::new(1., Color32::from_black_alpha(120)), egui::StrokeKind::Outside);
+    }
 }
 
 /// [`paint_slot`] asking for the copy that fits `size`, for a slot whose size changes every frame.

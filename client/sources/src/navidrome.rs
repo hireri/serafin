@@ -397,6 +397,19 @@ impl Playlists for Navidrome {
         }
         self.call_many("updatePlaylist", ("playlistId", id), "songIndexToRemove", &at).map(drop)
     }
+
+    fn describe(&self, id: &str, text: &str) -> Result<()> {
+        self.call("updatePlaylist", &[("playlistId", id), ("comment", text)]).map(drop)
+    }
+
+    fn reorder(&self, id: &str, moves: &[crate::Move]) -> Result<()> {
+        // Rewritten whole, as in `add` to the top.
+        let mut all = self.entries(id)?;
+        if moves.iter().filter(|m| crate::shift(&mut all, m, |t, id| t == id).is_some()).count() == 0 {
+            return Ok(());
+        }
+        self.call_many("createPlaylist", ("playlistId", id), "songId", &all).map(drop)
+    }
 }
 
 impl Images for Navidrome {

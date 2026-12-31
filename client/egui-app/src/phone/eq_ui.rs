@@ -903,7 +903,7 @@ fn draw_save_sheet(ctx: &Context, t: &Theme, app: &mut App, st: &mut St) {
                 Some((field_tint, 0.0)),
             );
             if focused {
-                ui.painter().rect_stroke(field, rad(14.), Stroke::new(2., t.ax), egui::StrokeKind::Inside);
+                crate::gfx::focus_edge(ui.painter(), field, rad(14.), t);
             } else {
                 ui.painter().rect_stroke(field, rad(14.), Stroke::new(1., t.tx.gamma_multiply(0.10)), egui::StrokeKind::Inside);
             }
@@ -911,7 +911,7 @@ fn draw_save_sheet(ctx: &Context, t: &Theme, app: &mut App, st: &mut St) {
             let field_bg = if super::player::has_backdrop(ui.ctx()) { t.tx.gamma_multiply(0.08) } else { t.s3 };
             ui.painter().rect_filled(field, rad(14.), field_bg);
             if focused {
-                ui.painter().rect_stroke(field, rad(14.), Stroke::new(2., t.ax), egui::StrokeKind::Inside);
+                crate::gfx::focus_edge(ui.painter(), field, rad(14.), t);
             }
         }
         let inner = field.shrink2(vec2(16., 0.));

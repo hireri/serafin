@@ -85,6 +85,9 @@ impl App {
         let field = Rect::from_min_size(side.min + vec2(12., 12.), vec2(side.width() - 24., 36.));
         let sid = Id::unique("settings-window-search");
         ui.painter().rect_filled(field, rad(if crate::glass::liquid_on() { 18. } else { 12. }), t.s2);
+        if ui.memory(|m| m.has_focus(sid)) {
+            focus_edge(ui.painter(), field, rad(if crate::glass::liquid_on() { 18. } else { 12. }), &t);
+        }
         icon(ui, icon!("search"), pos2(field.min.x + 17., field.center().y), 15., t.tm);
         let edit = Rect::from_min_max(pos2(field.min.x + 40., field.min.y), pos2(field.max.x - 30., field.max.y));
         let hint = egui::RichText::new("Search settings").font(font(13.)).color(t.tm);
@@ -115,8 +118,10 @@ impl App {
                     let r = r.shrink2(vec2(8., 1.));
                     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                     let on = tab == root && !searching;
-                    if on || resp.hovered() {
-                        ui.painter().rect_filled(r, crate::settings::round(10., 18.), t.s3.gamma_multiply(if on { 1. } else { 0.5 }));
+                    if on {
+                        ui.painter().rect_filled(r, crate::settings::round(10., 18.), t.s3);
+                    } else if resp.hovered() {
+                        hover_fill(ui, r, if crate::glass::liquid_on() { 18. } else { 10. }, &t, t.s3.gamma_multiply(0.5));
                     }
                     let x = if me {
                         let (pic, name) = (crate::profile::picture_uri(), self.profile_name());

@@ -256,6 +256,9 @@ fn playlist_writes_image_and_refusal() {
     lists.remove("p1", &ids(&["s1"])).unwrap();
     // Both entries of the song that is in the playlist twice go, and the other song stays.
     assert!(saw(&state, |r| r.starts_with("DELETE /Playlists/p1/Items?") && r.contains("entryIds=e1%2Ce4")));
+    // s1 also comes after s3; its first copy goes last.
+    lists.reorder("p1", &[("s1".into(), None)]).unwrap();
+    assert!(saw(&state, |r| r.starts_with("POST /Playlists/p1/Items/e1/Move/2 ")));
     lists.delete("p1").unwrap();
     assert!(saw(&state, |r| r.starts_with("DELETE /Items/p1 ")));
     for (bytes, encoded) in [(&[1u8, 2, 3][..], "AQID"), (&[1, 2][..], "AQI="), (&[255][..], "/w==")] {

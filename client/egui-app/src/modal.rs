@@ -58,6 +58,15 @@ pub(crate) fn fill(t: &Theme, kind: Kind) -> (Color32, Color32) {
     }
 }
 
+fn held_id() -> Id {
+    Id::NULL.with("modal-held")
+}
+
+/// Call before [`show`] while something of the card's reaches outside it: a press out there then leaves the card up.
+pub fn hold(ctx: &Context) {
+    ctx.data_mut(|d| d.insert_temp(held_id(), true));
+}
+
 /// Shows the card; true when the user dismissed it with Esc or a click outside.
 pub fn show(ctx: &Context, t: &Theme, id: &'static str, width: f32, add: impl FnOnce(&mut Card)) -> bool {
     if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
@@ -80,7 +89,8 @@ pub fn show(ctx: &Context, t: &Theme, id: &'static str, width: f32, add: impl Fn
     let h = ctx.data(|d| d.get_temp::<f32>(hid)).unwrap_or(0.);
     let x0 = scr.center().x - width / 2.;
     let rect = Rect::from_min_size(pos2(x0, (scr.center().y - h / 2.).max(scr.min.y + 8.).round() + 6. * (1. - k)), vec2(width, h));
-    if h > 0. && ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !rect.contains(p))) {
+    let held = ctx.data_mut(|d| d.remove_temp::<bool>(held_id())).is_some();
+    if !held && h > 0. && ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !rect.contains(p))) {
         return true;
     }
     crate::phone::scroll::block(ctx, scr, true);
@@ -174,25 +184,55 @@ impl Card<'_> {
         }
         let r = Rect::from_min_size(pos2(self.l, self.y), vec2(self.w, 46.));
         let fid = self.ui.scope_id().with(id);
-        let field_bg = if crate::liquid::is_on_glass() {
-            crate::liquid::SurfaceColors::glass_fill(self.t.dark as u8 as f32)
-        } else {
-            self.t.tx.gamma_multiply(0.1)
-        };
-        let round = rad(if crate::glass::liquid_on() { 23. } else { 12. });
-        self.p.rect_filled(r, round, field_bg);
+        let round = self.field_box(r);
         let focused = self.ui.memory(|m| m.has_focus(fid));
         if focused {
-            self.p.rect_stroke(r, round, egui::Stroke::new(2., self.t.ax), egui::StrokeKind::Inside);
+            focus_edge(&self.p, r, round, self.t);
         }
         let inner = r.shrink2(vec2(18., 0.));
         let te = self.ui.put(inner, egui::TextEdit::singleline(text).id(fid).frame(egui::Frame::NONE).font(font(15.)).align(Align2::LEFT_CENTER)
             .hint_text(egui::RichText::new(hint).color(self.t.tm)).desired_width(inner.width()));
         crate::phone::ime::bind(self.ui.ctx(), &te, text);
-        if !focused {
+        // Once, as it opens: after that the focus goes where the user puts it.
+        let (frame, seen) = (self.ui.ctx().cumulative_frame_nr(), fid.with("seen"));
+        let last = self.ui.data_mut(|d| std::mem::replace(d.get_temp_mut_or_default::<u64>(seen), frame));
+        // Enter lets go of a field, but where it does not close the dialog there is more to type.
+        if last == 0 || frame > last + 2 || te.lost_focus() && enter(self.ui.ctx()) {
             te.request_focus();
         }
         self.y += 46. + 14.;
+    }
+
+    fn field_box(&self, r: Rect) -> egui::CornerRadius {
+        let bg = if crate::liquid::is_on_glass() {
+            crate::liquid::SurfaceColors::glass_fill(self.t.dark as u8 as f32)
+        } else {
+            self.t.tx.gamma_multiply(0.1)
+        };
+        let round = rad(if crate::glass::liquid_on() { 23. } else { 12. });
+        self.p.rect_filled(r, round, bg);
+        round
+    }
+
+    /// A field that opens a menu instead of taking text: logo, choice and a line about it. Returns its rect and whether it
+    /// was pressed.
+    pub fn choice(&mut self, key: &str, logo: (&'static str, f32), name: &str, line: &str) -> (Rect, bool) {
+        let r = Rect::from_min_size(pos2(self.l, self.y), vec2(self.w, 46.));
+        let hit = press(self.ui, key, r);
+        self.field_box(r);
+        if hit.hovered() {
+            hover_fill(self.ui, r, if crate::glass::liquid_on() { 23. } else { 12. }, self.t, self.t.tx.gamma_multiply(0.05));
+        }
+        // In line with the rows of the menu under it.
+        icon(self.ui, logo.0, pos2(r.min.x + 25., r.center().y), logo.1, self.t.tx);
+        let w = r.width() - 46. - 36.;
+        trunc(&self.p, pos2(r.min.x + 46., r.center().y - 8.), w, name, font_w(14., Weight::Semi), self.t.tx);
+        trunc(&self.p, pos2(r.min.x + 46., r.center().y + 9.), w, line, font(12.), self.t.tm);
+        let (c, s) = (pos2(r.max.x - 20., r.center().y), egui::Stroke::new(1.8, self.t.tm));
+        self.p.line_segment([c + vec2(-4., -2.), c + vec2(0., 2.)], s);
+        self.p.line_segment([c + vec2(0., 2.), c + vec2(4., -2.)], s);
+        self.y += 46. + 14.;
+        (r, hit.clicked())
     }
 
     fn filled(&mut self, key: &str, r: Rect, text: &str, kind: Kind, enabled: bool) -> bool {
@@ -337,7 +377,7 @@ pub fn sheet_field(ui: &mut Ui, t: &Theme, text: &mut String, hint: &str, focus:
     let round = rad(if crate::glass::liquid_on() { 24. } else { 12. });
     ui.painter().rect_filled(r, round, t.tx.gamma_multiply(0.1));
     if ui.memory(|m| m.has_focus(fid)) {
-        ui.painter().rect_stroke(r, round, egui::Stroke::new(2., t.ax), egui::StrokeKind::Inside);
+        focus_edge(ui.painter(), r, round, t);
     }
     let inner = r.shrink2(vec2(18., 0.));
     let te = ui.put(inner, egui::TextEdit::singleline(text).id(fid).frame(egui::Frame::NONE).font(font(16.)).text_color(t.tx).align(Align2::LEFT_CENTER)

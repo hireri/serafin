@@ -3,7 +3,7 @@
 //! cover, sends only the cover.
 
 use crate::gfx::Hold as _;
-use super::layout::{PAD, SHEET_R};
+use super::layout::SHEET_R;
 use super::liquid::{self, MaterialKind};
 use super::sheet;
 use crate::app::App;
@@ -93,8 +93,6 @@ pub struct Spot {
     /// The line under the title, and the pin and provider icon before it.
     pub sub: String,
     pub pin: bool,
-    pub mark: Option<&'static str>,
-    pub mark_gap: f32,
     pub ink: Color32,
     pub dim: f32,
     /// How much the pressed source has shrunk.
@@ -116,8 +114,8 @@ impl Spot {
     pub fn new(item: &str, kind: &str, title: &str, row: Rect) -> Self {
         Spot {
             item: item.into(), kind: kind.into(), title: title.into(), explicit: false, url: None, thumb: false, badge: None, gray: false, round: false, flat: false,
-            art: None, corners: rad(10.), text: None, wrapped: false, number: None, eq: None, one_line: false, sub: String::new(), pin: false, mark: None,
-            mark_gap: 0., ink: Color32::WHITE, dim: 1., give: 0., press: 0., tail: false, liked: false, length: None, bg: None, glass: row, row,
+            art: None, corners: rad(10.), text: None, wrapped: false, number: None, eq: None, one_line: false, sub: String::new(), pin: false,
+            ink: Color32::WHITE, dim: 1., give: 0., press: 0., tail: false, liked: false, length: None, bg: None, glass: row, row,
         }
     }
 }
@@ -196,12 +194,43 @@ pub fn is_up(ctx: &Context, item: &str, kind: &str) -> bool {
     get(ctx).is_some_and(|l| l.spot.item == item && l.spot.kind == kind)
 }
 
+/// [`draw`] behind the sheet `id`, for a page further in of the item's menu and on the way back from one: the blob flies home as
+/// that page comes, out of the way of it, and up again as it goes. Without glass the item is part of its menu's page.
+pub fn draw_behind(ui: &mut Ui, app: &App, t: &Theme, id: &str) {
+    let ctx = &ui.ctx().clone();
+    if crate::glass::liquid_on() {
+        let from = ui.painter().add(egui::Shape::Noop).0;
+        draw(ui, app, t, id, None);
+        // It leaves a row that lies under the sheet's scrim and is drawn over that, so it takes on the dimming as it gets there.
+        let (all, k) = (sheet::progress(ctx, id).0, sheet::first_progress(ctx, id).0);
+        let light = 1. - sheet::SCRIM / 255. * (all - k).max(0.);
+        if light < 0.999 {
+            let dim = move |c: &mut Color32| if *c != Color32::PLACEHOLDER {
+                let [r, g, b, a] = c.to_array();
+                let on = |v: u8| (v as f32 * light).round() as u8;
+                *c = Color32::from_rgba_premultiplied(on(r), on(g), on(b), a);
+            };
+            ctx.graphics_mut(|g| {
+                let list = g.entry(ui.layer_id());
+                for i in from + 1..list.next_idx().0 {
+                    list.mutate_shape(egui::layers::ShapeIdx(i), |s| egui::epaint::shape_transform::adjust_colors(&mut s.shape, dim));
+                }
+            });
+        }
+        return;
+    }
+    if let Some(l) = get(ctx) {
+        let now = ctx.cumulative_pass_nr();
+        ctx.data_mut(|d| d.insert_temp(key(), Lift { drawn: now, k: 0., landed: true, ..l }));
+    }
+}
+
 /// Draws the item on its way, in the sheet `id`'s content `ui` and after everything else there. `slot` is the place kept for it at
 /// the top of the sheet; without one it stands above the sheet on glass.
 pub fn draw(ui: &mut Ui, app: &App, t: &Theme, id: &str, slot: Option<Rect>) {
     let ctx = &ui.ctx().clone();
     let Some(l) = get(ctx) else { return };
-    let (k, below) = sheet::progress(ctx, id);
+    let (k, below) = if slot.is_none() { sheet::first_progress(ctx, id) } else { sheet::progress(ctx, id) };
     let now = ctx.cumulative_pass_nr();
     let page = Id::NULL.with((app.route, &app.sel, app.phone.dock.searching, app.phone.anim.p.to > 0.5));
     let l = Lift { off: l.off || l.page.is_some_and(|p| p != page), page: l.page.or(Some(page)), ..l };
@@ -218,10 +247,11 @@ pub fn draw(ui: &mut Ui, app: &App, t: &Theme, id: &str, slot: Option<Rect>) {
     ctx.data_mut(|d| d.insert_temp(key(), Lift { drawn: now, k, landed, ..l.clone() }));
     let s = &l.spot;
     // The page has gone, so there is no row to come from: it just moves with the sheet.
-    let home = l.seen == now && !l.off;
+    // Off again from a page further in, its row learns of it only after this.
+    let home = (l.seen == now || l.landed) && !l.off;
     let screen = super::layout::screen(ctx);
     let top = ui.clip_rect().min.y - sheet::HANDLE_H;
-    let wide = ui.max_rect().x_range().expand(PAD);
+    let wide = ui.clip_rect().x_range();
     let to = slot.unwrap_or_else(|| Rect::from_x_y_ranges(wide, top - GAP - BLOB..=top - GAP));
     // Heads for where the sheet will come to rest, not for where it is now.
     let to = if home { to.translate(vec2(0., -below)) } else { to };
@@ -355,11 +385,7 @@ pub fn draw(ui: &mut Ui, app: &App, t: &Theme, id: &str, slot: Option<Rect>) {
         x += 16.;
     }
     // The same icon, offset and width as in the source.
-    if let Some(uri) = s.mark {
-        icon(ui, uri, pos2(x + 6., sy), 12., t.tm.gamma_multiply(sub_a));
-        x += 18. + s.mark_gap;
-    }
-    let sub_w = text.max.x - x + if s.mark.is_some() { s.mark_gap } else { 0. };
+    let sub_w = text.max.x - x;
     trunc(ui.painter(), pos2(x, sy), sub_w.max(0.), &s.sub, font(13.), t.tm.gamma_multiply(sub_a * s.dim));
     if s.tail && a > 0. {
         let body = mix(s.row, to);

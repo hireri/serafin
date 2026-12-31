@@ -3,7 +3,7 @@
 
 use crate::navidrome::{list, net, str_of};
 use crate::*;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -127,14 +127,18 @@ impl SoundCloud {
 
     /// The mutation as a `fetch` from soundcloud.com in the host's browser, which shares the sign-in's cookies. A captcha is
     /// reported, not shown.
-    fn in_page(&self, web: &Web, method: &str, path: &str, label: &str) -> Result<()> {
+    fn in_page(&self, web: &Web, method: &str, path: &str, body: Option<&Value>, label: &str) -> Result<Option<String>> {
         let quote = |s: String| Value::from(s).to_string();
         let url = quote(format!("{}{path}?client_id={}", self.api, self.client_id()?));
         let auth = quote(format!("OAuth {}", self.token().unwrap_or_default()));
-        let script = format!("(async()=>{{try{{await new Promise(r=>setTimeout(r,1500));const r=await fetch({url},{{method:'{method}',headers:{{Authorization:{auth}}},credentials:'include'}});W.done(String(r.status))}}catch(e){{W.done('0')}}}})()");
+        let (kind, data) = body.map_or_else(Default::default, |b| (",'Content-Type':'application/json'", format!(",body:{}", quote(b.to_string()))));
+        // Answers "200 <id of what it made>".
+        let script = format!("(async()=>{{try{{await new Promise(r=>setTimeout(r,1500));const r=await fetch({url},{{method:'{method}',headers:{{Authorization:{auth}{kind}}},credentials:'include'{data}}});let i='';try{{i=(await r.json()).id||''}}catch(e){{}}W.done(r.status+' '+i)}}catch(e){{W.done('0 ')}}}})()");
         let _one = self.like_lock.lock().unwrap_or_else(|e| e.into_inner());
-        match web("https://soundcloud.com/", &script, 0, 30_000).and_then(|s| s.parse::<u16>().ok()) {
-            Some(200..=299) => Ok(()),
+        let answer = web("https://soundcloud.com/", &script, 0, 30_000).unwrap_or_default();
+        let (status, id) = answer.split_once(' ').unwrap_or((&answer, ""));
+        match status.parse::<u16>().ok() {
+            Some(200..=299) => Ok(Some(id.to_string()).filter(|i| !i.is_empty())),
             status => Err(Error::Server(format!("SoundCloud {label} failed: {}", status.map_or("no answer".into(), |s| format!("HTTP {s}"))))),
         }
     }
@@ -170,6 +174,10 @@ impl SoundCloud {
     /// Adds client_id and the token; on 401/403 re-discovers the client_id once and retries. `path` may be a full URL
     /// from a reply, which must stay on the API so the token goes nowhere else.
     fn call(&self, method: &str, path: &str, params: &[(&str, &str)]) -> Result<ureq::Response> {
+        self.call_with(method, path, params, None)
+    }
+
+    fn call_with(&self, method: &str, path: &str, params: &[(&str, &str)], body: Option<&Value>) -> Result<ureq::Response> {
         let url = match path.strip_prefix('/') {
             Some(_) => format!("{}{path}", self.api),
             None if path.strip_prefix(&self.api).is_some_and(|rest| rest.starts_with('/')) => path.to_string(),
@@ -183,7 +191,11 @@ impl SoundCloud {
             if let Some(t) = self.token() {
                 r = r.set("Authorization", &format!("OAuth {t}"));
             }
-            match r.call() {
+            let sent = match body {
+                Some(b) => r.set("Content-Type", "application/json").send_string(&b.to_string()),
+                None => r.call(),
+            };
+            match sent {
                 Ok(r) | Err(ureq::Error::Status(_, r)) => Ok(r),
                 Err(e) => Err(net(e)),
             }
@@ -270,6 +282,7 @@ impl SoundCloud {
         item.author = str_of(user, "username");
         item.author_avatar = str_of(user, "avatar_url").map(|u| large(&u));
         item.mine = owned;
+        item.editable = owned;
         item.savable &= !system && !owned;
         Ok(Page { item, description: str_of(&p, "description"), tracks, ..Default::default() })
     }
@@ -348,29 +361,103 @@ impl SoundCloud {
     }
 
     fn mutate(&self, path: &str, on: bool, label: &str) -> Result<()> {
-        let method = if on { "PUT" } else { "DELETE" };
+        self.write(if on { "PUT" } else { "DELETE" }, path, None, label).map(drop)
+    }
+
+    /// Sends a change, and returns the id of what it made or changed if SoundCloud names it.
+    fn write(&self, method: &str, path: &str, body: Option<&Value>, label: &str) -> Result<Option<String>> {
         let failed = |why: String| Error::Server(format!("SoundCloud {label} failed{why}"));
         if let Some(web) = &self.browser {
-            return self.in_page(&**web, method, path, label);
+            return self.in_page(&**web, method, path, body, label);
         }
         let Some(helper) = &self.helper else {
-            let status = self.call(method, path, &[])?.status();
-            return if (200..300).contains(&status) { Ok(()) } else { Err(failed(format!(": HTTP {status}"))) };
+            let r = self.call_with(method, path, &[], body)?;
+            return match r.status() {
+                200..=299 => Ok(r.into_json::<Value>().ok().and_then(|v| id_of(&v))),
+                status => Err(failed(format!(": HTTP {status}"))),
+            };
         };
         let client_id = self.client_id()?;
         let _one = self.like_lock.lock().unwrap_or_else(|e| e.into_inner());
-        // The helper's output can quote URLs, so it is not passed on.
+        // The helper's output can quote URLs, so only the id in it is passed on.
         let done = std::process::Command::new(helper)
             .args(["soundcloud-req", method, path])
             .env("SC_TOKEN", self.token().unwrap_or_default())
             .env("SC_CLIENT_ID", client_id)
+            .env("SC_BODY", body.map(Value::to_string).unwrap_or_default())
             .output()
             .map_err(|_| failed(": the login helper did not start".into()))?;
         if done.status.success() {
-            Ok(())
+            Ok(String::from_utf8_lossy(&done.stdout).lines().find_map(|l| l.strip_prefix("id ").map(String::from)))
         } else {
             Err(failed(String::new()))
         }
+    }
+
+    fn edit(&self, id: &str, what: Value) -> Result<()> {
+        if id == FAVORITES || id.contains(':') {
+            return Err(Error::Unsupported);
+        }
+        self.write("PUT", &format!("/playlists/{id}"), Some(&json!({ "playlist": what })), "playlist change").map(drop)
+    }
+
+    /// Changes the list of songs, which SoundCloud only takes whole.
+    fn songs(&self, id: &str, change: impl FnOnce(&mut Vec<String>)) -> Result<()> {
+        let p = self.get(&format!("/playlists/{id}"))?;
+        let old: Vec<String> = list(&p["tracks"]).filter_map(id_of).collect();
+        // Writing the list back without them would take them off.
+        if p["track_count"].as_u64().is_some_and(|n| n as usize > old.len()) {
+            return Err(bad("Some songs on this playlist can't be read from SoundCloud, so changing it here would remove them"));
+        }
+        let mut new = old.clone();
+        change(&mut new);
+        if new == old {
+            return Ok(());
+        }
+        self.edit(id, json!({ "tracks": numbers(&new) }))
+    }
+}
+
+/// Song ids as the numbers they are there.
+fn numbers(ids: &[String]) -> Vec<u64> {
+    ids.iter().filter_map(|i| i.parse().ok()).collect()
+}
+
+impl Playlists for SoundCloud {
+    fn create(&self, title: &str, description: &str, tracks: &[String]) -> Result<String> {
+        let new = json!({ "playlist": { "title": title, "description": description, "sharing": "private", "tracks": numbers(tracks) } });
+        self.write("POST", "/playlists", Some(&new), "playlist creation")?.ok_or_else(|| bad("SoundCloud returned no playlist id"))
+    }
+
+    fn rename(&self, id: &str, title: &str) -> Result<()> {
+        self.edit(id, json!({ "title": title }))
+    }
+
+    fn delete(&self, id: &str) -> Result<()> {
+        if id == FAVORITES || id.contains(':') {
+            return Err(Error::Unsupported);
+        }
+        self.write("DELETE", &format!("/playlists/{id}"), None, "playlist deletion").map(drop)
+    }
+
+    fn add(&self, id: &str, tracks: &[String], top: bool) -> Result<()> {
+        self.songs(id, |all| {
+            let new: Vec<String> = tracks.iter().filter(|t| !all.contains(t)).cloned().collect();
+            let at = if top { 0 } else { all.len() };
+            all.splice(at..at, new);
+        })
+    }
+
+    fn remove(&self, id: &str, tracks: &[String]) -> Result<()> {
+        self.songs(id, |all| all.retain(|t| !tracks.contains(t)))
+    }
+
+    fn describe(&self, id: &str, text: &str) -> Result<()> {
+        self.edit(id, json!({ "description": text }))
+    }
+
+    fn reorder(&self, id: &str, moves: &[crate::Move]) -> Result<()> {
+        self.songs(id, |all| moves.iter().for_each(|m| { crate::shift(all, m, |t, id| t == id); }))
     }
 }
 
@@ -464,6 +551,10 @@ impl Source for SoundCloud {
 
     fn favorites(&self) -> Option<&dyn Favorites> {
         self.token().map(|_| self as &dyn Favorites)
+    }
+
+    fn playlists(&self) -> Option<&dyn Playlists> {
+        self.token().map(|_| self as &dyn Playlists)
     }
 
     fn radio(&self) -> Option<&dyn Radio> {
@@ -572,7 +663,7 @@ impl Library for SoundCloud {
             ItemKind::Artist => page("followings")?,
             ItemKind::Playlist => {
                 let mut all = vec![favorites_item()];
-                all.extend(page("playlists_without_albums")?.into_iter().map(|i| Item { mine: true, savable: false, ..i }));
+                all.extend(page("playlists_without_albums")?.into_iter().map(|i| Item { mine: true, editable: true, savable: false, ..i }));
                 all.extend(liked_sets(kind)?);
                 all
             }

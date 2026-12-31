@@ -518,7 +518,10 @@ impl Inner {
 
     fn playlist(&self, e: &Value, known: Option<&str>) -> Option<Item> {
         let id = known.map(Into::into).or_else(|| id_of(e, "playlist"))?;
+        let mine = self.owns(e["ownerV2"]["data"]["username"].as_str());
         Some(Item {
+            mine,
+            editable: mine,
             subtitle: text(&e["ownerV2"]["data"]["name"]),
             thumbnail: image(&e["images"]["items"][0]["sources"]),
             ..self.item(ItemKind::Playlist, id, text(&e["name"])?)
@@ -546,15 +549,16 @@ impl Inner {
         Ok(out)
     }
 
+    fn owns(&self, owner: Option<&str>) -> bool {
+        owner.zip(self.username.as_deref()).is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
+    }
+
     /// Liked Songs, then saved playlists (up to `max` raw library entries).
     fn playlists_up_to(self: &Arc<Self>, max: usize) -> Result<Vec<Item>> {
         let mut out = vec![self.liked_item()];
         out.extend(self.saved("Playlists", max)?.iter().filter_map(|row| {
             let id = row["_uri"].as_str()?.strip_prefix("spotify:playlist:")?;
-            let mut item = self.playlist(&row["data"], Some(id))?;
-            let owner = row["data"]["ownerV2"]["data"]["username"].as_str();
-            item.mine = owner.zip(self.username.as_deref()).is_some_and(|(a, b)| a.eq_ignore_ascii_case(b));
-            Some(item)
+            self.playlist(&row["data"], Some(id))
         }));
         Ok(out)
     }
@@ -751,7 +755,7 @@ impl Inner {
                 break;
             }
         }
-        Ok(Page { item, tracks, ..Default::default() })
+        Ok(Page { item, tracks, description: plain(header["description"].as_str()), ..Default::default() })
     }
 
     /// One of Home's personal sections: its playlists, under Spotify's own title.
@@ -813,6 +817,16 @@ fn add_op(uris: &[String], top: bool) -> Value {
 fn rem_op(uris: &[String]) -> Value {
     let items: Vec<Value> = uris.iter().map(|uri| json!({ "uri": uri })).collect();
     json!({ "kind": "REM", "rem": { "items": items, "itemsAsKey": true } })
+}
+
+fn mov_op((song, before): &crate::Move) -> Value {
+    let item = |id: &str| json!({ "uri": format!("spotify:track:{id}") });
+    let mut mov = json!({ "items": [item(song)] });
+    match before {
+        Some(b) => mov["addBeforeItem"] = item(b),
+        None => mov["addLast"] = true.into(),
+    }
+    json!({ "kind": "MOV", "mov": mov })
 }
 
 fn track_uris(tracks: &[String]) -> Vec<String> {
@@ -1168,6 +1182,14 @@ impl Playlists for Spotify {
             return Err(Error::Unsupported);
         }
         track_uris(tracks).chunks(100).try_for_each(|c| self.inner.change(id, rem_op(c)))
+    }
+
+    fn describe(&self, id: &str, text: &str) -> Result<()> {
+        self.inner.change(id, attributes(json!({ "description": text })))
+    }
+
+    fn reorder(&self, id: &str, moves: &[crate::Move]) -> Result<()> {
+        moves.iter().try_for_each(|m| self.inner.change(id, mov_op(m)))
     }
 }
 

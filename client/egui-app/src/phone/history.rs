@@ -246,7 +246,7 @@ impl App {
                 })
                 .collect();
             if !artists.is_empty() {
-                self.section_head(ui, rect, "Top artists", None, false);
+                self.section_head(ui, rect, "Top artists", false);
                 let row = super::layout::strip(ui, rect, 112. + 6. + 20. + 20.);
                 let total_w = artists.len() as f32 * 124. + 2. * PAD - 12.;
                 let off = super::home::hscroll(ui, ui.scope_id().with("hist-artists"), row, total_w, false);
@@ -270,7 +270,7 @@ impl App {
             let songs: Vec<Item> = st.top_songs.iter().map(|(it, n)| Item { subtitle: Some(format!("{} · {}", it.sub(), plural(*n, "play"))), ..it.clone() }).collect();
             if !songs.is_empty() {
                 let refs: Vec<&Item> = songs.iter().collect();
-                self.card_shelf(ui, rect, "Top songs", None, &refs);
+                self.card_shelf(ui, rect, "Top songs", &refs);
             }
 
             // The play log by local day, newest first

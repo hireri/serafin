@@ -8,6 +8,9 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+/// What the playlists Serafin keeps itself say they are from. It is not in the list of sources.
+pub const SERAFIN: &str = "serafin";
+
 #[derive(Deserialize, Clone, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Source {
@@ -409,8 +412,10 @@ impl Sources {
     }
 
     pub fn name(&self, src: &str) -> String {
-        if matches!(src, "yt" | "youtube") {
-            return "YouTube Music".into();
+        match src {
+            "yt" | "youtube" => return "YouTube Music".into(),
+            SERAFIN => return "Serafin".into(),
+            _ => {}
         }
         self.lock().list.as_ref().and_then(|l| l.as_ref().ok()).and_then(|l| l.iter().find(|s| s.id == src)).map_or_else(|| src.to_string(), |s| s.name.clone())
     }
@@ -447,32 +452,39 @@ impl Sources {
 
     /// Whether the source can do `cap` (playlist_write, image, ...).
     pub fn can(&self, src: &str, cap: &str) -> bool {
+        if src == SERAFIN {
+            return matches!(cap, "playlist_write" | "playlist_describe" | "image");
+        }
         let id = if src == "youtube" { "yt" } else { src };
         self.lock().list.as_ref().and_then(|l| l.as_ref().ok()).is_some_and(|l| l.iter().any(|s| s.id == id && s.enabled && s.caps.iter().any(|c| c == cap)))
     }
 
-    /// A self-hosted server (Jellyfin, Navidrome): its songs and playlists stay on it, and nothing is converted to or from them.
-    pub fn hosted(&self, src: &str) -> bool {
-        self.lock().list.as_ref().and_then(|l| l.as_ref().ok()).is_some_and(|l| l.iter().any(|s| s.id == src && matches!(s.r#type.as_str(), "jellyfin" | "navidrome")))
-    }
-
-    /// What a playlist on `target` can take from `tracks`.
-    pub fn plan(&self, target: &str, tracks: &[crate::data::Track]) -> crate::data::Plan {
+    /// The songs of `tracks` a playlist on `target` can hold: Serafin's own takes any, a service's only that service's.
+    pub fn fits(&self, target: &str, tracks: &[crate::data::Track]) -> Vec<crate::data::Track> {
         fn yt(s: &str) -> &str {
             if s == "youtube" { "yt" } else { s }
         }
-        let mut plan = crate::data::Plan::default();
+        tracks.iter().filter(|t| target == SERAFIN || yt(&t.source) == yt(target)).cloned().collect()
+    }
+
+    /// The services some of `tracks` are from that are off or gone here, and how many each has.
+    pub fn missing(&self, tracks: &[crate::data::Track]) -> Vec<(String, usize)> {
+        let mut out: Vec<(String, usize)> = vec![];
+        if !matches!(self.lock().list, Some(Ok(_))) {
+            return out;
+        }
+        let on = self.enabled_ids();
         for t in tracks {
-            let src = yt(&t.source);
-            if src == yt(target) {
-                plan.songs.push((t.clone(), false));
-            } else if yt(target) == "yt" && src != crate::local::SOURCE && !self.hosted(src) {
-                plan.songs.push((t.clone(), true));
-            } else {
-                plan.refused += 1;
+            let src = if t.source == "youtube" { "yt" } else { t.source.as_str() };
+            if src.is_empty() || src == crate::local::SOURCE || on.iter().any(|o| o == src) {
+                continue;
+            }
+            match out.iter_mut().find(|o| o.0 == src) {
+                Some(o) => o.1 += 1,
+                None => out.push((src.into(), 1)),
             }
         }
-        plan
+        out
     }
 
     /// Ids of the enabled sources: what this device can play, for the other devices to check.
@@ -571,15 +583,9 @@ fn ping(inner: &Mutex<Inner>, ctx: &Context, id: &str, name: &str) {
     ctx.request_repaint();
 }
 
-/// The ids (`youtube` counts as `yt`) name more than one source.
-pub fn mixed<'a>(ids: impl Iterator<Item = &'a str>) -> bool {
-    let mut ids = ids.map(|s| if s == "youtube" { "yt" } else { s });
-    ids.next().is_some_and(|f| ids.any(|s| s != f))
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{home_only, mixed, Health, Inner};
+    use super::{home_only, Health, Inner};
     use serde_json::json;
 
     #[test]
@@ -607,10 +613,20 @@ mod tests {
     }
 
     #[test]
-    fn mixed_sources() {
-        assert!(!mixed([].into_iter()));
-        assert!(!mixed(["yt", "youtube", "yt"].into_iter()));
-        assert!(mixed(["yt", "jellyfin-1"].into_iter()));
-        assert!(!mixed(["jellyfin-1", "jellyfin-1"].into_iter()));
+    fn only_serafins_own_playlists_take_any_song() {
+        let all = ["youtube", "spotify", "local"].map(|s| crate::data::Track { source: s.into(), ..Default::default() });
+        let fits = |on| super::Sources::default().fits(on, &all).iter().map(|t| t.source.clone()).collect::<Vec<_>>().join(" ");
+        assert_eq!((fits("yt").as_str(), fits("spotify").as_str(), fits(super::SERAFIN).as_str()), ("youtube", "spotify", "youtube spotify local"));
+    }
+
+    #[test]
+    fn songs_of_services_that_are_off_are_counted() {
+        let track = |s: &str| crate::data::Track { source: s.into(), ..Default::default() };
+        let tracks = ["youtube", "spotify", "yt", "spotify", "jellyfin-9", crate::local::SOURCE].map(track);
+        let s = super::Sources::default();
+        assert!(s.missing(&tracks).is_empty(), "not before the list is known");
+        let source = |id: &str, enabled| super::Source { id: id.into(), enabled, ..Default::default() };
+        s.lock().list = Some(Ok(vec![source("yt", true), source("spotify", false)]));
+        assert_eq!(s.missing(&tracks), [("spotify".to_string(), 2), ("jellyfin-9".to_string(), 1)]);
     }
 }

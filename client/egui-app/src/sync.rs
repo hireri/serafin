@@ -17,8 +17,13 @@ use std::time::{Duration, Instant, SystemTime};
 use tungstenite::{stream::MaybeTlsStream, Message};
 use x25519_dalek::{PublicKey, StaticSecret};
 
+/// `own::Have`: the last change heard of from each device.
+type Have = std::collections::BTreeMap<String, u64>;
+
 /// Plays per frame, well under the relay's 16 MiB limit even for long track lists.
 const BATCH: usize = 2000;
+/// JSON per frame of playlists, for the same reason.
+const FRAME: usize = 4 << 20;
 /// Largest message accepted after decryption.
 const MAX_PLAIN: u64 = 64 << 20;
 
@@ -45,6 +50,9 @@ struct Cfg {
     /// Share settings with the other devices (`settings_sync`).
     #[serde(default = "yes")]
     settings: bool,
+    /// Edit the same Serafin playlists.
+    #[serde(default = "yes")]
+    playlists: bool,
     /// Share recent search history with the other devices (`search_sync`); opt-in.
     #[serde(default)]
     searches: bool,
@@ -115,7 +123,7 @@ struct Note {
 
 impl Default for Cfg {
     fn default() -> Self {
-        Cfg { secret: None, device: String::new(), history: true, playback: true, settings: true, searches: false, lyrics: true, renamed: true, plays_cleared: 0, linked_at: 0, settings_skipped: Vec::new(), device_name: String::new(), own_key: String::new(), known: Vec::new(), moves: Vec::new() }
+        Cfg { secret: None, device: String::new(), history: true, playback: true, settings: true, playlists: true, searches: false, lyrics: true, renamed: true, plays_cleared: 0, linked_at: 0, settings_skipped: Vec::new(), device_name: String::new(), own_key: String::new(), known: Vec::new(), moves: Vec::new() }
     }
 }
 
@@ -229,7 +237,12 @@ pub(crate) enum Msg {
         /// `Cfg::plays_cleared`, while the sender shares its history.
         #[serde(default)]
         cleared: i64,
+        /// How far the sender has heard of each device's changes to Serafin's playlists; none when it doesn't share them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lists: Option<Have>,
     },
+    /// Changes to Serafin's playlists, for the engine (`own::Delta`).
+    Edits { delta: serde_json::Value },
     /// The listening history up to `at` was cleared.
     PlaysCleared { at: i64 },
     /// The sender's shared settings, each with when it was changed.
@@ -298,6 +311,11 @@ static CFG: Mutex<Option<Cfg>> = Mutex::new(None);
 static INBOX: Mutex<Vec<Msg>> = Mutex::new(Vec::new());
 static OUTBOX: Mutex<Vec<(Instant, Msg)>> = Mutex::new(Vec::new());
 static SOURCES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// Serafin's playlists were changed here, and up to where the others were told of each device's changes.
+static LISTS: AtomicBool = AtomicBool::new(false);
+static TOLD: Mutex<Have> = Mutex::new(Have::new());
+/// Those that changed on another device, for the UI thread.
+static CHANGED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// Whom this device mirrors.
 static ROLE: Mutex<String> = Mutex::new(String::new());
 /// The keepalive: a device that is silent for twice this is offline.
@@ -380,7 +398,7 @@ pub(crate) fn unhex(s: &str) -> Option<Vec<u8>> {
 }
 
 pub(crate) fn seal(key: &[u8; 32], plain: &[u8]) -> Vec<u8> {
-    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
     let _ = gz.write_all(plain);
     let nonce = random::<24>();
     let ct = XChaCha20Poly1305::new(key.into()).encrypt(XNonce::from_slice(&nonce), gz.finish().unwrap_or_default().as_slice()).unwrap_or_default();
@@ -494,6 +512,64 @@ pub fn playback_on() -> bool {
 
 pub fn settings_on() -> bool {
     load().settings
+}
+
+pub fn playlists_on() -> bool {
+    load().playlists
+}
+
+pub fn set_playlists(on: bool) {
+    edit(|c| c.playlists = on);
+    poke();
+}
+
+/// Serafin's playlists were changed here: tell the other devices what.
+pub fn lists_changed() {
+    LISTS.store(true, Ordering::Relaxed);
+    if let Some(p) = &*POKE.lock().unwrap() {
+        let _ = p.notify();
+    }
+}
+
+/// The playlists other devices changed since the last call.
+pub fn take_changed_lists() -> Vec<String> {
+    std::mem::take(&mut *CHANGED.lock().unwrap())
+}
+
+#[derive(Deserialize)]
+struct Mine {
+    me: String,
+    have: Have,
+}
+
+fn my_lists() -> Option<Mine> {
+    backend::get("/own/have").map_err(|e| eprintln!("sync: {e}")).ok().filter(|_| playlists_on())
+}
+
+/// Sends what a device that has `from` lacks of Serafin's playlists.
+fn send_lists(ws: &mut Ws, key: &[u8; 32], from: &Have) -> Result<(), String> {
+    match backend::post_json::<_, Option<serde_json::Value>>("/own/since", from) {
+        Ok(Some(delta)) => pieces(delta, FRAME).into_iter().try_for_each(|delta| send(ws, key, &Msg::Edits { delta })),
+        Ok(None) => Ok(()),
+        Err(e) => Ok(eprintln!("sync: {e}")),
+    }
+}
+
+/// Splits a delta into frames of about `max` bytes. Only the last one says how far they go, so that a part never passes for all of it.
+fn pieces(mut delta: serde_json::Value, max: usize) -> Vec<serde_json::Value> {
+    let lists = delta["lists"].as_object_mut().map(std::mem::take).unwrap_or_default();
+    let mut out = vec![(0, serde_json::Map::new())];
+    for (id, l) in lists {
+        let size = l.to_string().len();
+        if out.last().is_some_and(|o| o.0 > 0 && o.0 + size > max) {
+            out.push((0, serde_json::Map::new()));
+        }
+        let last = out.last_mut().unwrap();
+        last.0 += size;
+        last.1.insert(id, l);
+    }
+    let n = out.len();
+    out.into_iter().enumerate().map(|(i, (_, lists))| serde_json::json!({ "from": delta["from"], "to": if i + 1 < n { &delta["from"] } else { &delta["to"] }, "lists": lists })).collect()
 }
 
 pub fn searches_on() -> bool {
@@ -990,7 +1066,7 @@ pub(crate) fn dial(url: &str) -> Result<tungstenite::WebSocket<MaybeTlsStream<st
 fn hello(ws: &mut Ws, key: &[u8; 32], me: &str, reply: bool) -> Result<(), String> {
     let hist = history_on();
     let have = if hist { local_plays().map(|p| newest(&p, me)).unwrap_or_default() } else { HashMap::new() };
-    send(ws, key, &Msg::Hello { dev: me.into(), have, reply, hist, who: who(), pat: crate::profile::stamp(), sets: settings_on(), srch: searches_on(), cleared: if hist { load().plays_cleared } else { 0 } })
+    send(ws, key, &Msg::Hello { dev: me.into(), have, reply, hist, who: who(), pat: crate::profile::stamp(), sets: settings_on(), srch: searches_on(), cleared: if hist { load().plays_cleared } else { 0 }, lists: my_lists().map(|m| m.have) })
 }
 
 fn worker(gen: u64, secret: String, me: String, poller: &Poller) {
@@ -1031,6 +1107,9 @@ fn session(ws: &mut Ws, key: &[u8; 32], me: &str, gen: u64, poller: &Poller) -> 
     let mut heard = HashSet::new();
     let mut clocks = Clocks::default();
     POKED.store(false, Ordering::Relaxed);
+    // The greeting says how far this device goes, and brings what the others lack to them.
+    LISTS.store(false, Ordering::Relaxed);
+    *TOLD.lock().unwrap() = my_lists().map(|m| m.have).unwrap_or_default();
     if let Err(e) = hello(ws, key, me, false) {
         return e;
     }
@@ -1051,6 +1130,13 @@ fn session(ws: &mut Ws, key: &[u8; 32], me: &str, gen: u64, poller: &Poller) -> 
         }
         if POKED.swap(false, Ordering::Relaxed) {
             hello(ws, key, me, false)?;
+        }
+        if LISTS.swap(false, Ordering::Relaxed) {
+            if let Some(mine) = my_lists() {
+                let told = TOLD.lock().unwrap().clone();
+                send_lists(ws, key, &told)?;
+                *TOLD.lock().unwrap() = mine.have;
+            }
         }
         let mut out = std::mem::take(&mut *OUTBOX.lock().unwrap());
         prune(&mut out, Instant::now());
@@ -1139,7 +1225,7 @@ fn pump(ws: &mut Ws, poller: &Poller, t: Timing, mut turn: impl FnMut(&mut Ws, O
 
 fn handle(ws: &mut Ws, key: &[u8; 32], me: &str, gen: u64, heard: &mut HashSet<String>, clocks: &mut Clocks, m: Msg) -> Result<(), String> {
     match m {
-        Msg::Hello { dev, have, reply, hist, who, pat, sets, srch, cleared } => {
+        Msg::Hello { dev, have, reply, hist, who, pat, sets, srch, cleared, lists } => {
             heard.insert(dev.clone());
             remember(&dev, &who);
             inbox(Msg::Ping { dev, who, at: 0 });
@@ -1152,6 +1238,9 @@ fn handle(ws: &mut Ws, key: &[u8; 32], me: &str, gen: u64, heard: &mut HashSet<S
                         send(ws, key, &Msg::Plays { plays: chunk.to_vec() })?;
                     }
                 }
+            }
+            if let Some(have) = lists.filter(|_| playlists_on()) {
+                send_lists(ws, key, &have)?;
             }
             if pat < crate::profile::stamp() {
                 send(ws, key, &profile_msg())?;
@@ -1174,6 +1263,34 @@ fn handle(ws: &mut Ws, key: &[u8; 32], me: &str, gen: u64, heard: &mut HashSet<S
                 crate::tray::wake();
             }
         }
+        Msg::Edits { delta } if playlists_on() => {
+            #[derive(Deserialize)]
+            struct Merged {
+                changed: Vec<String>,
+                gap: bool,
+            }
+            match backend::post_json::<_, Merged>("/own/merge", &delta) {
+                Ok(m) => {
+                    if !m.changed.is_empty() {
+                        CHANGED.lock().unwrap().extend(m.changed);
+                        crate::tray::wake();
+                    }
+                    if m.gap {
+                        return hello(ws, key, me, false);
+                    }
+                    // Everyone in the room got the same frame, so it needn't be passed on.
+                    if let (Some(mine), Ok(to)) = (my_lists(), Have::deserialize(&delta["to"])) {
+                        let mut told = TOLD.lock().unwrap();
+                        for (dev, at) in to.into_iter().filter(|t| t.0 != mine.me) {
+                            let t = told.entry(dev).or_default();
+                            *t = at.max(*t);
+                        }
+                    }
+                }
+                Err(e) => eprintln!("sync: {e}"),
+            }
+        }
+        Msg::Edits { .. } => {}
         Msg::Settings { set } if settings_on() => crate::settings_sync::receive(set),
         Msg::Settings { .. } => {}
         Msg::Searches { state } if searches_on() => crate::search_sync::receive(state),
@@ -1436,6 +1553,15 @@ mod tests {
         let t0 = std::time::Instant::now();
         goodbye();
         assert!(t0.elapsed() < Duration::from_millis(200));
+    }
+
+    #[test]
+    fn only_the_last_piece_says_how_far_it_goes() {
+        let delta = serde_json::json!({ "from": { "a": 1 }, "to": { "a": 9 }, "lists": { "x": "0123456789", "y": "0123456789", "z": "0" } });
+        let got = pieces(delta.clone(), 15);
+        assert_eq!(got.iter().map(|p| p["to"]["a"].as_u64().unwrap()).collect::<Vec<_>>(), [1, 9]);
+        assert_eq!(got.iter().map(|p| p["lists"].as_object().unwrap().len()).sum::<usize>(), 3);
+        assert_eq!(pieces(delta.clone(), 1000), [delta]);
     }
 
     #[test]

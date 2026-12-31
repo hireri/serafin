@@ -188,6 +188,10 @@ fn playlist_writes_and_image() {
     // Subsonic removes by position: song "a" sits at 0 and 2.
     lists.remove("p1", &ids(&["a"])).unwrap();
     assert_eq!(count(&seen, "songIndexToRemove=0&songIndexToRemove=2"), 1);
+    lists.reorder("p1", &[("c".into(), Some("b".into())), ("b".into(), None)]).unwrap();
+    assert_eq!(count(&seen, "playlistId=p1&songId=a&songId=c&songId=a&songId=b"), 1);
+    lists.describe("p1", "Rainy").unwrap();
+    assert_eq!(count(&seen, "playlistId=p1&comment=Rainy"), 1);
     nd.images().unwrap().set_image(ItemKind::Playlist, "p1", &[7; 40], "image/jpeg").unwrap();
     assert_eq!(count(&seen, "/api/playlist/p1/image"), 1);
     assert_eq!(nd.images().unwrap().set_image(ItemKind::Album, "a1", &[7], "image/png"), Err(Error::Unsupported));

@@ -2311,25 +2311,11 @@ impl App {
     pub fn party_popover(&mut self, ctx: &egui::Context) {
         let liquid = crate::glass::liquid_on();
         let mut open = self.party_open.is_some();
-        if !liquid && !open {
-            return;
-        }
         if open && (self.palette_live() || self.me_menu.is_some() || ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))) {
             self.party_open = None;
             open = false;
         }
-        if !liquid && !open {
-            return;
-        }
         let (t, now) = (self.t, ctx.input(|i| i.time));
-        let k = if let Some(t0) = self.party_open {
-            if reduced_motion() { 1. } else { ease_out((((now - t0) / 0.14) as f32).min(1.)) }
-        } else {
-            0.
-        };
-        if open && k < 1. {
-            ctx.request_repaint();
-        }
         let scr = ctx.content_rect();
         let has_btn = self.party_btn.is_positive() && self.party_btn.is_finite();
         let pad = 14.;
@@ -2347,18 +2333,11 @@ impl App {
             self.party_open = None;
             open = false;
         }
-        let morph = if liquid {
-            let anchor = if has_btn { self.party_btn } else { Rect::from_center_size(pos2(x0 + POP_W * 0.5, full_y), vec2(32., 32.)) };
-            let target = anchored;
-            let m = crate::liquid::popup_morph(ctx, Id::unique("party-pop"), open, anchor, target, 18.);
-            if !open && !m.live {
-                return;
-            }
-            Some(m)
-        } else {
-            None
-        };
-        let non_liquid_rect = Rect::from_min_size(pos2(x0, full_y + 6. * (1. - k)), vec2(POP_W, h));
+        let anchor = if has_btn { self.party_btn } else { Rect::from_center_size(pos2(x0 + POP_W * 0.5, full_y), vec2(32., 32.)) };
+        let m = crate::liquid::popup_morph(ctx, Id::unique("party-pop"), open, anchor, anchored, if liquid { 18. } else { 16. });
+        if !open && !m.live {
+            return;
+        }
         let name = self.party_name();
         let my_pic = self.my_avatar();
         // What peers get: only a picture held here, never a YouTube URL their apps would then fetch from Google.
@@ -2367,10 +2346,9 @@ impl App {
         if open {
             crate::modal::popup(ctx, full_rect);
         }
-        let area_pos = morph.map_or(non_liquid_rect.min, |m| m.rect.min);
-        egui::Area::new(Id::unique("party-pop")).order(egui::Order::Foreground).interactable(open).fixed_pos(area_pos).show(ctx, |ui| {
+        egui::Area::new(Id::unique("party-pop")).order(egui::Order::Foreground).interactable(open).fixed_pos(m.rect.min).show(ctx, |ui| {
             if open {
-                ui.allocate_rect(morph.map_or(non_liquid_rect, |m| m.rect), egui::Sense::click_and_drag());
+                ui.allocate_rect(m.rect, egui::Sense::click_and_drag());
             }
             let mut draw_body = |ui: &mut egui::Ui, box_rect: Rect| {
                 let p = ui.painter().clone();
@@ -2678,7 +2656,7 @@ impl App {
                         let fid = ui.scope_id().with("party-code");
                         p.rect_filled(field, rad(10.), chip_bg);
                         if ui.memory(|m| m.has_focus(fid)) {
-                            p.rect_stroke(field, rad(10.), egui::Stroke::new(2., t.ax), egui::StrokeKind::Inside);
+                            focus_edge(&p, field, rad(10.), &t);
                         }
                         let edit = field.shrink2(vec2(12., 0.));
                         let te = ui.put(edit, egui::TextEdit::singleline(&mut self.party_code).id(fid).frame(egui::Frame::NONE).font(font(13.)).align(Align2::LEFT_CENTER)
@@ -2732,26 +2710,11 @@ impl App {
                     ctx.request_repaint();
                 }
             };
-            if let Some(m) = morph {
-                if h > 0. {
-                    let bg_p = ui.painter().clone().with_clip_rect(scr);
-                    crate::liquid::popover_bg(&bg_p, &t, m.rect, m.radius, m.presence);
-                }
-                if h <= 0. || m.content_alpha > 0.01 {
-                    if h > 0. {
-                        ui.set_clip_rect(m.rect.shrink(1.0).intersect(scr));
-                    }
-                    ui.set_opacity(if h > 0. { m.content_alpha } else { 0. });
-                    crate::liquid::with_on_glass(true, || draw_body(ui, full_rect.translate(m.content_offset)));
-                }
+            if h > 0. {
+                crate::menu::surface(ui, &t, &m, full_rect, Id::unique("party-pop"), draw_body);
             } else {
-                ui.set_opacity(if h > 0. { k } else { 0. });
-                let p = ui.painter().clone().with_clip_rect(scr);
-                shadow(&p, non_liquid_rect, 16., 16, 40, 102);
-                p.rect_filled(non_liquid_rect, rad(16.), t.s2);
-                p.rect_stroke(non_liquid_rect, rad(16.), egui::Stroke::new(1., t.edge()), egui::StrokeKind::Inside);
-                ui.set_clip_rect(scr);
-                draw_body(ui, non_liquid_rect);
+                ui.set_opacity(0.);
+                crate::liquid::with_on_glass(liquid, || draw_body(ui, full_rect));
             }
         });
         if open {

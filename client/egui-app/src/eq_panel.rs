@@ -45,11 +45,8 @@ impl App {
     pub(crate) fn eq_popup(&mut self, ctx: &Context) {
         let liquid = crate::glass::liquid_on();
         let open = self.eq_open.is_some();
-        if !liquid && !open {
-            return;
-        }
         let naming = self.eq_name.is_some();
-        let (t, now) = (self.t, ctx.input(|i| i.time));
+        let t = self.t;
         let scr = ctx.content_rect();
         let simple = self.opts.eq_simple();
         let w = if simple { SIMPLE_W } else { W };
@@ -59,32 +56,19 @@ impl App {
             let close_hit = !naming && ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !full_rect.contains(p) && !self.eq_btn.contains(p)));
             if self.palette_live() || self.ctx_menu.is_some() || close_hit || (!naming && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))) {
                 self.eq_open = None;
-                if !liquid {
-                    return;
-                }
             }
         }
         let open = self.eq_open.is_some();
-        let (panel_rect, radius, presence, content_alpha, content_rect) = if liquid {
-            let anchor = if self.eq_btn.is_positive() {
-                self.eq_btn
-            } else {
-                Rect::from_min_size(pos2(full_rect.max.x - 32., full_rect.min.y - 36.), vec2(32., 32.))
-            };
-            let morph = crate::liquid::popup_morph(ctx, Id::unique("eq-popup"), open, anchor, full_rect, 18.);
-            if !morph.live {
-                return;
-            }
-            (morph.rect, morph.radius, morph.presence, morph.content_alpha, full_rect.translate(morph.content_offset))
+        let anchor = if self.eq_btn.is_positive() {
+            self.eq_btn
         } else {
-            let t0 = self.eq_open.unwrap();
-            let k = if reduced_motion() { 1. } else { ease_out((((now - t0) / 0.14) as f32).min(1.)) };
-            if k < 1. {
-                ctx.request_repaint();
-            }
-            let r = full_rect.translate(vec2(0., 6. * (1. - k)));
-            (r, 18., k, k, r)
+            Rect::from_min_size(pos2(full_rect.max.x - 32., full_rect.min.y - 36.), vec2(32., 32.))
         };
+        let morph = crate::liquid::popup_morph(ctx, Id::unique("eq-popup"), open, anchor, full_rect, 18.);
+        if !morph.live {
+            return;
+        }
+        let (panel_rect, radius, presence, content_alpha, content_rect) = (morph.rect, morph.radius, morph.presence, morph.content_alpha, full_rect.translate(morph.content_offset));
         let mut eq = self.opts.eq;
         let mut tone = self.opts.eq_tone;
         let mut advanced = false;
@@ -103,7 +87,10 @@ impl App {
             .fixed_pos(panel_rect.min)
             .show(ctx, |ui| {
                 ui.allocate_rect(panel_rect, if open { Sense::click_and_drag() } else { Sense::hover() });
+                ui.set_opacity(content_alpha);
+                let slot = ui.painter().add(egui::Shape::Noop);
                 if liquid {
+                    ui.set_opacity(1.);
                     let bg_p = ui.painter().clone().with_clip_rect(scr);
                     crate::liquid::popover_bg(&bg_p, &t, panel_rect, radius, presence);
                     if content_alpha <= 0.01 {
@@ -296,6 +283,9 @@ impl App {
                     p.text(pos2(sx, y), Align2::LEFT_CENTER, "Loudness", font_w(13., Weight::Medium), t.tm);
                     crate::settings::toggle(ui, &t, "eq-loud", r, y, &mut eq.loud);
                 });
+                if !liquid {
+                    crate::menu::fade_whole(ui, slot, &morph, Id::unique("eq-popup"));
+                }
             });
         if open {
             if let Some(i) = picked {

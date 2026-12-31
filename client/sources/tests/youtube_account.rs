@@ -203,6 +203,8 @@ fn add_to_top_and_remove() {
     p.add("PL1", &["b".into(), "c".into()], true).unwrap();
     p.remove("PL1", &["b".into(), "c".into()]).unwrap();
     p.remove("PL1", &["zzz".into()]).unwrap();
+    p.reorder("PL1", &[("c".into(), Some("a".into())), ("a".into(), None)]).unwrap();
+    assert!(p.reorder("PL1", &[("zzz".into(), None)]).is_err());
     let edits: Vec<_> = bodies(&seen, "edit_playlist").into_iter().map(|b| b["actions"].clone()).collect();
     let moved = |e: &str| json!({"action": "ACTION_MOVE_VIDEO_BEFORE", "setVideoId": e, "movedSetVideoIdSuccessor": "A"});
     let added = |v: &str| json!({"action": "ACTION_ADD_VIDEO", "addedVideoId": v, "dedupeOption": "DEDUPE_OPTION_SKIP"});
@@ -211,6 +213,7 @@ fn add_to_top_and_remove() {
         json!([added("b"), added("c")]),
         json!([moved("B"), moved("C")]),
         json!([removed("B", "b"), removed("C", "c")]),
+        json!([moved("C"), {"action": "ACTION_MOVE_VIDEO_BEFORE", "setVideoId": "A"}]),
     ]);
     assert_eq!(bodies(&seen, "browse?")[0], json!({"browseId": "VLPL1"}));
 

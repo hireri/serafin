@@ -240,7 +240,7 @@ pub struct App {
     /// Name being typed in the save-preset dialog.
     pub(crate) eq_name: Option<String>,
     /// Items of the carousel whose "Show all" opened the shelf page, with its subtitle.
-    pub shelf: Option<(String, String, Vec<crate::data::Item>)>,
+    pub shelf: Option<(String, Vec<crate::data::Item>)>,
     pub home_chip: usize,
     pub pl: Player,
     pub volume: f32,
@@ -310,10 +310,26 @@ pub struct App {
     pub(crate) disco: Option<(Arc<Vec<crate::data::Detail>>, std::collections::HashMap<String, Arc<[Track]>>)>,
     /// Songs waiting for a playlist to be picked from the "Add to playlist" menu, and where it opened.
     pub pl_pick: Option<(egui::Pos2, Vec<Track>)>,
-    /// The picker offers only "New playlist…" (from the Library's + or a selection).
-    pub pl_new_only: bool,
-    /// The name prompt for a new or renamed playlist.
-    pub name_ask: Option<NameAsk>,
+    /// What the picker's playlists are narrowed down to, while its search is open.
+    pub pl_find: Option<String>,
+    /// Playlists by when something was last added to them.
+    pub pl_used: Vec<String>,
+    /// Those added to from the open picker, whose order holds until it closes.
+    pub pl_ticked: Vec<String>,
+    /// The name prompt for a new playlist.
+    pub name_ask: Option<crate::playlist::NameAsk>,
+    /// The playlist page being filled or edited, and the one to edit once it has loaded.
+    pub pl_fill: Option<crate::playlist::Fill>,
+    /// The playlist whose songs are being put on another one, which it is not offered itself.
+    pub pl_from: Option<String>,
+    /// The song menu the phone's playlist picker is a page of, to go back to.
+    pub pl_back: Option<(egui::Pos2, crate::menu::Target)>,
+    /// How far a table's rows make room for the edit mode's grip.
+    pub row_in: f32,
+    pub pl_edit: Option<crate::playlist::Edit>,
+    pub pl_edit_ask: Option<String>,
+    /// Songs being dragged to the sidebar.
+    pub pl_carry: Option<crate::playlist::Carry>,
     /// The history-sync or terms dialog that is open.
     pub link: Option<crate::link::Link>,
     /// The playlist (if the user can edit it) whose songs the page is listing, for "Remove from this playlist".
@@ -358,6 +374,7 @@ pub(crate) struct Prefs {
     recents: Vec<String>,
     pin_flipped: Vec<String>,
     lib_played: Vec<String>,
+    pl_used: Vec<String>,
     /// Player modes, kept only while `opts.remember_modes` is on.
     shuffle: bool,
     repeat: u8,
@@ -381,7 +398,7 @@ pub(crate) struct Prefs {
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { onboarded: true, lib_open: true, player_open: true, lib_w: LIB_OPEN, player_w: PLAYER_W, lib_sort: LibSort::Recents, lib_view: LibView::List, view: PlayerView::Art, volume: if cfg!(any(target_os = "android", target_os = "ios")) { 1.0 } else { 0.7 }, opts: Opts::default(), recents: Vec::new(), pin_flipped: Vec::new(), lib_played: Vec::new(), shuffle: false, repeat: 0, guest: String::new(), me: Default::default(), party: None, queue: Vec::new(), queue_cur: 0, queue_from: None, played: Vec::new(), queue_pos: 0., lyr_pick: Default::default(), tone: None }
+        Prefs { onboarded: true, lib_open: true, player_open: true, lib_w: LIB_OPEN, player_w: PLAYER_W, lib_sort: LibSort::Recents, lib_view: LibView::List, view: PlayerView::Art, volume: if cfg!(any(target_os = "android", target_os = "ios")) { 1.0 } else { 0.7 }, opts: Opts::default(), recents: Vec::new(), pin_flipped: Vec::new(), lib_played: Vec::new(), pl_used: Vec::new(), shuffle: false, repeat: 0, guest: String::new(), me: Default::default(), party: None, queue: Vec::new(), queue_cur: 0, queue_from: None, played: Vec::new(), queue_pos: 0., lyr_pick: Default::default(), tone: None }
     }
 }
 
@@ -632,8 +649,17 @@ impl App {
             history_ask: false,
             disco: None,
             pl_pick: None,
-            pl_new_only: false,
+            pl_find: None,
+            pl_used: prefs.pl_used,
+            pl_ticked: vec![],
             name_ask: None,
+            pl_fill: None,
+            pl_from: None,
+            pl_back: None,
+            row_in: 0.,
+            pl_edit: None,
+            pl_edit_ask: None,
+            pl_carry: None,
             link: None,
             pl_ctx: None,
             picked: Default::default(),
@@ -996,17 +1022,14 @@ impl App {
                 None,
                 true,
             );
-            if hot > 0.005 {
-                p.rect_filled(body, rad(pill_h * 0.5), crate::liquid::SurfaceColors::glass_fill(bd.darkness).gamma_multiply(hot * 0.65));
-            }
             if on_search && self.palette.is_none() {
-                p.rect_stroke(body, rad(pill_h * 0.5), egui::Stroke::new(1.75, t.ax.gamma_multiply(0.85)), egui::StrokeKind::Inside);
+                focus_edge(&p, body, rad(pill_h * 0.5), &t);
             }
             bd.ink_theme(&t)
         } else {
             p.rect_filled(pill, rad(16.), t.s2.lerp_to_gamma(t.s3, hot));
             if on_search && self.palette.is_none() {
-                p.rect_stroke(pill, rad(16.), egui::Stroke::new(1.75, t.ax.gamma_multiply(0.85)), egui::StrokeKind::Inside);
+                focus_edge(&p, pill, rad(16.), &t);
             }
             t
         };
@@ -1049,29 +1072,15 @@ impl App {
         }
     }
 
-    /// Account dropdown under the profile button: right-aligned, fades in with a 6px rise. Closes on Esc, an outside press or a pick.
+    /// Account dropdown under the profile button: right-aligned. Closes on Esc, an outside press or a pick.
     fn me_dropdown(&mut self, ctx: &Context) {
         let liquid = crate::glass::liquid_on();
         let mut open = self.me_menu.is_some();
-        if !liquid && !open {
-            return;
-        }
         if open && (self.palette_live() || self.ctx_menu.is_some() || ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))) {
             self.me_menu = None;
             open = false;
         }
-        if !liquid && !open {
-            return;
-        }
-        let (t, now) = (self.t, ctx.input(|i| i.time));
-        let k = if let Some(t0) = self.me_menu {
-            if reduced_motion() { 1. } else { ease_out((((now - t0) / 0.14) as f32).min(1.)) }
-        } else {
-            0.
-        };
-        if open && k < 1. {
-            ctx.request_repaint();
-        }
+        let t = self.t;
         const ITEMS: [(&str, &str); 4] = [("Settings", icon!("mgear")), ("Accounts", icon!("macct")), ("Keyboard shortcuts", icon!("mkeys")), ("Spotify import", icon!("mspot"))];
         let scr = ctx.content_rect();
         let menu_h = 6. + 52. + (ITEMS.len() + 1) as f32 * 35. - 1. + 6.;
@@ -1080,31 +1089,21 @@ impl App {
             self.me_menu = None;
             open = false;
         }
-        let morph = if liquid {
-            let anchor = if self.me_btn.is_positive() { self.me_btn } else { Rect::from_center_size(full_rect.right_top(), vec2(32., 32.)) };
-            let m = crate::liquid::popup_morph(ctx, Id::unique("me-menu"), open, anchor, full_rect, 18.);
-            if !open && !m.live {
-                return;
-            }
-            Some(m)
-        } else {
-            if !open {
-                return;
-            }
-            None
-        };
-        let non_liquid_rect = full_rect.translate(vec2(0., 6. * (1. - k)));
+        let anchor = if self.me_btn.is_positive() { self.me_btn } else { Rect::from_center_size(full_rect.right_top(), vec2(32., 32.)) };
+        let m = crate::liquid::popup_morph(ctx, Id::unique("me-menu"), open, anchor, full_rect, if liquid { 18. } else { 14. });
+        if !open && !m.live {
+            return;
+        }
         let mut picked = None;
         let mut private = self.private.is_some();
         if open {
             crate::modal::popup(ctx, full_rect);
         }
-        let area_pos = morph.map_or(non_liquid_rect.min, |m| m.rect.min);
-        egui::Area::new(Id::unique("me-menu")).order(egui::Order::Foreground).interactable(open).fixed_pos(area_pos).show(ctx, |ui| {
+        egui::Area::new(Id::unique("me-menu")).order(egui::Order::Foreground).interactable(open).fixed_pos(m.rect.min).show(ctx, |ui| {
             if open {
-                ui.allocate_rect(morph.map_or(non_liquid_rect, |m| m.rect), egui::Sense::click_and_drag()); // clicks on the menu must not reach what lies beneath
+                ui.allocate_rect(m.rect, egui::Sense::click_and_drag()); // clicks on the menu must not reach what lies beneath
             }
-            let mut draw_body = |ui: &mut Ui, rect: Rect| {
+            let draw_body = |ui: &mut Ui, rect: Rect| {
                 let p = ui.painter().clone();
                 let on_glass = crate::liquid::is_on_glass();
                 let row_hot = if on_glass { crate::liquid::SurfaceColors::glass_fill(t.dark as u8 as f32) } else { t.s3 };
@@ -1117,7 +1116,7 @@ impl App {
                     let resp = ui.interact(r, ui.scope_id().with(i), sense);
                     if open && resp.hovered() {
                         ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
-                        p.rect_filled(r, rad(if on_glass { 12. } else { 8. }), row_hot);
+                        hover_fill(ui, r, if on_glass { 12. } else { 8. }, &t, row_hot);
                     }
                     icon(ui, ic, pos2(r.min.x + 19., r.center().y), 16., t.tm);
                     trunc(&p, pos2(r.min.x + 36., r.center().y), r.width() - 46., label, font(13.), t.tx);
@@ -1130,23 +1129,7 @@ impl App {
                 trunc(&p, pos2(rect.min.x + 42., y + 17.), rect.width() - 42. - 16. - 48., "Private session", font(13.), t.tx);
                 crate::settings::toggle(ui, &t, "me-private", rect.max.x - 16., y + 17., &mut private);
             };
-            if let Some(m) = morph {
-                let bg_p = ui.painter().clone().with_clip_rect(scr);
-                crate::liquid::popover_bg(&bg_p, &t, m.rect, m.radius, m.presence);
-                if m.content_alpha > 0.01 {
-                    ui.set_clip_rect(m.rect.shrink(1.0).intersect(scr));
-                    ui.set_opacity(m.content_alpha);
-                    crate::liquid::with_on_glass(true, || draw_body(ui, full_rect.translate(m.content_offset)));
-                }
-            } else {
-                ui.set_opacity(k);
-                let p = ui.painter().clone().with_clip_rect(scr);
-                shadow(&p, non_liquid_rect, 14., 16, 40, 102);
-                p.rect_filled(non_liquid_rect, rad(14.), t.s2);
-                p.rect_stroke(non_liquid_rect, rad(14.), egui::Stroke::new(1., t.edge()), egui::StrokeKind::Inside);
-                ui.set_clip_rect(scr);
-                draw_body(ui, non_liquid_rect);
-            }
+            crate::menu::surface(ui, &t, &m, full_rect, Id::unique("me-menu"), draw_body);
         });
         if open && private != self.private.is_some() {
             self.private = private.then(std::time::Instant::now);
@@ -1363,9 +1346,6 @@ impl App {
                 None,
                 true,
             );
-            if h > 0.005 {
-                ui.painter().rect_filled(body, rad(body_rad), crate::liquid::SurfaceColors::glass_fill(bd.darkness).gamma_multiply(h * 0.65 * shown));
-            }
             let nudge = -2. * h;
             let ink = bd.adapt_ink(&t, t.tx).gamma_multiply(shown);
             icon_scaled(ui, icon!("back"), pos2(body.center().x + nudge, body.center().y), 20., pe.scale, ink);
@@ -1461,6 +1441,7 @@ impl App {
     /// Makes `l` the current page and returns the one it replaced.
     fn restore(&mut self, l: Loc) -> Loc {
         let was = self.here();
+        (self.pl_fill, self.pl_edit, self.pl_edit_ask) = (None, None, None);
         if l.route == Route::Settings && self.route != Route::Settings {
             // Refetch the daemon's settings each time the page opens.
             self.settings_fresh();
@@ -1613,19 +1594,6 @@ impl App {
         self.start_radio(ctx, RadioSeed { kind, id: it.id.clone(), title, artist: String::new(), thumbnail, track: None });
     }
 
-    /// Where a radio holding `tracks` would be saved.
-    pub fn radio_target(&self, tracks: &[Track]) -> Option<String> {
-        crate::data::radio_target(tracks, &self.sources.with_cap("playlist_write"), |s| tracks.iter().any(|t| !self.sources.plan(s, std::slice::from_ref(t)).is_empty()))
-    }
-
-    /// Saves the radio page `id` as a real playlist.
-    pub fn save_radio(&mut self, ctx: &Context, id: &str) {
-        let Some(page) = self.data.detail(ctx, "playlists", id).ready() else { return };
-        let Some(source) = self.radio_target(&page.tracks) else { return };
-        let (plan, name, image) = (self.sources.plan(&source, &page.tracks), self.sources.name(&source), self.sources.can(&source, "image"));
-        self.data.save_radio(ctx, id, source, name, plan, image);
-    }
-
     /// Once a radio is saved, its page (also where it sits in the history) becomes the new playlist's.
     fn follow_saved_radio(&mut self) {
         let Some((old, new)) = self.data.saved_radio.lock().unwrap().take() else { return };
@@ -1730,6 +1698,10 @@ impl App {
     }
 
     pub(crate) fn back(&mut self) {
+        // Out of editing a playlist first.
+        if self.pl_edit.take().is_some() {
+            return;
+        }
         if let Some(l) = self.back.pop() {
             let was = self.restore(l);
             self.fwd.push(was);
@@ -1797,56 +1769,6 @@ impl App {
         }
         self.fwd.retain(|l| !dead(l));
         self.data.delete_playlist(ctx, id);
-    }
-
-    /// Prompt for a playlist's name: a new one (holding `tracks`, on `source`) or a rename.
-    pub(crate) fn name_modal(&mut self, ctx: &Context) {
-        use crate::phone::sheet;
-        const ID: &str = "name-playlist";
-        let phone = crate::phone::is_phone();
-        let shown = if phone { crate::modal::kept(ctx, ID, self.name_ask.clone()) } else { self.name_ask.clone() };
-        let Some(mut ask) = shown else { return };
-        let (t, rename) = (&self.t, ask.rename.is_some());
-        let (title, verb) = if rename { ("Rename playlist", "Rename") } else { ("New playlist", "Create") };
-        let (mut go, mut cancel) = (false, false);
-        let mut answer = |a: Option<bool>| match a {
-            Some(true) => go = true,
-            Some(false) => cancel = true,
-            None => {}
-        };
-        let closed = if phone {
-            let (mut open, fresh) = (self.name_ask.is_some(), !sheet::visible(ctx, ID));
-            sheet::sheet(ctx, t, ID, &mut open, |ui| {
-                sheet::title(ui, t, title);
-                let enter = crate::modal::sheet_field(ui, t, &mut ask.text, "Playlist name", fresh);
-                let ok = !ask.text.trim().is_empty();
-                answer(crate::modal::sheet_actions(ui, t, verb, crate::modal::Kind::Primary, ok));
-                answer((ok && enter).then_some(true));
-            });
-            !open
-        } else {
-            crate::modal::show(ctx, t, ID, 340., |c| {
-                c.title(icon!("pl"), title);
-                c.field("name", "", &mut ask.text, "Playlist name");
-                let ok = !ask.text.trim().is_empty();
-                answer(c.actions(verb, crate::modal::Kind::Primary, ok));
-                answer((ok && crate::modal::enter(c.ui.ctx())).then_some(true));
-            })
-        };
-        // Already answered and only sliding away.
-        if self.name_ask.is_none() {
-            return;
-        }
-        if go && !ask.text.trim().is_empty() {
-            match &ask.rename {
-                Some(id) => self.data.rename_playlist(ctx, id, ask.text.trim().into()),
-                None => {
-                    let plan = self.sources.plan(&ask.source, &ask.tracks);
-                    self.data.put_songs(ctx, &ask.source, None, ask.text.trim().into(), plan);
-                }
-            }
-        }
-        self.name_ask = (!(go || cancel || closed)).then_some(ask);
     }
 
     /// An image file dropped on the window becomes the cover of the open cover prompt, else of the page being shown when it can take one.
@@ -1918,6 +1840,7 @@ impl App {
             self.set_output(ctx);
             crate::toast::info("Audio device disconnected, using the default output");
         }
+        crate::undo::tick(self, ctx);
         if let Some((t, on)) = self.pl.like_event.take() {
             if self.private.is_none() {
                 self.scrobbler.love(ctx, &t, on);
@@ -1955,6 +1878,7 @@ impl App {
         self.connect_tick(ctx);
         self.settings_sync_tick(ctx);
         self.search_sync_tick(ctx);
+        self.data.lists_tick(ctx);
         self.lyrics_sync_tick(ctx);
         self.often_tick(ctx);
         self.remote_tick(ctx);
@@ -2188,8 +2112,14 @@ impl App {
         if bare(Key::Space) {
             self.pl.toggle(ctx);
         }
-        if hit(ctrl, Key::Z) {
-            self.pl.undo_last();
+        // With Shift first: matching ignores it when the pattern lacks it.
+        let redo = hit(ctrl | Modifiers::SHIFT, Key::Z) || hit(ctrl, Key::Y);
+        if redo || hit(ctrl, Key::Z) {
+            if self.pl_edit.is_some() && self.route == Route::Album {
+                self.edit_step(redo);
+            } else {
+                crate::undo::step(self, ctx, redo);
+            }
         }
         if hit(ctrl, Key::ArrowRight) {
             self.pl.next(ctx);
@@ -2281,7 +2211,7 @@ impl App {
     pub(crate) fn prefs(&self) -> Prefs {
         let (queue, queue_cur) = if self.opts.restore_queue { self.pl.snapshot() } else { Default::default() };
         let played = if self.opts.restore_queue { self.pl.played_tracks() } else { Vec::new() };
-        Prefs { onboarded: !self.in_setup(), lib_open: self.lib_open || self.narrow.auto[0], player_open: self.player_open || self.narrow.auto[1], lib_w: self.lib_pref, player_w: self.player_pref, lib_sort: self.lib_sort, lib_view: self.lib_view, view: self.view, volume: self.devs.saved_volume.unwrap_or(self.volume), opts: self.opts.clone(), recents: self.recents.clone(), pin_flipped: self.pin_flipped.clone(), lib_played: self.lib_played.clone(), shuffle: self.opts.remember_modes && self.pl.shuffle, repeat: if self.opts.remember_modes { self.pl.repeat } else { 0 }, guest: self.guest.clone(), me: self.me.clone(), party: self.party.saved(), queue, queue_cur, queue_from: self.pl.from.clone(), played, queue_pos: self.pl.pos, lyr_pick: self.pl.lyr_pick.clone(), tone: self.art_tone.flatten() }
+        Prefs { onboarded: !self.in_setup(), lib_open: self.lib_open || self.narrow.auto[0], player_open: self.player_open || self.narrow.auto[1], lib_w: self.lib_pref, player_w: self.player_pref, lib_sort: self.lib_sort, lib_view: self.lib_view, view: self.view, volume: self.devs.saved_volume.unwrap_or(self.volume), opts: self.opts.clone(), recents: self.recents.clone(), pin_flipped: self.pin_flipped.clone(), lib_played: self.lib_played.clone(), pl_used: self.pl_used.clone(), shuffle: self.opts.remember_modes && self.pl.shuffle, repeat: if self.opts.remember_modes { self.pl.repeat } else { 0 }, guest: self.guest.clone(), me: self.me.clone(), party: self.party.saved(), queue, queue_cur, queue_from: self.pl.from.clone(), played, queue_pos: self.pl.pos, lyr_pick: self.pl.lyr_pick.clone(), tone: self.art_tone.flatten() }
     }
 }
 
@@ -2406,7 +2336,7 @@ impl eframe::App for App {
             self.set_immersive(&ctx, false);
         }
         let im_t = crate::gfx::tween(&ctx, egui::Id::unique("immersive"), self.im.on as u8 as f32, if reduced_motion() { 0. } else { 0.3 }, ease_out);
-        let bar_t = crate::gfx::tween(&ctx, egui::Id::NULL.with("remote-bar"), (self.devices_shown() && self.pl.remote.is_some()) as u8 as f32, if reduced_motion() { 0. } else { 0.2 }, ease_out);
+        let bar_t = crate::gfx::tween(&ctx, egui::Id::NULL.with("remote-bar"), (self.devices_shown() && self.pl.remote.is_some() && !self.im.on) as u8 as f32, if reduced_motion() { 0. } else { 0.2 }, ease_out);
         let mirror = self.mirror_of();
         let unbarred = full;
         let full = if bar_t > 0. { crate::remote::remote_bar(ui, &t, &mut self.devs, mirror, full, bar_t) } else { full };
@@ -2428,8 +2358,10 @@ impl eframe::App for App {
         let sliver = lerp(10.0..=PEEK_W + 10.0, has_t);
         let liquid = crate::glass::liquid_on();
         let rail_pad = if liquid { 10. } else { 0. };
+        // On glass the tab floats at the edge, and the page ends before it.
+        let tab = 44. * has_t;
         // Squeeze to fit without overwriting the widths the user dragged to.
-        let beside = lerp(if liquid { 0.0 } else { sliver }..=self.player_pref, pl_t);
+        let beside = lerp(if liquid { tab } else { sliver }..=self.player_pref, pl_t);
         let lib_max = LIB_MAX.min(full.width() - beside - MAIN_MIN - rail_pad).max(LIB_MIN);
         self.lib_w = self.lib_pref.clamp(LIB_MIN, lib_max);
         let lw = lerp(LIB_SHUT..=self.lib_w, lib_t);
@@ -2451,7 +2383,7 @@ impl eframe::App for App {
             Rect::from_min_size(pos2(body.max.x - self.player_w + (1. - pl_t) * (self.player_w - sliver), pl_top), vec2(self.player_w, (full.max.y - pl_top).max(0.)))
         };
         let page_r = if liquid {
-            Rect::from_min_max(pos2(lib_r.max.x, full.min.y), pos2(pl_r.min.x, full.max.y))
+            Rect::from_min_max(pos2(lib_r.max.x, full.min.y), pos2(pl_r.min.x - tab * (1. - pl_t), full.max.y))
         } else {
             Rect::from_min_max(pos2(lib_r.max.x, body.min.y), pos2(pl_r.min.x, body.max.y - 10.))
         };
@@ -2554,6 +2486,8 @@ impl eframe::App for App {
         self.clear_modal(&ctx);
         self.history_modal(&ctx);
         self.playlist_picker(&ctx);
+        self.carry(&ctx);
+        self.add_songs(&ctx);
         self.name_modal(&ctx);
         self.link_modal(&ctx);
         self.settings_window(&ctx);
@@ -2607,16 +2541,6 @@ fn window_grips(ui: &Ui) {
         }
     }
 }
-
-/// A new or renamed playlist waiting for its name. `rename` is the playlist's id when renaming.
-#[derive(Clone, Default)]
-pub struct NameAsk {
-    pub rename: Option<String>,
-    pub source: String,
-    pub tracks: Vec<Track>,
-    pub text: String,
-}
-
 
 #[cfg(test)]
 mod tests {

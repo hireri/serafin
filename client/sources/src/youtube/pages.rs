@@ -632,6 +632,7 @@ fn playlist(yt: &YouTube, id: &str) -> Result<Page> {
             ..Default::default()
         },
         tracks,
+        description: find(header, "musicDescriptionShelfRenderer").and_then(|d| text(&d["description"])),
         ..Default::default()
     })
 }

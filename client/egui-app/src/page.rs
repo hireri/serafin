@@ -46,16 +46,22 @@ pub struct Look {
     pub album: bool,
 }
 
+/// How much further than its row the band behind it reaches at the right, so that a round button at the row's end has as much
+/// of it on that side as above and below. The icons stay in line with those over the list.
+pub(crate) const BAND_OUT: f32 = 7.;
+/// What editing moves the songs aside by, for the grip.
+pub(crate) const GRIP_W: f32 = 24.;
+
 /// Where things sit in a song row: title and album (x, width), then the right-hand controls (centres, but the time's right edge).
-struct Cells {
-    title: (f32, f32),
-    album: Option<(f32, f32)>,
-    star: f32,
-    dur: f32,
-    more: f32,
+pub(crate) struct Cells {
+    pub title: (f32, f32),
+    pub album: Option<(f32, f32)>,
+    pub star: f32,
+    pub dur: f32,
+    pub more: f32,
 }
 
-fn cells(row: Rect, look: Look) -> Cells {
+pub(crate) fn cells(row: Rect, look: Look) -> Cells {
     let more = row.max.x - 20.;
     let dur = more - 26.;
     let star = dur - 72.;
@@ -82,12 +88,16 @@ struct Find {
 /// What the pointer did in a batch of rows, applied once drawing is done.
 #[derive(Default)]
 pub struct Acts {
+    /// The services among the rows' that are off here.
+    off: Vec<String>,
     clicked: Option<usize>,
     play: Option<usize>,
     menu: Option<(egui::Pos2, usize)>,
     artist: Option<String>,
     playing: bool,
     like: Option<usize>,
+    /// The row a drag began on.
+    drag: Option<usize>,
     /// Rows of the page's own song table, the only ones that can be picked.
     table: bool,
 }
@@ -100,6 +110,7 @@ impl Acts {
         self.menu = self.menu.take().or(o.menu);
         self.artist = self.artist.take().or(o.artist);
         self.like = self.like.or(o.like);
+        self.drag = self.drag.or(o.drag);
         self.playing |= o.playing;
         self.table |= o.table;
     }
@@ -139,17 +150,26 @@ pub fn spinner(p: &Painter, center: egui::Pos2, r: f32, time: f32, col: Color32)
     p.circle_filled(center, r * 0.2, col.gamma_multiply(0.8 + 0.2 * (time * 4.5).sin()));
 }
 
-/// Where a busy icon is in its turn, 0..1, `dt` seconds on: it goes round while `busy`, then finishes the turn it is in.
-fn turned(at: f32, busy: bool, dt: f32) -> f32 {
-    if !busy && at == 0. {
-        return 0.;
+/// A turning icon `dt` seconds on, as (turns, speed, where it stops): it winds up to an even pace while `busy`, then rolls
+/// out to the end of a turn, a hair past it and back.
+fn turned((at, v, to): (f32, f32, f32), busy: bool, dt: f32) -> (f32, f32, f32) {
+    const PACE: f32 = 1.15;
+    if busy {
+        let v = v + (PACE - v) * (1. - (-dt / 0.18).exp());
+        return ((at + v * dt).fract(), v, 0.);
     }
-    let next = at + dt / 0.9;
-    match (next < 1., busy) {
-        (true, _) => next,
-        (false, true) => next.fract(),
-        (false, false) => 0.,
+    if at == 0. && v == 0. {
+        return (0., 0., 0.);
     }
+    // Chosen once, as it starts to stop: the end of this turn, or of the next with too little left to lose its speed in.
+    let to = if to > 0. { to } else if at + v * 0.16 > 1. { 2. } else { 1. };
+    let (k, c) = (70., 13.);
+    let (mut x, mut s) = (at, v);
+    for _ in 0..4 {
+        s += (k * (to - x) - c * s) * dt / 4.;
+        x += s * dt / 4.;
+    }
+    if (to - x).abs() < 0.002 && s.abs() < 0.03 { (0., 0., 0.) } else { (x, s, to) }
 }
 
 /// An icon that turns while `busy` (dimmed instead with reduced motion). `key` tells one page's from another's; `base` and
@@ -159,10 +179,11 @@ pub(crate) fn turning_icon(ui: &egui::Ui, key: &str, uri: &'static str, center: 
     let Ok(egui::load::TexturePoll::Ready { texture }) = egui::Image::new(uri).fit_to_exact_size(load).load_for_size(ui.ctx(), load) else { return };
     let id = egui::Id::unique(("turn", key));
     let still = crate::gfx::reduced_motion();
-    let was: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(0.);
-    let at = if still { 0. } else { turned(was, busy, ui.input(|i| i.stable_dt).min(0.05)) };
-    ui.data_mut(|d| d.insert_temp(id, at));
-    if at != 0. || (busy && !still) {
+    let was: (f32, f32, f32) = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+    let now = if still { (0., 0., 0.) } else { turned(was, busy, ui.input(|i| i.stable_dt).min(0.05)) };
+    let at = now.0;
+    ui.data_mut(|d| d.insert_temp(id, now));
+    if now != (0., 0., 0.) || (busy && !still) {
         ui.ctx().request_repaint();
     }
     let mut mesh = egui::Mesh::with_texture(texture.id);
@@ -404,7 +425,7 @@ impl App {
         let shelf = self.sel.as_ref().map(|s| s.1.clone()).unwrap_or_default();
         let (title, sub) = match r {
             Route::Home => ("Home", ""),
-            Route::Shelf => (shelf.as_str(), self.shelf.as_ref().filter(|s| s.0 == shelf).map_or("", |s| s.1.as_str())),
+            Route::Shelf => (shelf.as_str(), ""),
             Route::Local => ("Local Music", ""),
             Route::Album => ("Album", ""),
             Route::Artist => ("Artist", ""),
@@ -549,11 +570,11 @@ impl App {
         // The page's light, under the list too. A banner has it come up from where the picture starts to dissolve.
         let liquid_bleed = crate::glass::liquid_on() && !crate::phone::is_phone();
         if let Some(bed) = ui.ctx().data(|d| d.get_temp(light_bed())).filter(|_| liquid_bleed || self.opts.viz_ambient) {
-            let area = if liquid_bleed { ui.ctx().content_rect() } else { card };
             let top = card.min.y - off + banner.as_ref().map_or(0., |_| banner_h(ui.ctx()) * 0.42);
             let url = banner.as_deref().or(cover_url).or_else(|| tracks.first().and_then(|t| t.thumbnail.as_deref()));
             // The last page's light stays until a page still loading knows what lights it.
             let last = self.loading.as_ref().is_some_and(|l| l.1 == ui.ctx().cumulative_pass_nr()).then(|| self.g.lit_by()).flatten();
+            let area = if liquid_bleed { ui.ctx().content_rect() } else { card };
             self.page_light(ui, Some(bed), area, top, url.or(last.as_deref()));
         }
 
@@ -695,11 +716,19 @@ impl App {
         match self.viewer.as_mut().filter(|v| Some(v.url.as_str()) == cover_url) {
             Some(v) => (v.from, v.radius) = (art, ar),
             None => {
-                shadow(&p, art, ar, 12, 36, 77);
-                self.thumb_l(ui, cover_url, art, ar, false, badge);
+                if let Some(it) = page_item.as_ref().filter(|i| cover_url.is_none() && badge.is_none() && i.r#type == "playlist" && self.can_image(i)) {
+                    self.no_cover(ui, art, ar, &it.id);
+                } else {
+                    shadow(&p, art, ar, 12, 36, 77);
+                    self.thumb_l(ui, cover_url, art, ar, false, badge);
+                }
             }
         }
-        if let Some(url) = cover_url.filter(|u| matches!(self.route, Route::Album | Route::Artist) && cover_aspect(ui.ctx(), u, art.size()).is_some()) {
+        let edit = page_item.as_ref().is_some_and(|i| self.editing(&i.id));
+        let ek = page_item.as_ref().filter(|i| i.r#type == "playlist").map_or(0., |i| self.edit_k(ui.ctx(), &i.id));
+        if edit && cover_url.is_some() {
+            self.edit_cover(ui, art, ar);
+        } else if let Some(url) = cover_url.filter(|u| matches!(self.route, Route::Album | Route::Artist) && cover_aspect(ui.ctx(), u, art.size()).is_some()) {
             let hit = press(ui, "hero-art", art);
             if hit.clicked() {
                 self.open_viewer(ui.ctx(), url, title, art, ar);
@@ -715,16 +744,42 @@ impl App {
         const PLAY_H: f32 = 42.;
         let ay = art.max.y - PLAY_H;
         let by_y = ay - 20. - 12.;
-        let g = wrapped(&p, title, font_w((cw * 0.048).clamp(28., 46.), Weight::Bold), t.tx, mw, 2);
+        let title_f = font_w((cw * 0.048).clamp(28., 46.), Weight::Bold);
+        let g = if edit { p.layout(self.draft(false).to_owned(), title_f.clone(), t.tx, mw) } else { wrapped(&p, title, title_f.clone(), t.tx, mw, 2) };
         let title_b = if by.is_empty() && sub.is_empty() { ay - 16. } else { by_y - 19. };
-        p.galley(pos2(mx, title_b - g.size().y), g, t.tx);
+        // The user's own words about a playlist, where they fit beside the cover.
+        let about = page_item.as_ref().filter(|i| i.r#type == "playlist").and_then(|i| self.data.detail(ui.ctx(), "playlists", &i.id).ready()?.about());
+        let describe = edit && page_item.as_ref().is_some_and(|i| self.sources.can(i.source.as_deref().unwrap_or("yt"), "playlist_describe"));
+        // Editing, the title makes room for the description's field under it, and goes back after.
+        let can_about = page_item.as_ref().is_some_and(|i| i.r#type == "playlist" && self.owns(i) && self.sources.can(i.source.as_deref().unwrap_or("yt"), "playlist_describe"));
+        let about = about.filter(|_| title_b - 26. - g.size().y > art.min.y - 12.);
+        let words = if edit { self.draft(true).to_owned() } else { about.clone().unwrap_or_default() };
+        let about_h = p.layout(if words.is_empty() { "A".into() } else { words }, font(14.), t.tm, mw).size().y;
+        let up = egui::lerp(if about.is_some() { 28. } else { 0. }..=if can_about { 23. + about_h } else if about.is_some() { 28. } else { 0. }, ek);
+        if describe {
+            self.edit_text(ui, true, Rect::from_min_size(pos2(mx, title_b - egui::lerp(1.5..=4., ek) - about_h), vec2(mw, about_h)), font(14.), t.tm);
+        } else {
+            if can_about {
+                crate::playlist::field_left(ui, &t, Rect::from_min_size(pos2(mx, title_b - egui::lerp(1.5..=4., ek) - about_h), vec2(mw, about_h)), true, ek);
+            }
+            if let Some(a) = &about {
+                trunc(&p, pos2(mx, title_b - 10.), mw, a, font(14.), t.tm);
+            }
+        }
+        let title_b = title_b - up;
+        let at = pos2(mx, title_b - g.size().y);
+        if edit {
+            self.edit_text(ui, false, Rect::from_min_size(at, vec2(mw, g.size().y)), title_f, t.tx);
+        } else {
+            crate::playlist::field_left(ui, &t, Rect::from_min_size(at, vec2(mw, g.size().y)), false, ek);
+            p.galley(at, g, t.tx);
+        }
 
-        // Metadata row: source mark + artist avatar + clickable artist link + · + sub.
+        // Metadata row: artist avatar + clickable artist link + · + sub.
         let line = credit_line(by);
         let name = Some(line.as_str()).filter(|_| !by.is_empty());
         let aid = by.first().and_then(|c| c.1.as_deref());
-        let one = tracks.first().filter(|f| tracks.iter().all(|t| t.source == f.source)).map(|f| f.source.as_str()).or(page_item.as_ref().and_then(|i| i.source.as_deref()).filter(|_| tracks.is_empty()));
-        let mut x = mx + self.source_mark(ui, one, mx, by_y, t.tm);
+        let mut x = mx;
         if let Some(n) = name {
             let nf = font_w(14., Weight::Semi);
             let ax0 = x;
@@ -751,30 +806,41 @@ impl App {
         }
         trunc(&p, pos2(x, by_y), (right - x).max(0.), sub, font(13.5), t.tm);
 
+        if edit {
+            return self.edit_actions(ui, mx, ay, PLAY_H);
+        }
+        // Coming back in after editing.
+        if ek > 0. {
+            ui.set_opacity(1. - ek);
+        }
+        let p = ui.painter().clone();
         // Play is the one filled button; everything else is an icon that says what it does when pointed at.
         let ours = self.page_playing(ui.ctx(), tracks);
-        let (word, ic) = if ours && self.pl.playing { ("Pause", icon!("pause")) } else { ("Play", icon!("play")) };
+        let own = page_item.as_ref().filter(|i| i.r#type == "playlist" && self.owns(i)).map(|i| i.id.clone());
+        // An empty one has nothing to play, only songs to be found.
+        let fill = own.as_ref().filter(|_| tracks.is_empty());
+        let (word, ic) = if fill.is_some() { ("Add songs", icon!("plus")) } else if ours && self.pl.playing { ("Pause", icon!("pause")) } else { ("Play", icon!("play")) };
         let play = Rect::from_min_size(pos2(mx, ay), vec2(text_w(&p, word, font_w(14., Weight::Semi)) + 58., PLAY_H));
         let r = press(ui, "play", play);
         p.rect_filled(play, rad(PLAY_H / 2.), if r.is_pointer_button_down_on() { t.ax.gamma_multiply(0.85) } else if r.hovered() { t.ax.lerp_to_gamma(t.tx, 0.12) } else { t.ax });
         icon(ui, ic, pos2(play.min.x + 25., play.center().y), 18., t.on_ax);
         p.text(pos2(play.min.x + 39., play.center().y), Align2::LEFT_CENTER, word, font_w(14., Weight::Semi), t.on_ax);
-        if r.clicked() {
+        if let (true, Some(id)) = (r.clicked(), fill) {
+            self.find_songs(id, play);
+        } else if r.clicked() {
             self.play_page(ui.ctx(), tracks, ours);
         }
         let is = |k: &[&str]| page_item.as_ref().is_some_and(|i| k.contains(&i.r#type.as_str()));
-        let mut acts: Vec<(&str, &'static str, &str, bool)> = vec![("shuffle", icon!("shuf"), "Shuffle", false)];
+        let mut acts: Vec<(&str, &'static str, &str, bool)> = if fill.is_some() { vec![] } else { vec![("shuffle", icon!("shuf"), "Shuffle", false)] };
         // A radio page's own buttons, once it has songs.
         let radio = page_item.as_ref().map(|i| i.id.as_str()).filter(|id| crate::data::is_radio(id));
-        let target = radio.and_then(|_| self.radio_target(tracks));
-        let save_tip = target.as_ref().map_or_else(|| "Sign in to a service that can keep playlists".into(), |s| format!("Save to {}", self.sources.name(s)));
         let refreshing = radio.is_some_and(|id| self.data.refreshing_radio(id));
         let saving = radio.is_some_and(|id| self.data.saving_radio(id));
         if radio.is_some() && !tracks.is_empty() {
-            acts.push(("keep", icon!("msave"), &save_tip, false));
+            acts.push(("keep", icon!("msave"), "Save as a playlist", false));
             acts.push(("refresh", icon!("refresh"), if refreshing { "Refreshing…" } else { "Refresh" }, false));
         }
-        if radio.is_none() && is(&["album", "artist", "playlist"]) && !self.sources.with_cap("radio").is_empty() {
+        if radio.is_none() && fill.is_none() && is(&["album", "artist", "playlist"]) && !self.sources.with_cap("radio").is_empty() {
             acts.push(("radio", icon!("radio"), "Go to radio", false));
         }
         if self.route == Route::Artist {
@@ -796,6 +862,9 @@ impl App {
             let all = tracks.iter().filter(|t| crate::downloads::can(t)).all(crate::downloads::has);
             acts.push(("download", if all { icon!("check") } else { icon!("imp") }, if all { "Remove downloads" } else { "Download" }, all));
         }
+        if own.is_some() {
+            acts.push(("edit", icon!("pencil"), "Edit", false));
+        }
         const B: f32 = 38.;
         let mut x = play.max.x + 8.;
         let more_w = if page_item.is_some() { B + 2. } else { 0. };
@@ -805,10 +874,10 @@ impl App {
                 break;
             }
             let c = pos2(x + B / 2., ay + PLAY_H / 2.);
-            let ink = if on { t.ax } else if key == "keep" && target.is_none() { t.tf } else { t.tm };
+            let ink = if on { t.ax } else { t.tm };
             // These two draw their own picture, for while they are busy.
-            let own = key == "refresh" || (key == "keep" && saving);
-            let hit = icon_button(ui, &t, ("page", key), c, B, ic, 19., if own { Color32::TRANSPARENT } else { ink });
+            let busy = key == "refresh" || (key == "keep" && saving);
+            let hit = icon_button(ui, &t, ("page", key), c, B, ic, 19., if busy { Color32::TRANSPARENT } else { ink });
             match key {
                 "refresh" => turning_icon(ui, radio.unwrap_or(""), ic, c, 19., 1., ink, refreshing),
                 "keep" if saving => spinner(ui.painter(), c, 9., ui.input(|i| i.time) as f32, ink),
@@ -832,7 +901,7 @@ impl App {
                 }
                 ("keep", _) if !saving => {
                     if let Some(id) = radio {
-                        self.save_radio(ui.ctx(), id);
+                        self.data.save_radio(ui.ctx(), id);
                     }
                 }
                 ("refresh", _) => {
@@ -846,6 +915,11 @@ impl App {
                     }
                 }
                 ("save", Some((kind, id, saved))) => self.data.save(ui.ctx(), kind, id, !saved),
+                ("edit", _) => {
+                    if let Some(it) = page_item {
+                        self.edit_page(&it.id);
+                    }
+                }
                 ("export", _) => self.data.export_spotify(ui.ctx(), title, tracks),
                 _ => crate::downloads::toggle_all(tracks),
             }
@@ -877,6 +951,11 @@ impl App {
         let cy = bar.center().y;
         let ay = cy - 16.;
 
+        if page_item.as_ref().is_some_and(|i| self.editing(&i.id)) {
+            let l = bar.max.x - 22. - 76. - 94.;
+            trunc(&p, pos2(bar.min.x + 22., cy), l - bar.min.x - 40., self.draft(false), font_w(14.5, Weight::Bold), t.tx);
+            return self.edit_bar(ui, l, bar.max.x - 22., cy);
+        }
         // Right-side compact controls (32px tall): Play pill, Shuffle, More, and playlist find_box.
         let ours = self.page_playing(ui.ctx(), tracks);
         let (word, ic) = if ours && self.pl.playing { ("Pause", icon!("pause")) } else { ("Play", icon!("play")) };
@@ -978,6 +1057,9 @@ impl App {
         }
         let find_id = self.find_id();
         let find: Find = ui.ctx().data(|d| d.get_temp(find_id)).unwrap_or_default();
+        // A playlist being edited shows all its songs in its own order.
+        let edit = self.sel.as_ref().is_some_and(|s| self.editing(&s.1));
+        let (sort, find) = if edit { (None, Find::default()) } else { (sort, find) };
         let query = find.query.as_str();
         // Filtered and sorted rows are kept until the songs (address, length, ids and playability), the query or the sort change.
         let shown = (sort.is_some() || !query.trim().is_empty()).then(|| {
@@ -1003,17 +1085,23 @@ impl App {
         let chips_id = egui::Id::unique("offline-chips");
         let (labels, cur_chip): (Vec<String>, usize) = if offline { ui.ctx().data(|d| d.get_temp(chips_id)).unwrap_or_default() } else { Default::default() };
         let chips_h = if labels.len() > 2 { CHIPS_H } else { 0. };
-        let strip = if offline { STRIP_H + chips_h } else { 0. };
+        let needs = if matches!(self.sel.as_ref(), Some(s) if s.0 == "playlists" && self.route == Route::Album) { self.sources.missing(tracks) } else { vec![] };
+        let strip = if offline { STRIP_H + chips_h } else { needs.len() as f32 * crate::playlist::NEEDS_H };
         // An album's songs fill a wide page in two columns, read down the first and then the second; discs keep to one.
         let cols = if !covers && breaks.is_empty() && n > 3 && tr - tl >= TWO_COLS + 20. { 2 } else { 1 };
         let lines = n.div_ceil(cols);
         let hero_h = self.hero_box(ui.ctx(), card).0;
         let inset = self.page_top_inset();
+        // The user's own playlist has the way to add to it beside its search; an empty one has that as its big button.
+        let own = self.sel.as_ref().filter(|s| s.0 == "playlists" && self.route == Route::Album).map(|s| s.1.clone());
+        let ek = own.as_ref().map_or(0., |id| self.edit_k(ui.ctx(), id));
+        self.row_in = GRIP_W * ek;
+        let own = own.filter(|_| all > 0).filter(|id| self.data.detail(ui.ctx(), "playlists", id).ready().is_some_and(|d| self.owns(&d.item)));
         // A lone song has nothing to sort or search.
-        let head_h = if all > 1 { HEAD } else { 28. };
+        let head_h = if all > 1 || own.is_some() { HEAD } else { 28. };
         let base = hero_h + strip + head_h;
         let sa = ScrollArea::vertical().id_salt(("tracks", self.route, &self.sel)).auto_shrink(false).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
-        let sa = match crate::gfx::page_bar_set(&lui) {
+        let sa = match crate::gfx::page_bar_set(&lui).or_else(|| if edit { self.edit_scroll(ui.ctx(), Rect::from_min_max(pos2(card.min.x, card.min.y + inset + HERO_MIN), pos2(card.max.x, card.max.y - if self.player_open { 0. } else { 70. }))) } else { None }) {
             Some(o) => sa.vertical_scroll_offset(o),
             None => sa,
         };
@@ -1033,8 +1121,36 @@ impl App {
                 }
             }
             let (_, head) = ui.allocate_space(vec2(list.width(), head_h));
-            if all > 1 {
-                self.sort_strip(ui, Rect::from_min_size(pos2(tl + 10., head.min.y + 28.), vec2(tr - tl - 20., 36.)), sort_id, sort, vp.min.y <= hero_h - inset);
+            let bar = Rect::from_min_size(pos2(tl + 10., head.min.y + 28.), vec2(tr - tl - 20., 36.));
+            let mut right = bar.max.x + 8.;
+            if all > 1 && !edit {
+                right = self.sort_strip(ui, bar, sort_id, sort, vp.min.y <= hero_h - inset) - 4.;
+            }
+            if let Some(id) = own.as_ref().filter(|_| !edit) {
+                let r = Rect::from_center_size(pos2(right - 18., bar.center().y), vec2(36., 36.));
+                let hit = icon_button(ui, &self.t, "pl-add", r.center(), 36., icon!("plus"), 19., if self.finding(id) { self.t.tx } else { self.t.tm });
+                if !self.finding(id) {
+                    crate::tip::tip(&hit, &self.t, "Add songs", false);
+                }
+                if hit.clicked() {
+                    self.find_songs(id, r);
+                }
+            }
+            self.needs(ui, (tl + 10., tr - 10.), &needs);
+            if edit {
+                if n > 1 {
+                    trunc(ui.painter(), pos2(tl + 10., head.min.y + 46.), tr - tl - 20., "Drag songs to reorder, click to select", font(13.5), self.t.tm.gamma_multiply(ek));
+                }
+                self.edit_rows(ui, (tl, tr), rh);
+                if ek < 1. {
+                    if let Some((kind, id)) = self.sel.clone() {
+                        if let Some(p) = self.data.detail(ui.ctx(), kind, &id).ready() {
+                            self.suggested(ui, (tl, tr), self.cover_row_h(), kind, &id, &p);
+                        }
+                    }
+                }
+                ui.add_space(crate::gfx::MINI_GUTTER);
+                return Acts::default();
             }
             // Rows are virtualized by hand (not `show_rows`) so the footer can follow the last one.
             // Dividers make rows later than the first disc sit lower, so the range errs wide: starting as if all of them were above, ending as if none were.
@@ -1082,12 +1198,15 @@ impl App {
             ui.add_space(crate::gfx::MINI_GUTTER);
             acts
         });
+        if edit {
+            self.edit_scrolled(out.state.clamped_offset().y);
+        }
         self.page_scroll_fades(&lui, &out);
         crate::gfx::page_bar(&lui, out.id, &out, card.min.y + (hero_h - out.state.clamped_offset().y).max(inset + HERO_MIN), self.t.tf);
         self.apply_acts(ui, tracks, out.inner, look);
         self.table_keys(ui, tracks);
         // A new query starts from the first match, not from wherever the full list was scrolled to.
-        if find.query != find.seen {
+        if !edit && find.query != find.seen {
             if out.state.clamped_offset().y > hero_h - inset - HERO_MIN {
                 ui.ctx().data_mut(|d| d.insert_temp(lui.scope_id().with("page-bar-set"), hero_h - inset - HERO_MIN));
                 ui.ctx().request_repaint();
@@ -1101,30 +1220,45 @@ impl App {
     /// only asked for once the end of the list is near, and are never part of what the page plays.
     pub(crate) fn suggested(&mut self, ui: &mut egui::Ui, (l, r): (f32, f32), rh: f32, kind: &str, id: &str, page: &crate::data::Detail) {
         const AHEAD: f32 = 600.;
-        if kind != "playlists" || !page.item.editable || page.tracks.is_empty() || crate::live::is_liked_list(id) || crate::data::is_radio(id) || ui.cursor().min.y > ui.clip_rect().max.y + AHEAD {
+        if kind != "playlists" || page.tracks.is_empty() || !self.owns(&page.item) || ui.cursor().min.y > ui.clip_rect().max.y + AHEAD {
             return;
         }
         let pool = self.data.suggestions(ui.ctx(), id, &page.tracks);
-        let Some(found) = pool.ready() else { return };
+        let shows = egui::Id::unique(("suggest-in", id));
+        let Some(found) = pool.ready() else {
+            ui.ctx().calm_bool_ease(shows, false, 0., ease_out);
+            return;
+        };
         // Only what the playlist's own provider holds, so that adding is instant.
         let src = page.item.source.as_deref().unwrap_or("yt");
-        let shown: Vec<Track> = crate::data::fit(&found, &page.tracks).into_iter().filter(|t| !self.sources.plan(src, std::slice::from_ref(t)).songs.iter().all(|s| s.1)).take(crate::data::SUGGESTED).collect();
+        // Side by side where there is room, read down the first column and then the next, as an album is.
+        const GAP: f32 = 44.;
+        let cols = if crate::phone::is_phone() { ((r - l + GAP) / (340. + GAP)) as usize } else { ((r - l + GAP) / (380. + GAP)) as usize }.clamp(1, 3);
+        let shown: Vec<Track> = crate::data::fit(&found, &page.tracks).into_iter().filter(|t| !self.sources.fits(src, std::slice::from_ref(t)).is_empty()).take(if cols == 3 { crate::data::SUGGESTED + 2 } else { crate::data::SUGGESTED }).collect();
         if shown.is_empty() {
             return;
         }
         let t = self.t;
+        // In as they arrive, out while the playlist is edited, and faint while others are fetched.
+        let ek = self.edit_k(ui.ctx(), id);
+        let (was, seen) = (ui.opacity(), ui.ctx().calm_bool_ease(shows, true, 0.3, ease_out) * (1. - ek));
+        let same = ui.ctx().calm_bool_ease(shows.with("same"), !pool.is_refreshing(), 0.25, ease_out);
+        ui.set_opacity(was * seen);
         let (_, head) = ui.allocate_space(vec2(r - l, 56.));
         trunc(ui.painter(), pos2(l + 10., head.center().y + 8.), r - l - 60., "Suggested songs", font_w(17., Weight::Bold), t.tx);
-        let at = pos2(r - 24., head.center().y + 8.);
+        let at = pos2(r - 20., head.center().y + 8.);
         let again = press(ui, "suggest-refresh", Rect::from_center_size(at, vec2(40., 40.)));
         turning_icon(ui, "suggest-turn", icon!("refresh"), at, 18., 1., if again.hovered() { t.tx } else { t.tm }, pool.is_refreshing());
+        ui.set_opacity(was * seen * egui::lerp(0.3..=1., same));
         let (mut add, mut play) = (None, None);
+        let (per, cw) = (shown.len().div_ceil(cols), (r - l - GAP * (cols - 1) as f32) / cols as f32);
+        let (_, grid) = ui.allocate_space(vec2(r - l, per as f32 * rh));
         for (ix, tk) in shown.iter().enumerate() {
-            let (_, row) = ui.allocate_space(vec2(r - l, rh));
-            let row = Rect::from_min_max(pos2(l, row.min.y), pos2(r, row.max.y));
+            let row = Rect::from_min_size(pos2(l + (ix / per) as f32 * (cw + GAP), grid.min.y + (ix % per) as f32 * rh), vec2(cw, rh));
+            let r = row.max.x;
             let hit = ui.interact(row, ui.scope_id().with(("suggest", ix)), egui::Sense::click());
             if ui.rect_contains_pointer(row) {
-                ui.painter().rect_filled(row, rad(10.), t.tx.gamma_multiply(0.09));
+                hover_fill(ui, row.with_max_x(row.max.x + BAND_OUT), 10., &t, t.tx.gamma_multiply(0.09));
             }
             let art = Rect::from_min_size(pos2(row.min.x + 10., row.center().y - (rh - COVER_PAD) / 2.), vec2(rh - COVER_PAD, rh - COVER_PAD));
             self.thumb(ui, tk.thumbnail.as_deref(), art, 7.);
@@ -1133,7 +1267,7 @@ impl App {
             icon(ui, icon!("sparkle"), pos2(x + 6., row.center().y - 9.), 12., t.ax);
             title_trunc(ui, ui.painter(), pos2(x + 17., row.center().y - 9.), (w - 17.).max(0.), &tk.title, font_w(14.5, Weight::Medium), col, tk.explicit.then_some((15., t.tm)));
             trunc(ui.painter(), pos2(x, row.center().y + 10.), w, &tk.artists.join(", "), font(13.), t.tm);
-            let plus = icon_button(ui, &t, ("suggest-add", ix), pos2(r - 24., row.center().y), 40., icon!("plus"), 17., t.tm);
+            let plus = icon_button(ui, &t, ("suggest-add", ix), pos2(r - 20., row.center().y), 36., icon!("plus"), 17., t.tm);
             crate::tip::tip(&plus, &t, "Add to this playlist", false);
             if plus.clicked() {
                 add = Some(tk.clone());
@@ -1144,6 +1278,7 @@ impl App {
                 self.ctx_menu = Some((pos, Target::Track(tk.clone())));
             }
         }
+        ui.set_opacity(was);
         if again.clicked() {
             self.data.refresh_suggestions(ui.ctx(), id, &page.tracks, shown);
         }
@@ -1155,8 +1290,8 @@ impl App {
         }
     }
 
-    /// Above a song list: how it is sorted, which opens a menu, an arrow that turns the order around, and its search at the right end (`find`: while the pinned bar has none).
-    fn sort_strip(&mut self, ui: &mut egui::Ui, r: Rect, id: egui::Id, sort: Option<(usize, bool)>, find: bool) {
+    /// Above a song list: how it is sorted, which opens a menu, an arrow that turns the order around, and its search at the right end (`find`: while the pinned bar has none). Returns where that starts.
+    fn sort_strip(&mut self, ui: &mut egui::Ui, r: Rect, id: egui::Id, sort: Option<(usize, bool)>, find: bool) -> f32 {
         let t = self.t;
         let (col, asc) = sort.unwrap_or((0, true));
         let lw = text_w(ui.painter(), SORTS[col], font(14.));
@@ -1186,7 +1321,9 @@ impl App {
             let w = egui::lerp(36.0..=FIND_W.min(r.width() - b.width() - 24.), k);
             let right = r.max.x + 8. * (1. - k);
             self.find_box(ui, Rect::from_min_max(pos2(right - w, r.min.y), pos2(right, r.max.y)));
+            return right - w;
         }
+        r.max.x - 28.
     }
 
     pub(crate) fn disc_divider(&self, ui: &mut egui::Ui, disc: u32, (tl, tr): (f32, f32)) {
@@ -1245,7 +1382,7 @@ impl App {
             let bg = if on_glass { crate::liquid::SurfaceColors::glass_fill(t.dark as u8 as f32) } else { t.s2 };
             ui.painter().rect_filled(r, rad(fr), bg);
             if ui.memory(|m| m.has_focus(id)) {
-                ui.painter().rect_stroke(r, rad(fr), egui::Stroke::new(2., t.ax), egui::StrokeKind::Inside);
+                focus_edge(ui.painter(), r, rad(fr), &t);
             }
             icon(ui, icon!("search"), pos2(r.min.x + 18., r.center().y), 16., t.tm);
             let edit = Rect::from_min_max(pos2(r.min.x + 34., r.min.y), pos2((r.max.x - 12.).max(r.min.x + 35.), r.max.y));
@@ -1413,9 +1550,8 @@ impl App {
     #[allow(clippy::too_many_arguments)]
     pub fn track_grid(&mut self, ui: &mut egui::Ui, sid: &'static str, tracks: &[Track], lines: std::ops::Range<usize>, (tl, tr): (f32, f32), rh: f32, look: Look, cols: usize) -> Acts {
         const GAP: f32 = 44.;
-        let mut a = Acts { table: sid == "table", ..Default::default() };
-        // A playlist or album from one source says so once, in its header; rows only say it when the list mixes sources.
-        let mixed = crate::sources::mixed(tracks.iter().map(|t| t.source.as_str()));
+        let off = self.sources.missing(&tracks[lines.start.min(tracks.len())..]);
+        let mut a = Acts { table: sid == "table", off: off.into_iter().map(|o| o.0).collect(), ..Default::default() };
         let (per, w) = (tracks.len().div_ceil(cols), (tr - tl - GAP * (cols - 1) as f32) / cols as f32);
         for line in lines {
             let (_, r) = ui.allocate_space(vec2(tr - tl + 12., rh));
@@ -1423,7 +1559,7 @@ impl App {
                 let ix = line + c * per;
                 if ix < tracks.len() {
                     let row = Rect::from_min_size(pos2(tl + c as f32 * (w + GAP), r.min.y), vec2(w, r.height()));
-                    self.track_row(ui, sid, tracks, ix, row, look, self.opts.stripes && line % 2 == 1, mixed, &mut a);
+                    self.track_row(ui, sid, tracks, ix, row, look, self.opts.stripes && line % 2 == 1, &mut a);
                 }
             }
         }
@@ -1431,16 +1567,33 @@ impl App {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn track_row(&mut self, ui: &mut egui::Ui, sid: &'static str, tracks: &[Track], ix: usize, row: Rect, look: Look, stripe: bool, mixed: bool, a: &mut Acts) {
+    fn track_row(&mut self, ui: &mut egui::Ui, sid: &'static str, tracks: &[Track], ix: usize, row: Rect, look: Look, stripe: bool, a: &mut Acts) {
+        let band_r = row.with_max_x(row.max.x + BAND_OUT);
+        // Making room for the grip, or closing up over it again after editing.
+        let ek = if a.table { self.row_in / GRIP_W } else { 0. };
+        let row = row.with_min_x(row.min.x + if a.table { self.row_in } else { 0. });
         let (t, rh, c) = (self.t, row.height(), cells(row, look));
         let tk = &tracks[ix];
         // Hover is read off the pointer position, not the row's own response, so the row stays lit while the pointer is
         // over a button or link inside it.
         let hot = ui.rect_contains_pointer(row);
         let chosen = a.table && self.picked.contains(&tk.id);
-        let hit = ui.interact(row, ui.scope_id().with((sid, "row", ix)), egui::Sense::click());
+        // A song can be dragged onto a playlist in the sidebar; a finger scrolls.
+        let sense = if ui.input(|i| i.any_touches()) { egui::Sense::click() } else { egui::Sense::click_and_drag() };
+        let hit = ui.interact(row, ui.scope_id().with((sid, "row", ix)), sense);
+        if hit.drag_started() && !tk.resolving {
+            a.drag = Some(ix);
+        }
         let band = if chosen { t.ax.gamma_multiply(if hot { 0.34 } else { 0.26 }) } else { t.tx.gamma_multiply(if hit.is_pointer_button_down_on() { 0.13 } else if hot { 0.09 } else if stripe { 0.04 } else { 0. }) };
-        ui.painter().rect_filled(row, rad(10.), band);
+        if hot && !chosen && crate::glass::liquid_on() {
+            hover_fill(ui, band_r, 10., &t, band);
+        } else {
+            ui.painter().rect_filled(band_r, rad(10.), band);
+        }
+        if ek > 0. {
+            crate::playlist::grip_under(ui, band_r, ek, t.tf);
+            icon(ui, icon!("x"), pos2(c.more, row.center().y), 16., t.tf.gamma_multiply(ek));
+        }
         if hit.clicked() {
             let m = ui.input(|i| i.modifiers);
             if a.table && (m.command || m.shift) {
@@ -1467,7 +1620,9 @@ impl App {
         let time = ui.input(|i| i.time) as f32;
         let cy = row.center().y;
         let p = &ui.painter().clone();
-        let faint = if dim { t.tf } else { t.tm };
+        // From a service that is off: grey, but it still plays where another one has it.
+        let gray = dim || a.off.iter().any(|o| *o == tk.source);
+        let faint = if gray { t.tf } else { t.tm };
         if look.cover_w > 0. {
             let mut cover = Rect::from_min_size(pos2(row.min.x + 10., cy - (rh - COVER_PAD) / 2.), vec2(look.cover_w, rh - COVER_PAD));
             // A wide thumbnail (a video) is shown whole, letterboxed in its slot, instead of cropped to fill it.
@@ -1523,7 +1678,7 @@ impl App {
         let under_album = sid == "top-songs";
         let named = if under_album { !album.is_empty() } else { look.cover_w > 0. || tk.artists.len() > 1 || tk.artists.first() != tracks[0].artists.first() };
         let two = named && rh >= 40.;
-        let title_col = if dim { t.tf } else if cur { t.ax } else { t.tx };
+        let title_col = if gray { t.tf } else if cur { t.ax } else { t.tx };
         title_trunc(ui, p, pos2(x, if two { cy - 9. } else { cy }), w, &tk.title, font_w(14.5, if cur && !dim { Weight::Semi } else { Weight::Medium }), title_col, tk.explicit.then_some((15., faint)));
         if two && under_album {
             trunc(p, pos2(x, cy + 10.), w, album, font(13.), faint);
@@ -1531,8 +1686,7 @@ impl App {
             let sy = cy + 10.;
             let all = tk.credits();
             let line = if all.is_empty() { crate::data::UNKNOWN_ARTIST.to_string() } else { crate::data::credit_line(&all) };
-            let sdx = self.source_mark(ui, mixed.then_some(tk.source.as_str()), x, sy, faint);
-            let ar = trunc(p, pos2(x + sdx, sy), w - sdx, &line, font(13.), faint);
+            let ar = trunc(p, pos2(x, sy), w, &line, font(13.), faint);
             let links = if dim { vec![] } else { crate::player::artist_spans(p, ar, font(13.), &all) };
             for (r, i, id) in links {
                 if ui.rect_contains_pointer(r) {
@@ -1593,6 +1747,12 @@ impl App {
         if !self.picked.is_empty() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             self.picked.clear();
         }
+        if let (false, Some(id)) = (self.picked.is_empty(), self.pl_ctx.clone()) {
+            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Delete)) {
+                self.data.remove_from_playlist(ctx, &id, &self.chosen(tracks));
+                self.picked.clear();
+            }
+        }
         // Copy and paste arrive as events of their own, not as key presses.
         for e in ctx.input(|i| i.events.clone()) {
             match e {
@@ -1611,21 +1771,24 @@ impl App {
         self.clip = (ts, text);
     }
 
-    fn paste_tracks(&mut self, ctx: &egui::Context) {
+    pub(crate) fn paste_tracks(&mut self, ctx: &egui::Context) {
         let Some(item) = self.pl_ctx.as_deref().and_then(|id| self.data.library_item(id)) else {
             return crate::toast::info("Open one of your playlists to paste songs into it");
         };
         let src = item.source.as_deref().unwrap_or("yt");
-        let plan = self.sources.plan(src, &self.clip.0);
-        if plan.is_empty() {
-            return crate::toast::error(format!("These songs can't go on a {} playlist", self.sources.name(src)));
-        }
-        self.data.put_songs(ctx, src, Some(&item.id), item.title, plan);
+        self.file(ctx, (&item.id, &item.title, src), &self.clip.0.clone(), false);
     }
 
     pub fn apply_acts(&mut self, ui: &egui::Ui, tracks: &[Track], a: Acts, look: Look) {
         if let Some(id) = a.artist {
             return self.open_artist(&id);
+        }
+        if let Some(ix) = a.drag {
+            let own = std::slice::from_ref(&tracks[ix]);
+            let tracks = if a.table && self.picked.contains(&tracks[ix].id) { self.chosen(tracks) } else { own.to_vec() };
+            if self.can_file(&tracks) {
+                self.pl_carry = Some(crate::playlist::Carry { tracks, over: None });
+            }
         }
         // Rows still resolving or with no YouTube counterpart have nothing to play yet.
         let usable = |ix: usize| !tracks[ix].resolving && !tracks[ix].unavailable;
@@ -1772,11 +1935,19 @@ mod tests {
 
     #[test]
     fn a_busy_icon_finishes_its_turn() {
-        assert_eq!(turned(0., false, 0.1), 0.);
-        assert!(turned(0., true, 0.1) > 0.);
-        assert!(turned(0.5, false, 0.1) > 0.5);
-        assert!(turned(0.95, true, 0.09) < 0.2);
-        assert_eq!(turned(0.95, false, 0.09), 0.);
+        let rest = (0., 0., 0.);
+        assert_eq!(turned(rest, false, 0.1), rest);
+        let mut at = rest;
+        for _ in 0..60 {
+            at = turned(at, true, 0.016);
+        }
+        assert!(at.1 > 1.);
+        // Rolls out to rest from anywhere in a turn, without ever running backwards by more than its small overshoot.
+        for from in [0.1, 0.5, 0.97] {
+            let mut now = (from, at.1, 0.);
+            let n = (0..200).take_while(|_| { now = turned(now, false, 0.016); now != rest }).count();
+            assert!(n > 5 && n < 120, "{from}: {n}");
+        }
     }
 
     #[test]

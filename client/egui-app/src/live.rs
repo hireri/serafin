@@ -266,8 +266,7 @@ impl App {
         }
     }
 
-    /// `badge`: the list this card is in mixes sources, so the card names its own.
-    fn item_card(&mut self, ui: &mut egui::Ui, cell: Rect, it: &Item, queue: &[&Item], key: (usize, usize), badge: bool) {
+    fn item_card(&mut self, ui: &mut egui::Ui, cell: Rect, it: &Item, queue: &[&Item], key: (usize, usize)) {
         let t = self.t;
         let r = tonal(ui, &t, ("card", key), cell, 10., None);
         if r.hovered() {
@@ -284,28 +283,18 @@ impl App {
         if self.play_badge(ui, cell, pos2(art.max.x - 10. - 24., art.max.y - 10. - 24.), 48., ("card-play", key)) {
             self.play_item(ui.ctx(), it, queue);
         }
-        let dx = self.source_mark_if(ui, (badge || it.unavailable).then_some(it.src()), it.unavailable, art.min.x, art.max.y + 33., t.tm);
         let p = ui.painter();
         title_trunc(ui, p, pos2(art.min.x, art.max.y + 16.), art.width(), &it.title, font_w(13., Weight::Medium), t.tx, (it.explicit && it.r#type == "song").then_some((14., t.tm)));
-        trunc(p, pos2(art.min.x + dx, art.max.y + 33.), art.width() - dx, it.sub(), font(12.), t.tm);
+        trunc(p, pos2(art.min.x, art.max.y + 33.), art.width(), it.sub(), font(12.), t.tm);
     }
 
     /// One titled, horizontally scrolling row of cards; arrows and edge fades show when more cards are off-screen.
     /// `more` adds a "Show all" button that opens the shelf as a wrapped page. On the Search page it only returns true,
     /// since the type's own chip is the full list there.
-    pub(crate) fn carousel<'a>(&mut self, ui: &mut egui::Ui, dims: (f32, f32, f32), title: &str, items: impl Iterator<Item = &'a Item>, si: usize, more: bool) -> bool {
-        self.carousel_from(ui, dims, title, None, items, si, more)
-    }
-
-    /// `carousel` whose title is preceded by the logo of the shelf's `src` (when 2+ sources are enabled).
-    #[allow(clippy::too_many_arguments)]
-    fn carousel_from<'a>(&mut self, ui: &mut egui::Ui, (l, w, full): (f32, f32, f32), title: &str, src: Option<&str>, items: impl Iterator<Item = &'a Item>, si: usize, more: bool) -> bool {
+    pub(crate) fn carousel<'a>(&mut self, ui: &mut egui::Ui, (l, w, full): (f32, f32, f32), title: &str, items: impl Iterator<Item = &'a Item>, si: usize, more: bool) -> bool {
         let t = self.t;
         let mut chip_asked = false;
         let all: Vec<&Item> = items.collect();
-        // A mixed shelf badges its cards; otherwise the shelf names its source once, on its title (detail pages say it in their hero).
-        let badge = src.is_none() && crate::sources::mixed(all.iter().map(|i| i.src()));
-        let one = src.or_else(|| all.first().map(|i| i.src())).filter(|_| !badge && !matches!(self.route, Route::Album | Route::Artist));
         // fixed card width: a narrower window clips cards instead of resizing them
         let cw = 160.;
         let cols = (((w + self.gap()) / (cw + self.gap())) as usize).max(1);
@@ -352,17 +341,12 @@ impl App {
             if r.clicked() && self.route == Route::Search {
                 chip_asked = true;
             } else if r.clicked() {
-                let sub = match src.or_else(|| all.first().map(|i| i.src())).filter(|_| !badge && self.route == Route::Home) {
-                    Some(id) => format!("From {}", self.sources.name(id)),
-                    None => String::new(),
-                };
-                self.shelf = Some((title.to_string(), sub, all.iter().map(|i| (*i).clone()).collect()));
+                self.shelf = Some((title.to_string(), all.iter().map(|i| (*i).clone()).collect()));
                 self.open(Route::Shelf, Some(("shelf", title.to_string())));
             }
             rx -= bw + 4.;
         }
-        let dx = self.source_mark(ui, one, l + 8., cy, t.tm);
-        trunc(&p, pos2(l + 8. + dx, cy), (rx - l - 16. - dx).max(0.), title, font_w(17., Weight::Bold), t.tx);
+        trunc(&p, pos2(l + 8., cy), (rx - l - 16.).max(0.), title, font_w(17., Weight::Bold), t.tx);
         crate::onboarding::settle(ui, head, hd);
 
         let (_, row) = ui.allocate_space(vec2(full, cw + 8. + 40.));
@@ -389,7 +373,7 @@ impl App {
                 let cell = Rect::from_min_size(pos2(r.min.x + pos[c].0, r.min.y), vec2(pos[c].1, cw + 40.));
                 if cell.intersects(vis) {
                     let from = crate::gfx::mark(ui);
-                    self.item_card(ui, cell, it, &all, (si, c), badge);
+                    self.item_card(ui, cell, it, &all, (si, c));
                     crate::onboarding::settle(ui, from, cell);
                 }
             }
@@ -419,7 +403,6 @@ impl App {
         let rh = cw + 48.;
         let flow = flow(items, w, cw, self.gap());
         let rows = flow.len();
-        let badge = crate::sources::mixed(items.iter().map(|i| i.src()));
         let area = Rect::from_min_max(pos2(card.min.x, top), card.max);
         let mut lui = App::region(ui, area);
         let out = ScrollArea::vertical().id_salt(("wall", salt)).auto_shrink(false).show_viewport(&mut lui, |ui, vp| {
@@ -438,7 +421,7 @@ impl App {
                 let (_, row) = ui.allocate_space(vec2(area.width(), rh));
                 for &(i, x, c) in &flow[r] {
                     let cell = Rect::from_min_size(pos2(l + x, row.min.y), vec2(c, cw + 40.));
-                    self.item_card(ui, cell, items[i], items, (0, i), badge);
+                    self.item_card(ui, cell, items[i], items, (0, i));
                 }
             }
             ui.add_space((rows - last) as f32 * rh + crate::gfx::MINI_GUTTER);
@@ -449,7 +432,7 @@ impl App {
     /// A home shelf listed in full, honouring the home page's type chip.
     pub fn shelf_page(&mut self, ui: &mut egui::Ui, card: Rect, top: f32) {
         let Some((_, title)) = self.sel.clone() else { return };
-        if let Some((_, _, items)) = self.shelf.clone().filter(|s| s.0 == title) {
+        if let Some((_, items)) = self.shelf.clone().filter(|s| s.0 == title) {
             let items: Vec<&Item> = items.iter().collect();
             return self.wall(ui, card, top, &items, "shelf");
         }
@@ -485,7 +468,7 @@ impl App {
                 self.you_and(ui, dims, name);
             }
             for (si, s) in secs.iter().enumerate().filter(|(si, _)| Some(*si) != top) {
-                self.carousel_from(ui, dims, &s.title, s.source.as_deref(), s.items.iter(), si, true);
+                self.carousel(ui, dims, &s.title, s.items.iter(), si, true);
             }
             ui.add_space(crate::gfx::MINI_GUTTER);
         });
@@ -732,12 +715,12 @@ impl App {
         }
     }
 
-    /// Height of `home_head`: greeting row, "From …" line, then the chips with room around them.
+    /// Height of `home_head`: greeting row, then the chips with room around them.
     fn home_head_h(&self) -> f32 {
-        100. + 32. + if self.opts.compact { 12. } else { 20. }
+        76. + 32. + if self.opts.compact { 12. } else { 20. }
     }
 
-    /// Greeting row, the sources line and the chips, starting at `y`; returns the y below them. Scrolls with the feed.
+    /// Greeting row and the chips, starting at `y`; returns the y below them. Scrolls with the feed.
     fn home_head(&mut self, ui: &mut egui::Ui, card: Rect, y: f32, user: Option<&backend::User>) -> f32 {
         let t = self.t;
         let x = card.min.x + page_x();
@@ -754,23 +737,9 @@ impl App {
             }
             None => { trunc(ui.painter(), pos2(x, y + 38.), w, Self::greeting(), f, t.tx); }
         }
-        let names = self.sources.names_for("home");
-        let from = if names.is_empty() { String::new() } else { format!("From {}", names.join(", ")) };
-        trunc(ui.painter(), pos2(x, y + 70.), (card.width() - 2. * page_x()).max(0.), &from, font(13.), t.tm);
         let labels: Vec<&str> = CHIPS.iter().map(|c| c.0).collect();
-        self.home_chip = self.chips(ui, "chip", x, y + 100., &labels, self.home_chip);
+        self.home_chip = self.chips(ui, "chip", x, y + 76., &labels, self.home_chip);
         y + self.home_head_h()
-    }
-
-    /// The source's logo just left of a line of subtext, its name on hover. Returns the width taken (0 unless more than one source is enabled).
-    pub fn source_mark(&self, ui: &egui::Ui, src: Option<&str>, x: f32, cy: f32, col: Color32) -> f32 {
-        self.source_mark_if(ui, src, false, x, cy, col)
-    }
-
-    /// `source_mark`, drawn even with a single source enabled when `force` is set (items from a source that is off).
-    pub fn source_mark_if(&self, ui: &egui::Ui, src: Option<&str>, force: bool, x: f32, cy: f32, col: Color32) -> f32 {
-        let Some(src) = src.filter(|_| force || self.sources.multi()) else { return 0. };
-        source_mark_at(ui, &self.t, src, &self.sources.name(src), x, cy, 12., col)
     }
 
     /// The blocking fetch behind Home.
@@ -1010,7 +979,7 @@ impl App {
                 self.home_top(ui, (l, w, area.width()), lead, &s.items);
             }
             for (si, s) in shelves.enumerate() {
-                self.carousel_from(ui, (l, w, area.width()), &s.title, s.source.as_deref(), s.items.iter().filter(ok), si, true);
+                self.carousel(ui, (l, w, area.width()), &s.title, s.items.iter().filter(ok), si, true);
             }
             ui.add_space(crate::gfx::MINI_GUTTER);
         });
@@ -1034,16 +1003,22 @@ impl App {
                 if let Some(u) = p.item.thumbnail.as_deref() {
                     self.hand_over(ui.ctx(), u);
                 }
+                if kind == "playlists" {
+                    self.playlist_ready(id, &p);
+                }
                 let h = self.detail_head(kind, id, &p);
                 let save = h.save.as_ref().map(|(k, i, s)| (*k, i.as_str(), *s));
                 let (head, round, album, sub, note) = (h.head, h.round, h.album, h.sub.as_str(), h.note.as_str());
                 // The list scrolls under the hero, which shrinks as it does, so the list is drawn first to know the offset.
                 // Rows of a playlist the user can edit get "Remove from this playlist" in their menu.
-                self.pl_ctx = (kind == "playlists" && p.item.editable).then(|| id.to_string());
-                let off = if p.tracks.is_empty() { self.sections(ui, card, &p.item.title, &p.sections) } else { self.tracks_table(ui, card, &p.tracks, album.then(|| (h.by.first().and_then(|c| c.1.as_deref()).unwrap_or(""), p.sections.as_slice(), note))) };
+                self.pl_ctx = (kind == "playlists" && self.owns(&p.item)).then(|| id.to_string());
+                let off = if p.tracks.is_empty() && !self.editing(id) { self.sections(ui, card, &p.item.title, &p.sections) } else { self.tracks_table(ui, card, &p.tracks, album.then(|| (h.by.first().and_then(|c| c.1.as_deref()).unwrap_or(""), p.sections.as_slice(), note))) };
                 let own = Self::detail_playable(ui.ctx(), kind, id, &p);
                 let playable = own.as_deref().map_or(&p.tracks[..], Vec::as_slice);
                 self.hero(ui, card, round, head, &p.item.title, &h.by, sub, p.item.thumbnail.as_deref(), playable, save, off);
+                if self.editing(id) {
+                    self.edit_end(ui, card);
+                }
             }
             Err(Some(e)) => self.note(ui, card, card.min.y + 40., &e),
             Err(None) => {
@@ -1137,12 +1112,9 @@ impl App {
             }
             let (_, hr) = ui.allocate_space(vec2(full, 100.));
             let p = ui.painter().clone();
-            let names = self.sources.names_for("search");
-            let sub = if names.is_empty() { String::new() } else { format!("From {}", names.join(", ")) };
             let y = 8.;
             trunc(&p, pos2(l, hr.min.y + 24.), full - 44., "RESULTS FOR", font_w(11., Weight::Semi), t.tm);
             trunc(&p, pos2(l, hr.min.y + 38. + y), full - 44., &q, font_w(26., Weight::Bold), t.tx);
-            trunc(&p, pos2(l, hr.min.y + 66. + y + 4.), full - 44., &sub, font(13.), t.tm);
 
             let (_, cr) = ui.allocate_space(vec2(full, 44.));
             let labels: Vec<&str> = kinds.iter().map(|&i| SEARCH_CHIPS[i]).collect();
@@ -1174,8 +1146,7 @@ impl App {
                 }
                 let (_, hd) = ui.allocate_space(vec2(full, 44.));
                 let hx = if side { l + TOP_W + 20. } else { l };
-                let dx = self.source_mark(ui, songs.as_ref().ok().and_then(|v| shared(v.iter().map(|t| t.source.as_str()))), hx, hd.center().y + 6., t.tm);
-                heading(ui, hx + dx, "Songs", hd);
+                heading(ui, hx, "Songs", hd);
                 if side {
                     heading(ui, l, "Top result", hd);
                 }
@@ -1205,8 +1176,7 @@ impl App {
                     let tracks: Vec<Track> = v.iter().map(Item::track).collect();
                     let n = if all { tracks.len().min(4) } else { tracks.len() };
                     let (_, hd) = ui.allocate_space(vec2(full, 44.));
-                    let dx = self.source_mark(ui, shared(tracks.iter().map(|t| t.source.as_str())), l, hd.center().y + 6., t.tm);
-                    heading(ui, l + dx, "Videos", hd);
+                    heading(ui, l, "Videos", hd);
                     let (tl, tr) = (card.min.x + page_x() - 10., card.max.x - page_x() + 10.);
                     let look = Look { cover_w: self.cover_px() * 16. / 9., open: false, album: false };
                     let acts = self.track_rows(ui, "videos", &tracks, 0..n, (tl, tr), self.cover_row_h(), look);
@@ -1232,8 +1202,7 @@ impl App {
                     Ok(v) => {
                         let items: Vec<&Item> = v.iter().collect();
                         let (_, hd) = ui.allocate_space(vec2(full, 44.));
-                        let dx = self.source_mark(ui, shared(items.iter().map(|i| i.src())), l, hd.center().y + 6., t.tm);
-                        heading(ui, l + dx, title, hd);
+                        heading(ui, l, title, hd);
                         self.item_grid(ui, card, &items, si);
                     }
                     Err(m) if chip == kind => msg(ui, m),
@@ -1254,12 +1223,11 @@ impl App {
     fn item_grid(&mut self, ui: &mut egui::Ui, card: Rect, items: &[&Item], si: usize) {
         let (l, w) = (card.min.x + page_x() - 8., card.width() - 2. * page_x() + 16.);
         let (_, cw) = grid(w, 160., self.gap());
-        let badge = crate::sources::mixed(items.iter().map(|i| i.src()));
         for r in flow(items, w, cw, self.gap()) {
             let (_, row) = ui.allocate_space(vec2(card.width(), cw + 48.));
             for (i, x, c) in r {
                 let cell = Rect::from_min_size(pos2(l + x, row.min.y), vec2(c, cw + 40.));
-                self.item_card(ui, cell, items[i], items, (si, i), badge);
+                self.item_card(ui, cell, items[i], items, (si, i));
             }
         }
     }
@@ -1403,7 +1371,7 @@ impl App {
             let hit = press(ui, ("recent", n), row);
             let p = ui.painter().clone();
             if hit.hovered() {
-                p.rect_filled(row, rad(10.), t.s2);
+                hover_fill(ui, row, 10., &t, t.s2);
             }
             let xr = Rect::from_center_size(pos2(row.max.x - 22., row.center().y), vec2(32., 32.));
             let rm = press(ui, ("recent-x", n), xr);
@@ -1450,8 +1418,7 @@ impl App {
         let tw = rect.width() - 36. - 56.;
         trunc(&p, pos2(rect.min.x + 18., art.max.y + 26.), tw, &it.title, font_w(24., Weight::Bold), t.tx);
         let kind = match it.r#type.as_str() { "album" => "Album", "playlist" => "Playlist", "artist" => "Artist", _ => "Song" };
-        let dx = self.source_mark(ui, Some(it.src()), rect.min.x + 18., art.max.y + 50., t.tm);
-        trunc(&p, pos2(rect.min.x + 18. + dx, art.max.y + 50.), tw - dx, &kind_line(kind, it.sub()), font(13.), t.tm);
+        trunc(&p, pos2(rect.min.x + 18., art.max.y + 50.), tw, &kind_line(kind, it.sub()), font(13.), t.tm);
         if self.play_badge(ui, rect, pos2(rect.max.x - 18. - 22., rect.max.y - 18. - 22.), 44., "top-play") {
             self.play_item(ui.ctx(), it, &[]);
         }
@@ -1473,8 +1440,7 @@ impl App {
         let (p, tx) = (ui.painter().clone(), photo.max.x + 12.);
         let tw = rect.max.x - 12. - 40. - 8. - tx;
         trunc(&p, pos2(tx, rect.center().y - 9.), tw, &it.title, font_w(15., Weight::Semi), t.tx);
-        let dx = self.source_mark(ui, Some(it.src()), tx, rect.center().y + 10., t.tm);
-        trunc(&p, pos2(tx + dx, rect.center().y + 10.), tw - dx, "Artist", font(12.), t.tm);
+        trunc(&p, pos2(tx, rect.center().y + 10.), tw, "Artist", font(12.), t.tm);
         if self.play_badge(ui, rect, pos2(rect.max.x - 12. - 20., rect.center().y), 40., "top-artist-play") {
             self.play_item(ui.ctx(), it, &[]);
         }
@@ -1517,7 +1483,6 @@ impl App {
                 let (_, cw) = grid(w, 150., gap);
                 let rh = cw + 48.;
                 let rows = flow(&items, w, cw, gap);
-                let badge = crate::sources::mixed(items.iter().map(|i| i.src()));
                 let vis = ui.clip_rect();
                 let preload = vis.expand(rh);
                 for (r, row) in rows.iter().enumerate() {
@@ -1530,7 +1495,7 @@ impl App {
                             }
                         }
                         if cell.intersects(vis) {
-                            self.item_card(ui, cell, items[i], &items, (0, i), badge);
+                            self.item_card(ui, cell, items[i], &items, (0, i));
                         }
                     }
                 }
@@ -1679,11 +1644,6 @@ impl App {
             self.sources.soundcloud_auth(&ctx, !signed);
         }
     }
-}
-
-/// The one source all of `ids` name, if they do not mix.
-fn shared<'a>(ids: impl Iterator<Item = &'a str> + Clone) -> Option<&'a str> {
-    ids.clone().next().filter(|_| !crate::sources::mixed(ids))
 }
 
 /// "Album · Artist", or just the kind when there is nothing after it.
@@ -1960,12 +1920,18 @@ pub fn source_icon(src: &str) -> Option<&'static str> {
         "yt" | "youtube" => Some(icon!("src-youtube")),
         "" => None,
         "spotify" => Some(icon!("mspot")),
+        crate::sources::SERAFIN => Some(icon!("serafin")),
         "jellyfin" => Some(icon!("src-jellyfin")),
         "navidrome" => Some(icon!("src-navidrome")),
         "soundcloud" => Some(icon!("src-soundcloud")),
         "bandcamp" => Some(icon!("src-bandcamp")),
         _ => Some(icon!("src-generic")),
     }
+}
+
+/// [`source_icon`] and the size to draw it at to look `size` big beside the others: Serafin's leaves much of its box empty.
+pub fn source_logo(src: &str, size: f32) -> (&'static str, f32) {
+    (source_icon(src).unwrap_or(icon!("src-generic")), if src == crate::sources::SERAFIN { size * 1.5 } else { size })
 }
 
 /// Draws `src`'s logo at `x` (left edge) centred on `cy` with `name` as its tooltip; returns the width it takes.
@@ -1979,6 +1945,7 @@ pub fn source_mark_at(ui: &egui::Ui, t: &crate::theme::Theme, src: &str, name: &
 }
 
 /// What a detail page shows above its songs; the desktop hero and the phone's both draw it.
+
 pub(crate) struct Head {
     pub head: &'static str,
     pub round: bool,
@@ -1993,8 +1960,10 @@ pub(crate) struct Head {
 
 impl App {
     pub(crate) fn detail_head(&self, kind: &'static str, id: &str, p: &crate::data::Detail) -> Head {
-        let (head, round) = match kind { "artists" => ("Artist", true), "playlists" | "spotify" => ("Playlist", false), _ => ("Album", false) };
+        let (head, round) = match kind { "artists" => ("Artist", true), "playlists" | "spotify" => ("", false), _ => ("Album", false) };
         let album = kind == "albums" && !p.tracks.is_empty();
+        // The user's own playlist does not say whose it is.
+        let own = kind == "playlists" && (p.item.editable || p.item.mine || self.data.library_item(id).is_some_and(|i| i.editable || i.mine));
         // Albums read "Artist · 2026 · 12 songs, 41 min"; the artist is a link, so it leaves the subtitle.
         let year = p.item.subtitle.as_deref().and_then(|s| s.rsplit(" · ").next()).filter(|y| is_year(y)).map(String::from);
         let note = year.as_deref().map(|y| format!("Released {y}")).unwrap_or_default();
@@ -2003,7 +1972,7 @@ impl App {
         let sub = if album {
             [year, Some(summary(&p.tracks))].into_iter().flatten().collect::<Vec<_>>().join(" · ")
         } else {
-            [p.item.subtitle.clone().filter(|_| p.item.author.is_none() && (kind != "artists" || self.opts.show_subs)).filter(|_| monthly.is_none()), monthly, (!p.tracks.is_empty()).then(|| summary(&p.tracks))].into_iter().flatten().collect::<Vec<_>>().join(" · ")
+            [p.item.subtitle.clone().filter(|_| !own && p.item.author.is_none() && (kind != "artists" || self.opts.show_subs)).filter(|_| monthly.is_none()), monthly, (!p.tracks.is_empty()).then(|| summary(&p.tracks)).or_else(|| (own && !is_liked_list(id)).then(|| "No songs yet".to_string()))].into_iter().flatten().collect::<Vec<_>>().join(" · ")
         };
         let first = p.tracks.first();
         // The album's own artist (its subtitle before the year), not the first track's, which may be a featured guest.
@@ -2020,6 +1989,7 @@ impl App {
                 let own = p.item.artist_id.clone().or_else(|| first.and_then(|t| t.artist_id.clone()));
                 names.iter().enumerate().map(|(i, n)| (n.to_string(), known.iter().find(|c| c.0 == *n && c.1.is_some()).and_then(|c| c.1.clone()).or_else(|| own.clone().filter(|_| i == 0)))).collect()
             }
+            _ if own => vec![],
             _ if p.item.author.is_some() => p.item.author.iter().map(|a| (a.clone(), p.item.artist_id.clone())).collect(),
             _ => first.filter(|_| album).map(|t| Some(t.credits()).filter(|c| !c.is_empty()).unwrap_or_else(|| vec![(crate::data::UNKNOWN_ARTIST.into(), None)])).unwrap_or_default(),
         };

@@ -68,6 +68,15 @@ fn unbarred(img: RgbImage) -> RgbImage {
     image::imageops::crop_imm(&img, 0, bar, w, h - 2 * bar).to_image()
 }
 
+/// A picture picked for a playlist as a small JPEG: it is sent to every linked device.
+pub fn shrunk(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let img = image::load_from_memory(bytes).map_err(|e| format!("couldn't read the image: {e}"))?.into_rgb8();
+    let side = img.width().min(img.height()).min(640);
+    let mut out = vec![];
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 85).encode_image(&square(&img, side)).map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
 fn square(img: &RgbImage, side: u32) -> RgbImage {
     let edge = img.width().min(img.height());
     let crop = image::imageops::crop_imm(img, (img.width() - edge) / 2, (img.height() - edge) / 2, edge, edge);

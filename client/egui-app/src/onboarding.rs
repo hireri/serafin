@@ -358,7 +358,7 @@ fn field(ui: &mut Ui, t: &Theme, key: &str, r: Rect, text: &mut String, hint: &s
     };
     ui.painter().rect_filled(r, rad(round), bg);
     if ui.memory(|m| m.has_focus(id)) {
-        ui.painter().rect_stroke(r, rad(round), egui::Stroke::new(2., t.ax), egui::StrokeKind::Inside);
+        focus_edge(ui.painter(), r, rad(round), t);
     }
     let inner = r.shrink2(vec2(13., 0.));
     let edit = egui::TextEdit::singleline(text).id(id).password(secret).frame(egui::Frame::NONE).font(face.clone()).text_color(t.tx).align(Align2::LEFT_CENTER);

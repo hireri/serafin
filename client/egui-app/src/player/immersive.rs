@@ -1003,7 +1003,6 @@ impl App {
         let (layer, start) = (ui.layer_id(), ui.ctx().graphics(|g| g.get(ui.layer_id()).map_or(0, |l| l.next_idx().0)));
         let (mut play, mut menu) = (None, None);
         let pl = &self.pl;
-        let names = (self.sources.multi() && crate::sources::mixed(pl.queue.iter().map(Song::source))).then(|| self.sources.names());
         let first = qpos.floor() as usize;
         let last = ((qpos + area.height() / row_h).ceil() as usize + 1).min(n);
         for i in first..last {
@@ -1036,13 +1035,8 @@ impl App {
             let tx = slot.max.x + 12. * s;
             let tw = (r.max.x - 52. * s - tx).max(0.);
             title_trunc(ui, &p, pos2(tx, r.center().y - 9. * s), tw, &song.title, font_w(14. * s, Weight::Semi), Color32::WHITE, song.explicit.then_some((14., white(0.65))));
-            let mark = names.as_ref().map_or(0., |n| {
-                let sid = if song.source() == "youtube" { "yt" } else { song.source() };
-                let name = n.iter().find(|(i, _)| i == sid).map_or(sid, |(_, nm)| nm.as_str());
-                crate::live::source_mark_at(ui, &self.t, sid, name, tx, r.center().y + 9. * s, 12., white(0.65))
-            });
             let me = pl.party.as_ref().map(|p| p.0.as_str());
-            let ax = super::blame(&p, pos2(tx + mark, r.center().y + 9. * s), (tw - mark) * 0.7, me, &song.added_by, 12. * s, white(0.95), white(0.65));
+            let ax = super::blame(&p, pos2(tx, r.center().y + 9. * s), tw * 0.7, me, &song.added_by, 12. * s, white(0.95), white(0.65));
             trunc(&p, pos2(ax, r.center().y + 9. * s), (tx + tw - ax).max(0.), song.artist_line(), font(12. * s), white(0.65));
             let end = pos2(r.max.x - 22. * s, r.center().y);
             let target = || if i > cur { Target::Queue(i) } else { Target::Track(song.track()) };

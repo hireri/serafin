@@ -736,18 +736,7 @@ impl App {
             self.devs.open = None;
             open = false;
         }
-        if !liquid && !open {
-            return;
-        }
         let (t, now) = (self.t, ctx.input(|i| i.time));
-        let k = if let Some(t0) = self.devs.open {
-            if reduced_motion() { 1. } else { ease_out((((now - t0) / 0.14) as f32).min(1.)) }
-        } else {
-            0.
-        };
-        if open && k < 1. {
-            ctx.request_repaint();
-        }
         let cards = self.dev_cards();
         let (mirroring, moving_here, t_now) = (self.pl.remote.is_some(), self.moving_here(), now as f32);
         let (pad, row) = (14., 52.);
@@ -761,27 +750,16 @@ impl App {
             self.devs.open = None;
             open = false;
         }
-        let morph = if liquid {
-            let m = crate::liquid::popup_morph(ctx, Id::unique("devices-pop"), open, btn, full_rect, 16.);
-            if !open && !m.live {
-                return;
-            }
-            Some(m)
-        } else {
-            if !open {
-                return;
-            }
-            None
-        };
+        let m = crate::liquid::popup_morph(ctx, Id::unique("devices-pop"), open, btn, full_rect, 16.);
+        if !open && !m.live {
+            return;
+        }
         let mut pick: Option<Option<String>> = None;
-        let non_liquid_y = if btn.center().y < scr.center().y { y_base - 6. * (1. - k) } else { y_base + 6. * (1. - k) };
-        let non_liquid_rect = Rect::from_min_size(pos2(x0, non_liquid_y), vec2(POP_W, h));
-        let area_pos = morph.map_or(non_liquid_rect.min, |m| m.rect.min);
-        egui::Area::new(Id::unique("devices-pop")).order(egui::Order::Foreground).interactable(open).fixed_pos(area_pos).show(ctx, |ui| {
+        egui::Area::new(Id::unique("devices-pop")).order(egui::Order::Foreground).interactable(open).fixed_pos(m.rect.min).show(ctx, |ui| {
             if open {
-                ui.allocate_rect(morph.map_or(non_liquid_rect, |m| m.rect), egui::Sense::click_and_drag());
+                ui.allocate_rect(m.rect, egui::Sense::click_and_drag());
             }
-            let mut draw_body = |ui: &mut egui::Ui, rect: Rect| {
+            let draw_body = |ui: &mut egui::Ui, rect: Rect| {
                 let p = ui.painter().clone();
                 let (l, w) = (rect.min.x + pad, POP_W - 2. * pad);
                 let mut y = rect.min.y + pad;
@@ -829,23 +807,7 @@ impl App {
                     y += row;
                 }
             };
-            if let Some(m) = morph {
-                let bg_p = ui.painter().clone().with_clip_rect(scr);
-                crate::liquid::popover_bg(&bg_p, &t, m.rect, m.radius, m.presence);
-                if m.content_alpha > 0.01 {
-                    ui.set_clip_rect(m.rect.shrink(1.0).intersect(scr));
-                    ui.set_opacity(m.content_alpha);
-                    crate::liquid::with_on_glass(true, || draw_body(ui, full_rect.translate(m.content_offset)));
-                }
-            } else {
-                ui.set_opacity(k);
-                let p = ui.painter().clone().with_clip_rect(scr);
-                shadow(&p, non_liquid_rect, 16., 16, 40, 102);
-                p.rect_filled(non_liquid_rect, rad(16.), t.s2);
-                p.rect_stroke(non_liquid_rect, rad(16.), egui::Stroke::new(1., t.edge()), egui::StrokeKind::Inside);
-                ui.set_clip_rect(scr);
-                draw_body(ui, non_liquid_rect);
-            }
+            crate::menu::surface(ui, &t, &m, full_rect, Id::unique("devices-pop"), draw_body);
         });
         if let Some(target) = pick {
             self.play_on(ctx, target);
@@ -873,19 +835,26 @@ pub fn remote_bar(ui: &mut egui::Ui, t: &crate::theme::Theme, devs: &mut Devices
     let top = full.max.y - BAR_GAP - BAR_H + (BAR_H + BAR_GAP) * (1. - k);
     let bar = Rect::from_min_size(pos2(full.min.x + BAR_GAP, top), vec2(full.width() - 2. * BAR_GAP, BAR_H));
     let p = ui.painter().with_clip_rect(full);
-    shadow(&p, bar, rad(RADIUS), 4, 20, 90);
-    p.rect_filled(bar, rad(RADIUS), t.ax);
+    let glass = crate::glass::liquid_on();
+    let ink = if glass {
+        crate::glass::new_layer(ui.ctx());
+        let b = crate::liquid::surface_adaptive(&p, t, ui.scope_id().with("remote-bar-glass"), bar, crate::glass::capsule((bar.width(), bar.height())), bar.height() / 2., crate::liquid::MaterialKind::Regular, 1., None, Some((t.ax.gamma_multiply(0.5), 0.)), true);
+        b.adapt_ink(t, t.tx)
+    } else {
+        shadow(&p, bar, rad(RADIUS), 4, 20, 90);
+        p.rect_filled(bar, rad(RADIUS), t.ax);
+        t.on_ax
+    };
     let font = font(12.);
     let tw = text_w(&p, &name, font.clone()).min(bar.width() / 2.);
     let r = Rect::from_min_max(pos2(bar.max.x - tw - 52., bar.min.y), bar.max);
     let resp = press(ui, "remote-bar", r);
-    // Lit while hovered or pressed, and as long as the picker it opened is up.
+    // Underlined while hovered or pressed, and as long as the picker it opened is up.
     let lit = ui.ctx().calm_bool_ease(ui.scope_id().with("remote-bar-lit"), resp.hovered() || devs.open.is_some(), 0.12, ease_out);
-    let down = if resp.is_pointer_button_down_on() { 0.1 } else { 0. };
-    p.rect_filled(r, rad(RADIUS), t.on_ax.gamma_multiply(0.14 * lit + down));
     let y = bar.center().y;
-    icon(ui, ic, pos2(r.min.x + 20., y), 14., t.on_ax);
-    trunc(&p, pos2(r.min.x + 34., y), tw, &name, font, t.on_ax);
+    icon(ui, ic, pos2(r.min.x + 20., y), 14., ink);
+    let line = trunc(&p, pos2(r.min.x + 34., y), tw, &name, font, ink);
+    p.hline(line.x_range(), line.max.y + 1., egui::Stroke::new(1., ink.gamma_multiply(lit)));
     // The picker hangs from whichever button opened it; the header button is drawn too, so only a press may set the anchor.
     if resp.clicked() {
         (devs.btn, devs.open) = (Some(r), if devs.open.is_some() { None } else { Some(ui.input(|i| i.time)) });

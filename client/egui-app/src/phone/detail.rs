@@ -42,7 +42,8 @@ fn peek_lines(kind: &str, i: &Item) -> (Option<String>, String) {
             };
             (Some(by).filter(|b| !b.is_empty()), meta_line("Album", &year))
         }
-        _ => (i.author.clone(), "Playlist".into()),
+        _ if i.author.is_some() => (i.author.clone(), String::new()),
+        _ => (None, sub),
     }
 }
 
@@ -201,7 +202,7 @@ impl App {
         if self.peek.as_ref().is_none_or(|i| i.id != id) {
             self.peek = self.lib_items.iter().find(|i| i.id == id).map(|l| {
                 let by = Some(l.by.clone()).filter(|b| !b.is_empty());
-                Item { author: by.clone().filter(|_| l.kind == 1), subtitle: by, ..l.item() }
+                Item { author: by.clone().filter(|_| l.kind == 1 && !l.editable), subtitle: by, ..l.item() }
             });
         }
         let peek = self.peek.clone();
@@ -222,6 +223,9 @@ impl App {
         let full = rect.with_min_y(status_top);
         let bed = super::layout::bleed(ui.ctx(), full);
         ui.painter().rect_filled(bed, 0., self.t.s0);
+        if let Some((p, ..)) = loaded.as_ref().filter(|_| kind == "playlists") {
+            self.playlist_ready(id, p);
+        }
         let failed = matches!(state, Err(Some(_)));
         // A tablet on its side: the header stays on the left while the songs scroll beside it.
         let two = !failed && two_panes(bed);
@@ -232,15 +236,15 @@ impl App {
                 let banner = (kind == "artists").then_some(p.item.banner.as_deref()).flatten();
                 let one = if p.item.r#type == "playlist" { p.item.id.as_str() } else { "" };
                 let line = if h.round { h.sub.clone() } else { meta_line(&h.head, &h.sub) };
-                s.detail_hero(ui, left.with_min_y(rect.min.y), status_h, h.round, two, &p.item.title, cover.as_deref(), banner, &line, &h.by, p.item.author_avatar.as_deref(), one, false);
+                s.detail_hero(ui, left.with_min_y(rect.min.y), status_h, h.round, two, &p.item.title, cover.as_deref(), banner, &line, &h.by, p.item.author_avatar.as_deref(), one, p.about().filter(|_| kind == "playlists").as_deref(), false);
                 let save = h.save.as_ref().map(|(k, sid, on)| (*k, sid.as_str(), *on));
-                s.detail_actions(ui, left, own.as_deref().map_or(&p.tracks[..], Vec::as_slice), save, (kind == "artists").then_some(id), crate::data::is_radio(id).then_some(id));
+                s.detail_actions(ui, left, own.as_deref().map_or(&p.tracks[..], Vec::as_slice), save, (kind == "artists").then_some(id), crate::data::is_radio(id).then_some(id), (kind == "playlists" && s.owns(&p.item)).then_some(id));
             }
             None => {
                 let title = peek.as_ref().map_or("", |i| i.title.as_str());
                 let (by, line) = peek.as_ref().map_or((None, String::new()), |i| peek_lines(kind, i));
                 let one = if matches!(kind, "playlists" | "spotify") { id } else { "" };
-                s.detail_hero(ui, left.with_min_y(rect.min.y), status_h, kind == "artists", two, title, cover.as_deref(), None, &line, &by.map(|b| (b, None)).into_iter().collect::<Vec<_>>(), peek.as_ref().and_then(|i| i.author_avatar.as_deref()), one, title.is_empty());
+                s.detail_hero(ui, left.with_min_y(rect.min.y), status_h, kind == "artists", two, title, cover.as_deref(), None, &line, &by.map(|b| (b, None)).into_iter().collect::<Vec<_>>(), peek.as_ref().and_then(|i| i.author_avatar.as_deref()), one, None, title.is_empty());
             }
         };
         if two {
@@ -249,7 +253,13 @@ impl App {
             head(self, &mut pane);
         }
         let area = dev_scroll(ScrollArea::vertical().id_salt(("phone-detail", id)).auto_shrink(false).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden));
-        let (area, pend) = super::scroll::pre(ui, ("phone-detail", id), area, false, false);
+        let edit = self.editing(id);
+        let (area, pend) = super::scroll::pre(ui, ("phone-detail", id), area, false, edit && self.edit_dragging());
+        let list = Rect::from_min_max(pos2(rect.min.x, rect.min.y + BAR_H), pos2(rect.max.x, rect.max.y - 90.));
+        let area = match if edit { self.edit_scroll(ui.ctx(), list) } else { None } {
+            Some(o) => area.vertical_scroll_offset(o),
+            None => area,
+        };
         let po = area.show_viewport(&mut if two { App::region(ui, right) } else { super::layout::page_region(ui, right) }, |ui, vp| {
             ui.spacing_mut().item_spacing = vec2(0., 0.);
             if let Err(Some(e)) = &state {
@@ -268,10 +278,40 @@ impl App {
         });
         let off = if two { 0. } else { po.state.clamped_offset().y };
         super::scroll::post(ui.ctx(), pend, &po);
+        // The bar for editing comes down as the page's own goes up, and the other way round.
+        let ek = if kind == "playlists" { self.edit_k(ui.ctx(), id) } else { 0. };
+        let aside = |k: f32| -(status_h + BAR_H + 12.) * k;
+        let bar_in = |s: &mut Self, ui: &mut Ui| {
+            let cy = rect.min.y + BAR_H / 2. + aside(1. - (2. * ek - 1.).max(0.));
+            s.edit_bar(ui, super::layout::back_x(ui.ctx(), rect.min.x, 40., 0.).0 - 20., rect.max.x - PAD, cy);
+        };
+        if edit {
+            self.edit_scrolled(po.state.clamped_offset().y);
+            let screen = super::layout::screen(ui.ctx());
+            fade_up(ui.painter(), Rect::from_min_max(pos2(bed.min.x, screen.min.y), pos2(rect.max.x, rect.min.y + BAR_H + 8.)), self.t.s0.gamma_multiply(if off > 0. { 0.86 } else { 0.55 }));
+            if crate::glass::liquid_on() {
+                crate::glass::new_layer(ui.ctx());
+            }
+            if ek < 0.5 {
+                if let Some((p, h, _)) = &loaded {
+                    self.detail_bar(ui, rect.translate(vec2(0., aside(2. * ek))), 0., h.round, &p.item.title, None, "", false, Some(Target::Item(p.item.clone())), &[], kind, id);
+                }
+            } else {
+                bar_in(self, ui);
+            }
+            self.edit_end(ui, rect);
+            self.keep_menu_theme(ui.ctx(), had_menu);
+            self.t = app_t;
+            return;
+        }
         match &loaded {
             Some((p, h, own)) => {
                 let playable = own.as_deref().map_or(&p.tracks[..], Vec::as_slice);
                 let one = if p.item.r#type == "playlist" { p.item.id.as_str() } else { "" };
+                if ek >= 0.5 {
+                    bar_in(self, ui);
+                }
+                let rect = rect.translate(vec2(0., aside((2. * ek).min(1.))));
                 self.detail_bar(ui, rect, off, h.round, &p.item.title, cover.as_deref(), one, false, Some(Target::Item(p.item.clone())), playable, kind, id);
             }
             None if failed => self.pinned_back_bar(ui, rect),
@@ -358,10 +398,10 @@ impl App {
         let po = area.show_viewport(&mut super::layout::page_region(ui, scroll_rect), |ui, vp| {
             ui.spacing_mut().item_spacing = vec2(0., 0.);
             if loading {
-                self.detail_hero(ui, rect, status_h, false, false, &track.title, track.thumbnail.as_deref(), None, "", &[], None, "", true);
+                self.detail_hero(ui, rect, status_h, false, false, &track.title, track.thumbnail.as_deref(), None, "", &[], None, "", None, true);
             } else {
-                self.detail_hero(ui, rect, status_h, false, false, &track.title, track.thumbnail.as_deref(), None, &meta_line("Single", &sub), &by, None, "", false);
-                self.detail_actions(ui, rect, one, None, None, None);
+                self.detail_hero(ui, rect, status_h, false, false, &track.title, track.thumbnail.as_deref(), None, &meta_line("Single", &sub), &by, None, "", None, false);
+                self.detail_actions(ui, rect, one, None, None, None, None);
                 self.track_block(ui, rect, vp, one, "tracks", Some(&names));
             }
             ui.add_space(super::home::bottom(ui.ctx()));
@@ -428,6 +468,7 @@ impl App {
         by: &[Credit],
         author_avatar: Option<&str>,
         one: &str,
+        about: Option<&str>,
         bones: bool,
     ) {
         let t = self.t;
@@ -458,14 +499,25 @@ impl App {
         let face = cover.filter(|_| round && !bones && (banner.is_some() || loading && self.opts.artist_banner));
         let (x, w) = if face.is_some() { (x - 4. + FACE + 16., w - FACE - 8.) } else { (x, w) };
         let size = if face.is_some() { 32. } else if round { 46. } else { 34. };
-        let title_g = wrapped(ui.painter(), title, font_w(size, Weight::Bold), t.tx, w, 2);
+        let edit = !one.is_empty() && self.editing(one);
+        let title_f = font_w(size, Weight::Bold);
+        let title_g = if edit { ui.painter().layout(self.draft(false).to_owned(), title_f.clone(), t.tx, w) } else { wrapped(ui.painter(), title, title_f.clone(), t.tx, w, 2) };
         let th = if bones { size } else { title_g.size().y };
         // The title's first line sits on the picture's dissolved foot; a second one goes on below it.
         let credit_h = if !bones && !by.is_empty() { 32. } else { 0. };
         let meta_h = if line.is_empty() { 0. } else { 22. };
+        let describe = edit && self.pl_edit.as_ref().is_some_and(|e| self.sources.can(e.source(), "playlist_describe"));
+        let about_g = if describe { Some(ui.painter().layout(self.draft(true).to_owned(), font(14.), t.tm, w)) } else { about.map(|a| wrapped(ui.painter(), a, font(14.), t.tm, w, 3)) };
+        // Into editing and out of it: the line about the songs gives its place to the description's field, right under the title's.
+        let ek = if one.is_empty() { 0. } else { self.edit_k(ui.ctx(), one) };
+        let fields = describe || (ek > 0. && !edit && self.data.detail(ui.ctx(), "playlists", one).ready().is_some_and(|d| self.sources.can(d.item.source.as_deref().unwrap_or("yt"), "playlist_describe")));
+        const DOWN: f32 = 15.;
+        let text_h = about_g.as_ref().map_or(17., |g| g.size().y.max(17.));
+        let plain_h = meta_h + if about.is_some() { text_h + 8. } else { 0. };
+        let under_h = if fields { egui::lerp(plain_h..=DOWN + text_h + 7., ek) } else { plain_h };
         let face_y = band_h - 72.;
         let title_y = if face.is_some() { face_y + ((FACE - th - 4. - meta_h) / 2.).max(0.) } else if framed { band_h + 22. } else { band_h - size * 1.5 };
-        let total = (title_y + th + 4. + credit_h + meta_h).max(if face.is_some() { face_y + FACE } else { 0. }) + 18.;
+        let total = (title_y + th + 4. + credit_h + under_h).max(if face.is_some() { face_y + FACE } else { 0. }) + egui::lerp(18.0..=4., ek);
         let (_, full) = ui.allocate_space(vec2(rect.width(), total));
         ui.ctx().data_mut(|d| d.insert_temp(hero_id(), title_y + th - status_h));
         if !pane {
@@ -541,13 +593,26 @@ impl App {
         // Under the bar the picture is the bar's.
         let below_bar = Rect::from_min_max(pos2(rect.min.x, rect.min.y + BAR_H), rect.max);
         let art_hit = if slot_r > 0. { slot } else { band.with_max_y(y) }.intersect(below_bar);
-        if let Some(u) = cover.filter(|u| !bones && art_hit.is_positive() && badge.is_none() && cover_aspect(ui.ctx(), u, slot.size()).is_some()) {
+        // Low on the picture, where a thumb is, but clear of the title over its foot.
+        let at = if slot_r > 0. { pos2(slot.center().x, slot.max.y - 36.) } else { pos2(art_hit.center().x, y - 44.) };
+        if edit {
+            self.edit_picture(ui, art_hit, at, ek);
+        } else if ek > 0. {
+            if self.data.detail(ui.ctx(), "playlists", one).ready().is_some_and(|d| self.can_image(&d.item)) {
+                crate::playlist::picture_button(ui, &t, at, ek);
+            }
+        } else if let Some(u) = cover.filter(|u| !bones && art_hit.is_positive() && badge.is_none() && cover_aspect(ui.ctx(), u, slot.size()).is_some()) {
             if press(ui, "detail-art", art_hit).clicked() {
                 self.open_viewer(ui.ctx(), u, title, slot, slot_r);
             }
         }
 
-        p.galley(pos2(x, y), title_g, t.tx);
+        if edit {
+            self.edit_text(ui, false, Rect::from_min_size(pos2(x, y), vec2(w, th)), title_f, t.tx);
+        } else {
+            crate::playlist::field_left(ui, &t, Rect::from_min_size(pos2(x, y), vec2(w, th)), false, ek);
+            p.galley(pos2(x, y), title_g, t.tx);
+        }
         y += th + 4.;
         if !by.is_empty() && !bones {
             let my = y + credit_h / 2.;
@@ -573,7 +638,18 @@ impl App {
             }
         }
         y += credit_h;
-        trunc(&p, pos2(x, y + meta_h / 2.), w, line, font(14.), t.tm);
+        trunc(&p, pos2(x, y + meta_h / 2.), w, line, font(14.), t.tm.gamma_multiply(if fields { (1. - 2. * ek).max(0.) } else { 1. }));
+        let at = Rect::from_min_size(pos2(x, y + if fields { egui::lerp(meta_h + 6. ..=DOWN, ek) } else { meta_h + 6. }), vec2(w, text_h));
+        if describe {
+            self.edit_text(ui, true, at, font(14.), t.tm);
+        } else {
+            if fields {
+                crate::playlist::field_left(ui, &t, at, true, ek);
+            }
+            if let Some(g) = about_g {
+                p.galley(at.min, g, t.tm);
+            }
+        }
     }
 
     /// Pinned top bar (Back, More) plus the solid sticky strip (mini cover, title, Play) that fades in as one unit once scrolled past the hero.
@@ -751,20 +827,37 @@ impl App {
         }
     }
 
+    /// [`App::detail_tray`], which closes up while the playlist `own` is being edited.
+    #[allow(clippy::too_many_arguments)]
+    fn detail_actions(&mut self, ui: &mut Ui, rect: Rect, playable: &[Track], save: Option<(&'static str, &str, bool)>, discography: Option<&str>, radio: Option<&str>, own: Option<&str>) {
+        const ALL: f32 = 56. + 18.;
+        let ek = own.map_or(0., |id| self.edit_k(ui.ctx(), id));
+        if ek <= 0. {
+            return self.detail_tray(ui, rect, playable, save, discography, radio, own);
+        }
+        let at = pos2(rect.min.x, ui.cursor().min.y);
+        let (_, r) = ui.allocate_space(vec2(rect.width(), ALL * (1. - ek)));
+        if ek < 1. {
+            let mut c = ui.new_child(egui::UiBuilder::new().id_salt("tray").max_rect(Rect::from_min_size(at, vec2(rect.width(), ALL))));
+            c.set_clip_rect(r.intersect(ui.clip_rect()));
+            c.set_opacity(1. - ek);
+            self.detail_tray(&mut c, rect, playable, save, discography, radio, own);
+        }
+    }
+
     /// The page's actions in one tray, shaped like the dock: Play fills what the other two leave. They are Shuffle and
-    /// Favourite (an artist's Discography; a radio has Save and Refresh). While one of the page's own songs is up, Play is its play and pause.
-    fn detail_actions(&mut self, ui: &mut Ui, rect: Rect, playable: &[Track], save: Option<(&'static str, &str, bool)>, discography: Option<&str>, radio: Option<&str>) {
+    /// Favourite (Edit on the user's own playlist; an artist's Discography; a radio has Save and Refresh). While one of the page's own songs is up, Play is its play and pause.
+    fn detail_tray(&mut self, ui: &mut Ui, rect: Rect, playable: &[Track], save: Option<(&'static str, &str, bool)>, discography: Option<&str>, radio: Option<&str>, own: Option<&str>) {
         const H: f32 = 56.;
         const IN: f32 = 5.;
         let t = self.t;
         let (_, r) = ui.allocate_space(vec2(rect.width(), H));
         let tray = Rect::from_min_size(pos2(rect.min.x + PAD, r.min.y), vec2((rect.width() - 2. * PAD).min(440.), H));
         ui.painter().rect_filled(tray, rad(H / 2.), t.tx.gamma_multiply(0.08));
-
         let ours = !playable.is_empty() && self.page_playing(ui.ctx(), playable);
         let on = ours && self.pl.playing;
         let side = H - 2. * IN;
-        let can_keep = radio.is_some() && self.radio_target(playable).is_some();
+        let can_keep = radio.is_some() && !playable.is_empty();
         let refreshing = radio.is_some_and(|id| self.data.refreshing_radio(id));
         let saving = radio.is_some_and(|id| self.data.saving_radio(id));
         let mut x = tray.max.x - IN - side / 2.;
@@ -782,6 +875,7 @@ impl App {
             hit.clicked()
         };
         let (mut toggle_save, mut open_disc) = (false, false);
+        let edit = own.is_some() && button("edit", icon!("pencil"), t.tx);
         let (mut keep, mut refresh) = (false, false);
         if radio.is_some() {
             refresh = button("refresh", icon!("refresh"), t.tx);
@@ -792,7 +886,10 @@ impl App {
         } else if discography.is_some() {
             open_disc = button("discography", icon!("alb"), t.tx);
         }
-        let shuffle = button("shuffle", icon!("shuf"), t.tx);
+        // An empty one has nothing to play, only songs to be found.
+        let fill = own.filter(|_| playable.is_empty());
+        let add = fill.is_none() && own.is_some() && button("add", icon!("plus"), t.tx);
+        let shuffle = fill.is_none() && button("shuffle", icon!("shuf"), t.tx);
         let body = Rect::from_min_max(tray.min + vec2(IN, IN), pos2(x + side / 2., tray.max.y - IN));
 
         let hit = ui.interact(body, ui.scope_id().with("detail-play"), Sense::click());
@@ -802,19 +899,24 @@ impl App {
         let pe = PressEffect::update(ui, &hit, 1.0);
         let b = pe.rect;
         ui.painter().rect_filled(b, rad(b.height() * 0.5), t.ax.gamma_multiply(1.0 - 0.12 * pe.amount.clamp(0., 1.)));
-        let (word, ic) = if on { ("Pause", icon!("pause")) } else { ("Play", icon!("play")) };
+        let (word, ic) = if fill.is_some() { ("Add songs", icon!("plus")) } else if on { ("Pause", icon!("pause")) } else { ("Play", icon!("play")) };
         let label = font_w(16. * pe.scale, Weight::Semi);
         let (icon_s, gap) = (20. * pe.scale, 8. * pe.scale);
         let lx = b.center().x - (icon_s + gap + text_w(ui.painter(), word, label.clone())) * 0.5;
         icon_scaled(ui, ic, pos2(lx + icon_s * 0.5, b.center().y), 20., pe.scale, t.on_ax);
         ui.painter().text(pos2(lx + icon_s + gap, b.center().y), Align2::LEFT_CENTER, word, label, t.on_ax);
 
-        if hit.clicked() && ours {
+        if let (true, Some(id)) = (add || hit.clicked() && fill.is_some(), own) {
+            self.find_songs(id, Rect::NOTHING);
+        } else if hit.clicked() && ours {
             self.pl.toggle(ui.ctx());
         } else if hit.clicked() || shuffle {
             self.touch_page();
             let here = self.origin_here(ui.ctx());
             self.pl.play_tracks(ui.ctx(), playable, 0, shuffle, here);
+        }
+        if let (true, Some(id)) = (edit, own) {
+            self.edit_page(id);
         }
         if let (true, Some((k, sid, saved))) = (toggle_save, save) {
             self.data.save(ui.ctx(), k, sid, !saved);
@@ -824,7 +926,7 @@ impl App {
                 self.data.refresh_radio(ui.ctx(), id);
             }
             if keep && can_keep && !saving {
-                self.save_radio(ui.ctx(), id);
+                self.data.save_radio(ui.ctx(), id);
             } else if keep && !can_keep {
                 crate::toast::info("Sign in to a service that can keep playlists");
             }
@@ -838,7 +940,7 @@ impl App {
     #[allow(clippy::too_many_arguments)]
     fn detail_body(&mut self, ui: &mut Ui, rect: Rect, vp: Rect, kind: &'static str, id: &str, p: &std::sync::Arc<Detail>, h: &crate::live::Head) {
         let t = self.t;
-        self.pl_ctx = (kind == "playlists" && p.item.editable).then(|| id.to_string());
+        self.pl_ctx = (kind == "playlists" && self.owns(&p.item)).then(|| id.to_string());
         // Page-specific actions not in the overflow menu
         if kind == "spotify" {
             ui.add_space(12.);
@@ -847,6 +949,18 @@ impl App {
             if hit == 0 {
                 self.data.export_spotify(ui.ctx(), &p.item.title, &p.tracks);
             }
+        }
+        if kind == "playlists" {
+            let needs = self.sources.missing(&p.tracks);
+            self.needs(ui, (rect.min.x + PAD, rect.max.x - PAD), &needs);
+        }
+        if self.editing(id) {
+            ui.add_space(12.);
+            self.edit_rows(ui, (rect.min.x + PAD, rect.max.x - PAD), self.row_metrics().0);
+            if self.edit_k(ui.ctx(), id) < 1. {
+                self.suggested(ui, (rect.min.x + PAD - 10., rect.max.x - PAD + 10.), self.row_metrics().0, kind, id, p);
+            }
+            return;
         }
         // The page's own tools: a sort, and a find field while it is open, narrow and reorder the songs in front of them.
         let mut tools = self.tools(ui.ctx(), id);
@@ -923,7 +1037,7 @@ impl App {
     fn latest_row(&mut self, ui: &mut Ui, rect: Rect, latest: Option<(&Item, String)>) {
         let Some((it, line)) = latest else { return };
         let t = self.t;
-        self.section_head(ui, rect, "Latest release", None, false);
+        self.section_head(ui, rect, "Latest release", false);
         let (_, r) = ui.allocate_space(vec2(rect.width(), 112.));
         let cell = Rect::from_min_max(pos2(rect.min.x + PAD, r.min.y), pos2(rect.max.x - PAD, r.max.y));
         let hit = ui.interact(cell, ui.scope_id().with("latest"), Sense::click());
@@ -959,6 +1073,7 @@ impl App {
         let (_, body) = ui.allocate_space(vec2(rect.width(), shown as f32 * rh + extra));
         let mut play = None;
         let seen = visible_rows(ui, vp, body, rh, shown);
+        self.row_in = self.pl_ctx.as_ref().filter(|_| key == "tracks").map_or(0., |id| self.edit_k(ui.ctx(), id));
         // Dividers push rows down, so earlier ones than the range says can be on screen.
         for n in seen.start.saturating_sub((extra / rh).ceil() as usize)..seen.end {
             let above = breaks.partition_point(|&b| b <= n) as f32 * DISC_H;
@@ -980,6 +1095,7 @@ impl App {
                 *menu = Target::PlTrack(tr.clone(), pid.clone());
             }
         }
+        self.row_in = 0.;
         if let Some(n) = play {
             self.touch_page();
             let here = self.origin_here(ui.ctx());
@@ -990,12 +1106,12 @@ impl App {
     fn detail_section(&mut self, ui: &mut Ui, rect: Rect, vp: Rect, s: &Section, top_songs: bool) {
         let songs: Vec<Track> = s.items.iter().filter(|i| i.r#type == "song").map(|i| i.track()).collect();
         if top_songs && matches!(s.title.as_str(), "Top songs" | "Songs") && songs.len() == s.items.len() {
-            self.section_head(ui, rect, &s.title, None, false);
+            self.section_head(ui, rect, &s.title, false);
             return self.track_block_shown(ui, rect, vp, &songs, 5, "top", None);
         }
         let items: Vec<&Item> = s.items.iter().collect();
         if !items.is_empty() {
-            self.card_shelf(ui, rect, &s.title, s.source.as_deref(), &items);
+            self.card_shelf(ui, rect, &s.title, &items);
         }
     }
 
@@ -1004,7 +1120,7 @@ impl App {
         let t = self.t;
         let Some((_, title)) = self.sel.clone() else { return };
         let items: Vec<Item> = match self.shelf.clone().filter(|s| s.0 == title) {
-            Some((_, _, items)) => items,
+            Some((_, items)) => items,
             None => {
                 let d = self.data.clone();
                 let g = d.home.lock();
@@ -1017,7 +1133,6 @@ impl App {
         let cw = (rect.width() - 2. * PAD - 12. * (cols - 1) as f32) / cols as f32;
         let rh = cw + 8. + 20. + 20. + 12.;
         let rows = items.len().div_ceil(cols);
-        let badge = crate::sources::mixed(items.iter().map(|i| i.src()));
         let area = dev_scroll(ScrollArea::vertical().id_salt(("phone-shelf", &title)).auto_shrink(false).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden));
         let (area, pend) = super::scroll::pre(ui, ("phone-shelf", &title), area, false, false);
         let po = area.show_viewport(&mut super::layout::page_region(ui, rect), |ui, vp| {
@@ -1039,8 +1154,7 @@ impl App {
                     });
                     let ty = cell.min.y + cw + 8. + 10.;
                     title_trunc(ui, ui.painter(), pos2(cell.min.x, ty), cw, &it.title, font_w(14., Weight::Semi), t.tx, (it.explicit && it.r#type == "song").then_some((14., t.tm)));
-                    let dx = self.source_mark_if(ui, (badge || it.unavailable).then_some(it.src()), it.unavailable, cell.min.x, ty + 20., t.tm);
-                    trunc(ui.painter(), pos2(cell.min.x + dx, ty + 20.), cw - dx, it.sub(), font(13.), t.tm);
+                    trunc(ui.painter(), pos2(cell.min.x, ty + 20.), cw, it.sub(), font(13.), t.tm);
                     squish(ui, from, cell.center(), 1. - 0.04 * k);
                     if hit.clicked() {
                         self.morph_from("grid", &it.id, it.thumbnail.as_deref(), None);

@@ -14,15 +14,18 @@ pub struct Item<'a> {
     pub label: &'a str,
     pub desc: Option<&'a str>,
     pub icon: Option<&'static str>,
+    pub icon_size: f32,
     pub danger: bool,
     /// Picture shown in place of the icon.
     pub art: Option<&'a str>,
     pub round: bool,
+    /// Can't be used now; `desc` says why.
+    pub dim: bool,
 }
 
 impl<'a> Item<'a> {
     pub fn new(label: &'a str) -> Self {
-        Item { label, desc: None, icon: None, danger: false, art: None, round: false }
+        Item { label, desc: None, icon: None, icon_size: 22., danger: false, art: None, round: false, dim: false }
     }
     pub fn desc(mut self, d: &'a str) -> Self {
         self.desc = Some(d);
@@ -51,18 +54,124 @@ struct Pos {
     opened: f64,
 }
 
+/// Where the content of a sheet was painted last: from which shape on, how far aside, and its top.
+#[derive(Clone, Copy)]
+struct Painted {
+    pass: u64,
+    from: usize,
+    aside: f32,
+    top: f32,
+}
+
+/// The page a sheet turned from, in its place beside this one: which side that is (1 for one further in, -1 for back), and what
+/// it looked like, how far aside and where its top was.
+#[derive(Clone)]
+struct Turn {
+    dir: f32,
+    born: u64,
+    before: std::sync::Arc<Vec<egui::epaint::ClippedShape>>,
+    aside: f32,
+    top: f32,
+    /// The turn that led to the page further out, which counts again once this one is back there.
+    outer: Option<std::sync::Arc<Turn>>,
+}
+
+/// The sheet `from`, on screen right now, goes on as the sheet `to`, opened in this frame: the same sheet takes the new one's
+/// height while their contents push each other aside, `to` coming in from the right, or from the left with `back`.
+pub fn hand_over(ctx: &Context, from: &str, to: &str, back: bool) {
+    let (a, b) = (Id::NULL.with(("sheet", from)), Id::NULL.with(("sheet", to)));
+    let now = ctx.cumulative_pass_nr();
+    let Some(was) = ctx.data(|d| d.get_temp::<Painted>(a.with("painted"))).filter(|p| p.pass == now) else { return };
+    let Some(y) = ctx.data(|d| d.get_temp::<Spring>(a.with("y"))) else { return };
+    let layer = egui::LayerId::new(egui::Order::Foreground, a.with("layer"));
+    let shapes = ctx.graphics(|g| g.get(layer).map(|l| l.all_entries().skip(was.from + 1).filter(|s| !matches!(s.shape, egui::Shape::Noop | egui::Shape::Callback(_))).cloned().collect::<Vec<_>>())).unwrap_or_default();
+    let wide = super::layout::screen(ctx).width();
+    crate::menu::first_frame(ctx, b.with("layer"));
+    ctx.data_mut(|d| {
+        for key in ["k", "aim"] {
+            if let Some(s) = d.get_temp::<Spring>(a.with(key)) {
+                d.insert_temp(b.with(key), s);
+            }
+        }
+        if let Some(h) = d.get_temp::<f32>(a.with("h")) {
+            d.insert_temp(b.with("h"), h);
+        }
+        let pos = d.get_temp::<Pos>(a.with("pos")).unwrap_or_default();
+        d.insert_temp(b.with("pos"), Pos { finger: None, up: None, ..pos });
+        d.insert_temp(b.with("y"), y);
+        d.remove::<Spring>(a.with("y"));
+        // Let go of partway through a swipe back, it goes on from there.
+        let from = if back { (was.aside.abs() / wide).min(1.) } else { 0. };
+        let outer = d.get_temp::<Turn>(a.with("turn")).and_then(|t| if back || t.dir < 0. { t.outer } else { Some(std::sync::Arc::new(t)) });
+        d.insert_temp(b.with("turn-k"), Spring::new(from, motion::P.0, motion::P.1));
+        d.insert_temp(b.with("turn"), Turn { dir: if back { -1. } else { 1. }, born: now, before: std::sync::Arc::new(shapes), aside: was.aside, top: was.top, outer });
+    });
+    ctx.request_repaint();
+}
+
+/// [`progress`] for what belongs to the first page of the sheet: it is gone while another one is shown.
+pub fn first_progress(ctx: &Context, id: &str) -> (f32, f32) {
+    let (k, below) = progress(ctx, id);
+    let key = Id::NULL.with(("sheet", id));
+    let (turn, at) = ctx.data(|d| (d.get_temp::<Turn>(key.with("turn")), d.get_temp::<Spring>(key.with("turn-k")).map_or(1., |s| s.x.clamp(0., 1.))));
+    let share = match turn {
+        None => 1.,
+        Some(t) if t.outer.is_some() => 0.,
+        Some(t) if t.dir < 0. => at,
+        Some(_) => 1. - at,
+    };
+    (k * share, below)
+}
+
+/// The content of the sheet `id` has a page of its own to go back from in this frame, and takes the gestures for that.
+pub fn own_back(ctx: &Context, id: &str) {
+    let now = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| d.insert_temp(Id::NULL.with(("sheet", id)).with("own-back"), now));
+}
+
+/// How far a gesture to go back holds the page inside the sheet at `rect` aside, or that it was let go of far enough: a swipe
+/// here, or the system's own (Android's predictive back), whose end comes as its key instead.
+pub fn back_held(ctx: &Context, rect: Rect) -> Option<super::scroll::Back> {
+    let system = super::scroll::peek(ctx);
+    if system > 0. {
+        // It shows where it leads without going there yet.
+        return Some(super::scroll::Back::Held(0.6 * system));
+    }
+    super::scroll::sheet_back(ctx, rect)
+}
+
+/// Whether the sheet `id` is a page further in, with one to go back to.
+pub fn deeper(ctx: &Context, id: &str) -> bool {
+    ctx.data(|d| d.get_temp::<Turn>(Id::NULL.with(("sheet", id)).with("turn"))).is_some_and(|t| t.dir > 0. || t.outer.is_some())
+}
+
+/// Whether the page before the sheet `id` was asked for in this frame, by a swipe or the system's back. Ask after drawing it.
+pub fn went_back(ctx: &Context, id: &str) -> bool {
+    ctx.data_mut(|d| d.remove_temp::<bool>(Id::NULL.with(("sheet", id)).with("back"))).is_some()
+}
+
+/// How dark the page is behind an open sheet, of 255.
+pub const SCRIM: f32 = 140.;
+
 /// Share of the screen a tall sheet opens to; the rest is reached by pulling up.
 const OPEN_SHARE: f32 = 0.66;
 
 /// Bottom sheet while `*open`; slides in and out with the shared spring. `build` lays out the content (title, rows, buttons) in a ui of the sheet's inner width.
 /// Pulling up grows a tall sheet to the top and then scrolls it (a short one gives a little). Closes (sets `*open = false`) on scrim tap, Esc, or a pull down.
 pub fn sheet(ctx: &Context, t: &Theme, id: impl std::hash::Hash + std::fmt::Debug, open: &mut bool, build: impl FnOnce(&mut Ui)) {
-    sheet_inner(ctx, t, id, open, (false, true), false, false, 0., build);
+    sheet_inner(ctx, t, id, open, (false, true), false, false, 0., |_| {}, build);
 }
 
-/// [`sheet`] that keeps `above` points free over itself, however far it is pulled up.
-pub fn sheet_under(ctx: &Context, t: &Theme, id: impl std::hash::Hash + std::fmt::Debug, open: &mut bool, above: f32, build: impl FnOnce(&mut Ui)) {
-    sheet_inner(ctx, t, id, open, (false, true), false, false, above, build);
+/// [`sheet`] that keeps `above` points free over itself, however far it is pulled up, and has `behind` drawn between the page
+/// and itself, clipped as its content is.
+#[allow(clippy::too_many_arguments)]
+pub fn sheet_over(ctx: &Context, t: &Theme, id: impl std::hash::Hash + std::fmt::Debug, open: &mut bool, above: f32, behind: impl FnOnce(&mut Ui), build: impl FnOnce(&mut Ui)) {
+    sheet_inner(ctx, t, id, open, (false, true), false, false, above, behind, build);
+}
+
+/// Whether the sheet `id` is turning, or has turned, from another page.
+pub fn turned(ctx: &Context, id: &str) -> bool {
+    ctx.data(|d| d.get_temp::<Turn>(Id::NULL.with(("sheet", id)).with("turn"))).is_some()
 }
 
 /// How far the sheet `id` has come to its opening height, 0..1, and how many points it still lies below that. Both hold
@@ -82,7 +191,7 @@ pub fn full_sheet(
     paused: bool,
     build: impl FnOnce(&mut Ui),
 ) {
-    sheet_inner(ctx, t, id, open, (true, false), freeze_drag, paused, 0., build);
+    sheet_inner(ctx, t, id, open, (true, false), freeze_drag, paused, 0., |_| {}, build);
 }
 
 /// As tall as the screen allows whatever is in it, and floating on glass. `build` also gets where its content is when the sheet is at rest.
@@ -95,7 +204,7 @@ pub fn page_sheet(ctx: &Context, t: &Theme, id: impl std::hash::Hash + std::fmt:
     let span = super::layout::column(scr, 600.).shrink2(vec2(side + PAD, 0.));
     let top = scr.max.y - under - tall + HANDLE_H;
     let rest = Rect::from_min_max(pos2(span.min.x, top), pos2(span.max.x, top + tall - HANDLE_H - 16. - if float { 0. } else { m.bottom }));
-    sheet_inner(ctx, t, id, open, (true, true), false, false, 0., |ui| {
+    sheet_inner(ctx, t, id, open, (true, true), false, false, 0., |_| {}, |ui| {
         build(ui, rest);
         ui.allocate_exact_size(rest.size(), Sense::hover());
     });
@@ -112,6 +221,7 @@ fn sheet_inner(
     freeze_drag: bool,
     paused: bool,
     above: f32,
+    behind: impl FnOnce(&mut Ui),
     build: impl FnOnce(&mut Ui),
 ) {
     let id = Id::NULL.with(("sheet", id));
@@ -124,6 +234,7 @@ fn sheet_inner(
             return;
         }
         ctx.data_mut(|d| {
+            d.remove::<Turn>(id.with("turn"));
             d.insert_temp(sp, Spring::new(0., motion::P.0, motion::P.1));
             d.insert_temp(pid, Pos { opened: now, ..Default::default() });
             d.insert_temp(id.with("k"), Spring::new(0., motion::P.0, motion::P.1));
@@ -134,6 +245,15 @@ fn sheet_inner(
     } else if !*open && cur.is_some_and(|s| s.settled() && s.x < 0.5) {
         ctx.data_mut(|d| d.remove::<Spring>(sp));
         return;
+    }
+    // A page of a sheet: the one before it is still on screen in this very frame.
+    let turn = ctx.data(|d| d.get_temp::<Turn>(id.with("turn")));
+    if turn.as_ref().is_some_and(|t| t.born == ctx.cumulative_pass_nr()) {
+        return;
+    }
+    let inner_page = turn.as_ref().is_some_and(|t| t.dir > 0.);
+    if inner_page && *open && !paused && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape) || i.consume_key(Modifiers::NONE, Key::BrowserBack)) {
+        ctx.data_mut(|d| d.insert_temp(id.with("back"), true));
     }
     if *open && !paused && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape) || i.consume_key(Modifiers::NONE, Key::BrowserBack)) {
         *open = false;
@@ -184,7 +304,9 @@ fn sheet_inner(
     // Past the end it resists.
     let held = pos.finger.map(|u| if u > all { all + ((u - all) * 0.25).min(48.) } else { u });
     // The system's back gesture sinks it, and letting go raises it again.
-    let peek = if paused { 0. } else { super::scroll::peek(ctx) };
+    // It turns the page where there is one to go back to.
+    let own_back = ctx.data(|d| d.get_temp::<u64>(id.with("own-back"))) == Some(ctx.cumulative_pass_nr());
+    let peek = if paused || inner_page || own_back { 0. } else { super::scroll::peek(ctx) };
     let target = if *open { pos.up.map_or(rest, |u| u.clamp(rest, all.max(rest))) * (1. - 0.25 * peek) } else { 0. };
     ctx.data_mut(|d| d.insert_temp(pid, pos));
     let u = motion::drag(ctx, sp, held, target, motion::P).max(0.);
@@ -214,18 +336,57 @@ fn sheet_inner(
         if ui.allocate_rect(scr, sense).clicked() && *open && !paused {
             *open = false;
         }
-        ui.painter().rect_filled(scr, 0., Color32::from_black_alpha((140. * progress) as u8));
+        ui.painter().rect_filled(scr, 0., Color32::from_black_alpha((SCRIM * progress) as u8));
         let top = scr.max.y - kb * progress - gap - shown;
         let span = super::layout::column(scr, 600.);
         let bottom = if float { top + height } else { scr.max.y };
         let sheet = Rect::from_min_max(pos2(span.min.x + side, top), pos2(span.max.x - side, bottom.max(top + 1.)));
         let low = if float { SHEET_R as u8 } else { 0 };
+        let mut back = ui.new_child(UiBuilder::new().id_salt(id.with("behind")).max_rect(sheet));
+        back.set_clip_rect(Rect::from_min_max(pos2(sheet.min.x, top + HANDLE_H), sheet.max));
+        behind(&mut back);
         super::player::paint_modal_bg(ui, sheet, CornerRadius { nw: SHEET_R as u8, ne: SHEET_R as u8, sw: low, se: low }, t);
         ui.allocate_rect(sheet, sense);
         handle(ui, sheet, 1.);
         let inner = Rect::from_min_size(pos2(sheet.min.x + PAD, top + HANDLE_H - scroll), vec2(sheet.width() - 2. * PAD, all.max(scr.height())));
-        let mut body = ui.new_child(UiBuilder::new().id_salt(id.with("body")).max_rect(inner));
-        body.set_clip_rect(Rect::from_min_max(pos2(sheet.min.x, top + HANDLE_H), sheet.max));
+        let clip = Rect::from_min_max(pos2(sheet.min.x, top + HANDLE_H), sheet.max);
+        // The page before it leaves to the other side, or waits there for a swipe back.
+        let mut aside = 0.;
+        if let Some(t) = &turn {
+            let mut held = None;
+            if inner_page && *open && !paused && !own_back {
+                match back_held(ctx, sheet) {
+                    Some(super::scroll::Back::Held(k)) => held = Some(1. - k),
+                    Some(super::scroll::Back::Commit) => {
+                        ctx.data_mut(|d| d.insert_temp(id.with("back"), true));
+                    }
+                    _ => {}
+                }
+            }
+            let k = motion::drag(ctx, id.with("turn-k"), held, 1., motion::P).clamp(0., 1.);
+            // Back at a page that itself was turned to: a swipe goes on from there to the one before.
+            if t.dir < 0. && k > 0.999 {
+                ctx.data_mut(|d| match &t.outer {
+                    Some(o) => drop(d.insert_temp(id.with("turn"), (**o).clone())),
+                    None => d.remove::<Turn>(id.with("turn")),
+                });
+            }
+            let w = scr.width();
+            aside = t.dir * (1. - k) * w;
+            if k < 1. {
+                let by = vec2(-t.dir * k * w - t.aside, top - t.top);
+                for s in t.before.iter() {
+                    let mut shape = s.shape.clone();
+                    shape.translate(by);
+                    ui.painter().with_clip_rect(s.clip_rect.translate(by).intersect(clip)).add(shape);
+                }
+            }
+        }
+        let from = ui.painter().add(egui::Shape::Noop).0;
+        let painted = Painted { pass: ctx.cumulative_pass_nr(), from, aside, top };
+        ctx.data_mut(|d| d.insert_temp(id.with("painted"), painted));
+        let mut body = ui.new_child(UiBuilder::new().id_salt(id.with("body")).max_rect(inner.translate(vec2(aside, 0.))));
+        body.set_clip_rect(clip);
         build(&mut body);
         let new = HANDLE_H + body.min_rect().height() + 16. + if float { 0. } else { m.bottom };
         if (new - all).abs() > 0.5 {
@@ -267,6 +428,19 @@ fn picture(ui: &Ui, url: &str, r: Rect, round: bool) {
     let c = crate::gfx::rad(if round { r.width() / 2. } else { 8. });
     // Empty while the address is still being looked up.
     crate::gfx::paint_slot(ui, Some(url).filter(|u| !u.is_empty()), r, c, false);
+}
+
+/// The heading of a page further in: a chevron to the one before it, and the title. True when that is pressed.
+pub fn page_title(ui: &mut Ui, t: &Theme, text: &str, sub: &str, room: f32) -> bool {
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 52.), Sense::hover());
+    let back = crate::gfx::glyph_button(ui, "sheet-back", pos2(r.min.x + 16., r.center().y), 44., icon!("back"), 22., t.tx).clicked();
+    let (x, w) = (r.min.x + 44., r.width() - 44. - room);
+    let dy = if sub.is_empty() { 0. } else { 11. };
+    trunc(ui.painter(), pos2(x, r.center().y - dy), w, text, font_w(20., Weight::Bold), t.tx);
+    if !sub.is_empty() {
+        trunc(ui.painter(), pos2(x, r.center().y + 12.), w, sub, font(13.), t.tm);
+    }
+    back
 }
 
 /// What the sheet is about: picture, title and subtitle, with an optional separator below.
@@ -341,13 +515,13 @@ pub fn row(ui: &mut Ui, t: &Theme, it: &Item, checked: bool) -> egui::Response {
     if hl.a() > 0 {
         p.rect_filled(body, 16., hl);
     }
-    let col = if it.danger { DANGER } else { t.tx };
+    let col = if it.danger { DANGER } else if it.dim { t.tf } else { t.tx };
     let mut x = body.min.x + 12.;
     // Icons and pictures share one centred column, so every label starts on the same line.
     if it.icon.is_some() || it.art.is_some() {
         match (it.art, it.icon) {
             (Some(u), _) => picture(ui, u, Rect::from_center_size(pos2(x + 18., body.center().y), vec2(36., 36.) * pe.scale), it.round),
-            (None, Some(ic)) => icon_scaled(ui, ic, pos2(x + 18., body.center().y), 22., pe.scale, col),
+            (None, Some(ic)) => icon_scaled(ui, ic, pos2(x + 18., body.center().y), it.icon_size, pe.scale, col),
             _ => {}
         }
         x += 50.;
@@ -356,12 +530,21 @@ pub fn row(ui: &mut Ui, t: &Theme, it: &Item, checked: bool) -> egui::Response {
     let dy = if it.desc.is_some() { 10. } else { 0. };
     trunc(p, pos2(x, body.center().y - dy), w, it.label, font_w(16., Weight::Medium), col);
     if let Some(d) = it.desc {
-        trunc(p, pos2(x, body.center().y + dy + 1.), w, d, font(13.), t.tm);
+        trunc(p, pos2(x, body.center().y + dy + 1.), w, d, font(13.), if it.dim { t.tf } else { t.tm });
     }
     if checked {
         icon_scaled(ui, icon!("check"), pos2(body.max.x - 12. - 11., body.center().y), 22., pe.scale, t.tx);
     }
     resp
+}
+
+/// A row that is only there to be read: things that can't be picked now, how many and why, beside a fan of their covers.
+pub fn stack(ui: &mut Ui, t: &Theme, label: &str, sub: &str, arts: &[Option<String>]) {
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 60.), Sense::hover());
+    crate::gfx::cover_stack(ui, arts, pos2(r.min.x + 30., r.center().y), 40.);
+    let (x, w) = (r.min.x + 62., r.width() - 74.);
+    trunc(ui.painter(), pos2(x, r.center().y - 10.), w, label, font_w(16., Weight::Medium), t.tf);
+    trunc(ui.painter(), pos2(x, r.center().y + 11.), w, sub, font(13.), t.tf);
 }
 
 /// Pill button (52 high) that swells toward the pointer while pressed.
@@ -442,13 +625,45 @@ pub fn gallery(ui: &mut Ui, t: &Theme, full: Rect) {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn a_floating_sheet_slides_whole_and_grows_past_its_height() {
-        use super::floating;
         assert_eq!(floating(0., 300., 0., 24.), (300., -24.));
         assert_eq!(floating(300., 300., 300., 24.), (300., 24.));
         assert_eq!(floating(500., 300., 300., 24.), (500., 24.));
         // Content that grows: the bottom stays where it was.
         assert_eq!(floating(300., 400., 300., 24.), (300., 24.));
+    }
+
+    #[test]
+    fn the_scrim_stays_as_a_menu_turns_its_first_page() {
+        let ctx = Context::default();
+        let screen = Rect::from_min_size(pos2(0., 0.), vec2(400., 800.));
+        let t = Theme::new(30., 0.1, 0.01, true);
+        let (mut a, mut b) = (true, false);
+        for n in 0..120 {
+            let input = egui::RawInput { screen_rect: Some(screen), time: Some(n as f64 / 60.), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                let ctx = ui.ctx().clone();
+                let turn = n == 90;
+                sheet(&ctx, &t, "a", &mut a, |ui| {
+                    ui.allocate_space(vec2(300., 300.));
+                    if turn {
+                        hand_over(&ctx, "a", "b", false);
+                    }
+                });
+                if turn {
+                    (a, b) = (false, true);
+                }
+                sheet(&ctx, &t, "b", &mut b, |ui| drop(ui.allocate_space(vec2(300., 200.))));
+            });
+            out.textures_delta.clear();
+            let dim: u32 = out.shapes.iter().filter_map(|s| match &s.shape {
+                egui::Shape::Rect(r) if r.rect == screen => Some(r.fill.a() as u32),
+                _ => None,
+            }).sum();
+            assert!(n < 89 || (135..=140).contains(&dim), "frame {n}: {dim}");
+        }
     }
 }

@@ -16,8 +16,8 @@ struct Toast {
     error: bool,
     until: Instant,
     life: Duration,
-    /// Undo button: runs once when pressed.
-    undo: Option<Box<dyn FnOnce() + Send>>,
+    /// A button, by its label: runs once when pressed.
+    undo: Option<(&'static str, Box<dyn FnOnce() + Send>)>,
     /// Avatar bubble (initial, colour) in front of the text.
     avatar: Option<(char, Color32)>,
 }
@@ -46,8 +46,13 @@ pub fn info(text: impl Into<String>) {
 
 /// A message with an Undo button.
 pub fn undo(text: impl Into<String>, undo: impl FnOnce() + Send + 'static) {
+    offer(text, "Undo", undo);
+}
+
+/// A message with a button that does something about it.
+pub fn offer(text: impl Into<String>, label: &'static str, act: impl FnOnce() + Send + 'static) {
     let life = LIFETIME + Duration::from_millis(1500);
-    push_with(Toast { text: text.into(), error: false, until: Instant::now() + life, life, undo: Some(Box::new(undo)), avatar: None });
+    push_with(Toast { text: text.into(), error: false, until: Instant::now() + life, life, undo: Some((label, Box::new(act))), avatar: None });
 }
 
 fn push(text: String, error: bool) {
@@ -112,9 +117,11 @@ pub fn show(ctx: &Context, t: &Theme, lift: f32) {
                 (t.s2, if x.error { Color32::from_rgb(0xe5, 0x6b, 0x6b) } else { t.tx }, t.edge())
             };
             let font = if phone { crate::gfx::font_w(13., crate::gfx::Weight::Semi) } else { FontId::proportional(13.) };
-            let galley = ui.painter().layout(x.text.clone(), font, ink.gamma_multiply(e), MAX_W - 2. * PAD_X);
-            let (left, right, btn_w) = (if x.avatar.is_some() { 6. + 22. + 8. } else { PAD_X }, if x.undo.is_some() { 6. } else { PAD_X }, if x.undo.is_some() { 14. * 2. + 36. } else { 0. });
+            let (left, right, btn_w) = (if x.avatar.is_some() { 6. + 22. + 8. } else { PAD_X }, if x.undo.is_some() { 6. } else { PAD_X }, x.undo.as_ref().map_or(0., |u| 28. + crate::gfx::text_w(ui.painter(), u.0, crate::gfx::font_w(13., crate::gfx::Weight::Bold)).max(36.)));
             let gap = if x.undo.is_some() { 14. } else { 0. };
+            // Never wider than the window, its button included.
+            let room = (ctx.content_rect().width() - 24. - left - right - btn_w - gap).max(80.);
+            let galley = ui.painter().layout(x.text.clone(), font, ink.gamma_multiply(e), (MAX_W - 2. * PAD_X).min(room));
             let h = if x.undo.is_some() || x.avatar.is_some() { 46. } else { galley.size().y.max(16.) + 2. * PAD_Y };
             let size = vec2(left + galley.size().x + gap + btn_w + right, h);
             let (rect, r) = ui.allocate_exact_size(size, Sense::click());
@@ -131,14 +138,14 @@ pub fn show(ctx: &Context, t: &Theme, lift: f32) {
             }
             let gy = if x.undo.is_some() || x.avatar.is_some() { rect.center().y - galley.size().y / 2. } else { rect.min.y + PAD_Y };
             p.galley(pos2(rect.min.x + left, gy), galley, ink);
-            if x.undo.is_some() {
+            if let Some((label, _)) = &x.undo {
                 let b = Rect::from_min_size(pos2(rect.max.x - 6. - btn_w, rect.center().y - 17.), vec2(btn_w, 34.));
                 let hit = if liquid {
                     crate::liquid::with_on_glass(true, || {
                         let fill = crate::liquid::SurfaceColors::glass_fill(t.dark as u8 as f32).gamma_multiply(e);
                         let (hit, gel) = crate::liquid::plain_press_button(ui, t, ("undo", i), b, 17., fill, true);
                         let undo_ink = if t.dark { t.ax } else { Color32::from_rgb(0x7a, 0x2a, 0x36) };
-                        ui.painter().text(gel.rect.center(), Align2::CENTER_CENTER, "Undo", crate::gfx::font_w(13. * gel.scale, crate::gfx::Weight::Bold), undo_ink.gamma_multiply(e));
+                        ui.painter().text(gel.rect.center(), Align2::CENTER_CENTER, *label, crate::gfx::font_w(13. * gel.scale, crate::gfx::Weight::Bold), undo_ink.gamma_multiply(e));
                         hit
                     })
                 } else {
@@ -147,7 +154,7 @@ pub fn show(ctx: &Context, t: &Theme, lift: f32) {
                     let undo_bg = Color32::from_rgba_unmultiplied(0x1a, 0x12, 0x14, if hit.is_pointer_button_down_on() { 48 } else { 24 });
                     let undo_ink = Color32::from_rgb(0x7a, 0x2a, 0x36);
                     p.rect_filled(b, 17., undo_bg.gamma_multiply(e));
-                    p.text(b.center(), Align2::CENTER_CENTER, "Undo", crate::gfx::font_w(13., crate::gfx::Weight::Bold), undo_ink.gamma_multiply(e));
+                    p.text(b.center(), Align2::CENTER_CENTER, *label, crate::gfx::font_w(13., crate::gfx::Weight::Bold), undo_ink.gamma_multiply(e));
                     hit
                 };
                 if hit.clicked() {
@@ -161,7 +168,7 @@ pub fn show(ctx: &Context, t: &Theme, lift: f32) {
     if let Some(i) = undone {
         let f = q.remove(i).undo;
         drop(q);
-        if let Some(f) = f {
+        if let Some((_, f)) = f {
             f();
         }
     } else if let Some(i) = dismissed {

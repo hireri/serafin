@@ -5,13 +5,14 @@
 #[cfg(any(target_os = "android", target_os = "ios"))]
 use crate::rfd;
 use crate::tip::Tip;
-use crate::app::App;
+use crate::app::{App, Route};
 use crate::data::{self, Credit, State, Track};
 use crate::gfx::*;
 use crate::theme::Theme;
 use eframe::egui::{self, pos2, vec2, Align2, Area, Context, Id, Key, Order, Rect, Sense};
 
 const W: f32 = 232.;
+const ROSE: egui::Color32 = egui::Color32::from_rgb(0xff, 0x9f, 0xb4);
 
 /// What a right-click menu is for. Set `App::ctx_menu = Some((pointer, target))` on `secondary_clicked()`; `App::context_menu` draws it.
 #[derive(Clone)]
@@ -47,18 +48,29 @@ pub enum Item<'a> {
     /// A row with subtext, led by the picture at the URL, or the icon without one: (id, label, subtext, icon, picture).
     /// An empty URL is a picture still being looked up.
     Rich(usize, &'a str, String, &'static str, Option<String>),
+    /// A row with a picture and subtext, and a tick when chosen: (id, label, subtext, picture, checked).
+    Pick { id: usize, label: &'a str, sub: String, art: Option<String>, on: bool, dim: bool },
+    /// Things that can't be picked now: how many and why, beside a fan of their covers.
+    Stack(String, String, Vec<Option<String>>),
+    /// A choice led by its logo (at a size), with a tick when chosen; one with an `off` can't be picked, and says why.
+    Source { id: usize, label: String, logo: (&'static str, f32), on: bool, off: Option<String> },
     /// A row of round choices without labels: (id, picture, icon shown without one, tooltip, destructive).
     Strip(Vec<(usize, Option<String>, &'static str, String, bool)>),
+}
+
+/// Blocking: lets the user pick an image file.
+pub(crate) fn ask_image() -> Option<std::path::PathBuf> {
+    rfd::FileDialog::new().set_title("Choose an image").add_filter("Image", &["jpg", "jpeg", "png", "webp"]).pick_file()
 }
 
 fn height(i: &Item) -> f32 {
     match i {
         Item::Heading(_) => 26.,
         Item::Divider => 9.,
-        Item::Check(..) | Item::Action(..) => 35.,
+        Item::Check(..) | Item::Action(..) | Item::Source { .. } => 35.,
         Item::Seg(_) => 46.,
         Item::Quick(_) => 56.,
-        Item::Rich(..) => 45.,
+        Item::Rich(..) | Item::Pick { .. } | Item::Stack(..) => 45.,
         Item::Strip(_) => 52.,
     }
 }
@@ -74,7 +86,7 @@ pub fn show(ctx: &Context, t: &Theme, id: &'static str, open: &mut bool, at: egu
 pub fn show_sized(ctx: &Context, t: &Theme, id: &'static str, open: &mut bool, at: egui::Pos2, keep: Rect, items: &[Item], width: f32) -> Option<usize> {
     let phone = crate::phone::is_phone();
     let liquid = crate::glass::liquid_on();
-    let use_morph = liquid && !phone;
+    let use_morph = !phone;
     if !use_morph && !*open {
         return None;
     }
@@ -112,14 +124,21 @@ pub fn show_sized(ctx: &Context, t: &Theme, id: &'static str, open: &mut bool, a
     }
     let area_pos = morph.map_or(pos, |m| m.rect.min);
     let scroll_id = morph_id.with("scroll");
-    Area::new(morph_id).order(Order::Foreground).interactable(*open).fixed_pos(area_pos).show(ctx, |ui| {
+    // A press on a dialog the menu hangs from would raise that over it.
+    ctx.move_to_top(egui::LayerId::new(Order::Foreground, morph_id));
+    // Rows pass over the button while they fly in, so they wait until they have landed.
+    let ready = *open && morph.is_none_or(|m| m.content_alpha > 0.95);
+    Area::new(morph_id).order(Order::Foreground).interactable(ready).fixed_pos(area_pos).show(ctx, |ui| {
         let mut scrolled = 0.;
         if *open {
-            let bg = ui.allocate_rect(morph.map_or(rect, |m| m.rect), Sense::click_and_drag()); // swallow clicks so they don't reach widgets beneath
+            // Where it ends up, not where it grows from: that is the button, whose next press must still reach it.
+            let bg = ui.allocate_rect(rect, Sense::click_and_drag()); // swallow clicks so they don't reach widgets beneath
             let wheel = if ui.rect_contains_pointer(rect) { ctx.input(|i| i.smooth_scroll_delta.y) } else { 0. };
+            // Read before `data_mut`: it takes the context's lock too, and would wait for itself.
+            let dragged = bg.drag_delta().y;
             scrolled = ctx.data_mut(|d| {
                 let s = d.get_temp_mut_or_default::<f32>(scroll_id);
-                *s = (*s - wheel - bg.drag_delta().y).clamp(0., full - h);
+                *s = (*s - wheel - dragged).clamp(0., full - h);
                 *s
             });
         } else {
@@ -135,7 +154,7 @@ pub fn show_sized(ctx: &Context, t: &Theme, id: &'static str, open: &mut bool, a
             let row_hot = if on_glass { crate::liquid::SurfaceColors::glass_fill(t.dark as u8 as f32) } else { t.s3 };
             let bar_bg = if on_glass { crate::liquid::SurfaceColors::glass_fill(t.dark as u8 as f32) } else { t.s1 };
             let div_col = if on_glass { crate::liquid::SurfaceColors::glass_separator(t.dark as u8 as f32) } else { t.edge() };
-            let sense = if *open { Sense::click() } else { Sense::hover() };
+            let sense = if ready { Sense::click() } else { Sense::hover() };
             let (x0, x1) = (r_box.min.x + 6., r_box.max.x - 6.);
             let mut y = r_box.min.y + 6. - scrolled;
             let hot = |ui: &egui::Ui, k: usize, r: Rect, on: bool| {
@@ -143,8 +162,9 @@ pub fn show_sized(ctx: &Context, t: &Theme, id: &'static str, open: &mut bool, a
                 if *open && resp.hovered() {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
-                if on || (*open && resp.hovered()) {
-                    ui.painter().rect_filled(r, rad(row_r), row_hot);
+                let k = if on { 1. } else { ui.ctx().calm_bool_ease(resp.id.with("hot"), *open && resp.hovered(), 0.09, ease_out) };
+                if k > 0.005 {
+                    ui.painter().rect_filled(r, rad(row_r), row_hot.gamma_multiply(k));
                 }
                 resp
             };
@@ -167,15 +187,41 @@ pub fn show_sized(ctx: &Context, t: &Theme, id: &'static str, open: &mut bool, a
                             icon(ui, icon!("check"), pos2(r.max.x - 18., r.center().y), 16., t.tx);
                         }
                     }
+                    Item::Stack(label, sub, arts) => {
+                        let c = pos2(x0 + 22., y + 22.);
+                        cover_stack(ui, arts, c, 34.);
+                        trunc(&p, pos2(x0 + 46., c.y - 7.5), x1 - x0 - 52., label, font(13.), t.tf);
+                        trunc(&p, pos2(x0 + 46., c.y + 9.), x1 - x0 - 52., sub, font(11.), t.tf);
+                    }
+                    Item::Source { id, label, logo, on, off } => {
+                        let r = Rect::from_min_size(pos2(x0, y), vec2(x1 - x0, 34.));
+                        if let Some(why) = off {
+                            let resp = ui.interact(r, ui.scope_id().with(k), Sense::hover());
+                            if *open {
+                                resp.tip(t, why);
+                            }
+                        } else if hot(ui, k, r, false).clicked() && *open {
+                            picked = Some(*id);
+                        }
+                        let ink = if off.is_some() { t.tf } else { t.tx };
+                        icon(ui, logo.0, pos2(r.min.x + 19., r.center().y), logo.1, ink);
+                        trunc(&p, pos2(r.min.x + 40., r.center().y), r.width() - 70., label, font(13.), ink);
+                        if *on {
+                            icon(ui, icon!("check"), pos2(r.max.x - 18., r.center().y), 16., t.tx);
+                        }
+                    }
                     Item::Action(id, label, ic) => {
                         let r = Rect::from_min_size(pos2(x0, y), vec2(x1 - x0, 34.));
                         if hot(ui, k, r, false).clicked() && *open {
                             picked = Some(*id);
                         }
                         let lx = if ic.is_some() { 36. } else { 10. };
-                        trunc(&p, pos2(r.min.x + lx, r.center().y), r.width() - lx - 6., label, font(13.), t.tx);
+                        let red = *id == DELETE;
+                        trunc(&p, pos2(r.min.x + lx, r.center().y), r.width() - lx - 6., label, font(13.), if red { ROSE } else { t.tx });
                         if let Some(ic) = ic {
-                            icon(ui, ic, pos2(r.min.x + 19., r.center().y), 16., t.tm);
+                            // Serafin's mark leaves much of its box empty.
+                            let size = if *ic == icon!("serafin") { 24. } else { 16. };
+                            icon(ui, ic, pos2(r.min.x + 19., r.center().y), size, if red { ROSE } else { t.tm });
                         }
                     }
                     Item::Seg(segs) => {
@@ -217,17 +263,33 @@ pub fn show_sized(ctx: &Context, t: &Theme, id: &'static str, open: &mut bool, a
                             if *open && resp.hovered() {
                                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                             }
-                            let rose = egui::Color32::from_rgb(0xff, 0x9f, 0xb4);
-                            let bg = if *danger { row_hot.lerp_to_gamma(rose, 0.16) } else { row_hot };
+                            let bg = if *danger { row_hot.lerp_to_gamma(ROSE, 0.16) } else { row_hot };
                             p.circle_filled(r.center(), 20., if *open && resp.hovered() { bg.lerp_to_gamma(t.tx, 0.12) } else { bg });
                             match art {
                                 Some(u) => paint_cover(ui, u, r, rad(20.), egui::Color32::WHITE),
-                                None => icon(ui, ic, r.center(), 20., if *danger { rose } else { t.tx }),
+                                None => icon(ui, ic, r.center(), 20., if *danger { ROSE } else { t.tx }),
                             }
                             if *open && resp.clicked() {
                                 picked = Some(*id);
                             }
                             x += 48.;
+                        }
+                    }
+                    Item::Pick { id, label, sub, art, on, dim } => {
+                        let r = Rect::from_min_size(pos2(x0, y), vec2(x1 - x0, 44.));
+                        if hot(ui, k, r, false).clicked() && *open {
+                            picked = Some(*id);
+                        }
+                        let c = pos2(r.min.x + 22., r.center().y);
+                        match art {
+                            Some(u) => paint_slot(ui, Some(u.as_str()), Rect::from_center_size(c, vec2(32., 32.)), rad(6.), false),
+                            None => icon(ui, icon!("pl"), c, 16., t.tm),
+                        };
+                        let (x, w) = (r.min.x + 46., r.width() - 52. - if *on { 24. } else { 0. });
+                        trunc(&p, pos2(x, r.center().y - 7.5), w, label, font(13.), if *dim { t.tf } else { t.tx });
+                        trunc(&p, pos2(x, r.center().y + 9.), w, sub, font(11.), if *dim { t.tf } else { t.tm });
+                        if *on {
+                            icon(ui, icon!("check"), pos2(r.max.x - 18., r.center().y), 16., t.tx);
                         }
                     }
                     Item::Rich(id, label, sub, ic, art) => {
@@ -253,13 +315,7 @@ pub fn show_sized(ctx: &Context, t: &Theme, id: &'static str, open: &mut bool, a
             }
         };
         if let Some(m) = morph {
-            let bg_p = ui.painter().clone().with_clip_rect(scr);
-            crate::liquid::popover_bg(&bg_p, t, m.rect, m.radius, m.presence);
-            if m.content_alpha > 0.01 {
-                ui.set_clip_rect(m.rect.shrink(1.0).intersect(scr));
-                ui.set_opacity(m.content_alpha * peek_a);
-                crate::liquid::with_on_glass(true, || draw_items(ui, rect.translate(m.content_offset)));
-            }
+            surface(ui, t, &m, rect, morph_id, draw_items);
         } else {
             ui.set_opacity(peek_a);
             if !liquid {
@@ -273,6 +329,9 @@ pub fn show_sized(ctx: &Context, t: &Theme, id: &'static str, open: &mut bool, a
             }
         }
     });
+    if let Some(m) = morph.filter(|_| *open) {
+        stash(ctx, morph_id, m.content_offset);
+    }
     if *open {
         let (esc, outside) = ctx.input(|i| (i.key_pressed(Key::Escape), i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !rect.contains(p) && !keep.contains(p))));
         if esc || outside {
@@ -282,9 +341,135 @@ pub fn show_sized(ctx: &Context, t: &Theme, id: &'static str, open: &mut bool, a
     picked
 }
 
+/// What a popup last looked like, for it to leave by once its caller has dropped what was in it.
+type Last = std::sync::Arc<(egui::Vec2, Vec<egui::epaint::ClippedShape>)>;
+
+/// egui hides an area in its very first frame. Spent here, while what the area `id` takes over from is still shown, it doesn't
+/// blink in the next one.
+pub(crate) fn first_frame(ctx: &Context, id: Id) {
+    if egui::AreaState::load(ctx, id).is_none() {
+        Area::new(id).order(Order::Foreground).interactable(false).fixed_pos(ctx.content_rect().min).show(ctx, |_| {});
+    }
+}
+
+/// The menu `from`, drawn this frame, goes on as `to`: see [`crate::liquid::hand_over`]. Its rows stay to fade out on the way.
+pub(crate) fn hand_over(ctx: &Context, from: &'static str, to: &'static str) {
+    if crate::phone::is_phone() {
+        return;
+    }
+    let (from, to) = (Id::unique(from), Id::unique(to));
+    keep(ctx, from, to.with("before"), egui::Vec2::ZERO);
+    crate::liquid::hand_over(ctx, from, to);
+    first_frame(ctx, to);
+    ctx.data_mut(|d| {
+        d.remove::<(Rect, Rect)>(from.with("last_morph"));
+        d.remove::<Last>(from.with("last"));
+    });
+}
+
+/// Keeps what the popup `id` has just painted, `off` from where it rests. On glass it leaves as an empty drop instead.
+fn stash(ctx: &Context, id: Id, off: egui::Vec2) {
+    if !crate::glass::liquid_on() {
+        keep(ctx, id, id.with("last"), off);
+    }
+}
+
+fn keep(ctx: &Context, id: Id, under: Id, off: egui::Vec2) {
+    let layer = egui::LayerId::new(Order::Foreground, id);
+    let shapes = ctx.graphics(|g| g.get(layer).map(|l| l.all_entries().filter(|s| !matches!(s.shape, egui::Shape::Noop | egui::Shape::Callback(_))).cloned().collect::<Vec<_>>()));
+    if let Some(v) = shapes.filter(|v| !v.is_empty()) {
+        ctx.data_mut(|d| d.insert_temp::<Last>(under, std::sync::Arc::new((off, v))));
+    }
+}
+
+/// Paints the popup `m`, which rests at `full`: its surface, and in it what `add` draws in the rect it is given. On glass a
+/// drop that grows out of its button; without it a panel that slides and fades as one picture.
+pub(crate) fn surface(ui: &mut egui::Ui, t: &Theme, m: &crate::liquid::MorphFrame, full: Rect, id: Id, add: impl FnOnce(&mut egui::Ui, Rect)) {
+    let win = ui.ctx().content_rect();
+    let at = full.translate(m.content_offset);
+    if crate::glass::liquid_on() {
+        crate::liquid::popover_bg(&ui.painter().clone().with_clip_rect(win), t, m.rect, m.radius, m.presence);
+        let inside = m.rect.shrink(1.).intersect(win);
+        // The page before this one, on its way out.
+        let gone = 1. - (m.page / 0.45).min(1.);
+        if gone > 0.01 {
+            if let Some(last) = ui.ctx().data(|d| d.get_temp::<Last>(id.with("before"))) {
+                let mut p = ui.painter().clone();
+                p.multiply_opacity(gone);
+                for s in &last.1 {
+                    p.with_clip_rect(s.clip_rect.intersect(inside)).add(s.shape.clone());
+                }
+            }
+        } else if m.page < 1. {
+            ui.ctx().data_mut(|d| d.remove::<Last>(id.with("before")));
+        }
+        if m.content_alpha > 0.01 {
+            ui.set_clip_rect(inside);
+            ui.set_opacity(m.content_alpha);
+            crate::liquid::with_on_glass(true, || add(ui, at));
+        }
+        return;
+    }
+    ui.set_clip_rect(win);
+    ui.set_opacity(m.content_alpha);
+    let slot = ui.painter().add(egui::Shape::Noop);
+    shadow(ui.painter(), m.rect, m.radius, 16, 40, 102);
+    crate::phone::player::paint_modal_bg(ui, m.rect, rad(m.radius), t);
+    add(ui, at);
+    fade_whole(ui, slot, m, id);
+}
+
+/// Ends what [`surface`] does without glass, for a popup that paints itself: `slot` was reserved before any of it.
+pub(crate) fn fade_whole(ui: &egui::Ui, slot: egui::layers::ShapeIdx, m: &crate::liquid::MorphFrame, id: Id) {
+    if crate::fade_gl::can(ui.ctx()) {
+        let win = ui.ctx().content_rect();
+        crate::fade_gl::group(&ui.painter().clone().with_clip_rect(win), slot, m.rect.expand(60.), m.presence, id);
+    }
+}
+
+/// A menu's colours: a row under the pointer, and its dividers.
+pub(crate) fn tones(t: &Theme) -> (egui::Color32, egui::Color32) {
+    let d = t.dark as u8 as f32;
+    if crate::liquid::is_on_glass() {
+        (crate::liquid::SurfaceColors::glass_fill(d), crate::liquid::SurfaceColors::glass_separator(d))
+    } else {
+        (t.s3, t.edge())
+    }
+}
+
+/// A menu-like surface of `size` under `from` (over it where there is no room), for things that are not rows. `add` draws it
+/// in the rect it is given, and is told whether it has landed. True when it should close; keep calling [`closing`] after that.
+pub(crate) fn popover(ctx: &Context, t: &Theme, id: &'static str, from: Rect, size: egui::Vec2, add: impl FnOnce(&mut egui::Ui, Rect, bool)) -> bool {
+    let scr = ctx.content_rect().shrink(8.);
+    let liquid = crate::glass::liquid_on();
+    let from = if from.is_positive() { from } else { Rect::from_center_size(scr.center_top() + vec2(0., 80.), vec2(18., 18.)) };
+    // From a menu's row it opens where that menu did: a point, not a button to keep clear of.
+    let point = from.width() <= 18.;
+    let from = if point { Rect::from_center_size(from.center(), egui::Vec2::splat(0.1)) } else { from };
+    let gap = if point { 0. } else { 6. };
+    let (below, above) = (scr.max.y - from.max.y - gap, from.min.y - gap - scr.min.y);
+    let up = below < size.y && above > below;
+    let h = size.y.min(if up { above } else { below }).max(80.);
+    // Its left edge on the button's, or at the right side of the window its right edge.
+    let x = if point || from.center().x < scr.center().x { from.min.x } else { from.max.x - size.x };
+    let rect = Rect::from_min_size(pos2(x.clamp(scr.min.x, scr.max.x - size.x), if up { from.min.y - gap - h } else { from.max.y + gap }), vec2(size.x, h));
+    let morph_id = Id::unique(id);
+    ctx.data_mut(|d| d.insert_temp(morph_id.with("last_morph"), (from, rect)));
+    let m = crate::liquid::popup_morph(ctx, morph_id, true, from, rect, if liquid { 18. } else { 14. });
+    let ready = m.content_alpha > 0.95;
+    crate::modal::popup(ctx, rect);
+    ctx.move_to_top(egui::LayerId::new(Order::Foreground, morph_id));
+    Area::new(morph_id).order(Order::Foreground).fixed_pos(m.rect.min).show(ctx, |ui| {
+        ui.allocate_rect(rect, Sense::click_and_drag());
+        surface(ui, t, &m, rect, morph_id, |ui, r| add(ui, r, ready));
+    });
+    stash(ctx, morph_id, m.content_offset);
+    ctx.input(|i| i.key_pressed(Key::Escape) || i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !rect.contains(p) && !from.contains(p)))
+}
+
 /// Steps the closing morph for a menu whose caller dropped its open state (`pl_pick` / `ctx_menu` became `None`).
-fn closing(ctx: &Context, t: &Theme, id: &'static str) {
-    if crate::phone::is_phone() || !crate::glass::liquid_on() {
+pub(crate) fn closing(ctx: &Context, t: &Theme, id: &'static str) {
+    if crate::phone::is_phone() {
         return;
     }
     let morph_id = Id::unique(id);
@@ -293,10 +478,23 @@ fn closing(ctx: &Context, t: &Theme, id: &'static str) {
     };
     let m = crate::liquid::popup_morph(ctx, morph_id, false, anchor, rect, 18.);
     if !m.live {
+        ctx.data_mut(|d| d.remove::<Last>(morph_id.with("last")));
         return;
     }
     let scr = ctx.content_rect();
     Area::new(morph_id).order(Order::Foreground).interactable(false).fixed_pos(m.rect.min).show(ctx, |ui| {
+        if !crate::glass::liquid_on() {
+            let Some(last) = ctx.data(|d| d.get_temp::<Last>(morph_id.with("last"))) else { return };
+            ui.set_clip_rect(scr);
+            ui.set_opacity(m.content_alpha);
+            let (slot, by) = (ui.painter().add(egui::Shape::Noop), m.content_offset - last.0);
+            for s in &last.1 {
+                let mut shape = s.shape.clone();
+                shape.translate(by);
+                ui.painter().with_clip_rect(s.clip_rect.translate(by)).add(shape);
+            }
+            return fade_whole(ui, slot, &m, morph_id);
+        }
         let bg_p = ui.painter().clone().with_clip_rect(scr);
         crate::liquid::popover_bg(&bg_p, t, m.rect, m.radius, m.presence);
     });
@@ -311,19 +509,19 @@ const SONG: usize = 5;
 const SAVE: usize = 8;
 const REMOVE: usize = 9;
 const LINK: usize = 10;
-const DELETE: usize = 11;
+pub(crate) const DELETE: usize = 11;
 const ADD: usize = 12;
 const REMOVE_PL: usize = 13;
-const RENAME: usize = 14;
+const EDIT: usize = 14;
 const COVER: usize = 15;
 const PIN: usize = 16;
 const RADIO: usize = 17;
 const DOWNLOAD: usize = 18;
 const COPY: usize = 19;
-const NEWPL: usize = 20;
+const FILL: usize = 20;
+const COPY_OWN: usize = 25;
 const RADIO_SAVE: usize = 21;
 const RADIO_REFRESH: usize = 22;
-const PICK_BASE: usize = 100;
 const VIZ_BASE: usize = 1000;
 const SORT_BASE: usize = 1100;
 /// One "Go to artist" row for each credited artist, in order.
@@ -400,92 +598,25 @@ impl App {
             return false;
         }
         match it.r#type.as_str() {
-            "playlist" => it.editable,
+            "playlist" => self.owns(it),
             "album" | "artist" => src.starts_with("jellyfin"),
             _ => false,
         }
     }
 
-    /// Whether some playlist the user can write to could take at least one of `tracks`.
+    /// Asks for an image file, which becomes the cover of `id`.
+    pub(crate) fn pick_cover(&self, ctx: &Context, kind: &'static str, id: &str) {
+        let (data, ctx, id) = (self.data.clone(), ctx.clone(), id.to_string());
+        std::thread::spawn(move || {
+            if let Some(path) = ask_image() {
+                data.set_image(&ctx, kind, &id, path);
+            }
+        });
+    }
+
+    /// Whether `tracks` can go on a playlist.
     pub fn can_file(&self, tracks: &[Track]) -> bool {
-        self.sources.with_cap("playlist_write").iter().any(|s| !self.sources.plan(s, tracks).is_empty())
-    }
-
-    /// Starts a new playlist holding `tracks` (maybe none): asks for the name at once when only one provider fits, else which provider first.
-    pub fn new_playlist(&mut self, at: egui::Pos2, tracks: Vec<Track>) {
-        let targets = self.playlist_targets(&tracks);
-        match &targets[..] {
-            [source] => self.name_ask = Some(crate::app::NameAsk { source: source.clone(), tracks, ..Default::default() }),
-            _ => {
-                self.pl_new_only = true;
-                self.pl_pick = Some((at, tracks));
-            }
-        }
-    }
-
-    /// Providers that can host a playlist taking `tracks` (any, when there are none yet).
-    fn playlist_targets(&self, tracks: &[Track]) -> Vec<String> {
-        self.sources.with_cap("playlist_write").into_iter().filter(|s| tracks.is_empty() || !self.sources.plan(s, tracks).is_empty()).collect()
-    }
-
-    /// The "Add to playlist" list: the user's own playlists on every provider that can take the songs (grouped by provider
-    /// once there are several), and "New playlist…". Songs from other providers are matched on YouTube Music when added there.
-    pub fn playlist_picker(&mut self, ctx: &Context) {
-        let made = self.data.open_new.lock().unwrap().take();
-        if let Some(id) = made {
-            self.open(crate::app::Route::Album, Some(("playlists", id)));
-        }
-        let Some((at, tracks)) = self.pl_pick.clone() else {
-            closing(ctx, &self.t, "pl-pick");
-            return;
-        };
-        // A playlist made since the library was last on screen has to be in the list.
-        self.sync_library(ctx);
-        let targets = self.playlist_targets(&tracks);
-        let names: Vec<String> = targets.iter().map(|s| self.sources.name(s)).collect();
-        let many = targets.len() > 1;
-        let existing = !tracks.is_empty() && !self.pl_new_only;
-        // (id, name, source), in the order shown.
-        let mut mine: Vec<(String, String, String, String, Option<String>)> = vec![];
-        let mut starts = vec![];
-        if existing {
-            for src in &targets {
-                starts.push(mine.len());
-                mine.extend(self.lib_items.iter().filter(|i| i.kind == 1 && i.editable && i.off.is_none() && i.source.as_deref() == Some(src.as_str())).map(|i| (i.id.clone(), i.title.clone(), src.clone(), i.sub.clone(), i.thumb.clone())));
-            }
-            starts.push(mine.len());
-        }
-        let mut items = vec![Item::Heading(if targets.is_empty() { "No playlist can take these songs" } else if existing { "Add to playlist" } else { "New playlist" })];
-        for k in 0..targets.len() {
-            if many {
-                items.push(Item::Heading(&names[k]));
-            }
-            if existing {
-                let (from, to) = (starts[k], starts[k + 1]);
-                items.extend(mine[from..to].iter().enumerate().map(|(i, (_, name, _, sub, art))| Item::Rich(PICK_BASE + from + i, name.as_str(), sub.clone(), icon!("pl"), art.clone())));
-            }
-            if existing {
-                items.push(Item::Divider);
-            }
-            items.push(Item::Action(NEW_BASE + k, "New playlist…", Some(icon!("plus"))));
-        }
-        let t = self.t;
-        let mut open = true;
-        let picked = show(ctx, &t, "pl-pick", &mut open, at, Rect::NOTHING, &items);
-        if !open || picked.is_some() {
-            self.pl_pick = None;
-            self.pl_new_only = false;
-        }
-        match picked {
-            Some(p) if p >= NEW_BASE => self.name_ask = Some(crate::app::NameAsk { source: targets[p - NEW_BASE].clone(), tracks, ..Default::default() }),
-            Some(p) if p >= PICK_BASE => {
-                if let Some((id, name, src, ..)) = mine.get(p - PICK_BASE) {
-                    let plan = self.sources.plan(src, &tracks);
-                    self.data.put_songs(ctx, src, Some(id), name.clone(), plan);
-                }
-            }
-            _ => {}
-        }
+        !tracks.is_empty()
     }
 
     /// Draws the right-click menu in `ctx_menu`, if any, and runs the picked action. On a phone it is a bottom sheet.
@@ -515,6 +646,22 @@ impl App {
             picked
         };
         if let Some(pick) = picked {
+            if crate::phone::is_phone() {
+                use crate::phone::sheet;
+                match pick {
+                    ADD => {
+                        sheet::hand_over(ctx, "ctx-sheet", crate::playlist::PICK, false);
+                        self.pl_back = Some((at, target.clone()));
+                    }
+                    FILL => sheet::hand_over(ctx, "ctx-sheet", "add-songs", false),
+                    _ => {}
+                }
+            }
+            match pick {
+                ADD => hand_over(ctx, "ctx-menu", crate::playlist::PICK),
+                FILL => hand_over(ctx, "ctx-menu", "add-songs"),
+                _ => {}
+            }
             self.run_pick(ctx, at, target, pick, songs, saved);
         }
     }
@@ -624,13 +771,24 @@ impl App {
                     None => items.push(Item::Heading("Loading songs…")),
                 }
                 if data::is_radio(&it.id) {
-                    let can = songs.as_ref().is_some_and(|v| self.radio_target(v).is_some());
-                    items.push(if can { Item::Action(RADIO_SAVE, "Save playlist", Some(icon!("msave"))) } else { Item::Heading("Sign in to a service to save") });
+                    if songs.as_ref().is_some_and(|v| !v.is_empty()) {
+                        items.push(Item::Action(RADIO_SAVE, "Save playlist", Some(icon!("msave"))));
+                    }
                     items.push(Item::Action(RADIO_REFRESH, "Refresh", Some(icon!("refresh"))));
                 } else if matches!(it.r#type.as_str(), "album" | "artist" | "playlist") {
                     items.extend(radio);
                 }
-                items.extend([Item::Divider, Item::Action(OPEN, match it.r#type.as_str() { "artist" => "Go to artist", "album" => "Go to album", _ => "Open playlist" }, Some(icon!("mopen")))]);
+                if songs.as_ref().is_some_and(|v| self.can_file(v)) && matches!(it.r#type.as_str(), "album" | "playlist") {
+                    items.push(Item::Action(ADD, "Add to playlist…", Some(icon!("pl"))));
+                    if it.r#type == "playlist" && !data::is_own(&it.id) && !data::is_radio(&it.id) {
+                        items.push(Item::Action(COPY_OWN, "Copy to Serafin", Some(icon!("serafin"))));
+                    }
+                }
+                items.push(Item::Divider);
+                // The page itself is no place to go from there.
+                if !(matches!(self.route, Route::Album | Route::Artist) && self.sel.as_ref().is_some_and(|s| s.1 == it.id)) {
+                    items.push(Item::Action(OPEN, match it.r#type.as_str() { "artist" => "Go to artist", "album" => "Go to album", _ => "Open playlist" }, Some(icon!("mopen"))));
+                }
                 if it.r#type == "album" {
                     items.extend(self.artist_items(ctx, Self::album_credits(it, songs.as_deref())));
                 }
@@ -642,9 +800,9 @@ impl App {
                     if in_lib && lib == 1 {
                         items.push(Item::Action(PIN, if self.is_pinned(&it.id) { "Unpin" } else { "Pin to top" }, Some(icon!("pin"))));
                     }
-                    if it.editable {
-                        items.push(Item::Action(RENAME, "Rename…", Some(icon!("mnote"))));
-                        items.extend([Item::Divider, Item::Action(DELETE, "Delete playlist", Some(icon!("mtrash")))]);
+                    if lib == 1 && self.owns(it) {
+                        items.push(Item::Action(FILL, "Add songs", Some(icon!("plus"))));
+                        items.push(Item::Action(EDIT, "Edit playlist", Some(icon!("sliders"))));
                     } else if it.savable && !it.mine {
                         let label = if it.saved.is_some() {
                             if on { "Remove from favorites" } else { "Add to favorites" }
@@ -661,7 +819,7 @@ impl App {
                 items.extend([Item::Quick(vec![(PLAY, icon!("mplay"), "Play"), (NEXT, icon!("mnext"), "Play next"), (QUEUE, icon!("que"), "Queue"), (COPY, icon!("mlink"), "Copy")]), Item::Divider]);
                 items.extend(download_all_item(ts));
                 if self.can_file(ts) {
-                    items.extend([Item::Action(ADD, "Add to playlist…", Some(icon!("pl"))), Item::Action(NEWPL, "New playlist…", Some(icon!("pl")))]);
+                    items.push(Item::Action(ADD, "Add to playlist…", Some(icon!("pl"))));
                 }
                 if pid.is_some() {
                     items.extend([Item::Divider, Item::Action(REMOVE_PL, "Remove from this playlist", Some(icon!("mtrash")))]);
@@ -689,7 +847,8 @@ impl App {
             }
         }
         if let Target::Item(it) = target {
-            if self.can_image(it) {
+            // A playlist's is on its edit page.
+            if it.r#type != "playlist" && self.can_image(it) {
                 items.push(Item::Action(COVER, "Change image…", Some(icon!("mopen"))));
             }
         }
@@ -701,6 +860,11 @@ impl App {
         };
         if !matches!(target, Target::VizStyle | Target::Sort(_)) && linkable(link_src.as_deref()) && !matches!(target, Target::Item(i) if data::is_radio(&i.id)) {
             items.extend([Item::Divider, Item::Action(LINK, "Copy link", Some(icon!("mlink")))]);
+        }
+        if let Target::Item(it) = target {
+            if it.r#type == "playlist" && self.owns(it) {
+                items.extend([Item::Divider, Item::Action(DELETE, "Delete playlist", Some(icon!("mtrash")))]);
+            }
         }
         let mut sep = true;
         items.retain(|i| !(std::mem::replace(&mut sep, matches!(i, Item::Divider)) && matches!(i, Item::Divider)));
@@ -724,6 +888,10 @@ impl App {
             }
             return;
         }
+        self.pl_from = match &target {
+            Target::Item(it) if pick == ADD => Some(it.id.clone()),
+            _ => None,
+        };
         match target {
             Target::VizStyle => self.opts.viz_style = (pick - VIZ_BASE) as u8,
             // Picking the current column again turns it around.
@@ -739,12 +907,11 @@ impl App {
                 match pick {
                     PLAY => self.pl.play_tracks(ctx, &ts, 0, false, None),
                     NEXT | QUEUE => {
-                        self.pl.enqueue(ctx, &ts, pick == NEXT);
+                        self.pl.noted(format!("Queued {}", crate::playlist::songs(ts.len())), |pl| pl.enqueue(ctx, &ts, pick == NEXT));
                         self.queued_toast(pick == NEXT, &ts);
                     }
                     DOWNLOAD => crate::downloads::toggle_all(&ts),
                     ADD => self.pl_pick = Some((at, ts)),
-                    NEWPL => self.new_playlist(at, ts),
                     COPY => self.copy_tracks(ctx, ts),
                     _ => {
                         if let Some(id) = pid {
@@ -760,7 +927,7 @@ impl App {
                 DOWNLOAD => toggle_download(tr),
                 PLAY => self.pl.play_tracks(ctx, std::slice::from_ref(&tr), 0, false, None),
                 NEXT | QUEUE => {
-                    self.pl.enqueue(ctx, std::slice::from_ref(&tr), pick == NEXT);
+                    self.pl.noted(format!("Queued {}", tr.title), |pl| pl.enqueue(ctx, std::slice::from_ref(&tr), pick == NEXT));
                     self.queued_toast(pick == NEXT, std::slice::from_ref(&tr));
                 }
                 SONG => self.open_song(tr),
@@ -773,7 +940,7 @@ impl App {
                 let v = songs.unwrap_or_default();
                 match pick {
                     RADIO => self.item_radio(ctx, &it),
-                    RADIO_SAVE => self.save_radio(ctx, &it.id),
+                    RADIO_SAVE => self.data.save_radio(ctx, &it.id),
                     RADIO_REFRESH => self.data.refresh_radio(ctx, &it.id),
                     DOWNLOAD => crate::downloads::toggle_all(&v),
                     PLAY | SHUFFLE => {
@@ -782,7 +949,7 @@ impl App {
                         self.pl.play_tracks(ctx, &v, 0, pick == SHUFFLE, from);
                     }
                     NEXT | QUEUE => {
-                        self.pl.enqueue(ctx, &v, pick == NEXT);
+                        self.pl.noted(format!("Queued {}", crate::playlist::songs(v.len())), |pl| pl.enqueue(ctx, &v, pick == NEXT));
                         self.queued_toast(pick == NEXT, &v);
                     }
                     OPEN => {
@@ -798,17 +965,13 @@ impl App {
                         }
                     }
                     DELETE => self.confirm_delete(ctx, &it.id),
-                    RENAME => self.name_ask = Some(crate::app::NameAsk { rename: Some(it.id.clone()), text: it.title.clone(), ..Default::default() }),
-                    COVER => {
-                        let kind = match it.r#type.as_str() { "artist" => "artist", "album" => "album", _ => "playlist" };
-                        let (data, ctx, id) = (self.data.clone(), ctx.clone(), it.id.clone());
-                        std::thread::spawn(move || {
-                            let file = rfd::FileDialog::new().set_title("Choose an image").add_filter("Image", &["jpg", "jpeg", "png", "webp"]).pick_file();
-                            if let Some(path) = file {
-                                data.set_image(&ctx, kind, &id, path);
-                            }
-                        });
+                    ADD => self.pl_pick = Some((at, v)),
+                    COPY_OWN => {
+                        self.data.copy_playlist(ctx, &it.id, &it.title, vec![]);
                     }
+                    FILL => self.fill_page(&it.id, Rect::from_center_size(at, vec2(18., 18.))),
+                    EDIT => self.edit_page(&it.id),
+                    COVER => self.pick_cover(ctx, if it.r#type == "artist" { "artist" } else { "album" }, &it.id),
                     SAVE => {
                         if !it.editable && !it.mine {
                             let kind = if it.r#type == "album" { "albums" } else { "playlists" };
@@ -827,7 +990,7 @@ impl App {
                     ADD => self.pl_pick = Some((at, vec![tr])),
                     PLAY => self.pl.play_index(ctx, i),
                     RADIO => self.song_radio(ctx, &tr),
-                    NEXT => self.pl.move_next(i),
+                    NEXT => self.pl.noted(format!("Moved {}", tr.title), |pl| pl.move_next(i)),
                     REMOVE => {
                         self.pl.remove_with_undo(i);
                         crate::toast::info("Removed from queue");

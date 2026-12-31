@@ -59,8 +59,6 @@ fn blame(p: &egui::Painter, at: egui::Pos2, room: f32, me: Option<&str>, added_b
     trunc(p, pos2(x, at.y), size * 2., " · ", font(size), dim).max.x
 }
 
-static UNDO_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-static UNDONE: std::sync::Mutex<Vec<u64>> = std::sync::Mutex::new(Vec::new());
 
 fn short(title: &str) -> String {
     match title.char_indices().nth(28) {
@@ -287,8 +285,8 @@ pub struct Player {
     qclose: Option<(usize, Option<f64>)>,
     /// A row was just put back here: it grows from nothing, pushing those after it down.
     qopen: Option<(usize, Option<f64>)>,
-    /// Songs removed by hand, each with its toast's number and the ids that were ahead of it, for Undo.
-    removed: Vec<(u64, Vec<String>, Song)>,
+    /// Songs removed by hand, each with the ids that were ahead of it, for Undo.
+    removed: Vec<(Vec<String>, Song)>,
     /// The queue view shows played songs (its History tab) instead of upcoming ones.
     pub hist: bool,
     /// What this client actually played, newest first: the History tab. Unlike `queue[..cur]` it is never rewritten by a new queue.
@@ -1085,46 +1083,78 @@ impl Player {
         let Some(song) = self.queue.get(i).filter(|_| i > self.cur).cloned() else { return };
         // The order as it was before anything was taken out, so songs undone in any order find their places.
         let mut order: Vec<&str> = self.queue[self.cur..].iter().map(|s| s.id.as_str()).collect();
-        for (_, ahead, gone) in self.removed.iter().rev() {
+        for (ahead, gone) in self.removed.iter().rev() {
             order.insert(restore_at(&order, ahead), &gone.id);
         }
         let ahead: Vec<String> = order.iter().take_while(|id| **id != song.id).map(|id| id.to_string()).collect();
-        let n = UNDO_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        crate::toast::undo(format!("Removed {}", short(&song.title)), move || UNDONE.lock().unwrap().push(n));
-        self.removed.push((n, ahead, song));
+        let what = format!("Removed {}", short(&song.title));
+        // Taken off again on redo it is a new removal; the step follows it by the song.
+        let id = song.id.clone();
+        let n = crate::undo::did(what.clone(), move |app, _, again| {
+            let pl = &mut app.pl;
+            if again {
+                return pl.upcoming_index(&id).map(|i| pl.remove_with_undo(i)).is_some();
+            }
+            pl.restore_removed(&id)
+        });
+        if n > 0 {
+            crate::toast::undo(what, move || crate::undo::press(n));
+        }
+        self.removed.push((ahead, song));
         if self.removed.len() > 50 {
             self.removed.remove(0);
         }
-        // This is now the latest thing done: Ctrl+Z takes it back before any earlier clear.
         self.cleared = None;
         self.remove_at(i);
     }
 
-    /// Ctrl+Z: the last clear if it can still be taken back, else the last song removed by hand.
-    pub fn undo_last(&mut self) {
-        if self.can_undo() {
-            self.undo_clear();
-        } else if let Some(r) = self.removed.last() {
-            UNDONE.lock().unwrap().push(r.0);
-            self.restore_removed();
-        }
+    /// Puts the song `id`, the last one removed by hand with that id, back where it was.
+    fn restore_removed(&mut self, id: &str) -> bool {
+        let Some(k) = self.removed.iter().rposition(|r| r.1.id == id).filter(|_| !self.queue.is_empty()) else { return false };
+        let (ahead, song) = self.removed.remove(k);
+        let next: Vec<&str> = self.queue[self.cur..].iter().map(|s| s.id.as_str()).collect();
+        let at = self.cur + restore_at(&next, &ahead);
+        self.queue.insert(at, song);
+        (self.qopen, self.qclose) = (Some((at, None)), None);
+        self.queue_changed();
+        true
     }
 
-    /// Puts back what the toasts' Undo was pressed for.
-    fn restore_removed(&mut self) {
-        for n in std::mem::take(&mut *UNDONE.lock().unwrap()) {
-            let Some(k) = self.removed.iter().position(|r| r.0 == n) else { continue };
-            let (_, ahead, song) = self.removed.remove(k);
-            if !self.queue.is_empty() {
-                let next: Vec<&str> = self.queue[self.cur..].iter().map(|s| s.id.as_str()).collect();
-                let at = self.cur + restore_at(&next, &ahead);
-                self.queue.insert(at, song);
-                (self.qopen, self.qclose) = (Some((at, None)), None);
-                self.qgen += 1;
-                self.touches = self.touches.wrapping_add(1);
-                self.send_upcoming();
-            }
+    fn queue_changed(&mut self) {
+        self.qgen += 1;
+        self.touches = self.touches.wrapping_add(1);
+        self.send_upcoming();
+    }
+
+    /// Runs a change of the upcoming songs' order, or one that adds to them, and notes it for undo as `what`.
+    pub fn noted(&mut self, what: String, change: impl FnOnce(&mut Self)) {
+        let ids = |pl: &Self| pl.queue.iter().skip(pl.cur + 1).map(|s| s.id.clone()).collect::<Vec<_>>();
+        let was = ids(self);
+        let song = self.song().map(|s| s.id.clone());
+        change(self);
+        let now = ids(self);
+        if was == now || song.is_none() || song != self.song().map(|s| s.id.clone()) {
+            return;
         }
+        let added: Vec<Song> = self.queue[self.cur + 1..].iter().filter(|s| !was.contains(&s.id)).cloned().collect();
+        crate::undo::did(what, move |app, _, again| {
+            let pl = &mut app.pl;
+            if pl.remote.is_some() || pl.queue.is_empty() {
+                return false;
+            }
+            if again {
+                pl.queue.extend(added.iter().cloned());
+            }
+            // Songs already played, and any added since, are left as they are.
+            let (want, other) = if again { (&now, &was) } else { (&was, &now) };
+            let from = pl.cur + 1;
+            let mut old: Vec<Song> = pl.queue.drain(from.min(pl.queue.len())..).collect();
+            let mut new: Vec<Song> = want.iter().filter_map(|id| old.iter().position(|s| &s.id == id).map(|i| old.remove(i))).collect();
+            new.extend(old.into_iter().filter(|s| !other.contains(&s.id)));
+            pl.queue.extend(new);
+            pl.queue_changed();
+            true
+        });
     }
 
     /// Drops queue item `i`; the current song is not removable.
@@ -1176,6 +1206,22 @@ impl Player {
         if self.cur + 1 < self.queue.len() {
             let id = self.song().map(|s| s.id.clone());
             let tail = self.queue.split_off(self.cur + 1);
+            if let Some(id) = &id {
+                let (id, tail) = (id.clone(), tail.clone());
+                crate::undo::did("Cleared the queue", move |app, _, again| {
+                    let pl = &mut app.pl;
+                    if pl.song().is_none_or(|s| s.id != id) {
+                        return false;
+                    }
+                    pl.queue.truncate(pl.cur + 1);
+                    if !again {
+                        pl.queue.extend(tail.iter().cloned());
+                    }
+                    pl.cleared = None;
+                    pl.queue_changed();
+                    true
+                });
+            }
             self.cleared = id.map(|id| (id, tail));
             self.send_upcoming();
         }
@@ -1754,6 +1800,7 @@ impl Player {
         self.liked = on;
         crate::toast::info(if on { "Added to liked songs" } else { "Removed from liked songs" });
         self.like_event = Some((track.clone(), on));
+        crate::data::note_like(&track, on);
         ctx.request_repaint();
         let (tx, rx) = channel();
         let ctx = ctx.clone();
@@ -1788,7 +1835,6 @@ impl Player {
 
     /// Applies a finished stream lookup, handles engine events and refreshes the playhead; called every frame (also while the sidebar is collapsed).
     pub fn tick(&mut self, ctx: &egui::Context) {
-        self.restore_removed();
         if self.remote.is_some() {
             if self.playing && !self.scrub {
                 self.pos = self.mirror_pos();
@@ -3148,7 +3194,7 @@ impl App {
 
         // Right-click on the cover in the art view opens the track menu; applied once the drawing borrows end.
         let mut pending_menu: Option<(egui::Pos2, Target)> = None;
-        let mut pending_save: Option<(egui::Pos2, Vec<Track>)> = None;
+        let mut pending_save: Option<Vec<Track>> = None;
         let mut menu_btn = None;
         let mut cover_click = false;
         if va < 0.5 {
@@ -3872,8 +3918,8 @@ impl App {
             }
             self.toggle_menu(menu_btn, m);
         }
-        if let Some((at, tracks)) = pending_save {
-            self.new_playlist(at, tracks);
+        if let Some(tracks) = pending_save {
+            self.new_playlist(tracks);
         }
     }
 
@@ -3913,7 +3959,7 @@ impl App {
     }
 
     /// The queue (Next up / History tabs, reorder, remove, autoplay) in `q.body`. Rows and headings keep their desktop sizes.
-    pub(crate) fn queue_view(&mut self, ui: &mut egui::Ui, q: &QueueSlot<'_>, pending_menu: &mut Option<(egui::Pos2, Target)>, pending_save: &mut Option<(egui::Pos2, Vec<Track>)>) {
+    pub(crate) fn queue_view(&mut self, ui: &mut egui::Ui, q: &QueueSlot<'_>, pending_menu: &mut Option<(egui::Pos2, Target)>, pending_save: &mut Option<Vec<Track>>) {
         let QueueSlot { body, below, op, it, c, square, blur, va, ident_top, phone, endless } = *q;
         let (x0, x1) = (body.min.x, body.max.x);
         let w = x1 - x0;
@@ -4021,11 +4067,9 @@ impl App {
         // Songs from a source that is off play from another one; with no match they are greyed out, dimmed and skipped.
         let th = self.t;
         let dead: std::collections::HashMap<String, String> = pl.queue.get(seen.clone()).unwrap_or_default().iter().chain(pl.queue.get(cur)).chain(pl.qdrag.and_then(|i| pl.queue.get(i))).chain(pl.qsettle.and_then(|s| pl.queue.get(s.0))).filter_map(|s| Some((s.id.clone(), pl.off_of(s)?.to_string()))).collect();
-        let names = (self.sources.multi() && crate::sources::mixed(pl.queue.iter().map(Song::source))).then(|| self.sources.names());
         let me = pl.party.as_ref().map(|p| p.0.clone());
         let swipe = pl.qswipe;
         let row = |b: &mut egui::Ui, id: usize, s: &Song, qy: f32, removable: bool, alpha: f32| -> (bool, bool, Option<egui::Pos2>, Option<egui::Response>) {
-            let sid = if s.source == "youtube" { "yt" } else { s.source.as_str() };
             let why = dead.get(&s.id).map(String::as_str);
             let mut r = Rect::from_min_size(pos2(x0, qy), vec2(w, 52.));
             // Swiping leftwards uncovers what letting go will do.
@@ -4079,14 +4123,10 @@ impl App {
             }
             let tx = art.max.x + 10.;
             let tw = (r.max.x - if hist { 8. } else { 33. } - tx).max(0.);
-            let mark = names.as_ref().map_or(0., |n| {
-                let name = n.iter().find(|(i, _)| i == sid).map_or(sid, |(_, nm)| nm.as_str());
-                crate::live::source_mark_at(b, &th, sid, name, tx, cy + 9., 12., if why.is_some() { it.tf } else { it.tm })
-            });
             let lp = b.painter().with_clip_rect(clip);
             title_trunc(b, &lp, pos2(tx, cy - 8.), tw, &s.title, font_w(13., Weight::Medium), if why.is_some() { it.tf } else { it.tx }, s.explicit.then_some((14., it.tm)));
-            let mut ax = tx + mark;
-            ax = blame(&lp, pos2(ax, cy + 9.), (tw - mark) * 0.7, me.as_deref(), &s.added_by, 12., it.tx, it.tm);
+            let mut ax = tx;
+            ax = blame(&lp, pos2(ax, cy + 9.), tw * 0.7, me.as_deref(), &s.added_by, 12., it.tx, it.tm);
             trunc(&lp, pos2(ax, cy + 9.), (tx + tw - ax).max(0.), s.artist_line(), font(12.), if why.is_some() { it.tf } else { it.tm });
             (play, gone, menu, handle.map(|h| h.0))
         };
@@ -4348,14 +4388,15 @@ impl App {
             }
         }
         if save {
-            *pending_save = Some((pos2(x1 - 80., body.min.y + 40.), pl.snapshot().0));
+            *pending_save = Some(pl.snapshot().0);
         } else if undo {
             pl.undo_clear();
         } else if clear {
             pl.clear_upcoming();
         } else if let Some((from, to, y)) = drop_to {
             let id = pl.queue.get(from).map(|s| s.id.clone());
-            pl.move_to(from, to);
+            let what = pl.queue.get(from).map_or_else(String::new, |s| format!("Moved {}", short(&s.title)));
+            pl.noted(what, |pl| pl.move_to(from, to));
             let at = (cur + 1..pl.queue.len()).find(|&j| Some(&pl.queue[j].id) == id.as_ref()).unwrap_or(from);
             if !reduced_motion() {
                 pl.qsettle = Some((at, pl.qgen, y - (slot + qpos(first_auto(&pl.queue, cur), at, cur)), now));

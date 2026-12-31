@@ -202,6 +202,47 @@ pub trait Playlists {
     fn add(&self, id: &str, tracks: &[String], top: bool) -> Result<()>;
     /// Removes every occurrence of the given songs.
     fn remove(&self, id: &str, tracks: &[String]) -> Result<()>;
+    /// Empty clears it.
+    fn describe(&self, _id: &str, _text: &str) -> Result<()> {
+        Err(Error::Unsupported)
+    }
+    /// Carries out `moves` one after the other.
+    // ponytail: songs are named by id, so of a song listed twice the first copy moves; name rows if that matters.
+    fn reorder(&self, id: &str, moves: &[Move]) -> Result<()>;
+}
+
+/// A song, and the one it goes in front of (`None`: the end of the list).
+pub type Move = (String, Option<String>);
+
+/// Applies `m` to `list`; gives back where the song was and where it is now, unless nothing changed.
+pub fn shift<T>(list: &mut Vec<T>, m: &Move, is: impl Fn(&T, &str) -> bool) -> Option<(usize, usize)> {
+    let from = list.iter().position(|t| is(t, &m.0))?;
+    let to = match &m.1 {
+        Some(b) => list.iter().position(|t| is(t, b))?,
+        None => list.len(),
+    };
+    // Counted without the song itself.
+    let to = if to > from { to - 1 } else { to };
+    if from == to {
+        return None;
+    }
+    let t = list.remove(from);
+    list.insert(to, t);
+    Some((from, to))
+}
+
+#[cfg(test)]
+mod shift_tests {
+    #[test]
+    fn a_song_goes_in_front_of_another_or_last() {
+        let mut v = vec!["a", "b", "c", "d"];
+        let mut go = |s: &str, b: Option<&str>| (super::shift(&mut v, &(s.into(), b.map(Into::into)), |t, id| *t == id), v.concat());
+        assert_eq!(go("a", Some("d")), (Some((0, 2)), "bcad".into()));
+        assert_eq!(go("d", Some("b")), (Some((3, 0)), "dbca".into()));
+        assert_eq!(go("d", None), (Some((0, 3)), "bcad".into()));
+        assert_eq!(go("b", Some("c")), (None, "bcad".into()));
+        assert_eq!(go("x", None), (None, "bcad".into()));
+    }
 }
 
 pub trait Radio {

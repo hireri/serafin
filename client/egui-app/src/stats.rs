@@ -451,7 +451,6 @@ impl App {
             let mut left = shown_max;
             let recent: Vec<Track> = st.days.iter().flat_map(|(_, v)| v).take(shown_max).map(|p| p.track.clone()).collect();
             let mut n = 0;
-            let tag = w >= 560.;
             for (title, plays) in &st.days {
                 if left == 0 {
                     break;
@@ -479,20 +478,11 @@ impl App {
                         use chrono::TimeZone;
                         chrono::Local.timestamp_millis_opt(pl.at).single().map_or(String::new(), |d| d.format("%H:%M").to_string())
                     };
-                    let right = if tag { 300. } else { 110. };
+                    let right = 110.;
                     let tw = w - 64. - right;
                     trunc(&p, pos2(row.min.x + 64., cy - 9.), tw, &it.title, font_w(14., Weight::Bold), t.tx);
                     trunc(&p, pos2(row.min.x + 64., cy + 9.), tw, it.sub(), font(12.5), t.tm);
-                    let mut rx = row.max.x - 12.;
-                    if tag {
-                        let name = self.sources.name(&pl.track.source);
-                        let nw = text_w(&p, &name, font_w(12., Weight::Semi));
-                        p.text(pos2(rx, cy), Align2::RIGHT_CENTER, &name, font_w(12., Weight::Semi), t.tm);
-                        if let Some(uri) = crate::live::source_icon(&pl.track.source) {
-                            icon(ui, uri, pos2(rx - nw - 12., cy), 15., t.tm);
-                        }
-                        rx -= 150.;
-                    }
+                    let rx = row.max.x - 12.;
                     p.text(pos2(rx, cy), Align2::RIGHT_CENTER, pl.track.dur(), font(13.), t.tm);
                     p.text(pos2(rx - 60., cy), Align2::RIGHT_CENTER, at, font(13.), t.tm);
                 }

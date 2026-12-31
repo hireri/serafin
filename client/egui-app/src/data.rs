@@ -1,6 +1,7 @@
 //! Remote data the pages show: each `Remote` fetches once on a worker thread, then serves the cached result.
 
 use crate::backend;
+use crate::sources::SERAFIN;
 use eframe::egui::Context;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -483,21 +484,6 @@ impl Track {
     }
 }
 
-/// What a playlist can take from some songs: those of its own source as they are, those of other providers by their YouTube Music
-/// match (`convert`, only for YouTube Music playlists), and how many cannot go on it at all (`refused`).
-#[derive(Default)]
-pub struct Plan {
-    /// In their order, each with whether it goes as its YouTube Music match.
-    pub songs: Vec<(Track, bool)>,
-    pub refused: usize,
-}
-
-impl Plan {
-    pub fn is_empty(&self) -> bool {
-        self.songs.is_empty()
-    }
-}
-
 /// The daemon's answer to `/youtube/match`: the matched track, or none.
 #[derive(Deserialize, Default)]
 pub(crate) struct Match {
@@ -848,17 +834,6 @@ fn drawing_token() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
-/// Where a radio saves to: the source most of its songs come from if it is in `writable` and `takes` them, else the first there that does.
-pub fn radio_target(tracks: &[Track], writable: &[String], takes: impl Fn(&str) -> bool) -> Option<String> {
-    fn yt(s: &str) -> &str {
-        if s == "youtube" { "yt" } else { s }
-    }
-    let mut count: HashMap<&str, usize> = HashMap::new();
-    tracks.iter().for_each(|t| *count.entry(yt(&t.source)).or_default() += 1);
-    let most = count.into_iter().max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(a.0))).map(|c| c.0);
-    writable.iter().find(|w| Some(yt(w)) == most && takes(w)).or_else(|| writable.iter().find(|w| takes(w))).cloned()
-}
-
 /// A playlist whose service would not take its radio cover shows the one kept here.
 fn keep_cover(i: &mut Item) {
     if i.r#type == "playlist" {
@@ -868,35 +843,83 @@ fn keep_cover(i: &mut Item) {
     }
 }
 
-/// Blocking: the songs `plan` puts on a playlist, those of other providers by their YouTube Music match, and what to say about
-/// the ones that don't go.
-fn converted(plan: Plan) -> (Vec<Track>, String) {
-    let convert = plan.songs.iter().filter(|s| s.1).count();
-    if convert > 0 {
-        crate::toast::info(format!("Matching {convert} songs on YouTube Music…"));
+impl Detail {
+    /// The playlist's description on one line.
+    pub fn about(&self) -> Option<String> {
+        Some(self.description.as_deref()?.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|s| !s.is_empty())
     }
-    let mut tracks = vec![];
-    let mut missing = 0;
-    for (t, convert) in plan.songs {
-        if !convert {
-            tracks.push(t);
-            continue;
-        }
-        match backend::get::<Match>(&match_path(&t)) {
-            Ok(Match { track: Some(m), .. }) => tracks.push(m),
-            _ => missing += 1,
-        }
+}
+
+/// The fewest moves that bring the songs `from` into the order `to`: each in front of the one it now precedes, last one first.
+pub fn moves(from: &[Track], to: &[Track]) -> Vec<(String, Option<String>)> {
+    let mut at: HashMap<&str, std::collections::VecDeque<usize>> = HashMap::new();
+    from.iter().enumerate().for_each(|(i, t)| at.entry(&t.id).or_default().push_back(i));
+    let was: Vec<Option<usize>> = to.iter().map(|t| at.get_mut(t.id.as_str()).and_then(|q| q.pop_front())).collect();
+    // The longest run still in its old order stays put: `ends[n]` ends the best run of n + 1, `before` links each back.
+    let (mut ends, mut before): (Vec<usize>, Vec<Option<usize>>) = (vec![], vec![None; to.len()]);
+    for (i, w) in was.iter().enumerate().filter(|(_, w)| w.is_some()) {
+        let n = ends.partition_point(|&e| was[e] < *w);
+        before[i] = n.checked_sub(1).map(|n| ends[n]);
+        if n == ends.len() { ends.push(i) } else { ends[n] = i }
     }
-    let mut seen = HashSet::new();
-    tracks.retain(|t| seen.insert(t.id.clone()));
-    let mut note = String::new();
-    if missing > 0 {
-        note += &format!(" · {missing} not found on YouTube Music");
+    let mut stays = HashSet::new();
+    let mut next = ends.last().copied();
+    while let Some(i) = next {
+        stays.insert(i);
+        next = before[i];
     }
-    if plan.refused > 0 {
-        note += &format!(" · {} can't go on a playlist here", plan.refused);
+    (0..to.len()).rev().filter(|i| was[*i].is_some() && !stays.contains(i)).map(|i| (to[i].id.clone(), to.get(i + 1).map(|t| t.id.clone()))).collect()
+}
+
+/// "Al · 12 songs" with `by` more of them; `None` when it gives no number.
+fn recount(sub: &str, by: i64) -> Option<String> {
+    let mut words: Vec<String> = sub.split(' ').map(Into::into).collect();
+    let at = (1..words.len()).find(|&i| (words[i].starts_with("song") || words[i].starts_with("track")) && words[i - 1].replace(',', "").parse::<i64>().is_ok())?;
+    let n = (words[at - 1].replace(',', "").parse::<i64>().ok()? + by).max(0);
+    let noun = if words[at].starts_with("song") { "song" } else { "track" };
+    words[at - 1] = n.to_string();
+    words[at] = format!("{noun}{}", if n == 1 { "" } else { "s" });
+    Some(words.join(" "))
+}
+
+/// Blocking: a new playlist on `source`; returns its id and how many songs it took.
+fn create_on(source: &str, title: &str, description: Option<&str>, tracks: &[Track]) -> Result<(String, usize), String> {
+    let mut body = serde_json::json!({ "source": source, "title": title, "description": description });
+    if source == SERAFIN {
+        body["tracks"] = serde_json::to_value(tracks).map_err(|e| e.to_string())?;
+    } else {
+        body["trackIds"] = tracks.iter().map(|t| t.id.as_str()).collect();
     }
-    (tracks, note)
+    let made: serde_json::Value = backend::post_json("/music/playlist", &body)?;
+    Ok((made["id"].as_str().ok_or("it has no id")?.into(), made["added"].as_u64().unwrap_or_default() as usize))
+}
+
+fn new_item(source: &str, id: String, title: String, thumbnail: Option<String>) -> Item {
+    Item { r#type: "playlist".into(), id, title, thumbnail, source: Some(source.into()), editable: true, mine: true, ..Default::default() }
+}
+
+/// Notes a like for undo.
+pub fn note_like(track: &Track, on: bool) {
+    let what = format!("{} {}", if on { "Liked" } else { "Unliked" }, track.title);
+    let track = track.clone();
+    crate::undo::did(what, move |app, ctx, again| {
+        app.data.clone().like(ctx, track.clone(), on == again);
+        true
+    });
+}
+
+/// Whether Serafin keeps the playlist `id` itself.
+pub fn is_own(id: &str) -> bool {
+    id.strip_prefix(SERAFIN).is_some_and(|r| r.starts_with(':'))
+}
+
+/// Blocking: puts a playlist's songs in order.
+fn send_order(id: &str, moves: &[(String, Option<String>)]) -> Result<(), String> {
+    if moves.is_empty() {
+        return Ok(());
+    }
+    let (songs, before): (Vec<&str>, Vec<&str>) = moves.iter().map(|(s, b)| (s.as_str(), b.as_deref().unwrap_or(""))).unzip();
+    backend::send_json_ok("POST", &format!("/music/playlist/{}/order", backend::enc(id)), &serde_json::json!({ "trackIds": songs, "before": before }))
 }
 
 /// How long a playlist write is trusted over what the service answers: YouTube's library and playlist pages lag behind it.
@@ -910,6 +933,9 @@ struct Written {
     created: Option<Item>,
     deleted: bool,
     title: Option<String>,
+    about: Option<String>,
+    /// The songs' ids as they were put in order.
+    order: Vec<String>,
     added: Vec<Track>,
     /// `added` goes to the top of the list rather than the end.
     top: bool,
@@ -953,11 +979,26 @@ impl Written {
         let missing: Vec<Track> = self.added.iter().filter(|a| !d.tracks.iter().any(|t| t.id == a.id)).cloned().collect();
         let at = if self.top { 0 } else { d.tracks.len() };
         d.tracks.splice(at..at, missing);
+        if let Some(a) = &self.about {
+            d.description = Some(a.clone()).filter(|a| !a.is_empty());
+        }
+        if !self.order.is_empty() {
+            let at: HashMap<&str, usize> = self.order.iter().enumerate().map(|(i, id)| (id.as_str(), i)).collect();
+            let new = if self.top { -1 } else { i64::MAX };
+            d.tracks.sort_by_key(|t| at.get(t.id.as_str()).map_or(new, |&i| i as i64));
+        }
     }
 }
 
 /// A fetched page of playlist `id` with its recent writes on it; a playlist made here has one before the service does.
 fn settle_page(writes: &Writes, id: &str, got: Result<Detail, String>) -> Result<Detail, String> {
+    // Serafin's own never lag, and another device may have changed them since. That one's files can't be played here.
+    if is_own(id) {
+        return got.map(|mut d| {
+            d.tracks.iter_mut().filter(|t| t.source == crate::local::SOURCE).for_each(|t| t.unavailable = !std::path::Path::new(&t.id).is_file());
+            d
+        });
+    }
     let writes = writes.lock().unwrap();
     let Some(w) = writes.get(id).filter(|w| w.fresh()) else { return got };
     let mut d = got.or_else(|e| w.created.clone().map(|item| Detail { item, ..Default::default() }).ok_or(e))?;
@@ -1669,8 +1710,8 @@ impl Data {
         });
     }
 
-    /// Saves the radio page `id` as a playlist on `source` (called `service`); `image` when that takes a cover.
-    pub fn save_radio(self: &Arc<Self>, ctx: &Context, id: &str, source: String, service: String, plan: Plan, image: bool) {
+    /// Saves the radio page `id` as a playlist, kept by Serafin.
+    pub fn save_radio(self: &Arc<Self>, ctx: &Context, id: &str) {
         let remote = self.details.lock().unwrap().get(&format!("playlists/{id}")).cloned();
         let Some((remote, page)) = remote.and_then(|r| r.ready().map(|d| (r, d))) else { return };
         let generation = remote.generation();
@@ -1684,20 +1725,10 @@ impl Data {
         let seed = self.radios.lock().unwrap().get(id).map_or_else(|| page.item.title.clone(), |s| s.title.clone());
         let (me, ctx, id) = (self.clone(), ctx.clone(), id.to_string());
         std::thread::spawn(move || {
-            let (tracks, note) = converted(plan);
-            let title = page.item.title.clone();
+            let (title, tracks) = (page.item.title.clone(), page.tracks.clone());
             let description = format!("Radio from {seed}, made with Serafin");
-            let body = serde_json::json!({ "source": source, "title": title, "description": description, "trackIds": tracks.iter().map(|t| t.id.clone()).collect::<Vec<_>>() });
-            #[derive(Deserialize)]
-            struct Created {
-                id: String,
-                added: usize,
-            }
-            let made = if tracks.is_empty() { Err(format!("no song can go on a playlist there{note}")) } else { backend::post_json::<_, Created>("/music/playlist", &body) };
-            let all_in = made.as_ref().is_ok_and(|r| r.added >= tracks.len());
-            let (new, note) = match made {
-                Ok(r) if r.added < tracks.len() => (r.id, format!("{note} · {} not accepted", tracks.len() - r.added)),
-                Ok(r) => (r.id, note),
+            let new = match create_on(SERAFIN, &title, Some(&description), &tracks) {
+                Ok((id, _)) => id,
                 Err(e) => {
                     crate::toast::error(format!("Couldn't save the radio: {e}"));
                     *me.saving_radio.lock().unwrap() = None;
@@ -1714,23 +1745,19 @@ impl Data {
             let cover = latest.item.thumbnail.clone();
             let cover = match cover.as_deref().and_then(|u| Some((u, u.strip_prefix("file://")?))) {
                 Some((url, path)) => {
-                    let sent = image && std::fs::read(path).map_err(|e| e.to_string()).and_then(|b| backend::set_image("playlist", &new, "image/jpeg", &b)).is_ok();
+                    let sent = std::fs::read(path).map_err(|e| e.to_string()).and_then(|b| backend::set_image("playlist", &new, "image/jpeg", &b)).is_ok();
                     if sent { Some(url.to_string()) } else { crate::radio_cover::keep(url, &new).ok().or_else(|| cover.clone()) }
                 }
                 None => cover,
             };
-            let spotify = source == "spotify";
-            let item = Item { r#type: "playlist".into(), id: new.clone(), title: title.clone(), source: Some(source), thumbnail: cover, editable: !spotify, mine: spotify, ..Default::default() };
-            me.created(item, Some(description), tracks, all_in);
+            me.created(new_item(SERAFIN, new.clone(), title.clone(), cover), Some(description), tracks);
+            crate::sync::lists_changed();
             *me.saved_radio.lock().unwrap() = Some((id, new.clone()));
-            crate::toast::info(format!("Saved “{title}” to {service}{note}"));
+            crate::toast::info(format!("Saved “{title}”"));
             *me.saving_radio.lock().unwrap() = None;
             ctx.request_repaint();
             me.refresh_library();
-            // With songs left out, a refetch this soon can find none at all.
-            if all_in {
-                me.refresh_detail("playlist", &new);
-            }
+            me.refresh_detail("playlist", &new);
             ctx.request_repaint();
         });
     }
@@ -1781,7 +1808,7 @@ impl Data {
                     let mut seen = HashSet::new();
                     tracks.retain(|t| seen.insert(t.id.clone()));
                     let all_in = r.added >= tracks.len();
-                    me.created(item, None, if all_in { tracks } else { vec![] }, all_in);
+                    me.created(item, None, if all_in { tracks } else { vec![] });
                     me.refresh_library();
                 }
                 Err(e) => crate::toast::error(format!("Couldn't export the playlist: {e}")),
@@ -1826,6 +1853,9 @@ impl Data {
 
     /// Records a write the service has accepted, see [`Written`].
     fn wrote(&self, id: &str, f: impl FnOnce(&mut Written)) {
+        if is_own(id) {
+            crate::sync::lists_changed();
+        }
         let mut writes = self.writes.lock().unwrap();
         writes.retain(|_, w| w.fresh());
         let w = writes.entry(id.to_string()).or_default();
@@ -1834,13 +1864,10 @@ impl Data {
     }
 
     /// Lists a playlist just made and puts up its page, holding `tracks`, without waiting for the service to show either.
-    /// `all_in` is false when the service left songs out, which only it can name.
-    fn created(&self, item: Item, description: Option<String>, tracks: Vec<Track>, all_in: bool) -> Arc<Remote<Detail>> {
+    fn created(&self, item: Item, description: Option<String>, tracks: Vec<Track>) -> Arc<Remote<Detail>> {
         self.wrote(&item.id, |w| {
             w.created = Some(item.clone());
-            if all_in {
-                w.added = tracks.clone();
-            }
+            w.added = tracks.clone();
         });
         let page = self.details.lock().unwrap().get_or_insert_with(format!("playlists/{}", item.id), || Arc::new(Remote::new()));
         page.replace(Arc::new(Detail { item: item.clone(), description, tracks, ..Default::default() }));
@@ -1858,53 +1885,83 @@ impl Data {
         }
     }
 
-    /// Puts `plan`'s songs on a playlist: `Some(id)` is an existing one, `None` makes a new one called `title`.
-    /// Songs from other providers are first matched on YouTube Music, in the background; one toast says how it went.
-    pub fn put_songs(self: &Arc<Self>, ctx: &Context, source: &str, existing: Option<&str>, title: String, plan: Plan) {
-        let (me, ctx, source, existing) = (self.clone(), ctx.clone(), source.to_string(), existing.map(String::from));
-        // A playlist made empty is opened, to be filled; one made from songs leaves the user where they are.
-        let open = plan.is_empty();
+    /// Puts `tracks` on the playlist `id`, which left `out` songs it can't hold.
+    pub fn put_songs(self: &Arc<Self>, ctx: &Context, id: &str, title: String, tracks: Vec<Track>, out: usize, quiet: bool) {
+        let songs = |n: usize| if n == 1 { "song" } else { "songs" };
+        let note = if out > 0 { format!(" · {out} {} from elsewhere left out", songs(out)) } else { String::new() };
+        let done = if quiet && out == 0 { String::new() } else { format!("Added {} {} to “{title}”{note}", tracks.len(), songs(tracks.len())) };
+        self.edit_playlist(ctx, id, "add", tracks, done);
+    }
+
+    /// Has what another linked device changed about Serafin's playlists shown.
+    pub fn lists_tick(self: &Arc<Self>, ctx: &Context) {
+        let ids = crate::sync::take_changed_lists();
+        if ids.is_empty() {
+            return;
+        }
+        let (me, ctx) = (self.clone(), ctx.clone());
         std::thread::spawn(move || {
-            let (tracks, note) = converted(plan);
-            if tracks.is_empty() && existing.is_some() {
-                crate::toast::error(format!("Nothing was added{note}"));
-                return ctx.request_repaint();
-            }
-            match existing {
-                Some(id) => me.edit_playlist(&ctx, &id, "add", tracks.clone(), format!("Added {} to “{title}”{note}", tracks.len()), "add to the playlist"),
-                None => me.create_playlist(&ctx, &source, title, tracks, note, open),
-            }
+            ids.iter().for_each(|id| me.refresh_detail("playlist", id));
+            me.refresh_library();
+            ctx.request_repaint();
         });
     }
 
-    fn create_playlist(self: &Arc<Self>, ctx: &Context, source: &str, title: String, tracks: Vec<Track>, note: String, open: bool) {
-        #[derive(Deserialize)]
-        struct Created {
-            id: String,
-            added: usize,
-        }
+    /// Takes songs just ticked off a playlist without a word.
+    pub fn take_songs(self: &Arc<Self>, ctx: &Context, id: &str, tracks: &[Track]) {
+        self.edit_playlist(ctx, id, "remove", tracks.to_vec(), String::new());
+    }
+
+    /// Makes a playlist on `source`. One made empty is opened, to be filled; one made from songs leaves the user where they are.
+    pub fn create_playlist(self: &Arc<Self>, ctx: &Context, source: &str, title: String, tracks: Vec<Track>, picture: Option<std::path::PathBuf>) {
         let (me, ctx, source) = (self.clone(), ctx.clone(), source.to_string());
         std::thread::spawn(move || {
-            let body = serde_json::json!({ "source": source, "title": title, "trackIds": tracks.iter().map(|t| t.id.clone()).collect::<Vec<_>>() });
-            match backend::post_json::<_, Created>("/music/playlist", &body) {
-                Ok(r) => {
-                    let left = tracks.len().saturating_sub(r.added);
-                    let note = if left > 0 { format!("{note} · {left} not accepted") } else { note };
-                    crate::toast::info(format!("Created “{title}”{note}"));
-                    let spotify = source == "spotify";
+            match create_on(&source, &title, None, &tracks) {
+                Ok((id, added)) => {
+                    let left = tracks.len().saturating_sub(added);
+                    if tracks.is_empty() {
+                        *me.open_new.lock().unwrap() = Some(id.clone());
+                    } else {
+                        crate::toast::info(format!("Created “{title}”{}", if left > 0 { format!(" · {left} not accepted") } else { String::new() }));
+                    }
                     let thumbnail = tracks.first().and_then(|t| t.thumbnail.clone());
-                    let item = Item { r#type: "playlist".into(), id: r.id.clone(), title, thumbnail, source: Some(source), editable: !spotify, mine: true, ..Default::default() };
-                    me.created(item, None, if left > 0 { vec![] } else { tracks }, left == 0);
-                    if open {
-                        *me.open_new.lock().unwrap() = Some(r.id.clone());
+                    // With songs left out only the service can say which are on it.
+                    me.created(new_item(&source, id.clone(), title, thumbnail), None, if left > 0 { vec![] } else { tracks });
+                    if let Some(p) = picture {
+                        me.set_image(&ctx, "playlist", &id, p);
+                    }
+                    if left > 0 {
+                        me.refresh_detail("playlist", &id);
                     }
                     ctx.request_repaint();
-                    if left > 0 {
-                        me.refresh_detail("playlist", &r.id);
-                    }
                     me.refresh_library();
                 }
                 Err(e) => crate::toast::error(format!("Couldn't create the playlist: {e}")),
+            }
+            ctx.request_repaint();
+        });
+    }
+
+    /// Copies the playlist `id` to one kept by Serafin, with `more` songs after its own, and opens it.
+    pub fn copy_playlist(self: &Arc<Self>, ctx: &Context, id: &str, title: &str, more: Vec<Track>) {
+        let (me, ctx, id, title) = (self.clone(), ctx.clone(), id.to_string(), title.to_string());
+        std::thread::spawn(move || {
+            let made = backend::get::<Detail>(&format!("/music/playlist/{}", backend::enc(&id))).map(Detail::clean).and_then(|d| {
+                let about = d.about();
+                let mut tracks = d.tracks;
+                tracks.extend(more);
+                let new = create_on(SERAFIN, &title, about.as_deref(), &tracks)?.0;
+                me.created(new_item(SERAFIN, new.clone(), title.clone(), d.item.thumbnail), about, tracks);
+                Ok(new)
+            });
+            match made {
+                Ok(new) => {
+                    crate::toast::info(format!("Copied “{title}” to Serafin"));
+                    *me.open_new.lock().unwrap() = Some(new);
+                    ctx.request_repaint();
+                    me.refresh_library();
+                }
+                Err(e) => crate::toast::error(format!("Couldn't copy the playlist: {e}")),
             }
             ctx.request_repaint();
         });
@@ -1930,73 +1987,194 @@ impl Data {
     }
 
     pub fn add_to_playlist(self: &Arc<Self>, ctx: &Context, id: &str, title: &str, track: Track) {
-        self.edit_playlist(ctx, id, "add", vec![track], format!("Added to “{title}”"), "add to the playlist");
+        self.edit_playlist(ctx, id, "add", vec![track], format!("Added to “{title}”"));
         ctx.request_repaint();
     }
 
     pub fn remove_from_playlist(self: &Arc<Self>, ctx: &Context, id: &str, tracks: &[Track]) {
-        self.edit_playlist(ctx, id, "remove", tracks.to_vec(), "Removed from the playlist".into(), "remove it from the playlist");
+        let what = if tracks.len() == 1 { "Removed".to_string() } else { format!("Removed {} songs", tracks.len()) };
+        let from = self.library_item(id).map_or_else(|| "the playlist".into(), |i| format!("“{}”", i.title));
+        self.edit_playlist(ctx, id, "remove", tracks.to_vec(), format!("{what} from {from}"));
+    }
+
+    /// Puts songs just removed back where they were on the page `prev`.
+    fn put_back(self: &Arc<Self>, ctx: &Context, id: &str, tracks: Vec<Track>, prev: Arc<Detail>) {
+        let key = format!("playlists/{id}");
+        let mut at_end = vec![];
+        self.patch_detail(&key, |d| {
+            at_end = d.tracks.iter().chain(&tracks).cloned().collect();
+            // Songs added in the meantime stay, at the end.
+            let new = d.tracks.iter().filter(|t| !prev.tracks.iter().any(|p| p.id == t.id)).cloned().collect::<Vec<_>>();
+            d.tracks = prev.tracks.iter().cloned().chain(new).collect();
+        });
+        self.patch_library(id, |i| i.subtitle = i.subtitle.take().map(|s| recount(&s, tracks.len() as i64).unwrap_or(s)));
+        let (me, ctx, id) = (self.clone(), ctx.clone(), id.to_string());
+        std::thread::spawn(move || {
+            let sent = me.send_songs(&id, "add", &tracks, false).and_then(|()| send_order(&id, &moves(&at_end, &prev.tracks)));
+            me.wrote(&id, |w| {
+                w.add(&tracks, false);
+                w.order = prev.tracks.iter().map(|t| t.id.clone()).collect();
+            });
+            if let Err(e) = sent {
+                crate::toast::error(format!("Couldn't put it back: {e}"));
+                me.writes.lock().unwrap().remove(&id);
+            }
+            me.refresh_detail("playlist", &id);
+            ctx.request_repaint();
+        });
+    }
+
+    fn send_songs(&self, id: &str, op: &str, tracks: &[Track], top: bool) -> Result<(), String> {
+        let mut body = serde_json::json!({ "trackIds": tracks.iter().map(|t| t.id.clone()).collect::<Vec<_>>(), "top": top });
+        if is_own(id) {
+            // The services know their songs by id; this one has to be told what they are.
+            body["tracks"] = serde_json::to_value(tracks).map_err(|e| e.to_string())?;
+        }
+        backend::send_json_ok("POST", &format!("/music/playlist/{}/{op}", backend::enc(id)), &body)
+    }
+
+    /// Everything the edit page changed about `old`, sent as one: the page shows it at once, and goes back if it is refused.
+    pub fn save_edit(self: &Arc<Self>, ctx: &Context, id: &str, old: Arc<Detail>, title: String, about: Option<String>, tracks: Vec<Track>) {
+        let title = Some(title).filter(|t| !t.is_empty() && *t != old.item.title);
+        let about_text = about.clone();
+        let about = about.filter(|a| a != old.description.as_deref().unwrap_or(""));
+        let keep: HashSet<&str> = tracks.iter().map(|t| t.id.as_str()).collect();
+        let (kept, gone): (Vec<Track>, Vec<Track>) = old.tracks.iter().cloned().partition(|t| keep.contains(t.id.as_str()));
+        let had: HashSet<&str> = old.tracks.iter().map(|t| t.id.as_str()).collect();
+        let fresh: Vec<Track> = tracks.iter().filter(|t| !had.contains(t.id.as_str())).cloned().collect();
+        let sent_as: Vec<Track> = kept.iter().chain(&fresh).cloned().collect();
+        let order = moves(&sent_as, &tracks);
+        if title.is_none() && about.is_none() && gone.is_empty() && fresh.is_empty() && order.is_empty() {
+            return;
+        }
+        let key = format!("playlists/{id}");
+        let prev = self.patch_detail(&key, |d| {
+            d.tracks = tracks.clone();
+            if let Some(t) = &title {
+                d.item.title = t.clone();
+            }
+            if let Some(a) = &about {
+                d.description = Some(a.clone()).filter(|a| !a.is_empty());
+            }
+        });
+        let listed = self.library_item(id);
+        self.patch_library(id, |i| {
+            if let Some(t) = &title {
+                i.title = t.clone();
+            }
+            i.subtitle = i.subtitle.take().map(|s| recount(&s, fresh.len() as i64 - gone.len() as i64).unwrap_or(s));
+        });
+        if !crate::undo::running() {
+            let (id, about) = (id.to_string(), about.is_some());
+            let side = |title: &str, d: Option<&str>, tracks: &[Track]| (title.to_string(), about.then(|| d.unwrap_or("").to_string()), tracks.to_vec());
+            let before = side(&old.item.title, old.description.as_deref(), &old.tracks);
+            let after = side(title.as_deref().unwrap_or(&old.item.title), about_text.as_deref(), &tracks);
+            crate::undo::did(format!("Edited “{}”", after.0), move |app, ctx, again| {
+                let Some(now) = app.data.detail(ctx, "playlists", &id).ready() else { return false };
+                let (title, about, tracks) = if again { after.clone() } else { before.clone() };
+                app.data.clone().save_edit(ctx, &id, now, title, about, tracks);
+                true
+            });
+        }
+        let (me, ctx, id) = (self.clone(), ctx.clone(), id.to_string());
+        std::thread::spawn(move || {
+            let sent = (|| {
+                if title.is_some() || about.is_some() {
+                    backend::send_json_ok("PUT", &format!("/music/playlist/{}", backend::enc(&id)), &serde_json::json!({ "title": title, "description": about }))?;
+                }
+                if !gone.is_empty() {
+                    me.send_songs(&id, "remove", &gone, false)?;
+                }
+                if !fresh.is_empty() {
+                    me.send_songs(&id, "add", &fresh, false)?;
+                }
+                send_order(&id, &order)
+            })();
+            match sent {
+                Ok(()) => me.wrote(&id, |w| {
+                    w.title = title.or(w.title.take());
+                    w.about = about.or(w.about.take());
+                    w.remove(&gone);
+                    w.add(&fresh, false);
+                    w.order = tracks.iter().map(|t| t.id.clone()).collect();
+                }),
+                Err(e) => {
+                    me.put_detail(&key, prev);
+                    if let Some(old) = listed {
+                        me.patch_library(&id, |i| *i = old);
+                    }
+                    crate::toast::error(format!("Couldn't save the playlist: {e}"));
+                }
+            }
+            // After a failure too: part of it may have gone through.
+            me.refresh_detail("playlist", &id);
+            ctx.request_repaint();
+        });
     }
 
     /// The page changes at once; a refusal puts it back, success swaps in the daemon's version silently.
-    fn edit_playlist(self: &Arc<Self>, ctx: &Context, id: &str, op: &'static str, tracks: Vec<Track>, done: String, what: &'static str) {
+    fn edit_playlist(self: &Arc<Self>, ctx: &Context, id: &str, op: &'static str, tracks: Vec<Track>, done: String) {
         let key = format!("playlists/{id}");
         let top = op == "add" && ADD_TOP.load(Ordering::Relaxed);
         let mut done = done;
+        let noting = !crate::undo::running();
+        let mut fresh = vec![];
         // ponytail: removal drops every copy of the track from the page, which is what YouTube does; a server that keeps
         // the other copies shows them again with the refresh.
+        let mut by = if op == "add" { tracks.len() as i64 } else { -(tracks.len() as i64) };
         let prev = self.patch_detail(&key, |d| {
             if op != "add" {
                 return d.tracks.retain(|t| !tracks.iter().any(|r| r.id == t.id));
             }
             let mut new = tracks.clone();
-            // YouTube skips a song it already has.
-            if d.item.source.as_deref().is_none_or(|s| s == "yt") {
+            // YouTube and Serafin skip a song they already have.
+            if d.item.source.as_deref().is_none_or(|s| matches!(s, "yt" | SERAFIN)) {
                 new.retain(|n| !d.tracks.iter().any(|t| t.id == n.id));
                 if new.is_empty() {
                     done = format!("Already in “{}”", d.item.title);
                 }
+                by = new.len() as i64;
             }
+            fresh = new.clone();
             let at = if top { 0 } else { d.tracks.len() };
             d.tracks.splice(at..at, new);
         });
+        let listed = self.library_item(id).and_then(|i| i.subtitle);
+        self.patch_library(id, |i| i.subtitle = i.subtitle.take().map(|s| recount(&s, by).unwrap_or(s)));
         let (me, ctx, id) = (self.clone(), ctx.clone(), id.to_string());
         std::thread::spawn(move || {
-            let body = serde_json::json!({ "trackIds": tracks.iter().map(|t| t.id.clone()).collect::<Vec<_>>(), "top": top });
-            match backend::send_json_ok("POST", &format!("/music/playlist/{}/{op}", backend::enc(&id)), &body) {
+            match me.send_songs(&id, op, &tracks, top) {
                 Ok(()) => {
-                    crate::toast::info(done);
                     me.wrote(&id, |w| if op == "add" { w.add(&tracks, top) } else { w.remove(&tracks) });
-                    me.refresh_detail("playlist", &id);
-                }
-                Err(e) => {
-                    me.put_detail(&key, prev);
-                    crate::toast::error(format!("Couldn't {what}: {e}"));
-                }
-            }
-            ctx.request_repaint();
-        });
-    }
-
-    pub fn rename_playlist(self: &Arc<Self>, ctx: &Context, id: &str, new: String) {
-        let key = format!("playlists/{id}");
-        let old = self.library_item(id).map(|i| i.title);
-        let prev = self.patch_detail(&key, |d| d.item.title = new.clone());
-        self.patch_library(id, |i| i.title = new.clone());
-        let (me, ctx, id) = (self.clone(), ctx.clone(), id.to_string());
-        std::thread::spawn(move || {
-            match backend::send_json_ok("PUT", &format!("/music/playlist/{}", backend::enc(&id)), &serde_json::json!({ "title": new })) {
-                Ok(()) => {
-                    crate::toast::info("Playlist renamed");
-                    me.wrote(&id, |w| w.title = Some(new));
-                    me.refresh_detail("playlist", &id);
-                }
-                Err(e) => {
-                    me.put_detail(&key, prev);
-                    if let Some(old) = old {
-                        me.patch_library(&id, |i| i.title = old);
+                    // Without the page there is no telling which songs were on it already, or where.
+                    let step = prev.filter(|_| noting && (op != "add" || !fresh.is_empty())).map(|prev| {
+                        let what = match (&done, op) {
+                            (d, _) if !d.is_empty() => d.clone(),
+                            (_, "add") => format!("Added to “{}”", prev.item.title),
+                            _ => format!("Removed from “{}”", prev.item.title),
+                        };
+                        let (id, songs) = (id.clone(), if op == "add" { fresh } else { tracks });
+                        crate::undo::did(what, move |app, ctx, again| {
+                            let d = app.data.clone();
+                            match (op == "add", again) {
+                                (false, false) => d.put_back(ctx, &id, songs.clone(), prev.clone()),
+                                (add, again) => d.edit_playlist(ctx, &id, if add == again { "add" } else { "remove" }, songs.clone(), String::new()),
+                            }
+                            true
+                        })
+                    });
+                    match step {
+                        _ if done.is_empty() => {}
+                        Some(n) if op != "add" => crate::toast::undo(done, move || crate::undo::press(n)),
+                        _ => crate::toast::info(done),
                     }
-                    crate::toast::error(format!("Couldn't rename the playlist: {e}"));
+                    me.refresh_detail("playlist", &id);
+                }
+                Err(e) => {
+                    me.put_detail(&key, prev);
+                    me.patch_library(&id, |i| i.subtitle = listed);
+                    let what = if op == "add" { "add to" } else { "remove it from" };
+                    crate::toast::error(format!("Couldn't {what} the playlist: {e}"));
                 }
             }
             ctx.request_repaint();
@@ -2015,6 +2193,11 @@ impl Data {
                     _ => return Err("Use a JPEG, PNG or WebP image".to_string()),
                 };
                 let bytes = std::fs::read(&path).map_err(|e| format!("couldn't read the file: {e}"))?;
+                if is_own(&id) {
+                    backend::set_image(kind, &id, "image/jpeg", &crate::radio_cover::shrunk(&bytes)?)?;
+                    crate::sync::lists_changed();
+                    return Ok(());
+                }
                 backend::set_image(kind, &id, mime, &bytes)
             })();
             match sent {
@@ -2332,7 +2515,14 @@ impl Data {
                 )
             }
         };
-        crate::toast::info(toast);
+        if !crate::undo::running() {
+            crate::toast::info(toast);
+            let id = id.to_string();
+            crate::undo::did(toast, move |app, ctx, again| {
+                app.data.clone().save(ctx, kind, &id, on == again);
+                true
+            });
+        }
         let (me, ctx) = (self.clone(), ctx.clone());
         let path = format!("/music/save/{kind}/{}?on={on}", backend::enc(id));
         std::thread::spawn(move || {
@@ -2379,7 +2569,10 @@ impl Data {
     /// Likes or unlikes a song from a list row: the star and Liked songs page change at once; a refusal puts it back.
     pub fn like(self: &Arc<Self>, ctx: &Context, track: Track, on: bool) {
         self.mirror_like(track.clone(), on);
-        crate::toast::info(if on { "Added to liked songs" } else { "Removed from liked songs" });
+        if !crate::undo::running() {
+            note_like(&track, on);
+            crate::toast::info(if on { "Added to liked songs" } else { "Removed from liked songs" });
+        }
         let (me, ctx) = (self.clone(), ctx.clone());
         let path = format!("/music/like/{}?on={on}", backend::enc(&track.id));
         std::thread::spawn(move || {
@@ -2416,6 +2609,7 @@ impl Data {
         let (me, ctx) = (self.clone(), ctx.clone());
         let path = format!("/music/subscribe/{}?on={on}", backend::enc(channel_id));
         let key = format!("artists/{artist_id}");
+        let artist_ref = artist_id.to_string();
         let artist_id = artist_id.to_string();
         let item = self.known_item("artists", &artist_id, "artist");
         let lib_backed = item.saved.is_some();
@@ -2433,7 +2627,15 @@ impl Data {
             }
         };
         set(&me, on);
-        crate::toast::info(if on { "Subscribed" } else { "Unsubscribed" });
+        if !crate::undo::running() {
+            let what = if on { "Subscribed" } else { "Unsubscribed" };
+            crate::toast::info(what);
+            let (a, c) = (artist_ref.clone(), channel_id.to_string());
+            crate::undo::did(what, move |app, ctx, again| {
+                app.data.clone().subscribe(ctx, &a, &c, on == again);
+                true
+            });
+        }
         std::thread::spawn(move || {
             if let Err(e) = backend::post(&path) {
                 set(&me, !on);
@@ -2654,12 +2856,22 @@ mod radio_tests {
     use super::*;
 
     #[test]
-    fn saves_to_the_majority_source_else_the_first_that_takes_the_songs() {
-        let tracks: Vec<Track> = ["spotify", "spotify", "youtube"].map(|s| Track { source: s.into(), ..Default::default() }).into();
-        let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(radio_target(&tracks, &ids(&["yt", "spotify"]), |_| true).as_deref(), Some("spotify"));
-        assert_eq!(radio_target(&tracks, &ids(&["jf", "yt"]), |s| s == "yt").as_deref(), Some("yt"));
-        assert_eq!(radio_target(&tracks, &ids(&["jf"]), |_| false), None);
+    fn few_moves_bring_a_playlist_into_order() {
+        let list = |ids: &str| ids.chars().map(|i| Track { id: i.to_string(), ..Default::default() }).collect::<Vec<_>>();
+        for (from, to, most) in [("abcde", "abcde", 0), ("abcde", "bcdea", 1), ("abcde", "eabcd", 1), ("abcde", "edcba", 4), ("abcdef", "acbdfe", 2)] {
+            let (mut now, to) = (list(from), list(to));
+            let m = moves(&now, &to);
+            assert!(m.len() <= most, "{from}: {m:?}");
+            for (song, before) in m {
+                let t = now.remove(now.iter().position(|t| t.id == song).unwrap());
+                let at = before.map_or(now.len(), |b| now.iter().position(|t| t.id == b).unwrap());
+                now.insert(at, t);
+            }
+            assert_eq!(now.iter().map(|t| &t.id).collect::<Vec<_>>(), to.iter().map(|t| &t.id).collect::<Vec<_>>());
+        }
+        assert_eq!(recount("Al · 1,002 songs", -1).as_deref(), Some("Al · 1001 songs"));
+        assert_eq!(recount("2 tracks", -1).as_deref(), Some("1 track"));
+        assert_eq!(recount("Playlist", 1), None);
     }
 
     #[test]

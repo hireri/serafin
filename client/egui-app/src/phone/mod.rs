@@ -16,7 +16,7 @@ pub mod history;
 pub mod ime;
 pub mod home;
 pub mod layout;
-mod lift;
+pub(crate) mod lift;
 mod login_sheet;
 #[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(unused_imports))]
 pub use login_sheet::begin as login_begin;
@@ -183,6 +183,8 @@ impl App {
             let e = egui::Event::Key { key: egui::Key::BrowserBack, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
             ctx.input_mut(|i| i.events.push(e));
         }
+        #[cfg(feature = "testctl")]
+        let system = crate::testctl::PEEK.lock().unwrap().or(system);
         scroll::set_peek(&ctx, system.unwrap_or(0.));
         self.phone_back_peek(&ctx, system, invoked);
         let swipe = self.phone_back_swipe(&ctx, full, system);
@@ -302,6 +304,7 @@ impl App {
         self.clear_modal(&ctx);
         self.history_modal(&ctx);
         self.playlist_picker(&ctx);
+        self.add_songs(&ctx);
         self.name_modal(&ctx);
         self.login_sheet(&ctx);
         self.link_modal(&ctx);

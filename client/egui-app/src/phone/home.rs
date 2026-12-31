@@ -7,7 +7,6 @@ use crate::app::{App, Route};
 use crate::backend;
 use crate::data::{Item, Section, State};
 use crate::gfx::*;
-use crate::live::source_mark_at;
 use crate::live::CHIPS;
 use eframe::egui::{self, pos2, vec2, Align2, Color32, CornerRadius, Id, Rect, ScrollArea, Sense, Ui};
 
@@ -134,7 +133,7 @@ pub(crate) fn cover_at(ui: &Ui, url: Option<&str>, rect: Rect, r: CornerRadius) 
 impl App {
     /// Starts a shelf's full list on its own page.
     pub(crate) fn open_shelf(&mut self, title: &str, items: &[Item]) {
-        self.shelf = Some((title.to_string(), String::new(), items.to_vec()));
+        self.shelf = Some((title.to_string(), items.to_vec()));
         self.open(Route::Shelf, Some(("shelf", title.to_string())));
     }
 
@@ -183,12 +182,12 @@ impl App {
         sel
     }
 
-    /// Section title (h2, 21px) with "Show all" on the right; true when that was tapped. `src` puts the source's logo before the title.
-    pub(crate) fn section_head(&mut self, ui: &mut Ui, rect: Rect, title: &str, src: Option<&str>, all: bool) -> bool {
+    /// Section title (h2, 21px) with "Show all" on the right; true when that was tapped.
+    pub(crate) fn section_head(&mut self, ui: &mut Ui, rect: Rect, title: &str, all: bool) -> bool {
         let t = self.t;
         let (_, r) = ui.allocate_space(vec2(rect.width(), 26. + 28. + 12.));
         let (cy, from) = (r.min.y + 26. + 14., mark(ui));
-        let mut x = rect.min.x + PAD;
+        let x = rect.min.x + PAD;
         let mut hit = false;
         let mut right = rect.max.x - PAD;
         if all {
@@ -199,17 +198,14 @@ impl App {
             ui.painter().text(pos2(right, cy), Align2::RIGHT_CENTER, "Show all", f, t.tm);
             right -= w + 12.;
         }
-        if let Some(s) = src.filter(|_| self.sources.multi()) {
-            x += source_mark_at(ui, &t, s, &self.sources.name(s), x, cy, 18., t.tm) + 2.;
-        }
         trunc(ui.painter(), pos2(x, cy), (right - x).max(0.), title, font_w(21., Weight::Bold), t.tx);
         crate::onboarding::settle(ui, from, r);
         hit
     }
 
     /// A shelf of covers that scrolls freely. Tapping a card opens it, a long press opens its menu.
-    pub(crate) fn card_shelf(&mut self, ui: &mut Ui, rect: Rect, title: &str, src: Option<&str>, items: &[&Item]) {
-        if self.section_head(ui, rect, title, src, true) {
+    pub(crate) fn card_shelf(&mut self, ui: &mut Ui, rect: Rect, title: &str, items: &[&Item]) {
+        if self.section_head(ui, rect, title, true) {
             let all: Vec<Item> = items.iter().map(|i| (*i).clone()).collect();
             return self.open_shelf(title, &all);
         }
@@ -220,7 +216,6 @@ impl App {
         let total = ws.iter().sum::<f32>() + 12. * items.len().saturating_sub(1) as f32 + 2. * PAD;
         let off = hscroll(ui, ui.scope_id().with(("shelf", title)), row, total, false);
         let p = ui.painter().with_clip_rect(super::layout::across(ui, row).intersect(ui.clip_rect()));
-        let badge = crate::sources::mixed(items.iter().map(|i| i.src()));
         let mut x = row.min.x + PAD - off;
         for (n, it) in items.iter().enumerate() {
             let w = ws[n];
@@ -239,8 +234,7 @@ impl App {
             });
             let ty = cell.min.y + CARD + 8. + 10.;
             title_trunc(ui, &p, pos2(cell.min.x, ty), w, &it.title, font_w(14., Weight::Semi), t.tx, (it.explicit && it.r#type == "song").then_some((14., t.tm)));
-            let dx = self.source_mark_if(ui, (badge || it.unavailable).then_some(it.src()), it.unavailable, cell.min.x, ty + 20., t.tm);
-            trunc(&p, pos2(cell.min.x + dx, ty + 20.), w - dx, it.sub(), font(13.), t.tm);
+            trunc(&p, pos2(cell.min.x, ty + 20.), w, it.sub(), font(13.), t.tm);
             squish(ui, from, cell.center(), 1. - 0.04 * k);
             crate::onboarding::settle(ui, from, cell);
             if r.clicked() {
@@ -283,7 +277,9 @@ impl App {
         let slot_x = body.max.x - 42.;
         let text_r = slot_x - 20.;
         let now = self.pl.is_current(&tr);
-        let ink = if now { t.ax } else { t.tx };
+        // From a service that is off: grey, but it still plays where another one has it.
+        let gray = tr.unavailable || !self.sources.missing(std::slice::from_ref(&tr)).is_empty();
+        let ink = if now { t.ax } else if gray { t.tf } else { t.tx };
         // Up above its open menu, this place in the list is empty.
         let up = super::lift::up(ui.ctx(), id);
         // A held row shows the glass it will lift off on; first, to lie under the rest.
@@ -323,8 +319,12 @@ impl App {
             title_trunc(ui, &p, pos2(tx, cy), tw, &it.title, font_w(15., Weight::Semi), ink, it.explicit.then_some((14., t.tm)));
         } else {
             title_trunc(ui, &p, pos2(tx, cy - 10.), tw, &it.title, font_w(15., Weight::Semi), ink, it.explicit.then_some((14., t.tm)));
-            let dx = self.source_mark_if(ui, self.sources.multi().then_some(it.src()), false, tx, cy + 11., t.tm);
-            trunc(&p, pos2(tx + dx + if dx > 0. { 2. } else { 0. }, cy + 11.), tw - dx, sub, font(13.), t.tm);
+            trunc(&p, pos2(tx, cy + 11.), tw, sub, font(13.), if gray { t.tf } else { t.tm });
+        }
+        // After editing, the grip gives its place back to what was there.
+        let back = 1. - self.row_in;
+        if back < 1. {
+            icon(ui, icon!("grip"), pos2(more_x, cy), 17., t.tm.gamma_multiply(1. - back));
         }
         let length = dur.map(|secs| format!("{}:{:02}", secs / 60, secs % 60));
         if liked {
@@ -334,13 +334,13 @@ impl App {
                 if s.is_pointer_button_down_on() {
                     p.circle_filled(star.center(), 20., Color32::from_white_alpha(20));
                 }
-                icon(ui, icon!("starf"), star.center(), 20., t.ax);
+                icon(ui, icon!("starf"), star.center(), 20., t.ax.gamma_multiply(back));
             }
             if s.clicked() {
                 self.data.like(ui.ctx(), tr.clone(), false);
             }
         } else if let Some(len) = length.as_ref().filter(|_| !away) {
-            p.text(pos2(slot_x + 14., cy), Align2::RIGHT_CENTER, len, font(13.), t.tm);
+            p.text(pos2(slot_x + 14., cy), Align2::RIGHT_CENTER, len, font(13.), t.tm.gamma_multiply(back));
         }
         let more = Rect::from_center_size(pos2(more_x, cy), vec2(40., 44.));
         let m = ui.interact(more, id.with("more"), Sense::click());
@@ -349,7 +349,7 @@ impl App {
                 p.circle_filled(more.center(), 20., Color32::from_white_alpha(20));
             }
             for dy in [-6.5, 0., 6.5] {
-                p.circle_filled(pos2(more.center().x, cy + dy), 1.9, t.tm);
+                p.circle_filled(pos2(more.center().x, cy + dy), 1.9, t.tm.gamma_multiply(back));
             }
         }
         squish(ui, from, center, 1. - 0.04 * k);
@@ -364,10 +364,9 @@ impl App {
             (s.url, s.explicit, s.art, s.glass) = (it.thumbnail.clone(), it.explicit, art_at, row.expand2(vec2(6., 0.)));
             (s.text, s.number, s.one_line, s.ink) = (Some(Rect::from_min_size(pos2(tx, cy - 24.), vec2(tw, 48.))), number, one_line, ink);
             (s.eq, s.give, s.press) = (now.then_some(self.pl.playing && !crate::gfx::reduced_motion()), 0.04 * k, press);
-            (s.tail, s.liked, s.length, s.mark_gap) = (true, liked, length, 2.);
+            (s.tail, s.liked, s.length) = (true, liked, length);
             // Alone on its line in the list, the artist still shows above the menu.
             s.sub = if one_line { tr.artists.join(", ") } else { sub.to_string() };
-            s.mark = crate::live::source_icon(it.src()).filter(|_| !one_line && self.sources.multi());
             super::lift::note(ui.ctx(), id, opens, s);
         }
         if opens {
@@ -420,7 +419,7 @@ impl App {
         let t = self.t;
         let x = rect.min.x + PAD;
         let f = font_w(30., Weight::Bold);
-        let (_, r) = ui.allocate_space(vec2(rect.width(), 9. + 34.5 + 38. + 6. + 20.));
+        let (_, r) = ui.allocate_space(vec2(rect.width(), if user.is_some() { 87.5 } else { 49.5 }));
         let mut y = r.min.y + 9.;
         let w = rect.width() - 2. * PAD;
         match user {
@@ -431,13 +430,7 @@ impl App {
             }
             None => {
                 trunc(ui.painter(), pos2(x, y + 17.), w - 52., Self::greeting(), f, t.tx);
-                y += 34.5 - 38.;
             }
-        }
-        y += 38. + 6.;
-        let names = self.sources.names_for("home");
-        if !names.is_empty() {
-            trunc(ui.painter(), pos2(x, y + 10.), w, &format!("From {}", names.join(", ")), font(14.), t.tm);
         }
         ui.add_space(14.);
         let (_, cr) = ui.allocate_space(vec2(rect.width(), 38.));
@@ -603,14 +596,14 @@ impl App {
                         if Some(i) == mosaic {
                             let sq: Vec<&Item> = items.iter().copied().filter(|i| i.r#type != "song" && i.r#type != "artist" && !crate::live::is_wide_item(i)).collect();
                             if sq.len() >= 2 {
-                                if self.section_head(ui, rect, &s.title, s.source.as_deref(), true) {
+                                if self.section_head(ui, rect, &s.title, true) {
                                     let all: Vec<Item> = items.iter().map(|i| (*i).clone()).collect();
                                     self.open_shelf(&s.title, &all);
                                 }
                                 self.mosaic(ui, rect, &sq);
                             }
                         } else if Some(i) == jump {
-                            if self.section_head(ui, rect, &s.title, s.source.as_deref(), true) {
+                            if self.section_head(ui, rect, &s.title, true) {
                                 let all: Vec<Item> = items.iter().map(|i| (*i).clone()).collect();
                                 self.open_shelf(&s.title, &all);
                             }
@@ -629,7 +622,7 @@ impl App {
                                 }
                             }
                         } else {
-                            self.card_shelf(ui, rect, &s.title, s.source.as_deref(), &items);
+                            self.card_shelf(ui, rect, &s.title, &items);
                         }
                     }
                 }

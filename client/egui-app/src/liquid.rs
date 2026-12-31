@@ -545,7 +545,7 @@ pub fn split_bar<R>(ui: &mut Ui, t: &Theme, id: egui::Id, rect: Rect, split: f32
         let round = rad(rect.height() * 0.5);
         ui.painter().rect_filled(rect, round, t.s2);
         if ui.memory(|m| m.has_focus(id)) {
-            ui.painter().rect_stroke(rect, round, Stroke::new(1.75, t.ax), egui::StrokeKind::Inside);
+            crate::gfx::focus_edge(ui.painter(), rect, round, t);
         }
         return (add(ui, t), button);
     }
@@ -1593,6 +1593,8 @@ pub struct MorphFrame {
     pub content_alpha: f32,
     pub content_offset: Vec2,
     pub live: bool,
+    /// How far this page of a menu has taken over from the one before it, see [`hand_over`]; 1 where there was none.
+    pub page: f32,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -1601,6 +1603,21 @@ struct PopupMorphState {
     t: Spring,
     live: bool,
     last_anchor: Pos2,
+    page: Spring,
+    /// The shape came from another popup, whose anchor says nothing about this one's.
+    taken: bool,
+}
+
+/// The popup `from`, open right now, turns into `to`, which opens in its place: the same glass goes on to the new shape instead
+/// of one drop shrinking away beside another growing. Call it in the frame `to` is opened.
+pub fn hand_over(ctx: &Context, from: Id, to: Id) {
+    let (old, new) = (from.with("popup_morph"), to.with("popup_morph"));
+    let Some(s) = ctx.data(|d| d.get_temp::<PopupMorphState>(old)).filter(|s| s.live) else { return };
+    ctx.data_mut(|d| {
+        d.remove::<PopupMorphState>(old);
+        d.insert_temp(new, PopupMorphState { page: Spring::new(0.0), taken: true, ..s });
+    });
+    ctx.request_repaint();
 }
 
 pub fn popup_morph(ctx: &Context, id: Id, open: bool, anchor: Rect, full: Rect, target_radius: f32) -> MorphFrame {
@@ -1624,6 +1641,7 @@ pub fn popup_morph(ctx: &Context, id: Id, open: bool, anchor: Rect, full: Rect, 
             content_alpha: 0.0,
             content_offset: Vec2::ZERO,
             live: false,
+            page: 1.0,
         };
     }
     if open && !s.live {
@@ -1632,9 +1650,14 @@ pub fn popup_morph(ctx: &Context, id: Id, open: bool, anchor: Rect, full: Rect, 
             t: Spring::new(0.0),
             live: true,
             last_anchor: anchor.min,
+            page: Spring::new(1.0),
+            taken: false,
         };
     }
 
+    if std::mem::take(&mut s.taken) {
+        s.last_anchor = anchor.min;
+    }
     let carried = anchor.min - s.last_anchor;
     s.last_anchor = anchor.min;
     s.shape.center.x.value += carried.x;
@@ -1644,7 +1667,7 @@ pub fn popup_morph(ctx: &Context, id: Id, open: bool, anchor: Rect, full: Rect, 
     let simple = reduced_motion() || !glass::liquid_on();
     if simple {
         s.shape = SpringRect::new(full);
-        let moving = s.t.step(open as u32 as f32, Tuning::new(if reduced_motion() { 0.05 } else { 0.14 }, 1.0), frame_dt);
+        let moving = s.t.step(open as u32 as f32, Tuning::new(if reduced_motion() { 0.05 } else if open { 0.11 } else { 0.08 }, 1.0), frame_dt);
         if !open && (!moving || s.t.value < 0.01) {
             s.live = false;
             ctx.data_mut(|d| d.insert_temp(key, s));
@@ -1656,6 +1679,7 @@ pub fn popup_morph(ctx: &Context, id: Id, open: bool, anchor: Rect, full: Rect, 
                 content_alpha: 0.0,
                 content_offset: Vec2::ZERO,
                 live: false,
+                page: 1.0,
             };
         }
         if moving {
@@ -1663,13 +1687,19 @@ pub fn popup_morph(ctx: &Context, id: Id, open: bool, anchor: Rect, full: Rect, 
         }
         ctx.data_mut(|d| d.insert_temp(key, s));
         let tv = s.t.value.clamp(0.0, 1.0);
+        // Without glass it slides out of what it hangs from, down from one above it and up from one below, and back.
+        let flat = !glass::liquid_on();
+        let from = if anchor.center().y <= full.center().y { -1.0 } else { 1.0 };
+        let slide = if flat && !reduced_motion() { vec2(0.0, from * 10.0 * (1.0 - tv)) } else { Vec2::ZERO };
         return MorphFrame {
-            rect: full,
+            rect: full.translate(slide),
             radius: target_radius.min(full.height() * 0.5),
             presence: tv,
-            content_alpha: tv,
-            content_offset: Vec2::ZERO,
+            // Faded with all that is in it, by [`crate::menu::surface`].
+            content_alpha: if flat && crate::fade_gl::can(ctx) { 1.0 } else { tv },
+            content_offset: slide,
             live: true,
+            page: 1.0,
         };
     }
 
@@ -1682,6 +1712,8 @@ pub fn popup_morph(ctx: &Context, id: Id, open: bool, anchor: Rect, full: Rect, 
     let mut moving = s.shape.step_within(target, pt, st, frame_dt, POINTS);
     moving |= s.t.step(open as u32 as f32, Tuning::new(if open { 0.30 } else { 0.24 }, 1.0), frame_dt);
 
+    moving |= s.page.step(1.0, Tuning::new(0.26, 1.0), frame_dt);
+
     if !open && (!moving || s.t.value < 0.01) {
         s.live = false;
         ctx.data_mut(|d| d.insert_temp(key, s));
@@ -1693,6 +1725,7 @@ pub fn popup_morph(ctx: &Context, id: Id, open: bool, anchor: Rect, full: Rect, 
             content_alpha: 0.0,
             content_offset: Vec2::ZERO,
             live: false,
+            page: 1.0,
         };
     }
     if moving {
@@ -1703,7 +1736,8 @@ pub fn popup_morph(ctx: &Context, id: Id, open: bool, anchor: Rect, full: Rect, 
     let tv = s.t.value.clamp(0.0, 1.0);
     let rect = s.shape.rect();
     let presence = smoothstep(0.0, 0.4, tv);
-    let content_alpha = smoothstep(0.30, 0.85, tv);
+    let page = s.page.value.clamp(0.0, 1.0);
+    let content_alpha = smoothstep(0.30, 0.85, tv) * smoothstep(0.30, 0.95, page);
     let radius = lerp(anchor.height() * 0.5, target_radius, tv).min(rect.height() * 0.5);
     let content_offset = (rect.center() - full.center()) * 0.6;
     MorphFrame {
@@ -1713,6 +1747,7 @@ pub fn popup_morph(ctx: &Context, id: Id, open: bool, anchor: Rect, full: Rect, 
         content_alpha,
         content_offset,
         live: true,
+        page,
     }
 }
 
@@ -2333,7 +2368,7 @@ pub fn button_group_icons(ui: &Ui, t: &Theme, id: impl Hash + Debug, rect: Rect,
             } else {
                 t.tx.gamma_multiply(0.07)
             };
-            p.rect_filled(hr, rad(hr.width().min(hr.height()) * 0.5), hfill.gamma_multiply(g.hover));
+            p.rect_filled(hr, rad(hr.width().min(hr.height()) * 0.5), hfill.gamma_multiply(0.8 * g.hover));
         }
         let ink = if let Some(b) = adapt_bd { b.adapt_ink(t, color) } else { color };
         let ink = if enabled { ink } else { ink.gamma_multiply(0.35) };
@@ -2395,7 +2430,7 @@ pub fn stepper_desktop(ui: &Ui, t: &Theme, id: impl Hash + Debug, rect: Rect, la
             } else {
                 t.tx.gamma_multiply(0.07)
             };
-            p.rect_filled(hr, rad(hr.width().min(hr.height()) * 0.5), hfill.gamma_multiply(g.hover));
+            p.rect_filled(hr, rad(hr.width().min(hr.height()) * 0.5), hfill.gamma_multiply(0.8 * g.hover));
         }
     }
 
@@ -2446,4 +2481,23 @@ pub fn picker_pill_desktop(ui: &Ui, t: &Theme, id: impl Hash + Debug, rect: Rect
     p.line_segment([c + vec2(-4.0, -2.0) * gel.scale, c + vec2(0.0, 2.0) * gel.scale], s);
     p.line_segment([c + vec2(0.0, 2.0) * gel.scale, c + vec2(4.0, -2.0) * gel.scale], s);
     r
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_flat_popup_slides_away_from_its_button() {
+        if glass::liquid_on() || reduced_motion() {
+            return;
+        }
+        let full = Rect::from_min_size(pos2(100., 200.), vec2(200., 100.));
+        for (y, down) in [(170., true), (310., false)] {
+            let button = Rect::from_min_size(pos2(100., y), vec2(30., 20.));
+            let m = popup_morph(&Context::default(), Id::unique(("popup", down)), true, button, full, 14.);
+            assert!(m.live && m.rect.min.y != full.min.y);
+            assert_eq!(m.rect.min.y < full.min.y, down);
+        }
+    }
 }

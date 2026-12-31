@@ -170,17 +170,17 @@ impl App {
             let first = |r: &Result<Vec<Item>, String>| r.as_ref().ok().and_then(|v| v.first().cloned());
             // The source's own top result, else the first album, else the first artist.
             if let Some(it) = top.filter(|i| keep(i)).or_else(|| first(&albums)).or_else(|| first(&artists)) {
-                self.section_head(ui, rect, "Top result", None, false);
+                self.section_head(ui, rect, "Top result", false);
                 self.search_top(ui, rect, &it);
             }
             if let Ok(v) = &songs {
-                if self.section_head(ui, rect, "Songs", None, v.len() > 5) {
+                if self.section_head(ui, rect, "Songs", v.len() > 5) {
                     self.phone.dock.ty = SONGS;
                 }
                 self.search_songs(ui, rect, v, 5);
             }
             if let Ok(v) = &videos {
-                if self.section_head(ui, rect, "Videos", None, v.len() > 3) {
+                if self.section_head(ui, rect, "Videos", v.len() > 3) {
                     self.phone.dock.ty = VIDEOS;
                 }
                 self.search_videos(ui, rect, v, 3);
@@ -188,7 +188,7 @@ impl App {
             for (title, v) in [("Albums", &albums), ("Artists", &artists), ("Playlists", &playlists)] {
                 if let Ok(v) = v {
                     let items: Vec<&Item> = v.iter().collect();
-                    self.card_shelf(ui, rect, title, None, &items);
+                    self.card_shelf(ui, rect, title, &items);
                 }
             }
             if [&songs, &videos, &albums, &artists, &playlists].iter().all(|r| r.is_err()) {
@@ -367,7 +367,7 @@ impl App {
             }
             if let Some(top) = self.phone.dock.top.clone().filter(|v| !v.is_empty()) {
                 let items: Vec<&Item> = top.iter().collect();
-                self.card_shelf(ui, rect, "Most played", None, &items);
+                self.card_shelf(ui, rect, "Most played", &items);
             }
         }
         if o.search_browse {
@@ -379,7 +379,7 @@ impl App {
             };
             for (title, items) in &shelves {
                 let refs: Vec<&Item> = items.iter().collect();
-                self.card_shelf(ui, rect, title, None, &refs);
+                self.card_shelf(ui, rect, title, &refs);
             }
         }
     }

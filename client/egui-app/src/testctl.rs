@@ -6,6 +6,8 @@ use eframe::egui::Context;
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Mutex;
 
+/// Stands in for the system's back gesture.
+pub static PEEK: Mutex<Option<f32>> = Mutex::new(None);
 static EVENTS: Mutex<std::collections::VecDeque<eframe::egui::Event>> = Mutex::new(std::collections::VecDeque::new());
 
 /// Slow motion: how much slower, the real time of the last frame, and the time shown then.
@@ -168,6 +170,30 @@ pub fn poll(app: &mut App, ctx: &Context) {
                 }
                 "ok".into()
             }
+            // How far Android's back gesture has got, 0..1; `peek off` lets go of it.
+            (Some("peek"), k) => {
+                *PEEK.lock().unwrap() = k.and_then(|k| k.parse().ok());
+                "ok".into()
+            }
+            // A finger: `touch down|move|up x y`, so that holding works as on a phone.
+            (Some("touch"), Some(what)) => {
+                use eframe::egui::{Event, PointerButton, TouchDeviceId, TouchId, TouchPhase};
+                let mut n = || w.next().and_then(|s| s.parse().ok()).unwrap_or(0.);
+                let pos = eframe::egui::pos2(n(), n());
+                let phase = match what { "down" => TouchPhase::Start, "up" => TouchPhase::End, _ => TouchPhase::Move };
+                let mut q = EVENTS.lock().unwrap();
+                q.push_back(Event::Touch { device_id: TouchDeviceId(1), id: TouchId(1), phase, pos, force: None });
+                q.push_back(Event::PointerMoved(pos));
+                if what != "move" {
+                    q.push_back(Event::PointerButton { pos, button: PointerButton::Primary, pressed: what == "down", modifiers: Default::default() });
+                }
+                "ok".into()
+            }
+            (Some("type"), Some(first)) => {
+                let text = std::iter::once(first).chain(w.by_ref()).collect::<Vec<_>>().join(" ");
+                EVENTS.lock().unwrap().push_back(eframe::egui::Event::Text(text));
+                "ok".into()
+            }
             // Points down the page when negative, at the last mouse position.
             (Some("scroll"), Some(d)) => {
                 let delta = eframe::egui::vec2(0., d.parse().unwrap_or(0.));
@@ -200,8 +226,8 @@ pub fn poll(app: &mut App, ctx: &Context) {
                 "ok".into()
             }
             (Some("key"), Some(k)) => {
-                let key = if k == "prof" { eframe::egui::Key::D } else if k == "back" { eframe::egui::Key::BrowserBack } else { eframe::egui::Key::Escape };
-                EVENTS.lock().unwrap().push_back(eframe::egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: if k == "prof" { eframe::egui::Modifiers::CTRL | eframe::egui::Modifiers::SHIFT } else { Default::default() } });
+                let key = if k == "undo" || k == "redo" { eframe::egui::Key::Z } else if k == "enter" { eframe::egui::Key::Enter } else if k == "prof" { eframe::egui::Key::D } else if k == "back" { eframe::egui::Key::BrowserBack } else { eframe::egui::Key::Escape };
+                EVENTS.lock().unwrap().push_back(eframe::egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: if k == "undo" { eframe::egui::Modifiers::COMMAND } else if k == "prof" || k == "redo" { eframe::egui::Modifiers::COMMAND | eframe::egui::Modifiers::SHIFT } else { Default::default() } });
                 "ok".into()
             }
             (Some("mode"), Some(m)) => {

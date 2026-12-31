@@ -2,6 +2,7 @@
 
 use crate::links::{self, Service};
 use crate::matching::{self, normalized, Wanted};
+use crate::own::{self, Own};
 use crate::registry::{Change, Live};
 use crate::scrobble::Play as Scrobble;
 use crate::store::now_ms;
@@ -181,6 +182,49 @@ impl Engine {
                 let yt = live.youtube.as_ref().ok_or_else(unsupported)?;
                 out(ns::track(yt.song(&id).map_err(say)?, &live.id))
             }
+            // Serafin's own playlists, before those of the sources.
+            ("GET", ["own", "have"]) => {
+                let (me, have) = self.own.have()?;
+                Ok(json!({ "me": me, "have": have }))
+            }
+            ("POST", ["own", "since"]) => out(self.own.since(read(body)?)?),
+            ("POST", ["own", "merge"]) => {
+                let (changed, gap) = self.own.merge(read(body)?)?;
+                Ok(json!({ "changed": changed, "gap": gap }))
+            }
+            ("POST", ["music", "playlist"]) if body["source"] == own::SOURCE => {
+                let tracks: Vec<Track> = read(&body["tracks"])?;
+                let id = self.own.create(title(body)?, body["description"].as_str().unwrap_or_default(), &tracks)?;
+                Ok(json!({ "id": id, "added": tracks.len() }))
+            }
+            (_, ["music", "playlist", id, rest @ ..]) if Own::id(id).is_some() => {
+                let id = Own::id(id).unwrap_or_default();
+                match (method, rest) {
+                    ("GET", []) => {
+                        let mut p = self.own.page(id)?;
+                        p.tracks = self.matched(p.tracks);
+                        return out(p);
+                    }
+                    ("PUT", []) => {
+                        if !body["title"].is_null() {
+                            self.own.rename(id, title(body)?)?;
+                        }
+                        if let Some(text) = body["description"].as_str() {
+                            self.own.describe(id, text.trim())?;
+                        }
+                    }
+                    ("DELETE", []) => self.own.delete(id)?,
+                    ("POST", ["add"]) => self.own.add(id, &read::<Vec<Track>>(&body["tracks"])?, body["top"] == true)?,
+                    ("POST", ["remove"]) => self.own.remove(id, &read::<Vec<String>>(&body["trackIds"])?)?,
+                    ("POST", ["order"]) => {
+                        let (songs, before) = (read::<Vec<String>>(&body["trackIds"])?, read::<Vec<String>>(&body["before"])?);
+                        self.own.reorder(id, &songs.into_iter().zip(before.into_iter().map(|b| Some(b).filter(|b| !b.is_empty()))).collect::<Vec<_>>())?;
+                    }
+                    _ => return Err(unsupported()),
+                }
+                NONE
+            }
+            ("GET", ["music", "radio", id]) if Own::id(id).is_some() => out(self.blend(self.own.page(Own::id(id).unwrap_or_default())?.tracks)),
             ("POST", ["music", "playlist"]) => {
                 let source = body["source"].as_str().unwrap_or_default();
                 let live = self.registry.get(source)?;
@@ -191,7 +235,13 @@ impl Engine {
             }
             ("PUT", ["music", "playlist", id]) => {
                 let (live, id) = self.registry.of(id)?;
-                writable(&live)?.rename(&id, title(body)?).map_err(say)?;
+                let playlists = writable(&live)?;
+                if !body["title"].is_null() {
+                    playlists.rename(&id, title(body)?).map_err(say)?;
+                }
+                if let Some(text) = body["description"].as_str() {
+                    playlists.describe(&id, text.trim()).map_err(say)?;
+                }
                 NONE
             }
             ("DELETE", ["music", "playlist", id]) => {
@@ -204,6 +254,15 @@ impl Engine {
                 let tracks = self.on_source(&live, &body["trackIds"])?;
                 let playlists = writable(&live)?;
                 if *change == "add" { playlists.add(&id, &tracks, body["top"] == true) } else { playlists.remove(&id, &tracks) }.map_err(say)?;
+                NONE
+            }
+            // `trackIds` go, one after the other, in front of the song at the same place in `before` ("" for the end).
+            ("POST", ["music", "playlist", id, "order"]) => {
+                let (live, id) = self.registry.of(id)?;
+                let songs = self.on_source(&live, &body["trackIds"])?;
+                let before = read::<Vec<String>>(&body["before"])?;
+                let before = before.iter().map(|b| if b.is_empty() { Ok(None) } else { Ok(self.on_source(&live, &json!([b]))?.pop()) }).collect::<Result<Vec<_>>>()?;
+                writable(&live)?.reorder(&id, &songs.into_iter().zip(before).collect::<Vec<_>>()).map_err(say)?;
                 NONE
             }
             ("GET", ["music", "stream", id]) => {
@@ -335,13 +394,16 @@ impl Engine {
         if bytes.is_empty() || bytes.len() > 10_000_000 {
             return Err("The image must be under 10 MB".into());
         }
+        if let Some(id) = Own::id(id) {
+            return self.own.set_cover(id, bytes);
+        }
         let (live, id) = self.registry.of(id)?;
         let images = live.source.images().ok_or_else(|| format!("{} doesn't support changing images", live.name))?;
         images.set_image(kind_of(kind)?, &id, bytes, mime).map_err(say)
     }
 
     /// Like [`crate::registry::Registry::of`], for a source that may be off.
-    fn split(&self, full: &str) -> Result<(String, String)> {
+    pub(crate) fn split(&self, full: &str) -> Result<(String, String)> {
         let configs = self.registry.configs()?;
         let id = serafin_sources::Id::parse(full, |s| configs.iter().any(|c| c.id == s));
         Ok((id.source, id.raw))
@@ -688,6 +750,9 @@ mod tests {
             Ok(())
         }
         fn remove(&self, _: &str, _: &[String]) -> serafin_sources::Result<()> {
+            Ok(())
+        }
+        fn reorder(&self, _: &str, _: &[serafin_sources::Move]) -> serafin_sources::Result<()> {
             Ok(())
         }
     }

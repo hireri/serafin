@@ -47,9 +47,11 @@ fn soundcloud_req(method: &str, path: &str) -> ! {
     let method_js = serde_json::to_string(method).unwrap();
     let auth = serde_json::to_string(&format!("OAuth {}", std::env::var("SC_TOKEN").unwrap_or_default())).unwrap();
     let url_js = serde_json::to_string(&url).unwrap();
+    let body = std::env::var("SC_BODY").ok().filter(|b| !b.is_empty());
+    let (kind, data) = body.map_or_else(Default::default, |b| (",'Content-Type':'application/json'", format!(",body:{}", serde_json::to_string(&b).unwrap())));
     // DataDome's script, loaded with the page, hooks fetch and adds its own headers; the first attempt waits a moment for it.
     let send = move |delay: u32| format!(
-        "(async()=>{{try{{await new Promise(r=>setTimeout(r,{delay}));const r=await fetch({url_js},{{method:{method_js},headers:{{Authorization:{auth}}},credentials:'include'}});window.ipc.postMessage(JSON.stringify({{s:r.status,b:(await r.text()).slice(0,2000)}}))}}catch(e){{window.ipc.postMessage(JSON.stringify({{s:0,b:String(e)}}))}}}})()"
+        "(async()=>{{try{{await new Promise(r=>setTimeout(r,{delay}));const r=await fetch({url_js},{{method:{method_js},headers:{{Authorization:{auth}{kind}}},credentials:'include'{data}}});const t=await r.text();let i='';try{{i=JSON.parse(t).id||''}}catch(e){{}}window.ipc.postMessage(JSON.stringify({{s:r.status,b:t.slice(0,2000),i:String(i)}}))}}catch(e){{window.ipc.postMessage(JSON.stringify({{s:0,b:String(e)}}))}}}})()"
     );
 
     let event_loop = EventLoopBuilder::<Ev>::with_user_event().build();
@@ -93,7 +95,7 @@ fn soundcloud_req(method: &str, path: &str) -> ! {
                 let (status, text) = (v["s"].as_u64().unwrap_or(0), v["b"].as_str().unwrap_or_default());
                 let challenge = serde_json::from_str::<serde_json::Value>(text).ok().and_then(|j| j["url"].as_str().filter(|u| u.contains("captcha-delivery.com")).map(str::to_string));
                 match (status, challenge) {
-                    (200..=299, _) => { code = 0; *flow = ControlFlow::Exit }
+                    (200..=299, _) => { code = 0; if let Some(i) = v["i"].as_str().filter(|i| !i.is_empty()) { println!("id {i}") } *flow = ControlFlow::Exit }
                     (403, Some(u)) if !captcha => {
                         captcha = true;
                         waited = 0;
@@ -246,10 +248,10 @@ pub fn run(service: String) {
     }
     if service == "soundcloud-req" {
         let args: Vec<String> = std::env::args().skip(2).collect();
-        if args.len() == 2 && (args[0] == "PUT" || args[0] == "DELETE") {
+        if args.len() == 2 && matches!(args[0].as_str(), "PUT" | "DELETE" | "POST") {
             soundcloud_req(&args[0], &args[1]);
         }
-        eprintln!("usage: serafin-login soundcloud-req <PUT|DELETE> <path>");
+        eprintln!("usage: serafin-login soundcloud-req <PUT|DELETE|POST> <path>   env: SC_BODY");
         std::process::exit(2);
     }
     let (start, host) = match service.as_str() {

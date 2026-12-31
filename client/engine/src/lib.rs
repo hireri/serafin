@@ -11,7 +11,8 @@ pub mod matching;
 pub mod mix;
 pub mod namespace;
 pub mod rekey;
-pub mod playlog;
+pub mod own;
+mod playlog;
 pub mod radio;
 pub mod registry;
 pub mod resolver;
@@ -74,6 +75,7 @@ pub struct Engine {
     listenbrainz: Arc<scrobble::ListenBrainz>,
     hls: hls::Hls,
     plays: playlog::PlayLog,
+    own: own::Own,
     matches: Arc<matching::Matches>,
     match_gate: Gate,
     /// The YouTube Music tracks of albums whose songs were matched; `None` for an album asked about once, not yet fetched.
@@ -92,6 +94,7 @@ impl Engine {
             listenbrainz: Arc::new(scrobble::ListenBrainz::new(store.clone(), http.clone())),
             hls: hls::Hls::new(dir.join("cache/streams")),
             plays: playlog::PlayLog::new(dir.join("plays.jsonl")),
+            own: own::Own::new(dir.join("playlists")),
             matches: matching::Matches::load(dir.join("spotify-matches.json")),
             match_gate: Gate::default(),
             match_albums: Mutex::default(),

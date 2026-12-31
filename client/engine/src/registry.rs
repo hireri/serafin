@@ -56,6 +56,8 @@ impl Live {
                 ("library", s.library().is_some()),
                 ("like", s.favorites().is_some()),
                 ("playlist_write", s.playlists().is_some()),
+                // Jellyfin only lets administrators edit one.
+                ("playlist_describe", s.playlists().is_some() && self.jellyfin.is_none()),
                 ("radio", s.radio().is_some()),
                 ("image", s.images().is_some()),
                 ("scrobble", s.reporter().is_some()),

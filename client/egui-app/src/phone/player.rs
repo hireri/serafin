@@ -278,7 +278,10 @@ fn menu_sheet(app: &App, ctx: &Context, open: &mut bool, head: &Head, items: &[I
     let up = head.lift.as_ref().is_some_and(|(id, kind)| super::lift::is_up(ctx, id, kind));
     // On glass the item stands above the sheet, which then has no heading of its own.
     let blob = head.lift.is_some() && crate::glass::liquid_on();
-    sheet::sheet_under(ctx, t, "ctx-sheet", open, if blob { super::lift::ROOM } else { 0. }, |ui| {
+    // Coming back from a page further in, the blob rises from behind the sheet as it went.
+    let behind = blob && sheet::turned(ctx, "ctx-sheet");
+    let under = |ui: &mut egui::Ui| if up && behind { super::lift::draw_behind(ui, app, t, "ctx-sheet") };
+    sheet::sheet_over(ctx, t, "ctx-sheet", open, if blob { super::lift::ROOM } else { 0. }, under, |ui| {
         ui.spacing_mut().item_spacing.y = 0.;
         let top = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 60.));
         if !blob {
@@ -287,13 +290,21 @@ fn menu_sheet(app: &App, ctx: &Context, open: &mut bool, head: &Head, items: &[I
         }
         for it in items {
             match it {
+                // Only in the desktop's playlist picker and new playlist dialog.
+                Item::Pick { .. } | Item::Source { .. } | Item::Stack(..) => {}
                 Item::Divider => sheet::divider(ui, t),
                 Item::Strip(_) => {}
                 Item::Heading(s) => sheet::message(ui, t, s, 13.),
                 Item::Quick(q) => hit = sheet::quick(ui, t, q).or(hit),
                 Item::Action(i, label, ic) => {
-                    let r = sheet::Item::new(label);
-                    if sheet::row(ui, t, &ic.map_or(r, |ic| sheet::Item::new(label).icon(ic)), false).clicked() {
+                    let mut r = sheet::Item::new(label);
+                    if let Some(ic) = ic {
+                        r = r.icon(ic);
+                    }
+                    if *i == crate::menu::DELETE {
+                        r = r.danger();
+                    }
+                    if sheet::row(ui, t, &r, false).clicked() {
                         hit = Some(*i);
                     }
                 }
@@ -313,7 +324,7 @@ fn menu_sheet(app: &App, ctx: &Context, open: &mut bool, head: &Head, items: &[I
                 Item::Seg(_) => {}
             }
         }
-        if up {
+        if up && !behind {
             super::lift::draw(ui, app, t, "ctx-sheet", (!blob).then_some(top));
         }
     });

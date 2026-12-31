@@ -272,6 +272,29 @@ pub(super) fn rename_playlist(yt: &YouTube, id: &str, title: &str) -> Result<()>
     edit(yt, id, vec![json!({ "action": "ACTION_SET_PLAYLIST_NAME", "playlistName": title })])
 }
 
+pub(super) fn describe_playlist(yt: &YouTube, id: &str, text: &str) -> Result<()> {
+    edit(yt, id, vec![json!({ "action": "ACTION_SET_PLAYLIST_DESCRIPTION", "playlistDescription": text })])
+}
+
+pub(super) fn reorder_playlist(yt: &YouTube, id: &str, moves: &[crate::Move]) -> Result<()> {
+    signed(yt)?;
+    let rows = entries(yt, id)?;
+    let entry = |video: &str| {
+        let row = rows.iter().find(|(v, _)| v == video);
+        row.and_then(|(_, e)| e.as_deref()).ok_or_else(|| Error::Server("The playlist changed in the meantime".into()))
+    };
+    let mut actions = vec![];
+    for (song, before) in moves {
+        let mut action = json!({ "action": "ACTION_MOVE_VIDEO_BEFORE", "setVideoId": entry(song)? });
+        // Without a successor it goes last.
+        if let Some(b) = before {
+            action["movedSetVideoIdSuccessor"] = entry(b)?.into();
+        }
+        actions.push(action);
+    }
+    if actions.is_empty() { Ok(()) } else { edit(yt, id, actions) }
+}
+
 pub(super) fn delete_playlist(yt: &YouTube, id: &str) -> Result<()> {
     write(yt, "playlist/delete", json!({ "playlistId": bare(id) })).map(drop)
 }
