@@ -2155,8 +2155,23 @@ pub fn sized_url(url: &str, px: u32) -> String {
 /// How bright text that has not been sung yet is, as a share of full: upcoming words and the line after the current one alike.
 pub const UNSUNG: f32 = 0.5;
 
-/// Width of the soft edge where a word goes from dim to bright, in points (capped to part of a short word).
-const WIPE_PX: f32 = 14.;
+/// How long each point of a word takes to light up, at least and at most, and how wide the soft edge is meant to be in points:
+/// quick syllables blend into each other, and a held word gets a broad edge rather than a crawling line.
+const WIPE_SECS: [f32; 2] = [0.35, 0.7];
+const WIPE_PX: f32 = 28.;
+/// How far ahead of being sung a point starts to light, so that it is seen to keep time.
+const WIPE_LEAD: f32 = 0.12;
+/// How long a line goes on being drawn word by word after its last word, while that finishes lighting and the line sinks back.
+pub const WORD_TAIL: f32 = 0.9;
+
+/// How lit, how far risen and how glowing (each 0..=1) the point `frac` of the way through a word `width` points wide is at `t`.
+fn sweep(w: &crate::backend::Word, frac: f32, width: f32, t: f32) -> (f32, f32, f32) {
+    let dur = (w.e - w.s).max(0.);
+    let fade = (dur * WIPE_PX / width.max(1.)).clamp(WIPE_SECS[0], WIPE_SECS[1]);
+    let since = t - (w.s + dur * frac.clamp(0., 1.)) + WIPE_LEAD;
+    let light = smooth(since / fade);
+    (light, smooth(since / (fade * 1.2)), light * (1. - smooth(since / (WORD_TAIL + WIPE_LEAD))))
+}
 
 /// A word, or the part of one on a single row of a wrapped line: glyphs `from..to`, where the first sits in the line galley,
 /// and how much of the word's width lies before it.
@@ -2254,21 +2269,19 @@ pub fn lyrics_layout_job(text: &str, words: &[crate::backend::Word], fmt: egui::
     j
 }
 
-/// A synced line drawn word by word at time `t`. Each word is its own piece of text: dim underneath, and over it a lit layer
-/// (bright text plus a glow) revealed left to right through a soft gradient. The word hops up while it is sung, and glows at the
-/// peak of the hop. A word that is not being sung is a single plain draw.
-pub fn word_line(p: &Painter, g: &std::sync::Arc<egui::Galley>, pos: Pos2, words: &[crate::backend::Word], t: f32, color: Color32, alpha: f32, lift: f32) {
-    use std::f32::consts::PI;
-    let (bright, dim) = (color.gamma_multiply(alpha), color.gamma_multiply(alpha * UNSUNG));
-    // The line's own format, so that background vocals stay slanted.
+/// A synced line drawn word by word at time `t`, its text going from alpha `dim` to `alpha`. Light runs through the words with a
+/// soft edge, and each letter floats up by `lift` as the light reaches it, with a passing glow. Sung words stay up until the line
+/// is over, and then sink back together.
+pub fn word_line(p: &Painter, g: &std::sync::Arc<egui::Galley>, pos: Pos2, words: &[crate::backend::Word], t: f32, color: Color32, [dim, alpha]: [f32; 2], lift: f32) {
+    // The line's own format, so that the words match it.
     let Some(fmt) = g.job.sections.first().map(|s| s.format.clone()) else { return };
     let chars: Vec<char> = g.text().chars().collect();
     let (chunks, total) = word_chunks(g, &chars, words);
+    let end = words.iter().map(|w| w.e).fold(f32::NEG_INFINITY, f32::max);
+    let lift = lift * (1. - smooth((t - end) / WORD_TAIL));
     let (mut prev_row_y, mut prev_to, mut prev_end_x) = (f32::NAN, usize::MAX, 0.0f32);
     for ch in &chunks {
         let (k, w) = (ch.word, &words[ch.word]);
-        let f = ((t - w.s) / (w.e - w.s).max(0.12)).clamp(0., 1.);
-        let hop = (f * PI).sin();
         let word = p.layout_job(egui::text::LayoutJob::single_section(chars[ch.from..ch.to].iter().collect(), fmt.clone()));
         let word_w = word.size().x;
         let at_x = if ch.continuation && (ch.at.y - prev_row_y).abs() < 0.5 && prev_to == ch.from {
@@ -2279,34 +2292,31 @@ pub fn word_line(p: &Painter, g: &std::sync::Arc<egui::Galley>, pos: Pos2, words
         prev_row_y = ch.at.y;
         prev_to = ch.to;
         prev_end_x = at_x + word_w;
-        let ch_width = if ch.continuation { word_w } else { ch.width };
         let word_total = if ch.continuation { total[k].max(ch.before + word_w) } else { total[k] };
-        let origin = pos + egui::vec2(at_x, ch.at.y - lift * hop);
-        if f <= 0. || f >= 1. {
-            p.galley_with_override_text_color(origin, word, if f <= 0. { dim } else { bright });
+        let origin = pos + egui::vec2(at_x, ch.at.y);
+        if t <= w.s - WIPE_LEAD {
+            p.galley_with_override_text_color(origin, word, color.gamma_multiply(dim));
             continue;
         }
-        // The wipe edge runs from the word's start to one edge-width past its end, so it clears both ends. `u` is how far
-        // the lit layer has come in at `x` points along this chunk.
-        let edge = (word_total * 0.6).min(WIPE_PX).max(0.01);
-        let c = f * (word_total + edge);
-        let u = |x: f32| {
-            let u = ((c - (ch.before + x.clamp(0., ch_width))) / edge).clamp(0., 1.);
-            u * u * (3. - 2. * u)
-        };
-        p.galley_with_override_text_color(origin, word.clone(), dim);
-        if hop > 0.01 {
-            glow_wiped(p, &word, origin, color.gamma_multiply(alpha * 0.7 * hop), u);
+        let at = |x: f32| sweep(w, (ch.before + x) / word_total.max(0.01), word_total, t);
+        if t < w.e + WORD_TAIL {
+            glow_wiped(p, &word, origin, color.gamma_multiply(alpha * 0.6), |x| at(x).2);
         }
         let mut lit = (*word).clone();
         for pr in &mut lit.rows {
             let row = std::sync::Arc::make_mut(&mut pr.row);
             let range = row.visuals.glyph_vertex_range.clone();
-            for v in &mut row.visuals.mesh.vertices[range] {
-                v.color = bright.gamma_multiply(u(v.pos.x));
+            // Four corners a glyph. Moving those rather than the text keeps the rise off the pixel grid, where it would go in steps.
+            for glyph in row.visuals.mesh.vertices[range].chunks_mut(4) {
+                let mid = glyph.iter().map(|v| v.pos.x).sum::<f32>() / glyph.len() as f32;
+                let up = lift * at(mid).1;
+                for v in glyph {
+                    v.color = color.gamma_multiply(egui::lerp(dim..=alpha, at(v.pos.x).0));
+                    v.pos.y -= up;
+                }
             }
         }
-        p.galley(origin, std::sync::Arc::new(lit), bright);
+        p.galley(origin, std::sync::Arc::new(lit), color);
     }
 }
 
@@ -3403,6 +3413,30 @@ mod blur_tests {
         // 8-bit rounding eats a little of the faint tails.
         assert!((b.0 / a.0 - 1.).abs() < 0.1, "{a:?} {b:?}");
         assert!((a.1 - b.1).length() < 1., "{a:?} {b:?}");
+    }
+
+    #[test]
+    fn words_light_and_rise_smoothly_from_left_to_right() {
+        // A quick syllable, an ordinary word and a held one.
+        for (dur, width) in [(0.05, 20.), (0.4, 80.), (4., 120.)] {
+            let w = crate::backend::Word { s: 1., e: 1. + dur, from: 0, to: 1 };
+            let at = |frac: f32, frame: i32| sweep(&w, frac, width, frame as f32 / 60.);
+            let last = ((w.e + WORD_TAIL) * 60.).ceil() as i32;
+            for frac in [0., 0.5, 1.] {
+                assert_eq!(at(frac, 0), (0., 0., 0.));
+                assert_eq!(at(frac, last).0, 1.);
+                assert!(at(frac, last).2 < 0.01);
+                for f in 0..last {
+                    let (a, b) = (at(frac, f), at(frac, f + 1));
+                    assert!(b.0 >= a.0 && b.0 - a.0 < 0.08, "light jumps from {} to {}", a.0, b.0);
+                    assert!(b.1 >= a.1 && b.1 - a.1 < 0.065, "rise jumps from {} to {}", a.1, b.1);
+                    assert!((b.2 - a.2).abs() < 0.08, "glow jumps from {} to {}", a.2, b.2);
+                }
+            }
+            for f in 0..last {
+                assert!(at(0., f).0 >= at(1., f).0 && at(0., f).1 >= at(1., f).1);
+            }
+        }
     }
 
     #[test]

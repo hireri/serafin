@@ -46,6 +46,39 @@ impl Lyrics {
         }
         by
     }
+
+    /// The line the view follows: the last one begun, background vocals aside.
+    pub fn current(&self, pos: f32) -> Option<usize> {
+        if !self.synced { return None }
+        (0..self.lines.len()).rfind(|&i| !self.voices[i].bg && self.lines[i].0 <= pos)
+    }
+
+    /// When a word-timed line has been sung.
+    fn end(&self, i: usize) -> Option<f32> {
+        self.words.get(i)?.iter().map(|w| w.e).reduce(f32::max)
+    }
+
+    /// Whether line `i` is lit at `pos`, `cur` being the current one: that line, any begun earlier that is still being sung
+    /// (duets overlap), and the background vocals of either.
+    pub fn active(&self, i: usize, cur: Option<usize>, pos: f32) -> bool {
+        if !self.synced || self.lines[i].0 > pos { return false }
+        let singing = |i: usize| self.end(i).is_some_and(|e| pos < e);
+        let lead = if self.voices[i].bg { (0..i).rfind(|&j| !self.voices[j].bg) } else { Some(i) };
+        lead == cur || singing(i) || lead.is_some_and(singing)
+    }
+
+    /// The words of line `i` while it is to be drawn word by word: from its start until its last word has settled.
+    pub fn sweeping(&self, i: usize, pos: f32) -> Option<&[Word]> {
+        let on = self.synced && self.lines[i].0 <= pos && self.end(i).is_some_and(|e| pos < e + crate::gfx::WORD_TAIL);
+        on.then(|| self.words[i].as_slice())
+    }
+
+    /// The first line before `cur` still being sung, which the view should keep on screen. Overlaps of a moment do not count,
+    /// so that they do not hold up the scrolling.
+    pub fn held(&self, cur: usize, pos: f32) -> Option<usize> {
+        let next = |i: usize| (i + 1..=cur).find(|&j| !self.voices[j].bg).map_or(f32::INFINITY, |j| self.lines[j].0);
+        (0..cur).find(|&i| !self.voices[i].bg && self.end(i).is_some_and(|e| pos < e && e - next(i) > 0.5))
+    }
 }
 
 /// One sung word (or syllable): when it starts and ends, and which chars of its line's text it covers.
@@ -240,8 +273,6 @@ pub fn lyrics(id: &str, vid: &str, title: &str, artist: &str, duration: u32, alb
     Ok(found.map(|(provider, lrc)| lyrics_from_lrc(&provider, &lrc, romaji)))
 }
 
-const UNISON: &str = "Unison";
-
 fn lyrics_cache() -> std::path::PathBuf {
     data_dir().join("cache").join("lyrics")
 }
@@ -250,11 +281,15 @@ fn lyrics_cache() -> std::path::PathBuf {
 /// one answers. A complete set is cached under `key` (the song, see `data::song_key`) and answers at once next time.
 /// ponytail: the cache never expires or shrinks (a few KB a song); add a size cap if it ever matters.
 pub fn lyrics_all(key: &str, id: &str, vid: &str, title: &str, artist: &str, duration: u32, album: &str, cover: &str, romaji: bool, mut on: impl FnMut(Vec<Lyrics>)) -> Result<(), String> {
-    let path = lyrics_cache().join(format!("{}.json", enc(key)));
-    let mut parts: Vec<(usize, String, String)> = vec![];
-    let cached: Option<Vec<(usize, String, String)>> = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).filter(|p: &Vec<_>| !p.is_empty());
+    type Part = (usize, String, String);
+    let read = |p: &std::path::Path| std::fs::read(p).ok().and_then(|b| serde_json::from_slice::<Vec<Part>>(&b).ok()).filter(|p| !p.is_empty());
+    // Sets under the first name have syllables merged into words: they show until the providers have answered again.
+    let (path, old) = (lyrics_cache().join(format!("{}.2.json", enc(key))), lyrics_cache().join(format!("{}.json", enc(key))));
+    let cached = read(&path);
+    let done = cached.is_some();
+    let mut parts = cached.or_else(|| read(&old)).unwrap_or_default();
     let mut built: Vec<(usize, Lyrics)> = vec![];
-    let mut emit = |parts: &[(usize, String, String)], built: &mut Vec<(usize, Lyrics)>| {
+    let mut emit = |parts: &[Part], built: &mut Vec<(usize, Lyrics)>| {
         for (i, provider, lrc) in &parts[built.len()..] {
             built.push((*i, lyrics_from_lrc(provider, lrc, romaji)));
         }
@@ -262,42 +297,47 @@ pub fn lyrics_all(key: &str, id: &str, vid: &str, title: &str, artist: &str, dur
         v.sort_by_key(|(i, l)| (std::cmp::Reverse(richness(l)), *i));
         on(v.into_iter().map(|(_, l)| l.clone()).collect());
     };
-    // Sets cached before Unison was asked get only its answer added, once: every set since says so, if need be with an empty one.
-    let topping = cached.is_some();
-    if let Some(p) = cached {
-        emit(&p, &mut built);
-        parts = p;
-        if parts.iter().any(|p| p.1 == UNISON) {
-            return Ok(());
-        }
+    let stale = !parts.is_empty();
+    if stale {
+        emit(&parts, &mut built);
+    }
+    if done {
+        return Ok(());
     }
     let mut heard = false;
     let asked = engine().lyrics(&song(id, vid, title, artist, duration, album, cover), |i, provider, lrc| {
         heard = true;
-        if !topping || provider == UNISON {
-            parts.push((i, provider.into(), lrc));
-            emit(&parts, &mut built);
+        if let Some(at) = parts.iter().position(|p| p.1 == provider) {
+            parts.remove(at);
+            built.remove(at);
         }
+        parts.push((i, provider.into(), lrc));
+        emit(&parts, &mut built);
         true
     });
-    if !topping {
+    if !stale {
         asked?;
     }
-    // Nothing heard is most likely no connection, which says nothing about Unison.
-    if heard {
-        if !parts.iter().any(|p| p.1 == UNISON) {
-            parts.push((usize::MAX, UNISON.into(), String::new()));
-        }
-        let _ = std::fs::create_dir_all(lyrics_cache()).and_then(|_| std::fs::write(&path, serde_json::to_vec(&parts).unwrap_or_default()));
+    // Nothing heard is most likely no connection: ask again next time.
+    if heard && std::fs::create_dir_all(lyrics_cache()).and_then(|_| std::fs::write(&path, serde_json::to_vec(&parts).unwrap_or_default())).is_ok() {
+        let _ = std::fs::remove_file(&old);
     }
     Ok(())
 }
 
-/// Word timing beats line timing beats none; separate voices break a tie.
+/// Syllable timing beats word timing beats line timing beats none; separate voices break a tie.
 fn richness(l: &Lyrics) -> u8 {
     let words = l.words.iter().any(|w| !w.is_empty()) as u8 * 4;
     let voices = l.voices.iter().any(|v| v.bg || v.agent > 1) as u8;
-    words + l.synced as u8 * 2 + voices
+    syllables(l) as u8 * 8 + words + l.synced as u8 * 2 + voices
+}
+
+/// Whether any word is timed in parts: two timed pieces with only letters where they meet, so not "uh-" and "huh".
+fn syllables(l: &Lyrics) -> bool {
+    l.lines.iter().zip(&l.words).any(|((_, text), words)| {
+        let chars: Vec<char> = text.chars().collect();
+        words.windows(2).any(|w| w[0].to == w[1].from && w[1].from > 0 && chars[w[1].from - 1..].iter().take(2).all(|c| c.is_alphanumeric()))
+    })
 }
 
 pub fn lyrics_from_lrc(provider: &str, lrc: &str, romaji: bool) -> Lyrics {
@@ -306,9 +346,24 @@ pub fn lyrics_from_lrc(provider: &str, lrc: &str, romaji: bool) -> Lyrics {
         let mut c = c.trim_end().strip_suffix(']')?.splitn(3, '|').map(String::from);
         Some(Credit { video: c.next()?, key: c.next()?, name: c.next()? })
     });
-    let (lines, voices, words, synced) = parse_lrc(head.map_or(lrc, |h| h.1));
+    let (lines, voices, words, synced) = parse_lrc(&latin_lookalikes(head.map_or(lrc, |h| h.1)));
     let romaji = if romaji { post_json("/romanize", &lines.iter().map(|l| &l.1).collect::<Vec<_>>()).unwrap_or_default() } else { vec![] };
     Lyrics { provider: provider.into(), lines, synced, voices, words, romaji, credit }
+}
+
+/// Some lyrics have Cyrillic or Greek letters in place of Latin ones that look the same, and odd spaces. The app's font has
+/// neither, so they came out thin and wide from another. Puts the Latin letters back in lines that have
+/// some and whose other letters are all such doubles; a line really in Cyrillic or Greek has letters that are not.
+fn latin_lookalikes(lrc: &str) -> String {
+    const FROM: &str = "аеорсухіјѕһԁԛԝёАВЕКМНОРСТУХІЈЅЁοΑΒΕΖΗΙΚΜΝΟΡΤΥΧ";
+    const TO: &str = "aeopcyxijshdqwëABEKMHOPCTYXIJSËoABEZHIKMNOPTYX";
+    let latin = |c: char| FROM.chars().position(|f| f == c).and_then(|i| TO.chars().nth(i));
+    let foreign = |c: char| matches!(c, '\u{370}'..='\u{52f}') && c.is_alphabetic();
+    let fix = |line: &str| {
+        let swap = line.chars().any(foreign) && line.chars().any(|c| c.is_ascii_alphabetic()) && line.chars().all(|c| !foreign(c) || latin(c).is_some());
+        line.chars().map(|c| if matches!(c, '\u{2000}'..='\u{200a}') { ' ' } else if swap { latin(c).unwrap_or(c) } else { c }).collect::<String>()
+    };
+    lrc.lines().map(fix).collect::<Vec<_>>().join("\n")
 }
 
 fn stamp(tag: &str) -> Option<f32> {
@@ -789,6 +844,41 @@ mod tests {
     }
 
     #[test]
+    fn overlapping_lines_stay_lit_until_their_own_end() {
+        let l = super::lyrics_from_lrc(
+            "x",
+            "[00:01.00]{agent:v1}first\n<fir:1:3|st:3:6>\n[00:02.00]{bg}(ooh)\n<(ooh):2:3>\n[00:04.00]{agent:v2}second\n<second:4:8>\n[00:07.80]{agent:v1}third\n<third:7.8:9>",
+            false,
+        );
+        let lit = |pos: f32| (0..l.lines.len()).filter(|&i| l.active(i, l.current(pos), pos)).map(|i| l.lines[i].1.as_str()).collect::<Vec<_>>();
+        assert_eq!(lit(0.5), [""; 0]);
+        assert_eq!(lit(1.5), ["first"]);
+        // The second has begun and is the current line; the first is in the middle of its last syllable.
+        assert_eq!(l.current(5.), Some(2));
+        assert_eq!(lit(5.), ["first", "ooh", "second"]);
+        assert_eq!(l.held(2, 5.), Some(0));
+        assert_eq!(lit(6.), ["second"]);
+        assert_eq!(l.held(2, 6.), None);
+        // An overlap of a moment lights both but does not hold the scrolling.
+        assert_eq!(lit(7.9), ["second", "third"]);
+        assert_eq!(l.held(3, 7.9), None);
+        // Without word timing nothing says when a line ends: the next one takes over.
+        let l = super::lyrics_from_lrc("x", "[00:01.00]one\n[00:02.00]two", false);
+        assert!(!l.active(0, l.current(2.5), 2.5) && l.active(1, l.current(2.5), 2.5));
+    }
+
+    #[test]
+    fn lookalike_letters_become_latin_only_in_latin_lines() {
+        let l = super::lyrics_from_lrc("x", "[00:01.00]{agent:v1}your ars\u{435}nal\n<your:1:2|ars\u{435}:2:3|nal:3:4>\n[00:05.00]I\u{2005}love\n[00:06.00]я люблю rock\n[00:07.00]осё", false);
+        let lines: Vec<_> = l.lines.iter().map(|l| l.1.as_str()).collect();
+        assert_eq!(lines, ["your arsenal", "I love", "я люблю rock", "осё"]);
+        // The timing still finds its words.
+        assert_eq!(l.words[0].iter().map(|w| (w.from, w.to)).collect::<Vec<_>>(), [(0, 4), (5, 9), (9, 12)]);
+        // Every letter has its double.
+        assert_eq!(super::latin_lookalikes("x аеорсухіјѕһԁԛԝёАВЕКМНОРСТУХІЈЅЁοΑΒΕΖΗΙΚΜΝΟΡΤΥΧ"), "x aeopcyxijshdqwëABEKMHOPCTYXIJSËoABEZHIKMNOPTYX");
+    }
+
+    #[test]
     fn stamps_with_three_parts() {
         assert_eq!(super::stamp("00:12:50"), Some(12.5));
         assert_eq!(super::stamp("1:02:03.5"), Some(3723.5));
@@ -822,10 +912,12 @@ mod richness_tests {
     use super::*;
 
     #[test]
-    fn word_timing_beats_line_timing_beats_plain() {
+    fn syllable_timing_beats_word_timing_beats_line_timing_beats_plain() {
         let plain = lyrics_from_lrc("a", "hello\nworld", false);
         let line = lyrics_from_lrc("b", "[00:01.00]hello\n[00:02.00]world", false);
-        let word = lyrics_from_lrc("c", "[00:01.00]<00:01.00>hel<00:01.50>lo\n[00:02.00]<00:02.00>wor<00:02.50>ld", false);
+        let word = lyrics_from_lrc("c", "[00:01.00]<00:01.00>hello <00:01.50>uh-<00:01.70>huh\n[00:02.00]{agent:v2}<00:02.00>world", false);
+        let syllable = lyrics_from_lrc("d", "[00:01.00]hello\n<hel:1:1.5|lo:1.5:2>\n[00:02.00]world", false);
+        assert!(richness(&syllable) > richness(&word));
         assert!(richness(&word) > richness(&line) && richness(&line) > richness(&plain));
     }
 }

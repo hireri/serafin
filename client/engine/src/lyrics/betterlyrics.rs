@@ -100,7 +100,7 @@ fn parse_p(p: Node, offset: f64, div_agent: Option<&str>, lines: &mut Vec<Line>)
             _ => words.extend(word(span, offset)),
         }
     }
-    let words = merge(words);
+    let words = tidy(words);
     let text = if words.is_empty() { direct_text(p) } else { line_text(&words) };
     let nested = !text.is_empty();
     if nested {
@@ -128,7 +128,7 @@ fn parse_background(span: Node, parent_start: f64, offset: f64) -> Line {
     if spans(span).next().is_none() {
         return Line { text: text_of(span).trim().to_string(), start, ..Line::default() };
     }
-    let words = merge(spans(span).filter(|s| !matches!(meta(*s, "role"), Some("x-translation" | "x-roman"))).filter_map(|s| word(s, offset)).collect());
+    let words = tidy(spans(span).filter(|s| !matches!(meta(*s, "role"), Some("x-translation" | "x-roman"))).filter_map(|s| word(s, offset)).collect());
     let text = if words.is_empty() { direct_text(span) } else { line_text(&words) };
     Line { text, start, words, ..Line::default() }
 }
@@ -138,25 +138,19 @@ fn direct_text(n: Node) -> String {
     n.children().filter(main).map(text_of).collect::<String>().trim().to_string()
 }
 
-/// Spans with no space between them are syllables of one word.
-fn merge(spans: Vec<Word>) -> Vec<Word> {
+/// Trims each span, noting on the one before whether a space parts them. Those with none between are syllables of one word,
+/// and keep their own timing.
+fn tidy(spans: Vec<Word>) -> Vec<Word> {
     let mut words: Vec<Word> = vec![];
-    let mut join = false;
-    for s in spans {
-        let next_joins = !s.space || s.text.ends_with('-');
-        match words.last_mut().filter(|_| join) {
-            Some(w) => {
-                w.text.push_str(&s.text);
-                (w.end, w.space) = (s.end, s.space);
-            }
-            None => words.push(s),
+    for mut s in spans {
+        if let Some(w) = words.last_mut().filter(|_| s.text.starts_with(char::is_whitespace)) {
+            w.space = true;
         }
-        join = next_joins;
+        s.text = s.text.trim().to_string();
+        if !s.text.is_empty() {
+            words.push(s);
+        }
     }
-    for w in &mut words {
-        w.text = w.text.trim().to_string();
-    }
-    words.retain(|w| !w.text.is_empty());
     words
 }
 
@@ -254,8 +248,14 @@ mod tests {
         );
         assert_eq!(
             tt(body).unwrap(),
-            "[00:01.50]{agent:v1}Hello there\n<Hello:1.5:2.5|there:2.5:3.0>\n[00:01.50]{bg}(ooh)\n<(ooh):3.0:3.5>\n[01:02.05]{agent:v2}plain\n"
+            "[00:01.50]{agent:v1}Hello there\n<Hel:1.5:2.0|lo:2.0:2.5|there:2.5:3.0>\n[00:01.50]{bg}(ooh)\n<(ooh):3.0:3.5>\n[01:02.05]{agent:v2}plain\n"
         );
+    }
+
+    #[test]
+    fn spaces_part_words_wherever_they_sit() {
+        let body = r#"<p begin="1"><span begin="1" end="2">a</span><span begin="2" end="2"> </span><span begin="2" end="3">b</span><span begin="3" end="4"> c-</span> <span begin="4" end="5">d</span></p>"#;
+        assert_eq!(tt(body).unwrap(), "[00:01.00]a b c-d\n<a:1.0:2.0|b:2.0:3.0|c-:3.0:4.0|d:4.0:5.0>\n");
     }
 
     #[test]
