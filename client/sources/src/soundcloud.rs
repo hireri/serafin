@@ -7,12 +7,14 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// The sidebar's "Liked songs", a virtual playlist.
 const FAVORITES: &str = "favorites";
 /// Prefix of the id of a track opened as a one-song album.
 const SINGLE: &str = "t-";
+/// How long a renewal that got nothing is left alone.
+const RENEW_RETRY: Duration = Duration::from_secs(600);
 const AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0";
 
 pub struct SoundCloud {
@@ -26,6 +28,9 @@ pub struct SoundCloud {
     /// The host's own browser (Android), used instead of the helper.
     browser: Option<Arc<Web>>,
     client_id: Mutex<Option<String>>,
+    /// The token in use, which outlives `config.secret`'s day, and when a renewal was last tried.
+    session: Mutex<(String, Option<Instant>)>,
+    keep: Option<Box<dyn Fn(&str) + Send + Sync>>,
     me: OnceLock<String>,
     /// One helper at a time: parallel ones each raise their own captcha and look like a bot.
     like_lock: Mutex<()>,
@@ -90,6 +95,20 @@ fn bundles(page: &str) -> impl DoubleEndedIterator<Item = &str> {
     page.split(|c: char| c == '"' || c == '\'' || c.is_whitespace()).filter(|u| u.starts_with("http") && u.contains("/assets/") && u.ends_with(".js"))
 }
 
+/// Whether a JWT's time is up, or within a minute. A token that says no time is left for SoundCloud to judge.
+fn expired(token: &str) -> bool {
+    use base64::Engine;
+    let claims = token.split('.').nth(1).and_then(|p| base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(p).ok());
+    let exp = claims.and_then(|c| serde_json::from_slice::<Value>(&c).ok()).and_then(|c| c["exp"].as_u64());
+    exp.is_some_and(|exp| exp < SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()) + 60)
+}
+
+/// Run on soundcloud.com: answers a token other than `old`, or nothing. The page may have renewed it by itself already.
+fn renew_script(old: &str) -> String {
+    let old = Value::from(old);
+    format!("(async()=>{{const t=()=>(document.cookie.match(/(?:^|; )oauth_token=([^;]+)/)||[])[1]||'';try{{await new Promise(r=>setTimeout(r,2000));if(!t()||t()==={old})await fetch('/n/api/refresh-token',{{method:'POST',credentials:'include'}})}}catch(e){{}}W.done(t()==={old}?'':t())}})()")
+}
+
 /// `client_id:"..."` in a script.
 fn find_client_id(script: &str) -> Option<String> {
     script.match_indices("client_id").find_map(|(at, key)| {
@@ -102,6 +121,8 @@ fn find_client_id(script: &str) -> Option<String> {
 impl SoundCloud {
     pub fn new(config: Config, http: ureq::Agent) -> Self {
         Self {
+            session: Mutex::new((config.secret.clone().unwrap_or_default(), None)),
+            keep: None,
             config,
             http,
             api: "https://api-v2.soundcloud.com".into(),
@@ -125,6 +146,12 @@ impl SoundCloud {
         self
     }
 
+    /// Where a renewed token is saved.
+    pub fn with_keep(mut self, keep: impl Fn(&str) + Send + Sync + 'static) -> Self {
+        self.keep = Some(Box::new(keep));
+        self
+    }
+
     /// The mutation as a `fetch` from soundcloud.com in the host's browser, which shares the sign-in's cookies. A captcha is
     /// reported, not shown.
     fn in_page(&self, web: &Web, method: &str, path: &str, body: Option<&Value>, label: &str) -> Result<Option<String>> {
@@ -143,8 +170,41 @@ impl SoundCloud {
         }
     }
 
-    fn token(&self) -> Option<&str> {
-        self.config.secret.as_deref().filter(|t| !t.trim().is_empty())
+    fn signed_in(&self) -> bool {
+        self.config.secret.as_deref().is_some_and(|t| !t.trim().is_empty())
+    }
+
+    /// The token to send, renewed first if its day is up.
+    fn token(&self) -> Option<String> {
+        if !self.signed_in() {
+            return None;
+        }
+        let mut s = self.session.lock().unwrap_or_else(|e| e.into_inner());
+        if expired(&s.0) && s.1.is_none_or(|tried| tried.elapsed() > RENEW_RETRY) {
+            s.1 = Some(Instant::now());
+            if let Some(new) = self.renew(&s.0) {
+                if let Some(keep) = &self.keep {
+                    keep(&new);
+                }
+                s.0 = new;
+            }
+        }
+        Some(s.0.clone())
+    }
+
+    /// Has the saved sign-in session get a new token, the way SoundCloud's own player does: its longer-lived cookie never
+    /// leaves the browser. `None` on a host without one, or once that cookie is gone too.
+    fn renew(&self, old: &str) -> Option<String> {
+        let script = renew_script(old);
+        let answer = match (&self.browser, &self.helper) {
+            (Some(web), _) => web("https://soundcloud.com/", &script, 0, 30_000)?,
+            (None, Some(helper)) => {
+                let done = std::process::Command::new(helper).arg("soundcloud-run").env("SC_SCRIPT", script).output().ok()?;
+                String::from_utf8(done.stdout).ok()?
+            }
+            _ => return None,
+        };
+        Some(answer.trim().to_string()).filter(|t| !t.is_empty())
     }
 
     fn fetch_text(&self, url: &str) -> Result<String> {
@@ -218,7 +278,7 @@ impl SoundCloud {
         let r = self.call("GET", path, params)?;
         match r.status() {
             200..=299 => serde_json::from_reader(std::io::BufReader::new(r.into_reader())).map_err(|_| bad("SoundCloud sent an unexpected reply")),
-            401 if self.token().is_some() => Err(bad("SoundCloud rejected the token")),
+            401 if self.signed_in() => Err(bad("SoundCloud rejected the token")),
             code => Err(Error::Server(format!("SoundCloud HTTP {code}"))),
         }
     }
@@ -228,7 +288,7 @@ impl SoundCloud {
     }
 
     fn me(&self) -> Result<String> {
-        if self.token().is_none() {
+        if !self.signed_in() {
             return Err(Error::Unsupported);
         }
         if let Some(id) = self.me.get() {
@@ -254,7 +314,7 @@ impl SoundCloud {
                 subtitle: str_of(user, "username"),
                 thumbnail: base.thumbnail.clone().or_else(|| list(&e["tracks"]).find_map(thumb)),
                 artist_id: id_of(user),
-                savable: self.token().is_some() && kind == "playlist",
+                savable: self.signed_in() && kind == "playlist",
                 ..base
             },
             _ => return None,
@@ -278,7 +338,7 @@ impl SoundCloud {
         let tracks = list(&p["tracks"]).filter_map(|t| self.item(id_of(t).and_then(|i| full.get(&i)).unwrap_or(t))).filter_map(track).collect();
         let user = &p["user"];
         let mut item = self.item(&p).ok_or_else(|| bad("SoundCloud returned no playlist"))?;
-        let owned = !system && self.token().is_some() && item.kind == ItemKind::Playlist && id_of(user) == Some(self.me()?);
+        let owned = !system && self.signed_in() && item.kind == ItemKind::Playlist && id_of(user) == Some(self.me()?);
         item.author = str_of(user, "username");
         item.author_avatar = str_of(user, "avatar_url").map(|u| large(&u));
         item.mine = owned;
@@ -293,7 +353,7 @@ impl SoundCloud {
         let item = Item {
             kind: ItemKind::Album,
             id: format!("{SINGLE}{}", i.id),
-            savable: self.token().is_some(),
+            savable: self.signed_in(),
             release_kind: Some("Single".into()),
             ..i.clone()
         };
@@ -307,7 +367,7 @@ impl SoundCloud {
     }
 
     fn artist(&self, id: &str) -> Result<Page> {
-        let token = self.token().is_some();
+        let token = self.signed_in();
         let (u, top, albums, playlists, subscribed) = std::thread::scope(|s| {
             let u = s.spawn(|| self.get(&format!("/users/{id}")));
             let top = s.spawn(|| {
@@ -467,7 +527,7 @@ impl Source for SoundCloud {
     }
 
     fn test(&self) -> Result<Account> {
-        if self.token().is_some() {
+        if self.signed_in() {
             let me = self.get("/me")?;
             Ok(Account {
                 avatar: str_of(&me, "avatar_url").map(|u| large(&u)),
@@ -532,7 +592,7 @@ impl Source for SoundCloud {
         };
         let shelf = |title, path: &str, limit| section(title, "recent", self.items(&self.get_with(path, &[("limit", limit)]).ok()?));
         let mut out = vec![];
-        if self.token().is_some() {
+        if self.signed_in() {
             out.extend(shelf("Your feed", "/stream", "30"));
             out.extend(self.me().ok().and_then(|me| shelf("Your likes", &format!("/users/{me}/track_likes"), "20")));
         }
@@ -546,15 +606,15 @@ impl Source for SoundCloud {
     }
 
     fn library(&self) -> Option<&dyn Library> {
-        self.token().map(|_| self as &dyn Library)
+        self.signed_in().then_some(()).map(|_| self as &dyn Library)
     }
 
     fn favorites(&self) -> Option<&dyn Favorites> {
-        self.token().map(|_| self as &dyn Favorites)
+        self.signed_in().then_some(()).map(|_| self as &dyn Favorites)
     }
 
     fn playlists(&self) -> Option<&dyn Playlists> {
-        self.token().map(|_| self as &dyn Playlists)
+        self.signed_in().then_some(()).map(|_| self as &dyn Playlists)
     }
 
     fn radio(&self) -> Option<&dyn Radio> {
@@ -681,6 +741,10 @@ impl Library for SoundCloud {
 }
 
 impl Favorites for SoundCloud {
+    fn liked_id(&self) -> &str {
+        FAVORITES
+    }
+
     fn set(&self, kind: ItemKind, id: &str, on: bool) -> Result<()> {
         let like = |track: &str| self.mutate(&format!("/users/{}/track_likes/{track}", self.me()?), on, "like");
         match kind {
@@ -713,5 +777,16 @@ impl Radio for SoundCloud {
             ItemKind::Artist => Some(station("artist")?),
             _ => None,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_token_past_its_time_is_expired() {
+        // {"exp":1}, {"exp":99999999999}, and one that isn't a JWT.
+        assert!(super::expired("x.eyJleHAiOjF9.y"));
+        assert!(!super::expired("x.eyJleHAiOjk5OTk5OTk5OTk5fQ.y"));
+        assert!(!super::expired("2-123456-789-abcdef"));
     }
 }

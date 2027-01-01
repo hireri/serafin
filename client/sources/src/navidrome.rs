@@ -350,6 +350,10 @@ impl Library for Navidrome {
 }
 
 impl Favorites for Navidrome {
+    fn liked_id(&self) -> &str {
+        STARRED
+    }
+
     fn set(&self, kind: ItemKind, id: &str, on: bool) -> Result<()> {
         let key = match kind {
             ItemKind::Song => "id",

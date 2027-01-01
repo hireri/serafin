@@ -27,10 +27,6 @@ fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
-fn emit(event: Value) {
-    println!("{event}");
-}
-
 /// How Spotify writes a local file's URI; it is how a song Spotify does not have gets a title in other apps.
 fn local_uri(artist: &str, album: &str, title: &str, secs: u64) -> String {
     let enc = |s: &str| s.bytes().map(|b| match b {
@@ -211,7 +207,7 @@ impl App {
 }
 
 /// Runs the device on `session` until the session drops.
-async fn serve(session: Session, rx: &mut UnboundedReceiver<Value>, app: &mut App) -> Result<(), librespot_core::Error> {
+async fn serve(session: Session, rx: &mut UnboundedReceiver<Value>, app: &mut App, emit: fn(Value)) -> Result<(), librespot_core::Error> {
     let mut connection = session.dealer().listen_for("hm://pusher/v1/connections/", |m: Message| {
         m.headers.get("Spotify-Connection-Id").cloned().ok_or_else(|| librespot_core::Error::unavailable("no connection id"))
     })?;
@@ -312,7 +308,7 @@ async fn serve(session: Session, rx: &mut UnboundedReceiver<Value>, app: &mut Ap
 }
 
 /// Waits for the app to turn Connect on, then keeps the device up, on a new session whenever Spotify drops one.
-pub async fn run(shared: &Mutex<Option<Session>>, mut rx: UnboundedReceiver<Value>) {
+pub async fn run(shared: &Mutex<Option<Session>>, mut rx: UnboundedReceiver<Value>, emit: fn(Value)) {
     let mut app = App { state: Value::Null, at: 0 };
     loop {
         while !app.on() {
@@ -320,7 +316,7 @@ pub async fn run(shared: &Mutex<Option<Session>>, mut rx: UnboundedReceiver<Valu
             app = App { state, at: now() };
         }
         let result = match crate::spotify_play::session(shared).await {
-            Ok(session) => serve(session.clone(), &mut rx, &mut app).await.map_err(|e| {
+            Ok(session) => serve(session.clone(), &mut rx, &mut app, emit).await.map_err(|e| {
                 // Its dealer cannot be started a second time.
                 session.shutdown();
                 e.to_string()

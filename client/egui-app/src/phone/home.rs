@@ -269,7 +269,7 @@ impl App {
         let press = super::lift::press(ui, id, &tap);
         let (from, center) = (mark(ui), body.center());
         let tr = it.track();
-        let likable = self.sources.can(&tr.source, "like");
+        let likable = tr.source != "local";
         let liked = likable && self.data.is_liked(&tr);
         let dur = it.duration_sec;
         // Tight to the right edge: the menu 12 in, the star or the length in one slot just left of it.

@@ -1535,6 +1535,7 @@ impl App {
     /// Starts loading what is liked, once, so the stars know.
     pub fn load_likes(&mut self, ctx: &egui::Context) {
         self.data.detail(ctx, "playlists", "LM");
+        self.data.load_likes(ctx);
         let ids: Vec<String> = self.sources.list(ctx).and_then(|l| l.ok()).unwrap_or_default().into_iter().filter(|s| s.enabled && s.r#type != "youtube" && s.caps.iter().any(|c| c == "like")).map(|s| s.id).collect();
         if !ids.is_empty() {
             self.data.load_source_likes(ctx, ids);
@@ -1703,7 +1704,7 @@ impl App {
         }
         p.text(pos2(c.dur, cy), Align2::RIGHT_CENTER, tk.dur(), font(13.5), faint);
         // Fav and more: shown on hover (the fav star stays while liked).
-        let likable = self.sources.can(&tk.source, "like");
+        let likable = tk.source != "local";
         let liked = likable && self.data.is_liked(tk);
         if (hot || liked) && likable && icon_button(ui, &t, (sid, "row-fav", ix), pos2(c.star, cy), 32., if liked { icon!("starf") } else { icon!("star") }, 17., if liked { t.ax } else { t.tm }).clicked() {
             a.like = Some(ix);

@@ -160,8 +160,8 @@ define_class!(
         #[unsafe(method(application:openURL:options:))]
         fn open(&self, _app: &AnyObject, url: &AnyObject, _options: &AnyObject) -> Bool {
             let link: Option<Retained<NSString>> = unsafe { msg_send![url, absoluteString] };
-            let Some(link) = link.map(|l| l.to_string()).filter(|l| l.starts_with("serafin://discord")) else { return Bool::NO };
-            crate::discord_phone::set_link(link);
+            let Some(link) = link.map(|l| l.to_string()).filter(|l| l.starts_with("serafin://")) else { return Bool::NO };
+            crate::openlink::open_uri(link);
             super::wake_ui();
             Bool::YES
         }
@@ -174,7 +174,7 @@ define_class!(
 );
 
 /// Takes the links iOS hands the app. winit leaves the app without a delegate, for exactly this. UI thread.
-// ponytail: set after launch, so a link that launches the app is missed; a Discord sign-in doesn't outlive the app anyway.
+// ponytail: set after launch, so a link that launches the app is missed (the invite page also offers copy and paste).
 pub fn watch_links() {
     unsafe {
         let app: Obj = msg_send![class!(UIApplication), sharedApplication];

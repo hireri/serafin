@@ -14,6 +14,8 @@ librespot-core = { version = "0.8", default-features = false }
 librespot-playback = { version = "0.8", default-features = false }
 librespot-audio = { version = "0.8", default-features = false }
 sha2 = "0.10"
+base64 = "0.22"
+getrandom = "0.3"
 librespot-oauth = { version = "0.8", default-features = false }
 librespot-protocol = { version = "0.8", default-features = false }
 librespot-metadata = { version = "0.8", default-features = false }

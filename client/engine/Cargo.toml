@@ -24,3 +24,7 @@ sys-locale = "0.3"
 # The iPhone reads Japanese with the system's own tokenizer, which spares it the 47 MB dictionary.
 [target.'cfg(not(target_os = "ios"))'.dependencies]
 lindera = { version = "7.4.3", default-features = false, features = ["embed-ipadic"] }
+
+# An iPhone app can't start the helper, so librespot runs inside it.
+[target.'cfg(target_os = "ios")'.dependencies]
+serafin-login = { path = "../login", default-features = false, features = ["webpki-roots"] }

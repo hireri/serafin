@@ -72,6 +72,7 @@ pub enum Route {
     Local,
     History,
     Settings,
+    #[allow(dead_code)] // no button leads here for now
     Import,
     /// A home shelf listed in full; `sel` is ("shelf", shelf title).
     Shelf,
@@ -1081,7 +1082,7 @@ impl App {
             open = false;
         }
         let t = self.t;
-        const ITEMS: [(&str, &str); 4] = [("Settings", icon!("mgear")), ("Accounts", icon!("macct")), ("Keyboard shortcuts", icon!("mkeys")), ("Spotify import", icon!("mspot"))];
+        const ITEMS: [(&str, &str); 3] = [("Settings", icon!("mgear")), ("Accounts", icon!("macct")), ("Keyboard shortcuts", icon!("mkeys"))];
         let scr = ctx.content_rect();
         let menu_h = 6. + 52. + (ITEMS.len() + 1) as f32 * 35. - 1. + 6.;
         let full_rect = crate::liquid::popover_anchor(scr, self.me_btn, vec2(220., menu_h));
@@ -1137,13 +1138,8 @@ impl App {
         let Some(i) = picked.filter(|_| open) else { return };
         self.me_menu = None;
         match i {
-            0 | 1 | 2 => {
-                match i {
-                    2 => self.show_setting(ctx, crate::settings::Tab::Keys, "Keyboard shortcuts"),
-                    _ => self.open_settings(ctx, [crate::settings::Tab::Me, crate::settings::Tab::Accounts][i]),
-                }
-            }
-            _ => self.go(Route::Import),
+            2 => self.show_setting(ctx, crate::settings::Tab::Keys, "Keyboard shortcuts"),
+            _ => self.open_settings(ctx, [crate::settings::Tab::Me, crate::settings::Tab::Accounts][i]),
         }
     }
 
@@ -1846,6 +1842,9 @@ impl App {
                 self.scrobbler.love(ctx, &t, on);
             }
             self.data.mirror_like(t, on);
+        }
+        if crate::data::LIKES_STALE.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            self.data.likes_changed(ctx);
         }
         self.load_likes(ctx);
         self.pl.liked = self.pl.like_track().is_some_and(|t| self.data.is_liked(&t));

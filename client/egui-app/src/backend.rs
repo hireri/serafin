@@ -692,6 +692,10 @@ pub fn sign_in(svc: &str) -> Result<(), String> {
     #[cfg(target_os = "ios")]
     return match svc {
         "youtube" | "soundcloud" => crate::ios::sign_in(svc, url, token),
+        "spotify" => {
+            crate::spotify::stop();
+            spotify_ios_sign_in(url, token)
+        }
         _ => Err(format!("This sign-in isn't available on {} yet", crate::ios::device())),
     };
     if svc == "spotify" {
@@ -751,6 +755,15 @@ fn spotify_webview_sign_in(url: &str, token: &str) -> Result<(), String> {
             Err(why.map_or_else(|| "sign-in cancelled".into(), |w| format!("Spotify sign-in failed: {w}")))
         }
     }
+}
+
+/// iOS: the approval page in the app's own web view, calling back to a listener in this process.
+#[cfg(target_os = "ios")]
+fn spotify_ios_sign_in(url: &str, token: &str) -> Result<(), String> {
+    let done = serafin_login::spotify::authorize(|| crate::ios::login_state() == 2, |page| crate::ios::start_login("spotify", page, "", ""))
+        .and_then(|login| ureq::post(&format!("{url}/auth/spotify")).set("X-Metrolist-Token", token).send_json(serde_json::json!({ "login": login })).map(drop).map_err(|e| e.to_string()));
+    crate::ios::finish_login(done.is_ok());
+    done
 }
 
 static AVATARS: Mutex<Option<std::collections::HashMap<String, String>>> = Mutex::new(None);

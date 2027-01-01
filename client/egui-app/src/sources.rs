@@ -34,6 +34,8 @@ pub struct Source {
     /// Included in the library shuffle; a missing field counts as included.
     #[serde(default = "yes")]
     pub shuffle: bool,
+    /// Starring never changes the account's likes.
+    pub likes_read_only: bool,
     /// YouTube Music: always there, only turned on or off.
     pub builtin: bool,
     /// SoundCloud, Bandcamp: always listed, only turned on or off.

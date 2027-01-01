@@ -111,6 +111,7 @@ pub struct Change {
     pub home: Option<bool>,
     pub search: Option<bool>,
     pub shuffle: Option<bool>,
+    pub likes_read_only: Option<bool>,
 }
 
 fn filled(s: &Option<String>) -> Option<String> {
@@ -216,7 +217,15 @@ impl Registry {
             "spotify" => {
                 let login = self.store.creds()?.spotify.map(|s| s["login"].clone()).filter(Value::is_object).map(|l| l.to_string());
                 config.secret = login.clone();
-                let mint = spotify::helper_mint(self.helper.clone(), login.unwrap_or_default());
+                let login = login.unwrap_or_default();
+                #[cfg(not(target_os = "ios"))]
+                let mint = spotify::helper_mint(self.helper.clone(), login);
+                #[cfg(target_os = "ios")]
+                let mint: spotify::Mint = Box::new(move || match serafin_login::spotify::mint(&login) {
+                    Ok(v) => spotify::tokens(&v),
+                    Err(true) => Err(spotify::MintError::Rejected),
+                    Err(false) => Err(spotify::MintError::Unavailable),
+                });
                 let options = spotify::Options {
                     snapshot_dir: Some(self.store.dir.join("cache/spotify")),
                     time_zone: iana_time_zone::get_timezone().unwrap_or_else(|_| "UTC".into()),
@@ -233,7 +242,18 @@ impl Registry {
             "navidrome" => Arc::new(Navidrome::new(config, http)),
             "bandcamp" => Arc::new(Bandcamp::new(config, http)),
             "soundcloud" => {
-                let sc = SoundCloud::new(config, http);
+                let (store, id) = (self.store.clone(), c.id.clone());
+                // Only over a sign-in that is there: one signed out meanwhile stays out.
+                let sc = SoundCloud::new(config, http).with_keep(move |token| {
+                    let saved = store.update(|creds| {
+                        if let Some(secret) = creds.sources.iter_mut().find(|s| s.id == id).and_then(|s| s.secret.as_mut()) {
+                            *secret = token.to_string();
+                        }
+                    });
+                    if let Err(e) = saved {
+                        eprintln!("soundcloud: couldn't save the renewed sign-in: {e}");
+                    }
+                });
                 Arc::new(match &self.java.web {
                     Some(web) => sc.with_web(web.clone()),
                     None if self.helper.is_file() => sc.with_browser(self.helper.clone()),
@@ -265,6 +285,7 @@ impl Registry {
             "status": status, "error": t.error, "detail": t.detail, "avatarUrl": t.avatar,
             "url": c.url, "username": c.username, "secretSet": c.secret.as_ref().is_some_and(|s| !s.is_empty()),
             "scrobbleVia": c.scrobble_via, "home": c.home, "search": c.search, "shuffle": c.shuffle,
+            "likesReadOnly": c.likes_read_only,
         })
     }
 
@@ -339,6 +360,7 @@ impl Registry {
                 creds.youtube_home = new.home.unwrap_or(creds.youtube_home);
                 creds.youtube_search = new.search.unwrap_or(creds.youtube_search);
                 creds.youtube_shuffle = new.shuffle.unwrap_or(creds.youtube_shuffle);
+                creds.youtube_likes_read_only = new.likes_read_only.unwrap_or(creds.youtube_likes_read_only);
                 return;
             }
             // A built-in source is saved the first time it is changed.
@@ -362,6 +384,7 @@ impl Registry {
             s.home = new.home.unwrap_or(s.home);
             s.search = new.search.unwrap_or(s.search);
             s.shuffle = new.shuffle.unwrap_or(s.shuffle);
+            s.likes_read_only = new.likes_read_only.unwrap_or(s.likes_read_only);
         })?;
         if reconnect {
             self.drop(id);
@@ -395,7 +418,7 @@ impl Registry {
 }
 
 fn configs(c: &Creds) -> Vec<SourceConfig> {
-    let yt = SourceConfig { enabled: c.youtube_enabled, home: c.youtube_home, search: c.youtube_search, shuffle: c.youtube_shuffle, ..SourceConfig::new("yt", "youtube", "YouTube Music") };
+    let yt = SourceConfig { enabled: c.youtube_enabled, home: c.youtube_home, search: c.youtube_search, shuffle: c.youtube_shuffle, likes_read_only: c.youtube_likes_read_only, ..SourceConfig::new("yt", "youtube", "YouTube Music") };
     let missing = BUILT_IN.iter().filter(|(t, _)| !c.sources.iter().any(|s| s.kind == *t));
     let mut all: Vec<SourceConfig> = std::iter::once(yt)
         .chain(c.sources.iter().cloned())

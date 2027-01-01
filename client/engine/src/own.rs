@@ -14,6 +14,10 @@ use std::sync::Mutex;
 
 pub const SOURCE: &str = "serafin";
 
+/// The songs liked here rather than on an account: a playlist that never gets a title, so no device lists it among the
+/// others. A song taken off stays as that, which also hides it from a read-only account's likes.
+pub const LIKED: &str = "00000000000011ed";
+
 /// A value, when it was set (epoch ms, never twice the same on one device) and by which device.
 type Set<T> = (T, u64, String);
 /// The last change heard of from each device.
@@ -445,6 +449,38 @@ impl Own {
         })
     }
 
+    pub fn like(&self, t: &Track) -> Result<()> {
+        self.with(|s| {
+            let first = s.lists.get(LIKED).and_then(|l| l.songs().first().map(|s| s.1)).unwrap_or_default();
+            let track = s.stamp(slim(t)?);
+            s.lists.entry(LIKED.into()).or_default().songs.entry(t.id.clone()).or_default().track = track;
+            s.put(LIKED, &t.id, first - 1.);
+            self.save(s, [LIKED])
+        })
+    }
+
+    /// Takes a song off the likes; with `hide` it is remembered even if it wasn't one of them.
+    pub fn unlike(&self, song: &str, hide: bool) -> Result<()> {
+        self.with(|s| {
+            if !hide && !s.lists.get(LIKED).is_some_and(|l| l.songs.contains_key(song)) {
+                return Ok(());
+            }
+            let off = s.stamp(Value::Null);
+            s.lists.entry(LIKED.into()).or_default().songs.entry(song.into()).or_default().track = off;
+            self.save(s, [LIKED])
+        })
+    }
+
+    /// The songs liked here, the last first, and the ids taken off.
+    pub fn likes(&self) -> Result<(Vec<Track>, Vec<String>)> {
+        self.with(|s| {
+            let Some(l) = s.lists.get(LIKED) else { return Ok(Default::default()) };
+            let on = l.songs().into_iter().filter_map(|s| Track::deserialize(s.2).ok()).map(|t| Track { liked: true, ..t }).collect();
+            let off = l.songs.iter().filter(|(_, s)| s.track.as_ref().is_some_and(|t| t.0.is_null())).map(|(id, _)| id.clone()).collect();
+            Ok((on, off))
+        })
+    }
+
     /// This device, and how far it has heard of each.
     pub fn have(&self) -> Result<(String, Have)> {
         self.with(|s| Ok((s.me.clone(), s.have.clone())))
@@ -560,6 +596,23 @@ mod tests {
         // The files say the same on both, so nothing was lost or made up.
         let read = |o: &Own| std::fs::read(o.file(Own::id(&full).unwrap())).unwrap();
         assert_eq!(read(&a), read(&b));
+    }
+
+    #[test]
+    fn likes_sync_and_stay_off() {
+        let (a, b) = (device("h"), device("i"));
+        a.like(&song("a")).unwrap();
+        a.like(&song("b")).unwrap();
+        a.unlike("never", false).unwrap();
+        a.unlike("theirs", true).unwrap();
+        a.unlike("a", false).unwrap();
+        sync(&a, &b);
+        let (on, off) = b.likes().unwrap();
+        assert_eq!(on.iter().map(|t| t.id.as_str()).collect::<String>(), "b");
+        assert!(off.contains(&"a".to_string()) && off.contains(&"theirs".to_string()) && off.len() == 2);
+        a.like(&song("a")).unwrap();
+        assert_eq!(a.likes().unwrap().0[0].id, "a");
+        assert!(a.list().unwrap().is_empty(), "not one of the playlists");
     }
 
     #[test]

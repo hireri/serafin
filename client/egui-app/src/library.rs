@@ -163,7 +163,7 @@ impl App {
         let mut order: Vec<usize> = (0..self.lib_items.len())
             .filter(|&i| {
                 let it = &self.lib_items[i];
-                (self.opts.auto_playlists || (it.id != "LM" && it.id != OFFLINE)) && !(self.opts.hide_off && it.off.is_some()) && (self.lib_filter == 0 || it.kind == self.lib_filter) && (q.is_empty() || it.title.to_lowercase().contains(&q))
+                (self.opts.auto_playlists || (it.id != "LM" && it.id != crate::live::SERAFIN_LIKED && it.id != OFFLINE)) && !(self.opts.hide_off && it.off.is_some()) && (self.lib_filter == 0 || it.kind == self.lib_filter) && (q.is_empty() || it.title.to_lowercase().contains(&q))
             })
             .collect();
         let items = &self.lib_items;

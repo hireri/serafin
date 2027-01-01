@@ -189,6 +189,9 @@ pub trait Images {
 }
 
 pub trait Favorites {
+    /// The playlist that lists the liked songs.
+    fn liked_id(&self) -> &str;
+
     /// Like a song, save an album, follow an artist. [`Error::Unsupported`] for a kind the service has no such thing for.
     fn set(&self, kind: ItemKind, id: &str, on: bool) -> Result<()>;
 }

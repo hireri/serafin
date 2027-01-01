@@ -47,9 +47,12 @@ pub fn target(it: &Item) -> Option<(&'static str, Route)> {
     })
 }
 
-/// The Liked songs playlist (`LM`) or a source's favourites (`<source>:favorites`).
+/// The list of the songs Serafin keeps the likes of (`serafin_engine::own::LIKED`).
+pub const SERAFIN_LIKED: &str = "serafin:00000000000011ed";
+
+/// Serafin's liked list, the Liked songs playlist (`LM`) or a source's favourites (`<source>:favorites`).
 pub fn is_liked_list(id: &str) -> bool {
-    id == "LM" || id.ends_with(":favorites")
+    id == "LM" || id == SERAFIN_LIKED || id.ends_with(":favorites")
 }
 
 /// The icon on the cover of the Liked songs / favourites and Offline listening playlists, which have no picture of their own.
@@ -1543,12 +1546,8 @@ impl App {
             let who = s.user.as_ref().map(|u| u.name.as_str());
             let pic = s.logged_in.then(|| backend::avatar_for(svc, s.user.as_ref().and_then(|u| u.avatar_url.as_deref()))).flatten();
             self.avatar(ui, pic.as_deref(), pos2(row.min.x + 36., cy), 20., who);
-            let import = svc == "spotify" && s.logged_in;
             let tx = row.min.x + 68.;
-            // A phone has no room for the long label beside the account's name.
-            let import_text = if row.width() < 480. { "Import" } else { "Import playlists" };
-            let import_w = text_w(&p, import_text, font_w(13., Weight::Semi)) + 32.;
-            let tw = row.width() - if import { 136. + import_w + 52. } else { 220. };
+            let tw = row.width() - 220.;
             trunc(&p, pos2(tx, cy - 9.), tw, label, font_w(14., Weight::Semi), t.tx);
             let line = match (who, &s.error) {
                 (Some(n), _) if s.logged_in => format!("Signed in as {n}{}", if s.premium == Some(false) { " · Free account" } else { "" }),
@@ -1561,22 +1560,6 @@ impl App {
             let bw = text_w(&p, text, font_w(13., Weight::Semi)) + 32.;
             let b = Rect::from_center_size(pos2(row.max.x - 16. - bw / 2., cy), vec2(bw, 36.));
             let r = ui.interact(b, ui.scope_id().with(("acct", svc)), egui::Sense::click());
-            if import {
-                let ib = Rect::from_center_size(pos2(b.min.x - 8. - import_w / 2., cy), vec2(import_w, 36.));
-                let ir = ui.interact(ib, ui.scope_id().with("import"), egui::Sense::click());
-                p.rect_filled(ib, rad(18.), if ir.hovered() { t.s3.lerp_to_gamma(t.tx, 0.1) } else { t.s3 });
-                p.text(ib.center(), Align2::CENTER_CENTER, import_text, font_w(13., Weight::Semi), t.tx);
-                if ir.hovered() {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                }
-                if ir.clicked() {
-                    if crate::phone::is_phone() {
-                        crate::phone::settings::push(crate::settings::Tab::Import);
-                    } else {
-                        self.go(Route::Import);
-                    }
-                }
-            }
             let primary = !s.logged_in;
             p.rect_filled(b, rad(18.), if primary { if r.hovered() { t.ax.gamma_multiply(0.9) } else { t.ax } } else if r.hovered() { t.s3.lerp_to_gamma(t.tx, 0.1) } else { t.s3 });
             p.text(b.center(), Align2::CENTER_CENTER, text, font_w(13., Weight::Semi), if primary { t.on_ax } else { t.tx });

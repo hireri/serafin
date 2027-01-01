@@ -26,6 +26,8 @@ pub struct Creds {
     pub youtube_home: bool,
     pub youtube_search: bool,
     pub youtube_shuffle: bool,
+    #[serde(default)]
+    pub youtube_likes_read_only: bool,
     #[serde(flatten)]
     pub other: Map<String, Value>,
 }
@@ -44,6 +46,7 @@ impl Default for Creds {
             youtube_home: true,
             youtube_search: true,
             youtube_shuffle: true,
+            youtube_likes_read_only: false,
             other: Map::new(),
         }
     }
@@ -107,6 +110,9 @@ pub struct SourceConfig {
     /// The server's own id for the user (Jellyfin), once a sign-in has told it; `id` is made from it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
+    /// The account's likes are listed, but starring never changes them.
+    #[serde(default)]
+    pub likes_read_only: bool,
 }
 
 impl SourceConfig {
@@ -128,6 +134,7 @@ impl SourceConfig {
             search: true,
             shuffle: true,
             account: None,
+            likes_read_only: false,
         }
     }
 }

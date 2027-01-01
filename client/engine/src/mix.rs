@@ -1,6 +1,7 @@
 //! The enabled sources merged into one Home, one search and one library. A slow or failing source leaves the others.
 
 use crate::matching::normalized;
+use crate::own;
 use crate::registry::Live;
 use crate::store::{replace, SourceConfig};
 use crate::{fan, kind_of, namespace as ns, say, Engine, Result};
@@ -32,6 +33,11 @@ fn key(i: &Item) -> (ItemKind, String, String) {
     let (title, by) = (normalized(&i.title), normalized(i.subtitle.as_deref().unwrap_or_default()));
     // A title of symbols only would otherwise be a duplicate of every other one.
     (i.kind, if title.is_empty() { i.title.clone() } else { title }, by)
+}
+
+pub(crate) fn liked_item(combined: bool) -> Item {
+    let title = if combined { "Liked Songs" } else { "Liked in Serafin" };
+    Item { id: format!("{}:{}", own::SOURCE, own::LIKED), kind: ItemKind::Playlist, title: title.into(), source: Some(own::SOURCE.into()), ..Default::default() }
 }
 
 pub fn dedupe(mut items: Vec<Item>) -> Vec<Item> {
@@ -140,7 +146,12 @@ impl Engine {
         let configs = self.registry.configs()?;
         let rows = fan(configs, Duration::from_secs(60), move |c| me.library_row(&c, &plural));
         let rows: Vec<(Vec<Item>, Option<String>)> = rows.into_iter().flatten().collect();
-        let own = if kind_of(kind)? == ItemKind::Playlist { self.own.list()? } else { vec![] };
+        let playlists = kind_of(kind)? == ItemKind::Playlist;
+        let mut own = if playlists { self.own.list()? } else { vec![] };
+        let combined = crate::settings::combine_likes(&self.store.prefs());
+        if playlists && (combined || !self.own.likes()?.0.is_empty()) {
+            own.insert(0, liked_item(combined));
+        }
         if own.is_empty() && rows.iter().all(|r| r.0.is_empty()) {
             if let Some(why) = rows.iter().find_map(|r| r.1.clone()) {
                 return Err(why);
@@ -149,6 +160,12 @@ impl Engine {
         let have: HashSet<_> = rows.iter().flat_map(|r| &r.0).filter(|i| !i.unavailable).map(key).collect();
         let theirs = dedupe(rows.into_iter().flat_map(|r| r.0).filter(|i| !i.unavailable || !have.contains(&key(i))).collect());
         // Not deduplicated: a copy of a service's playlist is called the same.
+        let mut theirs = theirs;
+        if playlists && combined {
+            // The accounts' own lists are part of the one.
+            let lists: HashSet<String> = self.registry.enabled()?.iter().filter_map(|(_, l)| Some(ns::item(Item { id: l.source.favorites()?.liked_id().into(), kind: ItemKind::Playlist, ..Default::default() }, &l.id).id)).collect();
+            theirs.retain(|i| !lists.contains(&i.id));
+        }
         Ok(own.into_iter().chain(theirs).collect())
     }
 

@@ -211,7 +211,8 @@ features = ["oid"]
 [dependencies.shannon]
 version = "0.2"
 
-[dependencies.sysinfo]
+# Serafin patch: its process list doesn't compile for iOS with the libc the app needs, and only two version strings are read.
+[target.'cfg(not(target_os = "ios"))'.dependencies.sysinfo]
 version = "0.36"
 features = ["system"]
 default-features = false

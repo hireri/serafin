@@ -11,6 +11,11 @@ pub fn report_history(p: &Prefs) -> bool {
     p.bool("pauseListenHistory") != Some(true)
 }
 
+/// One Liked Songs of every account, instead of each by itself.
+pub fn combine_likes(p: &Prefs) -> bool {
+    p.bool("combineLikes") == Some(true)
+}
+
 pub fn lyrics_on(p: &Prefs, provider: &str) -> bool {
     lyrics::setting(provider).and_then(|key| p.bool(key)).unwrap_or(true)
 }
@@ -61,6 +66,7 @@ pub fn get(p: &Prefs) -> Value {
             "password": p.str("proxyPassword").unwrap_or_default(),
         },
         "reportHistory": report_history(p),
+        "combineLikes": combine_likes(p),
         "lyrics": { "providers": lyrics::DEFAULT_ORDER, "enabled": enabled, "order": lyrics::order(p.str("lyricsProviderOrder").unwrap_or_default()) },
         "languages": names(&LANGUAGES),
         "countries": names(&COUNTRIES),
@@ -107,6 +113,7 @@ pub fn update(store: &Store, java: &Java, new: &Value) -> Result<bool> {
         for (key, field) in [("proxyType", "type"), ("proxyUrl", "url"), ("proxyUsername", "username"), ("proxyPassword", "password")] {
             p.set(key, text(&proxy[field]));
         }
+        p.set("combineLikes", flag(&new["combineLikes"]));
         for (key, on) in switches {
             p.set(key, on);
         }

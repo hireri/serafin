@@ -6069,6 +6069,7 @@ dependencies = [
  "resvg",
  "rfd",
  "serafin-engine",
+ "serafin-login",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -6098,6 +6099,7 @@ dependencies = [
  "md-5",
  "regex",
  "roxmltree 0.21.2",
+ "serafin-login",
  "serafin-sources",
  "serde",
  "serde_json",
@@ -6112,7 +6114,9 @@ dependencies = [
 name = "serafin-login"
 version = "0.0.0"
 dependencies = [
+ "base64 0.22.1",
  "futures-util",
+ "getrandom 0.3.4",
  "gtk",
  "librespot-audio",
  "librespot-core",
@@ -6144,6 +6148,7 @@ dependencies = [
 name = "serafin-sources"
 version = "0.0.0"
 dependencies = [
+ "base64 0.22.1",
  "getrandom 0.3.4",
  "md-5",
  "serde",

@@ -26,7 +26,7 @@ const FORMATS: [AudioFileFormat; 6] = [
 ];
 
 fn dir() -> Option<PathBuf> {
-    Some(PathBuf::from(std::env::var_os("METROLIST_DATA")?).join("downloads").join("spotify"))
+    Some(crate::data()?.join("downloads").join("spotify"))
 }
 
 fn paths(id: &str) -> Option<(PathBuf, PathBuf)> {

@@ -10,6 +10,20 @@ use crate::data::{Item, Remote, State};
 /// A link waiting for the next frame, and whether to play it if it is a song (tapped links do, pasted ones only open).
 static PENDING: Mutex<Option<(String, bool)>> = Mutex::new(None);
 
+/// A link a phone handed the app: a party invite, a pairing code, Discord's sign-in or a song.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub(crate) fn open_uri(uri: String) {
+    if uri.starts_with("serafin://join") || uri.contains("/join#") || uri.contains("/join/") {
+        crate::party::set_pending_invite(&uri);
+    } else if uri.starts_with("serafin://discord") {
+        crate::discord_phone::set_link(uri);
+    } else if is_music_link(&uri) {
+        set_pending(&uri, true);
+    } else {
+        crate::sync::set_pending_link(&uri);
+    }
+}
+
 pub(crate) fn set_pending(url: &str, play: bool) {
     *PENDING.lock().unwrap() = Some((url.trim().to_string(), play));
 }

@@ -790,15 +790,7 @@ pub fn haptic(kind: i32) {
 pub extern "system" fn Java_fish_aveline_serafin_Playback_nativePairLink(mut env: jni::JNIEnv, _class: jni::objects::JClass, uri: jni::objects::JString) {
     if let Ok(uri) = env.get_string(&uri) {
         let uri = String::from(uri);
-        if uri.starts_with("serafin://join") || uri.contains("/join#") || uri.contains("/join/") {
-            crate::party::set_pending_invite(&uri);
-        } else if uri.starts_with("serafin://discord") {
-            crate::discord_phone::set_link(uri);
-        } else if crate::openlink::is_music_link(&uri) {
-            crate::openlink::set_pending(&uri, true);
-        } else {
-            crate::sync::set_pending_link(&uri);
-        }
+        crate::openlink::open_uri(uri);
     }
     if let Some(wake) = WAKE.lock().unwrap().as_ref() {
         wake();

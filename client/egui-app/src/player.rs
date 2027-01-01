@@ -1784,21 +1784,14 @@ impl Player {
         self.more = Some(rx);
     }
 
-    /// The current song as its like is stored: under the playable id, so a Spotify match counts as a YouTube song.
+    /// The current song as its like is stored: as itself, whatever plays in its place.
     pub fn like_track(&self) -> Option<Track> {
-        let s = self.song().filter(|s| !s.vid.is_empty())?;
-        let mut t = s.track();
-        t.id = s.vid.clone();
-        if t.source == "spotify" {
-            t.source = "youtube".into();
-        }
-        Some(t)
+        self.song().filter(|s| !s.id.is_empty()).map(Song::track)
     }
 
     /// Likes or unlikes the current song on its source. The star flips at once; `tick` reverts it if the daemon refuses.
     pub fn set_like(&mut self, ctx: &egui::Context) {
         let Some(track) = self.like_track() else { return };
-        let vid = track.id.clone();
         let on = !self.liked;
         self.liked = on;
         crate::toast::info(if on { "Added to liked songs" } else { "Removed from liked songs" });
@@ -1806,9 +1799,9 @@ impl Player {
         crate::data::note_like(&track, on);
         ctx.request_repaint();
         let (tx, rx) = channel();
-        let ctx = ctx.clone();
+        let (ctx, sent) = (ctx.clone(), track.clone());
         std::thread::spawn(move || {
-            let _ = tx.send(backend::post(&format!("/music/like/{}?on={on}", backend::enc(&vid))));
+            let _ = tx.send(crate::data::send_like(&sent, on));
             ctx.request_repaint();
         });
         self.like = Some((on, track, rx));

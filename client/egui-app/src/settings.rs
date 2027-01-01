@@ -276,6 +276,7 @@ pub struct Daemon {
     content_country: String,
     proxy: Proxy,
     report_history: bool,
+    combine_likes: bool,
     lyrics: LyricsCfg,
     languages: Vec<Named>,
     countries: Vec<Named>,
@@ -1013,7 +1014,13 @@ impl App {
         let (data, ctx) = (self.data.clone(), ctx.clone());
         std::thread::spawn(move || {
             match crate::backend::put_json::<_, Daemon>("/settings", &body) {
-                Ok(v) => *data.settings.lock() = State::Ready(Arc::new(v)),
+                Ok(v) => {
+                    *data.settings.lock() = State::Ready(Arc::new(v));
+                    if body.get("combineLikes").is_some() {
+                        data.reset_content();
+                        data.refilter();
+                    }
+                }
                 Err(e) => {
                     crate::toast::error(format!("Couldn't save the setting: {e}"));
                     data.settings.reset();
@@ -2482,6 +2489,15 @@ impl App {
     fn lib_sidebar(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
         let right = pg.right();
         self.sec(ui, pg, "Sidebar");
+        if let Some(d) = self.engine_settings(ui.ctx()) {
+            if let Some(cy) = self.row(ui, pg, "Liked songs", "Combined puts every account's likes in one list") {
+                let cur = d.combine_likes as usize;
+                let sel = segmented(ui, &self.t, "combine-likes", right, cy, &["Separate", "Combined"], cur);
+                if sel != cur {
+                    self.put(ui, json!({ "combineLikes": sel == 1 }), |d| d.combine_likes = sel == 1);
+                }
+            }
+        }
         if let Some(cy) = self.row(ui, pg, "Show auto playlists", "Liked, Downloads, History") {
             self.revert(ui, pg, |o, d| o.auto_playlists = d.auto_playlists);
             toggle(ui, &self.t, "auto-playlists", right, cy, &mut self.opts.auto_playlists);
@@ -3411,6 +3427,18 @@ impl App {
             self.channel_row(ui, pg);
         }
         let src_off = (!s.enabled).then_some("Needs this source turned on");
+        // Bandcamp has no likes to write to.
+        if s.r#type != "bandcamp" {
+            if let Some(cy) = self.row(ui, pg, "Likes", "Read only never changes the account") {
+                let cur = s.likes_read_only as usize;
+                let sel = segmented(ui, &t, "src-likes", right, cy, &["Sync", "Read only"], cur);
+                if sel != cur {
+                    let on = sel == 1;
+                    self.sources.patch(&ctx, &s.id, json!({ "likesReadOnly": on }), false, |s| s.likes_read_only = on);
+                }
+                self.gate(ui, pg, cy, "src-likes", src_off);
+            }
+        }
         if has("home") {
             if let Some(cy) = self.row(ui, pg, "Show on Home", "") {
                 let mut on = s.home;

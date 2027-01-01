@@ -59,6 +59,16 @@ pub enum MintError {
 /// Makes fresh tokens from the saved login. Blocks.
 pub type Mint = Box<dyn Fn() -> std::result::Result<Tokens, MintError> + Send + Sync>;
 
+/// Reads the `{bearer, clientToken, expiresIn, premium}` a mint produces.
+pub fn tokens(v: &Value) -> std::result::Result<Tokens, MintError> {
+    Ok(Tokens {
+        bearer: v["bearer"].as_str().ok_or(MintError::Unavailable)?.into(),
+        client_token: v["clientToken"].as_str().map(Into::into),
+        expires_in: v["expiresIn"].as_u64().unwrap_or(3600),
+        premium: v["premium"].as_bool(),
+    })
+}
+
 /// Mints by running `serafin-login spotify-token`. `login` is the saved `{deviceId, credentials}` JSON.
 pub fn helper_mint(helper: PathBuf, login: String) -> Mint {
     use std::process::{Command, Stdio};
@@ -85,13 +95,7 @@ pub fn helper_mint(helper: PathBuf, login: String) -> Mint {
         }
         let mut out = String::new();
         child.stdout.take().ok_or(MintError::Unavailable)?.read_to_string(&mut out).map_err(down)?;
-        let v: Value = serde_json::from_str(&out).map_err(|_| MintError::Unavailable)?;
-        Ok(Tokens {
-            bearer: v["bearer"].as_str().ok_or(MintError::Unavailable)?.into(),
-            client_token: v["clientToken"].as_str().map(Into::into),
-            expires_in: v["expiresIn"].as_u64().unwrap_or(3600),
-            premium: v["premium"].as_bool(),
-        })
+        tokens(&serde_json::from_str(&out).map_err(|_| MintError::Unavailable)?)
     })
 }
 
@@ -1089,7 +1093,7 @@ impl Source for Spotify {
     }
 
     fn favorites(&self) -> Option<&dyn Favorites> {
-        Some(self)
+        self.inner.signed_in().then_some(self as &dyn Favorites)
     }
     fn playlists(&self) -> Option<&dyn Playlists> {
         self.inner.signed_in().then_some(self as &dyn Playlists)
@@ -1119,6 +1123,10 @@ impl Library for Spotify {
 }
 
 impl Favorites for Spotify {
+    fn liked_id(&self) -> &str {
+        LIKED_ID
+    }
+
     fn set(&self, kind: ItemKind, id: &str, on: bool) -> Result<()> {
         let (set, what) = match kind {
             ItemKind::Song => ("collection", "track"),

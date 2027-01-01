@@ -21,12 +21,15 @@ use librespot_playback::{
     player::{Player, PlayerEvent},
 };
 use std::hash::{BuildHasher, Hasher};
+use serde_json::Value;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Arc, OnceLock};
 use std::path::PathBuf;
 use std::time::Duration;
-use tokio::sync::{mpsc::UnboundedReceiver, Mutex};
+use tokio::sync::{mpsc::{UnboundedReceiver, UnboundedSender}, Mutex};
+use tokio::task::AbortHandle;
 
 /// Where a player's audio goes at the moment: the connection and whether `OK` has been sent on it.
 #[derive(Default)]
@@ -50,6 +53,8 @@ struct Worker {
 
 #[derive(Default)]
 struct State {
+    /// The app has signed in or out: this server is finished.
+    stopped: AtomicBool,
     session: Mutex<Option<Session>>,
     idle: std::sync::Mutex<Vec<Worker>>,
 }
@@ -74,16 +79,15 @@ impl Sink for Pipe {
 
 /// The saved login, read from the daemon's credential file so it never passes through the app.
 fn saved_login() -> Option<Login> {
-    let dir = std::env::var_os("METROLIST_DATA")?;
-    let text = std::fs::read_to_string(std::path::Path::new(&dir).join("credentials.json")).ok()?;
+    let text = std::fs::read_to_string(crate::data()?.join("credentials.json")).ok()?;
     let mut v: serde_json::Value = serde_json::from_str(&text).ok()?;
     serde_json::from_value(v["spotify"]["login"].take()).ok()
 }
 
 /// The app's audio cache, shared with the encrypted files librespot fetches (they stay encrypted on disk).
 fn audio_cache() -> Option<Cache> {
-    std::env::var("SERAFIN_CACHE_MB").ok()?.parse().ok().filter(|&mb: &u64| mb > 0)?;
-    let dir = PathBuf::from(std::env::var_os("METROLIST_DATA")?).join("cache").join("audio").join("spotify");
+    crate::cache_mb().filter(|&mb| mb > 0)?;
+    let dir = crate::data()?.join("cache").join("audio").join("spotify");
     // No limit of its own: given one, librespot deletes down to it on start. The app keeps the whole cache in bounds.
     Cache::new(None::<PathBuf>, None, Some(dir), None).ok()
 }
@@ -100,8 +104,11 @@ pub async fn session(shared: &Mutex<Option<Session>>) -> Result<Session, String>
         .await
         .map_err(|_| "Couldn't reach Spotify")?
         .map_err(|e| format!("Spotify: {e}"))?;
-    if crate::spotify::premium(&s).await == Some(false) {
-        return Err("Spotify needs Premium for this".into());
+    // Only an account Spotify says is Premium may play: no answer is not a yes.
+    match crate::spotify::premium(&s).await {
+        Some(true) => {}
+        Some(false) => return Err("Spotify needs Premium for this".into()),
+        None => return Err("Couldn't check your Spotify plan. Try again.".into()),
     }
     *current = Some(s.clone());
     Ok(s)
@@ -173,7 +180,7 @@ async fn stream(mut conn: TcpStream, key: &str, state: &State) -> Result<(), Str
     while w.events.try_recv().is_ok() {}
     *w.out.lock().unwrap() = Out { conn: Some((conn.try_clone().map_err(io)?, false)), closed: false };
     w.player.load(uri, true, start.parse().unwrap_or(0));
-    while !w.out.lock().unwrap().closed {
+    while !w.out.lock().unwrap().closed && !state.stopped.load(Relaxed) {
         match tokio::time::timeout(Duration::from_millis(200), w.events.recv()).await {
             Ok(Some(PlayerEvent::Unavailable { .. })) => {
                 fail(&mut conn, "Spotify can't play this track".into());
@@ -196,35 +203,80 @@ async fn stream(mut conn: TcpStream, key: &str, state: &State) -> Result<(), Str
     Ok(())
 }
 
-pub fn serve() -> ! {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("loopback");
-    // Other local users can reach the port; the key from stdout keeps them off the account.
+pub struct Server {
+    pub port: u16,
+    pub key: String,
+    states: UnboundedSender<Value>,
+    state: Arc<State>,
+    connect: AbortHandle,
+    finished: Arc<AtomicBool>,
+}
+
+impl Server {
+    /// The app's playback state, for Spotify Connect.
+    pub fn publish(&self, state: Value) -> bool {
+        self.states.send(state).is_ok()
+    }
+
+    /// False once it no longer takes connections (iOS takes a suspended app's sockets away).
+    pub fn running(&self) -> bool {
+        !self.finished.load(Relaxed)
+    }
+
+    /// What killing the helper process does, for an app that runs the server itself.
+    pub fn stop(&self) {
+        self.state.stopped.store(true, Relaxed);
+        self.connect.abort();
+        let state = self.state.clone();
+        runtime().spawn(async move {
+            if let Some(session) = state.session.lock().await.take() {
+                session.shutdown();
+            }
+            state.idle.lock().unwrap().clear();
+        });
+        // Wakes the accept loop so it sees it is done.
+        let _ = TcpStream::connect(("127.0.0.1", self.port));
+    }
+}
+
+/// Never dropped: connection threads still running on it would panic.
+fn runtime() -> &'static tokio::runtime::Runtime {
+    static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+    RUNTIME.get_or_init(|| tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("tokio runtime"))
+}
+
+/// Serves on a thread of its own. `emit` gets Spotify Connect's commands.
+pub fn start(emit: fn(Value)) -> std::io::Result<Server> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let port = listener.local_addr()?.port();
+    // Other local users can reach the port; the key keeps them off the account.
     let random = || std::collections::hash_map::RandomState::new().build_hasher().finish();
     let key = format!("{:016x}{:016x}", random(), random());
-    println!("{} {key}", listener.local_addr().expect("address").port());
-    // The app holds stdin open for as long as it runs.
     let (states, rx) = tokio::sync::mpsc::unbounded_channel();
-    std::thread::spawn(move || {
-        for line in std::io::stdin().lines() {
-            let Ok(line) = line else { break };
-            if let Ok(state) = serde_json::from_str(&line) {
-                let _ = states.send(state);
-            }
-        }
-        std::process::exit(0);
-    });
-    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("tokio runtime");
-    let (state, key, handle) = (Arc::new(State::default()), Arc::new(key), runtime.handle().clone());
+    let (state, finished) = (Arc::new(State::default()), Arc::new(AtomicBool::new(false)));
     let shared = state.clone();
-    runtime.spawn(async move { crate::spotify_connect::run(&shared.session, rx).await });
-    for conn in listener.incoming().flatten() {
-        let (state, key, handle) = (state.clone(), key.clone(), handle.clone());
-        // A thread each: the sink blocks.
-        std::thread::spawn(move || {
-            if let Err(e) = handle.block_on(stream(conn, &key, &state)) {
-                eprintln!("spotify play: {e}");
+    let connect = runtime().spawn(async move { crate::spotify_connect::run(&shared.session, rx, emit).await }).abort_handle();
+    let server = Server { port, key: key.clone(), states, state: state.clone(), connect, finished: finished.clone() };
+    std::thread::spawn(move || {
+        let key = Arc::new(key);
+        for conn in listener.incoming() {
+            if state.stopped.load(Relaxed) {
+                break;
             }
-        });
-    }
-    std::process::exit(1)
+            let conn = match conn {
+                Ok(conn) => conn,
+                Err(_) if cfg!(target_os = "ios") => break,
+                Err(_) => continue,
+            };
+            let (state, key) = (state.clone(), key.clone());
+            // A thread each: the sink blocks.
+            std::thread::spawn(move || {
+                if let Err(e) = runtime().block_on(stream(conn, &key, &state)) {
+                    eprintln!("spotify play: {e}");
+                }
+            });
+        }
+        finished.store(true, Relaxed);
+    });
+    Ok(server)
 }

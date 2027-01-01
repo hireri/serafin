@@ -509,9 +509,10 @@ impl App {
             let n = off.len();
             (format!("{n} playlist{} unavailable", if n == 1 { "" } else { "s" }), whose, off.into_iter().take(3).map(|l| l.4).collect::<Vec<_>>())
         });
-        // Whether the songs are on it: known once its page is there, which only rows on screen ask for.
-        let data = self.data.clone();
-        let has = |ctx: &Context, id: &str| data.detail(ctx, "playlists", id).ready().is_some_and(|p| tracks.iter().all(|t| p.tracks.iter().any(|h| h.id == t.id)));
+        // Whether the songs are on it: known once its page is there, which only rows on screen ask for. Until then, what was
+        // just picked is ticked, so a tap shows at once.
+        let (data, picked) = (self.data.clone(), self.pl_ticked.clone());
+        let has = |ctx: &Context, id: &str| data.detail(ctx, "playlists", id).ready().map_or_else(|| picked.iter().any(|p| p == id), |p| tracks.iter().all(|t| p.tracks.iter().any(|h| h.id == t.id)));
         let t = self.t;
         let (mut open, mut new, mut hit) = (live, false, None);
         if phone {
@@ -629,14 +630,12 @@ impl App {
             self.pl_pick = None;
         }
         if let Some((id, title, src, ..)) = hit.and_then(|n| lists.get(n)) {
-            let there = if has(ctx, id) { self.data.detail(ctx, "playlists", id).ready() } else { None };
-            match there {
-                Some(p) => {
-                    let gone: Vec<Track> = p.tracks.iter().filter(|h| tracks.iter().any(|t| t.id == h.id)).cloned().collect();
-                    // One song is a tap to put back, many are not.
-                    if gone.len() == 1 { self.data.take_songs(ctx, id, &gone) } else { self.data.remove_from_playlist(ctx, id, &gone) }
-                }
-                None => self.file(ctx, (id, title, src), &tracks, true),
+            if !has(ctx, id) {
+                self.file(ctx, (id, title, src), &tracks, true);
+            } else if let Some(p) = self.data.detail(ctx, "playlists", id).ready() {
+                let gone: Vec<Track> = p.tracks.iter().filter(|h| tracks.iter().any(|t| t.id == h.id)).cloned().collect();
+                // One song is a tap to put back, many are not.
+                if gone.len() == 1 { self.data.take_songs(ctx, id, &gone) } else { self.data.remove_from_playlist(ctx, id, &gone) }
             }
         }
     }

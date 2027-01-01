@@ -128,6 +128,51 @@ fn soundcloud_req(method: &str, path: &str) -> ! {
     });
 }
 
+/// Runs `SC_SCRIPT` on soundcloud.com in the saved session, hidden, and prints what it hands to `W.done`.
+fn soundcloud_run() -> ! {
+    let script = format!("window.W={{done:t=>window.ipc.postMessage(t)}};{}", std::env::var("SC_SCRIPT").unwrap_or_default());
+    let event_loop = EventLoopBuilder::<Ev>::with_user_event().build();
+    let proxy = event_loop.create_proxy();
+    let window = WindowBuilder::new().with_visible(false).build(&event_loop).unwrap();
+    let mut ctx = WebContext::new(Some(data_dir("soundcloud")));
+    let (p, p2) = (proxy.clone(), proxy.clone());
+    let builder = WebViewBuilder::new_with_web_context(&mut ctx)
+        .with_url("https://soundcloud.com/")
+        .with_ipc_handler(move |req| {
+            let _ = p.send_event(Ev::Reply(req.body().clone()));
+        })
+        .with_on_page_load_handler(move |ev, url| {
+            if matches!(ev, PageLoadEvent::Finished) {
+                let _ = p2.send_event(Ev::Loaded(url));
+            }
+        });
+    #[cfg(windows)]
+    let webview = builder.build(&window);
+    #[cfg(unix)]
+    let webview = builder.build_gtk(window.default_vbox().unwrap());
+    let webview = webview.unwrap();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(25));
+        let _ = proxy.send_event(Ev::Ended);
+    });
+    let mut ran = false;
+    event_loop.run(move |event, _, flow| {
+        *flow = ControlFlow::Wait;
+        match event {
+            Event::UserEvent(Ev::Loaded(url)) if !ran && url.starts_with("https://soundcloud.com") => {
+                ran = true;
+                let _ = webview.evaluate_script(&script);
+            }
+            Event::UserEvent(Ev::Reply(answer)) => {
+                println!("{answer}");
+                *flow = ControlFlow::Exit;
+            }
+            Event::UserEvent(Ev::Ended) => *flow = ControlFlow::Exit,
+            _ => {}
+        }
+    });
+}
+
 /// Reads a Last.fm user's profile picture from their public page in a hidden webview: the page answers plain HTTP clients with a
 /// browser challenge that a real webview passes by itself. Prints the URL and exits 0, or exits 1 after 30 s.
 fn lastfm_avatar(user: &str) -> ! {
@@ -191,7 +236,7 @@ pub fn spotify() -> ! {
     let event_loop = EventLoopBuilder::<Ev>::with_user_event().build();
     let (approved, ended) = (event_loop.create_proxy(), event_loop.create_proxy());
     let window = sign_in_window(&event_loop, "Spotify");
-    let back = format!("http://{}/", crate::spotify::REDIRECT_ADDR);
+    let back = format!("http://{}/", serafin_login::spotify::REDIRECT_ADDR);
     // Nothing to keep: the saved login is all Serafin uses from here on.
     let builder = WebViewBuilder::new().with_incognito(true).with_url(&page).with_navigation_handler(move |url| {
         if url.starts_with(&back) {
@@ -237,6 +282,9 @@ fn sign_in_window(event_loop: &tao::event_loop::EventLoop<Ev>, service: &str) ->
 pub fn run(service: String) {
     if service == "lastfm-avatar" {
         lastfm_avatar(&std::env::args().nth(2).unwrap_or_default());
+    }
+    if service == "soundcloud-run" {
+        soundcloud_run();
     }
     if service == "soundcloud-like" {
         let args: Vec<String> = std::env::args().skip(2).collect();

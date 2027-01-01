@@ -1142,6 +1142,27 @@ fn fetch_library(writes: &Writes) -> Result<Vec<(usize, Item)>, String> {
 /// YouTube Music's liked songs. Its "library songs" also hold whatever saved albums brought along.
 const YT_LIKED: &str = "LM";
 
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Likes {
+    liked: HashSet<String>,
+    /// Still liked on a read-only account, but not shown as that.
+    hidden: HashSet<String>,
+}
+
+/// A like changed what [`Data::likes_changed`] loads.
+pub static LIKES_STALE: AtomicBool = AtomicBool::new(false);
+
+/// Blocking: likes or unlikes a song, on its account or in Serafin.
+pub fn send_like(track: &Track, on: bool) -> Result<(), String> {
+    let said: serde_json::Value = backend::post_json(&format!("/music/like/{}?on={on}", backend::enc(&track.id)), track)?;
+    if let Some(account) = said["stillOn"].as_str() {
+        crate::toast::info(format!("Removed in Serafin. Still liked on {account}"));
+    }
+    LIKES_STALE.store(true, Ordering::SeqCst);
+    Ok(())
+}
+
 fn from_youtube(i: &Item) -> bool {
     i.source.as_deref().is_none_or(|s| s == "yt")
 }
@@ -1618,6 +1639,8 @@ pub struct Data {
     /// Prefixed ids of the favorites on SoundCloud, Jellyfin and Navidrome: SoundCloud never flags them on its tracks,
     /// and a queue restored from the last session has no flags at all.
     pub source_likes: Remote<HashSet<String>>,
+    /// What Serafin itself says about likes (`GET /likes`).
+    likes: Remote<Likes>,
     /// Ids on the loaded Liked songs page (`playlists/LM`), rebuilt when it reloads; the weak pointer pins its address.
     liked_ids: Mutex<(std::sync::Weak<Detail>, HashSet<String>)>,
     /// Set while a sign-in/out is in flight (the login window blocks), with the last error.
@@ -1664,6 +1687,7 @@ impl Data {
             song_infos: Mutex::new(Cache::new(48)),
             provider_likes: Default::default(),
             source_likes: Remote::new(),
+            likes: Remote::new(),
             liked_ids: Default::default(),
             busy: Default::default(),
             radios: Default::default(),
@@ -1977,6 +2001,9 @@ impl Data {
         let (me, ctx) = (self.clone(), ctx.clone());
         std::thread::spawn(move || {
             ids.iter().for_each(|id| me.refresh_detail("playlist", id));
+            if ids.iter().any(|id| id == crate::live::SERAFIN_LIKED) {
+                me.likes_changed(&ctx);
+            }
             me.refresh_library();
             ctx.request_repaint();
         });
@@ -2494,6 +2521,7 @@ impl Data {
         self.library.reset();
         self.writes.lock().unwrap().clear();
         self.source_likes.reset();
+        self.likes.reset();
         self.provider_likes.lock().unwrap().clear();
         self.trim_caches();
         self.matcher.clear();
@@ -2615,6 +2643,14 @@ impl Data {
         if let Some(&on) = self.provider_likes.lock().unwrap().get(&track.id) {
             return on;
         }
+        if let Some(l) = self.likes.ready() {
+            if l.hidden.contains(&track.id) {
+                return false;
+            }
+            if l.liked.contains(&track.id) {
+                return true;
+            }
+        }
         track.liked || self.source_likes.ready().is_some_and(|l| l.contains(&track.id)) || {
             let page = self.details.lock().unwrap().get("playlists/LM").cloned();
             page.is_some_and(|p| match &*p.lock() {
@@ -2628,6 +2664,28 @@ impl Data {
                 _ => false,
             })
         }
+    }
+
+    pub fn load_likes(&self, ctx: &Context) {
+        self.likes.ensure(ctx, || backend::get("/likes"));
+    }
+
+    /// Reloads what shows likes, after one changed here, on another device or in what is combined.
+    pub fn likes_changed(self: &Arc<Self>, ctx: &Context) {
+        let (me, ctx) = (self.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            if let Ok(l) = backend::get::<Likes>("/likes") {
+                let some = !l.liked.is_empty();
+                me.likes.replace(Arc::new(l));
+                // Outside of the combined list, Serafin's own shows up with its first song and leaves with its last.
+                let listed = me.library_item(crate::live::SERAFIN_LIKED).is_some();
+                if some != listed {
+                    me.refresh_library();
+                }
+            }
+            me.refresh_detail("playlist", crate::live::SERAFIN_LIKED);
+            ctx.request_repaint();
+        });
     }
 
     /// Loads the liked songs of the given sources (their library page) once, so stars show what is already liked.
@@ -2650,9 +2708,8 @@ impl Data {
             crate::toast::info(if on { "Added to liked songs" } else { "Removed from liked songs" });
         }
         let (me, ctx) = (self.clone(), ctx.clone());
-        let path = format!("/music/like/{}?on={on}", backend::enc(&track.id));
         std::thread::spawn(move || {
-            if let Err(e) = backend::post(&path) {
+            if let Err(e) = send_like(&track, on) {
                 me.mirror_like(track, !on);
                 crate::toast::error(format!("Couldn't update your likes: {e}"));
             }

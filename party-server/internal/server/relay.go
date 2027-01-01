@@ -344,19 +344,15 @@ p{margin:1rem 0 0;color:var(--tm);font-size:.9rem}
 <script>
 var $=function(i){return document.getElementById(i)},h=location.hash.slice(1),ua=navigator.userAgent;
 var android=/Android/i.test(ua),ios=/iPhone|iPad|iPod/i.test(ua);
-if(android)$("title").textContent="{{phone}}";
-if(ios){
-$("title").textContent="Serafin isn't on iPhone";
-$("get").hidden=true;
-$("note").textContent="It runs on Android, Windows and Linux.";
-}else if(/^([A-Za-z0-9_-]{22}|[0-9a-f]{64})$/.test(h)){
+if(android||ios)$("title").textContent="{{phone}}";
+if(/^([A-Za-z0-9_-]{22}|[0-9a-f]{64})$/.test(h)){
 var back=location.origin+"/{{kind}}?get#"+h;
 var u=android?"intent://{{kind}}/"+h+"#Intent;scheme=serafin;package=fish.aveline.serafin;S.browser_fallback_url="+encodeURIComponent(back)+";end":"serafin://{{kind}}/"+h;
 $("open").href=u;
 $("open").hidden=false;
 if(android)$("note").textContent="{{after}}";
 else{
-$("title").textContent="{{pc}}";
+if(!ios)$("title").textContent="{{pc}}";
 $("open").textContent="{{open}}";
 $("open").className="go";
 $("get").className="";
@@ -369,7 +365,7 @@ $("copy").onclick=function(){
 var c={{copied}};
 navigator.clipboard.writeText(c).then(function(){$("copy").textContent="Copied"},function(){$("code").textContent=c;$("code").hidden=false});
 };
-if(location.search!=="?get")location.href=u;
+if(!ios&&location.search!=="?get")location.href=u;
 }
 </script></main></body></html>
 `

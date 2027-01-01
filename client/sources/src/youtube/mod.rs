@@ -252,6 +252,10 @@ impl Library for YouTube {
     }
 }
 impl Favorites for YouTube {
+    fn liked_id(&self) -> &str {
+        "LM"
+    }
+
     fn set(&self, kind: ItemKind, id: &str, on: bool) -> Result<()> {
         account::set_favorite(self, kind, id, on)
     }

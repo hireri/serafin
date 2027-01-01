@@ -539,6 +539,10 @@ impl Library for Jellyfin {
 }
 
 impl Favorites for Jellyfin {
+    fn liked_id(&self) -> &str {
+        FAVORITES
+    }
+
     fn set(&self, kind: ItemKind, id: &str, on: bool) -> Result<()> {
         if matches!(kind, ItemKind::Video | ItemKind::Podcast | ItemKind::Top) || (kind == ItemKind::Playlist && id == FAVORITES) {
             return Err(Error::Unsupported);

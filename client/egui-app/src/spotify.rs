@@ -1,8 +1,10 @@
 //! Direct Spotify playback and Spotify Connect, both through `serafin-login spotify-play` (see its `spotify_play.rs` and
 //! `spotify_connect.rs`): audio comes back as raw PCM, Connect takes our state on stdin and gives commands on stdout.
+//! On iOS, which has no child processes, the same server runs on the app's own threads (see `inprocess`).
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
+#[cfg(not(target_os = "ios"))]
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::Mutex;
@@ -12,10 +14,12 @@ use std::time::Duration;
 static DIRECT: AtomicBool = AtomicBool::new(false);
 /// False once the signed-in account is known to be a free one.
 static PREMIUM: AtomicBool = AtomicBool::new(true);
+#[cfg(not(target_os = "ios"))]
 /// The helper process (holding its stdin open keeps it alive), its port and its key.
 static HELPER: Mutex<Option<(Child, u16, String)>> = Mutex::new(None);
 /// Counts helpers started, so a new one is told the state the last one knew.
 static STARTED: AtomicU64 = AtomicU64::new(0);
+#[cfg(not(target_os = "ios"))]
 static STARTING: AtomicBool = AtomicBool::new(false);
 /// Connect commands the app has not handled yet.
 static COMMANDS: Mutex<Vec<serde_json::Value>> = Mutex::new(Vec::new());
@@ -36,6 +40,7 @@ pub fn premium() -> bool {
     PREMIUM.load(Relaxed)
 }
 
+#[cfg(not(target_os = "ios"))]
 /// Port and key of the running helper, starting it if needed.
 fn helper() -> Result<(u16, String), String> {
     let mut held = HELPER.lock().unwrap();
@@ -71,6 +76,7 @@ pub fn generation() -> u64 {
     STARTED.load(Relaxed)
 }
 
+#[cfg(not(target_os = "ios"))]
 /// Hands the helper the app's Connect state. False when there is no helper to take it yet; with `start`, one is started
 /// in the background and the caller tries again later.
 pub fn publish(state: &str, start: bool) -> bool {
@@ -99,11 +105,66 @@ pub fn take_commands() -> Vec<serde_json::Value> {
     std::mem::take(&mut *COMMANDS.lock().unwrap())
 }
 
+#[cfg(not(target_os = "ios"))]
 /// Drops the helper and its Spotify session, for sign-in and sign-out.
 pub fn stop() {
     if let Some((mut child, ..)) = HELPER.lock().unwrap().take() {
         let _ = child.kill();
         let _ = child.wait();
+    }
+}
+
+#[cfg(target_os = "ios")]
+pub use inprocess::{publish, stop};
+#[cfg(target_os = "ios")]
+use inprocess::helper;
+
+#[cfg(target_os = "ios")]
+mod inprocess {
+    use super::{Relaxed, COMMANDS, STARTED};
+    use serafin_login::spotify_play::{self, Server};
+    use std::sync::Mutex;
+
+    static SERVER: Mutex<Option<Server>> = Mutex::new(None);
+
+    fn command(event: serde_json::Value) {
+        COMMANDS.lock().unwrap().push(event);
+        crate::tray::wake();
+    }
+
+    /// Port and key of the running server, starting it if needed.
+    pub fn helper() -> Result<(u16, String), String> {
+        // The cache limit may have changed since the last call.
+        serafin_login::set_host(crate::backend::data_dir(), crate::cache::audio_limit_mb() as u64);
+        let mut held = SERVER.lock().unwrap();
+        if let Some(s) = held.as_ref().filter(|s| s.running()) {
+            return Ok((s.port, s.key.clone()));
+        }
+        if let Some(dead) = held.take() {
+            dead.stop();
+        }
+        let s = spotify_play::start(command).map_err(|e| format!("cannot start Spotify: {e}"))?;
+        let at = (s.port, s.key.clone());
+        *held = Some(s);
+        STARTED.fetch_add(1, Relaxed);
+        Ok(at)
+    }
+
+    pub fn publish(state: &str, start: bool) -> bool {
+        if start && !SERVER.lock().unwrap().as_ref().is_some_and(Server::running) {
+            if let Err(e) = helper() {
+                eprintln!("spotify connect: {e}");
+            }
+        }
+        let held = SERVER.lock().unwrap();
+        let Some(s) = held.as_ref() else { return false };
+        serde_json::from_str(state).is_ok_and(|v| s.publish(v))
+    }
+
+    pub fn stop() {
+        if let Some(s) = SERVER.lock().unwrap().take() {
+            s.stop();
+        }
     }
 }
 

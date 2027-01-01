@@ -3,6 +3,7 @@
 use crate::links::{self, Service};
 use crate::matching::{self, normalized, Wanted};
 use crate::own::{self, Own};
+use crate::mix::{interleave, liked_item};
 use crate::registry::{Change, Live};
 use crate::scrobble::Play as Scrobble;
 use crate::store::now_ms;
@@ -197,6 +198,7 @@ impl Engine {
                 let id = self.own.create(title(body)?, body["description"].as_str().unwrap_or_default(), &tracks)?;
                 Ok(json!({ "id": id, "added": tracks.len() }))
             }
+            ("GET", ["music", "playlist", id]) if Own::id(id) == Some(own::LIKED) => out(self.liked_page()?),
             (_, ["music", "playlist", id, rest @ ..]) if Own::id(id).is_some() => {
                 let id = Own::id(id).unwrap_or_default();
                 match (method, rest) {
@@ -292,7 +294,8 @@ impl Engine {
                 let (live, id) = self.registry.of(id)?;
                 out(self.page(live.source.page(kind_of(kind)?, &id).map_err(say)?, &live.id))
             }
-            ("POST", ["music", "like", id]) => self.favorite(ItemKind::Song, id, on),
+            ("POST", ["music", "like", id]) => self.like(id, on, body),
+            ("GET", ["likes"]) => self.likes(),
             ("POST", ["music", "subscribe", id]) => self.favorite(ItemKind::Artist, id, on),
             ("POST", ["music", "save", kind, id]) => self.favorite(kind_of(kind)?, id, on),
             ("POST", ["music", "played", id]) => {
@@ -466,6 +469,69 @@ impl Engine {
         let (live, raw) = self.registry.of(id)?;
         live.source.favorites().ok_or_else(unsupported)?.set(kind, &raw, on).map_err(say)?;
         NONE
+    }
+
+    /// A like goes to the account the song is from, and is kept here when that one can't or mustn't take it.
+    fn like(&self, id: &str, on: bool, body: &Value) -> Result<Value> {
+        let (source, raw) = self.split(id)?;
+        let read_only = self.registry.config(&source).is_ok_and(|c| c.likes_read_only);
+        let account = self.registry.get(&source).ok().filter(|l| !read_only && l.source.favorites().is_some());
+        match account.as_ref().and_then(|l| l.source.favorites()) {
+            Some(account) => {
+                account.set(ItemKind::Song, &raw, on).map_err(say)?;
+                if !on {
+                    self.own.unlike(id, false)?;
+                }
+            }
+            None if on => {
+                let mut t: Track = read(body)?;
+                if t.source == "youtube" {
+                    t.source = "yt".into();
+                }
+                if t.id != id {
+                    return Err("Nothing to like".into());
+                }
+                self.own.like(&t)?;
+            }
+            None => {
+                self.own.unlike(id, read_only)?;
+                // For the app to say that the account keeps it.
+                if let Some(c) = self.registry.config(&source).ok().filter(|_| read_only) {
+                    return Ok(json!({ "stillOn": c.name }));
+                }
+            }
+        }
+        NONE
+    }
+
+    /// The ids liked here, and those hidden from a read-only account.
+    fn likes(&self) -> Result<Value> {
+        let (on, off) = self.own.likes()?;
+        Ok(json!({ "liked": on.into_iter().map(|t| t.id).collect::<Vec<_>>(), "hidden": self.hidden(off)? }))
+    }
+
+    fn hidden(&self, off: Vec<String>) -> Result<Vec<String>> {
+        let read_only: Vec<String> = self.registry.configs()?.into_iter().filter(|c| c.likes_read_only).map(|c| c.id).collect();
+        Ok(off.into_iter().filter(|id| self.split(id).is_ok_and(|s| read_only.contains(&s.0))).collect())
+    }
+
+    fn liked_page(self: &Arc<Self>) -> Result<Page> {
+        let (mut tracks, off) = self.own.likes()?;
+        let combined = settings::combine_likes(&self.store.prefs());
+        if combined {
+            let hidden = self.hidden(off)?;
+            let me = self.clone();
+            let theirs = fan(self.registry.configs()?, Duration::from_secs(30), move |c| {
+                let live = me.registry.get(&c.id).ok()?;
+                let list = live.source.favorites()?.liked_id();
+                let page = live.source.page(ItemKind::Playlist, list).map_err(|e| eprintln!("likes of {}: {e}", c.name)).ok()?;
+                Some(me.page(page, &live.id).tracks)
+            });
+            let mut seen: std::collections::HashSet<String> = tracks.iter().map(|t| t.id.clone()).chain(hidden).collect();
+            let theirs = interleave(theirs.into_iter().flatten().flatten().collect());
+            tracks.extend(theirs.into_iter().filter(|t| seen.insert(t.id.clone())).map(|t| Track { liked: true, ..t }));
+        }
+        Ok(Page { item: liked_item(combined), tracks, ..Default::default() })
     }
 
     fn stream(self: &Arc<Self>, live: &Live, id: &str) -> Result<Value> {

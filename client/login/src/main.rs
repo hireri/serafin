@@ -5,12 +5,11 @@
 //! Also, for the app: serafin-login spotify-play   env: METROLIST_DATA (see `spotify_play.rs`)
 //! Also, for the daemon: serafin-login lastfm-avatar <user>   env: METROLIST_DATA (prints the profile picture URL)
 //! Also, for the daemon: serafin-login soundcloud-like <on|off> <user id> <track id>   env: SC_TOKEN, SC_CLIENT_ID, METROLIST_DATA
+//! and serafin-login soundcloud-run   env: SC_SCRIPT, METROLIST_DATA
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-mod spotify;
-mod spotify_connect;
-mod spotify_offline;
-mod spotify_play;
+mod helper;
+
 
 #[cfg(feature = "desktop")]
 mod webview;
@@ -39,14 +38,14 @@ fn main() {
     let service = std::env::args().nth(1).unwrap_or_default();
     match service.as_str() {
         #[cfg(not(feature = "desktop"))]
-        "spotify" => spotify::sign_in(),
+        "spotify" => helper::sign_in(),
         #[cfg(feature = "desktop")]
         "spotify" => webview::spotify(),
         // The half without a window, which `webview::spotify` runs.
         #[cfg(feature = "desktop")]
-        "spotify-approve" => spotify::sign_in(),
-        "spotify-token" => spotify::token(),
-        "spotify-play" => spotify_play::serve(),
+        "spotify-approve" => helper::sign_in(),
+        "spotify-token" => helper::token(),
+        "spotify-play" => helper::play(),
         _ => {}
     }
     #[cfg(feature = "desktop")]

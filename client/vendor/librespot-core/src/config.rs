@@ -12,11 +12,11 @@ pub(crate) const IOS_CLIENT_ID: &str = "58bd3c95768941ea9eb4350aaa033eb3";
 // Otherwise, client-token or login5 requests will fail with a generic invalid-credential error.
 /// See [std::env::consts::OS]
 ///
-/// Serafin patch: Android reports itself as a desktop Linux client. As "android" librespot sends Android client data (client id,
+/// Serafin patch: Android and iOS report itself as a desktop Linux client. As "android" librespot sends Android client data (client id,
 /// OS version, API level) that Spotify validates, and it answers the token requests with INVALID_CREDENTIALS / BAD_REQUEST.
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 pub const OS: &str = "linux";
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub const OS: &str = std::env::consts::OS;
 
 // valid versions for some os:
@@ -24,7 +24,10 @@ pub const OS: &str = std::env::consts::OS;
 // 'ios': 17
 /// See [sysinfo::System::os_version]
 pub fn os_version() -> String {
-    sysinfo::System::os_version().unwrap_or("0".into())
+    #[cfg(not(target_os = "ios"))]
+    return sysinfo::System::os_version().unwrap_or("0".into());
+    #[cfg(target_os = "ios")]
+    "0".into()
 }
 
 #[derive(Clone, Debug)]
