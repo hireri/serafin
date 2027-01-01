@@ -2451,6 +2451,8 @@ const LYR_STAGGER: f32 = 0.06 * LYR_DUR;
 const LINE_ALPHA: [f32; 5] = [1., crate::gfx::UNSUNG, 0.45, 0.4, 0.35];
 const LINE_BLUR: [f32; 5] = [0., 1., 1., 1.7, 2.4];
 const GLOW_ROOM: f32 = 10.;
+/// How much of that a line gives up towards the background vocals that go with it, and they towards it.
+const BG_TUCK: f32 = 4.;
 const GAP_ROW: f32 = 40. + 16.;
 const BROWSE_HOLD: f64 = 5.;
 
@@ -4518,14 +4520,18 @@ impl App {
             };
             let lay = |i: usize, tx: &str, words: &[crate::backend::Word], px: f32, weight: Weight| {
                 let (k, wrap) = (if bg(i) { 0.7 } else { 1. }, if duet { w * 0.85 } else { w });
-                let mut fmt = egui::TextFormat::simple(font_w(px * k * ls, weight), Color32::WHITE);
-                fmt.italics = bg(i);
+                let fmt = egui::TextFormat::simple(font_w(px * k * ls, weight), Color32::WHITE);
                 bp.layout_job(crate::gfx::lyrics_layout_job(tx, words, fmt, wrap, align(i)))
             };
             let gs: Vec<_> = l.lines.iter().enumerate().map(|(i, (_, tx))| lay(i, tx, l.words.get(i).map_or(&[], Vec::as_slice), 30., Weight::Extra)).collect();
             // Romaji sits under its line in a smaller face, drawn separately so it can be dimmer.
             let rs: Vec<_> = (0..n).map(|i| l.romaji.get(i).filter(|r| !r.is_empty()).map(|r| lay(i, r, &[], 17., Weight::Medium))).collect();
             let ex = |i: usize| rs[i].as_ref().map_or(0., |r| r.size().y + 2.);
+            // Room above and below a line: background vocals sit closer to the line they follow than lines do to each other.
+            let tucked = |i: usize| i > 0 && i < n && bg(i) && !l.lines[i].1.is_empty() && !l.lines[i - 1].1.is_empty();
+            let above = |i: usize| GLOW_ROOM - if tucked(i) { BG_TUCK } else { 0. };
+            let below_it = |i: usize| GLOW_ROOM - if tucked(i + 1) { BG_TUCK } else { 0. };
+            let pad = |i: usize| above(i) + below_it(i);
             // Instrumental breaks (empty lines) swell open while they play: a row of three dots that fill with the break.
             let until = |i: usize| (i + 1..n).find(|&j| !bg(j)).map_or(f32::INFINITY, |j| l.lines[j].0);
             let swell: Vec<f32> = (0..n).map(|i| {
@@ -4542,8 +4548,8 @@ impl App {
                 let gap = l.lines[i].1.is_empty();
                 ys.push(ly);
                 ys_end.push(ly_end);
-                ly += if gap { gap_row * swell[i] } else { g.size().y + ex(i) + 2. * GLOW_ROOM };
-                ly_end += if gap { if Some(i) == cur { gap_row } else { 0. } } else { g.size().y + ex(i) + 2. * GLOW_ROOM };
+                ly += if gap { gap_row * swell[i] } else { g.size().y + ex(i) + pad(i) };
+                ly_end += if gap { if Some(i) == cur { gap_row } else { 0. } } else { g.size().y + ex(i) + pad(i) };
             }
             let max_scroll = (ly + area.height() * 0.8 - area.height()).max(0.);
             let wheel = if b.rect_contains_pointer(area) || crate::phone::player::flinging(ui.ctx()) { ui.input(|i| i.smooth_scroll_delta.y) } else { 0. };
@@ -4556,7 +4562,7 @@ impl App {
             if l.synced && self.opts.lyrics_follow {
                 let want = cur.map_or(0., |i| {
                     // A line too tall for that spot sits in the middle, so its neighbours stay in view.
-                    let rh = if l.lines[i].1.is_empty() { gap_row } else { gs[i].size().y + ex(i) + 2. * GLOW_ROOM };
+                    let rh = if l.lines[i].1.is_empty() { gap_row } else { gs[i].size().y + ex(i) + pad(i) };
                     let at = ys_end[i] - lead.min(((area.height() - rh) / 2.).max(0.));
                     // An earlier line still being sung stays in view, as long as this one fits below it.
                     let top = if full { area.height() * 0.18 } else { lead };
@@ -4574,7 +4580,7 @@ impl App {
                 follow = want;
                 // Only an idle view with the playing line on screen resumes by itself; otherwise the resync button does it.
                 let cur_visible = |at: f32| cur.is_none_or(|c| {
-                    let rh = if l.lines[c].1.is_empty() { gap_row } else { gs[c].size().y + ex(c) + 2. * GLOW_ROOM };
+                    let rh = if l.lines[c].1.is_empty() { gap_row } else { gs[c].size().y + ex(c) + pad(c) };
                     ys[c] - at + rh > 0. && ys[c] - at < area.height()
                 });
                 if an.browse.is_some_and(|b| now - b.1 > BROWSE_HOLD && cur_visible(b.0)) {
@@ -4643,7 +4649,7 @@ impl App {
             };
             for (i, g) in gs.into_iter().enumerate() {
                 let gap = l.lines[i].1.is_empty();
-                let rh = if gap { gap_row * swell[i] } else { g.size().y + ex(i) + 2. * GLOW_ROOM };
+                let rh = if gap { gap_row * swell[i] } else { g.size().y + ex(i) + pad(i) };
                 let top = area.min.y + ys[i] - offs[i];
                 if rh <= 0.5 || top + rh < area.min.y - 24. || top > area.max.y + 24. {
                     continue;
@@ -4709,18 +4715,21 @@ impl App {
                     }
                 } else {
                     let up = rs[i].as_ref().map_or(0., |rg| {
-                        blur_galley(&lp, rg, pos2(lx(rg), top + GLOW_ROOM), it.tx, a * 0.6, r);
+                        blur_galley(&lp, rg, pos2(lx(rg), top + above(i)), it.tx, a * 0.6, r);
                         ex(i)
                     });
-                    let at = pos2(lx(&g), top + GLOW_ROOM + up);
-                    match l.words.get(i).filter(|w| active && w.last().is_some_and(|w| pl.pos < w.e + 0.3)) {
+                    let at = pos2(lx(&g), top + above(i) + up);
+                    // Words yet to be sung keep the brightness the line had while it waited, as the line itself brightens.
+                    let dim = a.min(ta * crate::gfx::UNSUNG);
+                    let under = if active { dim } else { a };
+                    match l.sweeping(i, pl.pos) {
                         // The blur is still easing out as the line takes focus: crossfade it with the sharp word-by-word draw.
-                        Some(_) if r >= 1. => blur_galley(&lp, &g, at, it.tx, a, r),
+                        Some(_) if r >= 1. => blur_galley(&lp, &g, at, it.tx, under, r),
                         Some(ws) => {
                             if r > 0.01 {
-                                crate::gfx::blurred(&lp, &g, at, it.tx.gamma_multiply(a * r), 1);
+                                crate::gfx::blurred(&lp, &g, at, it.tx.gamma_multiply(under * r), 1);
                             }
-                            crate::gfx::word_line(&lp, &g, at, ws, pl.pos, it.tx, a * (1. - r), if reduced_motion() { 0. } else { 1.5 * ls });
+                            crate::gfx::word_line(&lp, &g, at, ws, pl.pos, it.tx, [dim, a].map(|a| a * (1. - r)), if reduced_motion() { 0. } else { 2.2 * ls });
                             if pl.playing {
                                 ctx.request_repaint();
                             }

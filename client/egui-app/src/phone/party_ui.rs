@@ -345,13 +345,14 @@ impl App {
                             };
                             let start_idx = crate::gfx::mark(ui).0;
                             let at = pos2(text_clip.min.x - sx, cy - g.size().y * 0.5 + dy);
-                            match l.words.get(i).filter(|w| is_cur && !w.is_empty() && w.last().is_some_and(|w| pos < w.e + 0.3)) {
+                            let dim = a.min(content_a * crate::gfx::UNSUNG);
+                            match l.sweeping(i, pos) {
                                 Some(_) if sigma >= 1. => blur_galley(&lp, &g, at, t.tx, a, sigma),
                                 Some(ws) => {
                                     if sigma > 0.01 {
                                         crate::gfx::blurred(&lp, &g, at, t.tx.gamma_multiply(a * sigma), 1);
                                     }
-                                    crate::gfx::word_line(&lp, &g, at, ws, pos, t.tx, a * (1. - sigma), if still { 0. } else { 1.4 });
+                                    crate::gfx::word_line(&lp, &g, at, ws, pos, t.tx, [dim, a].map(|a| a * (1. - sigma).max(0.)), if still { 0. } else { 1.4 });
                                     if playing {
                                         ctx.request_repaint();
                                     }

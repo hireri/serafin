@@ -67,6 +67,12 @@ impl Lyrics {
         lead == cur || singing(i) || lead.is_some_and(singing)
     }
 
+    /// The words of line `i` while it is to be drawn word by word: from its start until its last word has settled.
+    pub fn sweeping(&self, i: usize, pos: f32) -> Option<&[Word]> {
+        let on = self.synced && self.lines[i].0 <= pos && self.end(i).is_some_and(|e| pos < e + crate::gfx::WORD_TAIL);
+        on.then(|| self.words[i].as_slice())
+    }
+
     /// The first line before `cur` still being sung, which the view should keep on screen. Overlaps of a moment do not count,
     /// so that they do not hold up the scrolling.
     pub fn held(&self, cur: usize, pos: f32) -> Option<usize> {
