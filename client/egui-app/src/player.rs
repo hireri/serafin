@@ -4501,7 +4501,7 @@ impl App {
         } else if let Lyr::Done(Some(l)) = &pl.lyr {
             // Background vocals never take over as the current line: they light up alongside the one they follow.
             let bg = |i: usize| l.voices[i].bg;
-            let cur = if l.synced { (0..l.lines.len()).rfind(|&i| !bg(i) && l.lines[i].0 <= pl.pos) } else { None };
+            let cur = l.current(pl.pos);
             let n = l.lines.len();
             let now = ui.input(|i| i.time);
             let ctx = ui.ctx().clone();
@@ -4557,7 +4557,10 @@ impl App {
                 let want = cur.map_or(0., |i| {
                     // A line too tall for that spot sits in the middle, so its neighbours stay in view.
                     let rh = if l.lines[i].1.is_empty() { gap_row } else { gs[i].size().y + ex(i) + 2. * GLOW_ROOM };
-                    ys_end[i] - lead.min(((area.height() - rh) / 2.).max(0.))
+                    let at = ys_end[i] - lead.min(((area.height() - rh) / 2.).max(0.));
+                    // An earlier line still being sung stays in view, as long as this one fits below it.
+                    let top = if full { area.height() * 0.18 } else { lead };
+                    l.held(i, pl.pos).map(|j| ys_end[j] - top).filter(|h| *h < at && ys_end[i] + rh - h <= area.height() * 0.85).unwrap_or(at)
                 }).clamp(0., max_scroll);
                 let an = &mut pl.lyr_anim;
                 if an.from.len() != n || now - an.seen > 0.3 {
@@ -4659,8 +4662,7 @@ impl App {
                     pl.lyr_anim.browse = None;
                 }
                 // Falloff by distance from the line: dimmer and blurrier the further away; browsing or the line itself keeps it sharp.
-                let backing = bg(i) && l.synced && pl.pos >= l.lines[i].0 && (0..i).rfind(|&j| !bg(j)) == cur;
-                let active = l.synced && (Some(i) == cur || backing);
+                let active = l.active(i, cur, pl.pos);
                 let di = if active { 0 } else { i.abs_diff(scroll_line).min(4) };
                 let sid = ui.scope_id().with(("lyr-fx", i));
                 let ta = if !l.synced { 0.95 } else if active { 1. } else if browsing { 0.5 } else { LINE_ALPHA[di] };
