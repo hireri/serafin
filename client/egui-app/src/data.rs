@@ -283,6 +283,62 @@ pub struct Item {
 pub static HIDE_EXPLICIT: AtomicBool = AtomicBool::new(false);
 pub static HIDE_VIDEO: AtomicBool = AtomicBool::new(false);
 
+/// Set for both Auto and Never: a video is traded for its song wherever YouTube Music has one.
+static SWAP_VIDEO: AtomicBool = AtomicBool::new(false);
+
+/// The "Video songs" setting: Never is `hide`, Auto is `swap` without it, Always is neither.
+pub fn set_video_songs(hide: bool, swap: bool) {
+    HIDE_VIDEO.store(hide, Ordering::Relaxed);
+    SWAP_VIDEO.store(hide || swap, Ordering::Relaxed);
+}
+
+fn on_youtube(source: &str) -> bool {
+    matches!(source, "yt" | "youtube")
+}
+
+/// Blocking: the song version of each `(id, title, artist)` video.
+fn song_versions(videos: &[(&str, &str, String)]) -> Vec<Option<Track>> {
+    if videos.is_empty() || !SWAP_VIDEO.load(Ordering::Relaxed) {
+        return vec![];
+    }
+    let body: Vec<_> = videos.iter().map(|(id, title, artist)| serde_json::json!({ "id": id, "title": title, "artist": artist })).collect();
+    backend::post_json("/youtube/songs", &body).unwrap_or_else(|e: String| {
+        eprintln!("video songs: {e}");
+        vec![]
+    })
+}
+
+/// Blocking: trades each video for its song, where there is one.
+pub fn swap_videos(tracks: &mut [Track]) {
+    let mut videos: Vec<&mut Track> = tracks.iter_mut().filter(|t| t.video && on_youtube(&t.source)).collect();
+    let found = song_versions(&videos.iter().map(|t| (t.id.as_str(), t.title.as_str(), t.artists.join(", "))).collect::<Vec<_>>());
+    for (t, song) in videos.iter_mut().zip(found) {
+        if let Some(song) = song {
+            **t = Track { source: std::mem::take(&mut t.source), added_by: std::mem::take(&mut t.added_by), ..song };
+        }
+    }
+}
+
+/// [`swap_videos`] for a queue, where a video and its song must not both play.
+pub fn swap_queue(tracks: &mut Vec<Track>) {
+    swap_videos(tracks);
+    let mut seen = HashSet::new();
+    tracks.retain(|t| seen.insert(t.id.clone()));
+}
+
+/// Blocking: the same for the song rows of a page's shelves. A shelf of nothing but videos is there for the videos.
+fn swap_shelf_videos(sections: &mut [Section]) {
+    for s in sections.iter_mut().filter(|s| s.items.iter().any(|i| !i.video)) {
+        let mut videos: Vec<&mut Item> = s.items.iter_mut().filter(|i| i.video && i.r#type == "song" && i.source.as_deref().is_none_or(on_youtube)).collect();
+        let found = song_versions(&videos.iter().map(|i| (i.id.as_str(), i.title.as_str(), i.subtitle.clone().unwrap_or_default())).collect::<Vec<_>>());
+        for (i, song) in videos.iter_mut().zip(found) {
+            if let Some(song) = song {
+                **i = Item { source: i.source.take(), ..song.item() };
+            }
+        }
+    }
+}
+
 pub(crate) fn hidden(explicit: bool, video: bool) -> bool {
     explicit && HIDE_EXPLICIT.load(Ordering::Relaxed) || video && HIDE_VIDEO.load(Ordering::Relaxed)
 }
@@ -290,26 +346,26 @@ pub(crate) fn hidden(explicit: bool, video: bool) -> bool {
 /// Home shelves the user hid, as `HOME_*` bits; applied to the feed as it arrives (shelf titles are all the daemon gives).
 pub static HOME_HIDE: AtomicU8 = AtomicU8::new(0);
 pub const HOME_SHELVES: [(u8, &[&str]); 4] = [(1, &["listen again", "recent"]), (2, &["mood", "genre"]), (4, &["quick picks", "top picks"]), (8, &["short"])];
-pub const HOME_MUSIC_ONLY: u8 = 16;
+pub const HOME_NO_PODCASTS: u8 = 16;
 
-/// The "Music only" setting.
-pub(crate) fn music_only() -> bool {
-    HOME_HIDE.load(Ordering::Relaxed) & HOME_MUSIC_ONLY != 0
+/// The "Hide podcasts" setting (saved as `music_only`, its old name).
+pub(crate) fn hide_podcasts() -> bool {
+    HOME_HIDE.load(Ordering::Relaxed) & HOME_NO_PODCASTS != 0
 }
 
-/// A video, a podcast or an episode. A song that merely has a music video is not `video`: that marks the video upload itself.
-fn not_music(i: &Item) -> bool {
-    i.video || i.podcast || matches!(i.r#type.as_str(), "video" | "podcast")
+/// A podcast show or one of its episodes.
+fn is_podcast(i: &Item) -> bool {
+    i.podcast || i.r#type == "podcast"
 }
 
 pub fn clean_home(v: &mut Vec<Section>) {
     let m = HOME_HIDE.load(Ordering::Relaxed);
     v.retain(|s| {
         let t = s.title.to_lowercase();
-        !HOME_SHELVES.iter().any(|(bit, words)| m & bit != 0 && words.iter().any(|w| t.contains(w))) && (m & HOME_MUSIC_ONLY == 0 || !["podcast", "episode"].iter().any(|w| t.contains(w)))
+        !HOME_SHELVES.iter().any(|(bit, words)| m & bit != 0 && words.iter().any(|w| t.contains(w))) && (m & HOME_NO_PODCASTS == 0 || !["podcast", "episode"].iter().any(|w| t.contains(w)))
     });
-    if m & HOME_MUSIC_ONLY != 0 {
-        v.iter_mut().for_each(|s| s.items.retain(|i| !not_music(i)));
+    if m & HOME_NO_PODCASTS != 0 {
+        v.iter_mut().for_each(|s| s.items.retain(|i| !is_podcast(i)));
         v.retain(|s| !s.items.is_empty());
     }
 }
@@ -482,6 +538,16 @@ impl Track {
     pub fn dur(&self) -> String {
         self.duration_sec.map_or(String::new(), |s| format!("{}:{:02}", s / 60, s % 60))
     }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct Channel {
+    pub id: String,
+    pub name: String,
+    pub handle: Option<String>,
+    pub avatar: Option<String>,
+    pub selected: bool,
 }
 
 /// The daemon's answer to `/youtube/match`: the matched track, or none.
@@ -752,6 +818,7 @@ fn load_radio(seed: Option<RadioSeed>, page: &str, old: &[Track]) -> Result<Deta
     if tracks.iter().filter(|t| old.iter().any(|o| o.id == t.id)).count() * 2 > tracks.len() {
         tracks = freshen(old, tracks, nearby(old));
     }
+    swap_queue(&mut tracks);
     tracks.retain(|t| !hidden(t.explicit, t.video));
     if tracks.is_empty() {
         return Err("No radio for this".into());
@@ -1030,7 +1097,7 @@ pub const SUGGESTED: usize = 10;
 pub fn fit(pool: &[Track], have: &[Track]) -> Vec<Track> {
     let mut ids: HashSet<String> = have.iter().map(|t| t.id.clone()).collect();
     let mut names: HashSet<String> = have.iter().map(song_key).collect();
-    pool.iter().filter(|t| !t.unavailable && !hidden(t.explicit, t.video) && !(t.video && music_only()) && ids.insert(t.id.clone()) && names.insert(song_key(t))).cloned().collect()
+    pool.iter().filter(|t| !t.unavailable && !hidden(t.explicit, t.video) && ids.insert(t.id.clone()) && names.insert(song_key(t))).cloned().collect()
 }
 
 /// Blocking: candidates from the radios of a few of `songs`, taking turns. With `shown` to get away from, finding none is an error.
@@ -1134,6 +1201,11 @@ pub fn gather_library(source: &str, emit: impl Fn(Vec<Track>) -> bool + Sync) ->
 impl Detail {
     /// What playing this page plays: its track list, or for artists the songs on their shelves.
     fn clean(mut self) -> Self {
+        // Your own lists stay as saved: removing and reordering name the songs by these ids.
+        if !(self.item.editable || self.item.mine || self.item.id == YT_LIKED) {
+            swap_videos(&mut self.tracks);
+            swap_shelf_videos(&mut self.sections);
+        }
         self.tracks.retain(|t| !hidden(t.explicit, t.video));
         clean_sections(&mut self.sections);
         keep_cover(&mut self.item);
@@ -1504,6 +1576,8 @@ impl<V> Cache<V> {
 
 pub struct Data {
     pub status: Remote<backend::Status>,
+    /// The YouTube account's channels.
+    pub channels: Remote<Vec<Channel>>,
     pub settings: Remote<crate::settings::Daemon>,
     pub home: Remote<Vec<Section>>,
     /// YouTube Music's explore shelves (new releases), for the empty Search page.
@@ -1567,6 +1641,7 @@ impl Data {
     pub fn new() -> Self {
         Data {
             status: Remote::new(),
+            channels: Remote::new(),
             settings: Remote::new(),
             home: Remote::new(),
             explore: Remote::new(),
@@ -2262,7 +2337,7 @@ impl Data {
         let path = format!("/mix/search?q={}", backend::enc(q));
         let pin = self.pinned(q).map(|i| i.track());
         r.ensure(ctx, move || backend::get::<Vec<Track>>(&path).map(|mut v| {
-            v.retain(|t| !hidden(t.explicit, t.video) && !(t.video && music_only()));
+            v.retain(|t| !hidden(t.explicit, t.video));
             if let Some(p) = pin {
                 v.retain(|t| t.id != p.id);
                 v.insert(0, p);
@@ -2292,7 +2367,7 @@ impl Data {
         let r = self.suggests.lock().unwrap().get_or_insert_with(q.to_string(), || Arc::new(Remote::new()));
         let path = format!("/mix/suggest?q={}", backend::enc(q));
         r.ensure(ctx, move || backend::get::<Suggest>(&path).map(|mut s| {
-            s.items.retain(|i| !hidden(i.explicit, i.video) && !(music_only() && not_music(i)));
+            s.items.retain(|i| !hidden(i.explicit, i.video) && !(hide_podcasts() && is_podcast(i)));
             s
         }));
         r
@@ -2303,8 +2378,8 @@ impl Data {
         self.explore.ensure(ctx, || {
             let mut v: Vec<Section> = backend::get("/youtube/explore")?;
             v.iter_mut().for_each(|s| s.source = Some("youtube".into()));
-            if music_only() {
-                v.iter_mut().for_each(|s| s.items.retain(|i| !not_music(i)));
+            if hide_podcasts() {
+                v.iter_mut().for_each(|s| s.items.retain(|i| !is_podcast(i)));
             }
             clean_sections(&mut v);
             Ok(v)
@@ -2324,7 +2399,7 @@ impl Data {
         let keep_video = kind == "video";
         let pin = self.pinned(q).filter(|_| page == 0 && matches!(kind, "top" | "song"));
         r.ensure(ctx, move || backend::get::<Vec<Item>>(&path).map(move |mut v| {
-            v.retain(|i| !hidden(i.explicit, i.video && !keep_video) && !(music_only() && not_music(i)));
+            v.retain(|i| !hidden(i.explicit, i.video && !keep_video) && !(hide_podcasts() && is_podcast(i)));
             if let Some(p) = pin {
                 v.retain(|i| i.id != p.id);
                 v.insert(0, p);
@@ -2412,6 +2487,7 @@ impl Data {
             let _ = std::fs::remove_dir_all(pages_dir());
         }
         self.status.reset();
+        self.channels.reset();
         self.home.reset();
         self.history.reset();
         self.spotify.reset();
@@ -2641,6 +2717,19 @@ impl Data {
                 set(&me, !on);
                 crate::toast::error(format!("Couldn't update the subscription: {e}"));
             }
+            ctx.request_repaint();
+        });
+    }
+
+    /// Acts as another channel of the signed-in YouTube account from here on.
+    pub fn pick_channel(self: &Arc<Self>, ctx: &Context, id: String) {
+        let (me, ctx) = (self.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            if let Err(e) = backend::post_json::<_, serde_json::Value>("/youtube/channel", &serde_json::json!({ "id": id })) {
+                crate::toast::error(e);
+            }
+            me.account_changed.store(true, Ordering::SeqCst);
+            me.reset_content();
             ctx.request_repaint();
         });
     }
@@ -2926,13 +3015,13 @@ mod credit_tests {
 }
 
 #[cfg(test)]
-mod music_only_tests {
+mod hide_podcasts_tests {
     #[test]
     fn keeps_songs_and_drops_videos_and_podcasts() {
         let it = |kind: &str, video, podcast| super::Item { r#type: kind.into(), video, podcast, ..Default::default() };
-        assert!(!super::not_music(&it("song", false, false)) && !super::not_music(&it("playlist", false, false)));
-        // A video upload, a show (typed as a playlist) and an episode (typed as a song).
-        assert!([it("song", true, false), it("playlist", false, true), it("song", false, true)].iter().all(super::not_music));
+        assert!(!super::is_podcast(&it("song", false, false)) && !super::is_podcast(&it("song", true, false)));
+        // A show (typed as a playlist) and an episode (typed as a song).
+        assert!([it("playlist", false, true), it("song", false, true)].iter().all(super::is_podcast));
     }
 }
 

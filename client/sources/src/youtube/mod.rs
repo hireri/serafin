@@ -54,11 +54,22 @@ impl Login {
             let find = |name: &str| c.split(';').find_map(|p| p.trim().split_once('=').filter(|(k, _)| *k == name).map(|(_, v)| v.to_string()));
             find("SAPISID").or_else(|| find("__Secure-3PAPISID"))
         });
-        Self { cookie, sapisid, visitor_data: get("visitorData"), data_sync_id: get("dataSyncId").map(|id| match id.split_once("||") {
-                Some((account, "")) => account.to_string(),
-                Some((_, channel)) => channel.to_string(),
-                None => id,
-            }) }
+        Self { cookie, sapisid, visitor_data: get("visitorData"), data_sync_id: get("dataSyncId").map(|id| channel_id(&id)) }
+    }
+}
+
+/// The channel a `DATASYNC_ID` acts as: `channel||account` for a secondary channel, `account||` for the main one.
+fn channel_id(data_sync_id: &str) -> String {
+    data_sync_id.split("||").next().unwrap_or_default().to_string()
+}
+
+#[cfg(test)]
+mod channel_tests {
+    #[test]
+    fn the_first_half_is_the_channel() {
+        assert_eq!(super::channel_id("brand||user"), "brand");
+        assert_eq!(super::channel_id("user||"), "user");
+        assert_eq!(super::channel_id("plain"), "plain");
     }
 }
 

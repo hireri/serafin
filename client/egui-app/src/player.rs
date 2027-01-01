@@ -1775,7 +1775,10 @@ impl Player {
         let (tx, rx) = channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(backend::get(&format!("{}&endless=true", radio_path("song", &seed, &title, &artist))));
+            let _ = tx.send(backend::get(&format!("{}&endless=true", radio_path("song", &seed, &title, &artist))).map(|mut v| {
+                crate::data::swap_queue(&mut v);
+                v
+            }));
             ctx.request_repaint();
         });
         self.more = Some(rx);

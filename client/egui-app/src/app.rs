@@ -542,7 +542,7 @@ impl App {
         pl.engine.set_target(prefs.opts.target_lufs);
         pl.engine.set_eq(prefs.opts.eq_now());
         crate::data::HIDE_EXPLICIT.store(prefs.opts.hide_explicit, std::sync::atomic::Ordering::Relaxed);
-        crate::data::HIDE_VIDEO.store(prefs.opts.hide_video, std::sync::atomic::Ordering::Relaxed);
+        crate::data::set_video_songs(prefs.opts.hide_video, prefs.opts.swap_videos);
         let t = Theme::idle(true);
         let saved = prefs.party.clone();
         let mut app = App {

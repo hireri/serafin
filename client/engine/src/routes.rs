@@ -357,6 +357,29 @@ impl Engine {
                 let (id, added) = create(writable(&live)?, title(body)?, "", &ids)?;
                 Ok(json!({ "id": id, "added": added, "total": ids.len() }))
             }
+            ("GET", ["youtube", "channels"]) => {
+                let live = self.registry.get("yt")?;
+                out(live.youtube.as_ref().ok_or_else(unsupported)?.channels().map_err(say)?)
+            }
+            ("POST", ["youtube", "channel"]) => {
+                let id = body["id"].as_str().filter(|s| !s.is_empty()).ok_or("No channel")?;
+                let mut saved = self.store.creds()?.youtube.ok_or("Sign in to YouTube Music")?;
+                saved["dataSyncId"] = id.into();
+                self.auth(true, "youtube", &saved)
+            }
+            // The song version of each video, or null where YouTube Music has none that matches.
+            ("POST", ["youtube", "songs"]) => {
+                let videos: Vec<Video> = read(body)?;
+                let mut songs: Vec<Option<Track>> = vec![];
+                // ponytail: six searches at a time and no overall cap; matches are saved, so a long list is slow only once.
+                for some in videos.chunks(6) {
+                    std::thread::scope(|s| {
+                        let found: Vec<_> = some.iter().map(|v| s.spawn(|| self.song_for(v))).collect();
+                        songs.extend(found.into_iter().map(|f| f.join().ok().flatten()));
+                    });
+                }
+                out(songs)
+            }
             ("GET", ["youtube", "explore"]) => {
                 let live = self.registry.get("yt")?;
                 let sections = live.youtube.as_ref().ok_or_else(unsupported)?.explore().map_err(say)?;
@@ -540,6 +563,22 @@ impl Engine {
             self.matches.put(key, track.clone());
         }
         Ok(found)
+    }
+
+    fn song_for(&self, video: &Video) -> Option<Track> {
+        let key = format!("video:{}", video.id);
+        if let Some(known) = self.matches.get(&key) {
+            return known;
+        }
+        let live = self.registry.get("yt").ok()?;
+        let title = song_title(&video.title);
+        let want = Wanted { title: &title, artist: &video.artist, seconds: None, album: None, no: None };
+        let query = format!("{title} {}", video.artist.split(',').next().unwrap_or_default());
+        // A failed search is not saved, so it is asked again.
+        let hits = self.match_gate.run(|| live.source.search(query.trim(), ItemKind::Song, 0)).ok()?;
+        let found = matching::best(hits.into_iter().map(|i| ns::track_of(ns::item(i, "yt"))).filter(|t| !t.video).collect(), &want);
+        self.matches.put(key, found.clone());
+        found
     }
 
     fn look_on_youtube(&self, live: &Live, want: &Wanted) -> std::result::Result<Option<Track>, ()> {
@@ -762,5 +801,44 @@ mod tests {
         let p = Picky(Mutex::default());
         assert_eq!(create(&p, "Mix", "", &["a".into(), "dead".into(), "b".into()]), Ok(("new".into(), 2)));
         assert_eq!(*p.0.held(), ["a", "b"]);
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct Video {
+    id: String,
+    title: String,
+    artist: String,
+}
+
+/// A video's title without the words that only say it is a video. "(Live)" and "(Remix)" stay: they name another song.
+fn song_title(title: &str) -> String {
+    const NOISE: [&str; 6] = ["official", "video", "audio", "lyric", "visualizer", "visualiser"];
+    let mut out = title.to_string();
+    for (open, close) in [('(', ')'), ('[', ']')] {
+        let mut from = 0;
+        while let Some(a) = out[from..].find(open).map(|i| from + i) {
+            let Some(b) = out[a..].find(close).map(|i| a + i) else { break };
+            let inside = out[a + 1..b].to_lowercase();
+            let words: Vec<&str> = inside.split(|c: char| !c.is_alphanumeric()).collect();
+            if NOISE.iter().any(|n| words.iter().any(|w| w.starts_with(n))) || words.contains(&"mv") {
+                out.replace_range(a..=b, "");
+                from = a;
+            } else {
+                from = b + 1;
+            }
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[cfg(test)]
+mod video_title_tests {
+    #[test]
+    fn only_the_video_words_go() {
+        use super::song_title;
+        assert_eq!(song_title("Blinding Lights (Official Video)"), "Blinding Lights");
+        assert_eq!(song_title("Song [MV] (Remix)"), "Song (Remix)");
+        assert_eq!(song_title("Save Your Tears (Live on TV) [Official Lyric Video]"), "Save Your Tears (Live on TV)");
     }
 }

@@ -120,6 +120,8 @@ pub struct Opts {
     /// Hide explicit songs / music-video versions from lists and search (daemon flags, filtered on arrival).
     pub hide_explicit: bool,
     pub hide_video: bool,
+    /// "Video songs" set to Auto; `hide_video` is Never.
+    pub swap_videos: bool,
     /// Artist page parts.
     pub show_bio: bool,
     pub show_subs: bool,
@@ -261,7 +263,7 @@ pub struct Opts {
 
 impl Default for Opts {
     fn default() -> Self {
-        Opts { compact: false, hide_off: false, home_layout: 0, tint: true, mode: 0, colour: 0, music_colour: true, wallpaper: false, theme_file: false, colours: None, accent: None, custom: false, auto_theme: true, spotify_direct: false, spotify_connect: false, crossfade: 0, gapless: true, endless: true, video: true, video_h: VIDEO_HEIGHTS[0], pip: true, discord: true, discord_paused: false, discord_party: true, discord_join: false, discord_type: 0, discord_status: 0, discord_link: 0, discord_link2: 0, party_auto_accept: false, party_auto_sync: true, party_fallback: true, notify_requests: true, notify_people: true, notify_ended: true, notify_background: true, cache_mb: 512, cache_audio: true, local_dirs: Vec::new(), local_seeded: false, shuffle_local: false, hide_explicit: false, hide_video: false, show_bio: true, show_subs: true, show_monthly: true, artist_banner: true, stripes: true, pure_black: false, muted: false, normalize: true, independent_volume: false, font: String::new(), romaji: false, lyrics_best: true, lyrics_size: 100, lyrics_center: false, lyrics_follow: true, lyrics_tap_seek: true, reduce_motion: false, close_tray: true, start_minimized: false, autostart: false, seek_step: 5, vol_step: 5, no_dupes: true, add_top: false, keep_search: true, ui_scale: 100, opacity: 100, scroll_speed: 100, target_lufs: -14, eq: Default::default(), eq_tone: Default::default(), eq_mode: None, eq_presets: Vec::new(), remember_modes: true, sleep_fade: false, sleep_extend: true, sleep_auto: false, sleep_at: 23 * 60, sleep_wk: false, sleep_at_wk: 24 * 60 - 30, sleep_log: Vec::new(), sleep_told: 0, progressive_seek: false, image_cache: 96, hide_recents: false, hide_moods: false, hide_top_picks: false, hide_shorts: false, music_only: false, search_chips: true, search_recents: true, search_browse: true, search_top_played: true, auto_playlists: true, auto_update: true, restore_queue: true, skip_on_error: true, output: String::new(), viz_style: 1, viz_logo: true, logo: 1, viz_ambient: false, viz_wave: false, viz_fps: 60, cover_style: 0, immersive_style: 0, immersive_window: false, sync_player_theme: false, crop_videos: false, liquid_glass: cfg!(any(target_os = "android", target_os = "ios")), glass_tint: 6, glass_blur: 6, glass_bend: 6, player_glass_buttons: false, custom_titlebar: true, often: Default::default() }
+        Opts { compact: false, hide_off: false, home_layout: 0, tint: true, mode: 0, colour: 0, music_colour: true, wallpaper: false, theme_file: false, colours: None, accent: None, custom: false, auto_theme: true, spotify_direct: false, spotify_connect: false, crossfade: 0, gapless: true, endless: true, video: true, video_h: VIDEO_HEIGHTS[0], pip: true, discord: true, discord_paused: false, discord_party: true, discord_join: false, discord_type: 0, discord_status: 0, discord_link: 0, discord_link2: 0, party_auto_accept: false, party_auto_sync: true, party_fallback: true, notify_requests: true, notify_people: true, notify_ended: true, notify_background: true, cache_mb: 512, cache_audio: true, local_dirs: Vec::new(), local_seeded: false, shuffle_local: false, hide_explicit: false, hide_video: false, swap_videos: false, show_bio: true, show_subs: true, show_monthly: true, artist_banner: true, stripes: true, pure_black: false, muted: false, normalize: true, independent_volume: false, font: String::new(), romaji: false, lyrics_best: true, lyrics_size: 100, lyrics_center: false, lyrics_follow: true, lyrics_tap_seek: true, reduce_motion: false, close_tray: true, start_minimized: false, autostart: false, seek_step: 5, vol_step: 5, no_dupes: true, add_top: false, keep_search: true, ui_scale: 100, opacity: 100, scroll_speed: 100, target_lufs: -14, eq: Default::default(), eq_tone: Default::default(), eq_mode: None, eq_presets: Vec::new(), remember_modes: true, sleep_fade: false, sleep_extend: true, sleep_auto: false, sleep_at: 23 * 60, sleep_wk: false, sleep_at_wk: 24 * 60 - 30, sleep_log: Vec::new(), sleep_told: 0, progressive_seek: false, image_cache: 96, hide_recents: false, hide_moods: false, hide_top_picks: false, hide_shorts: false, music_only: false, search_chips: true, search_recents: true, search_browse: true, search_top_played: true, auto_playlists: true, auto_update: true, restore_queue: true, skip_on_error: true, output: String::new(), viz_style: 1, viz_logo: true, logo: 1, viz_ambient: false, viz_wave: false, viz_fps: 60, cover_style: 0, immersive_style: 0, immersive_window: false, sync_player_theme: false, crop_videos: false, liquid_glass: cfg!(any(target_os = "android", target_os = "ios")), glass_tint: 6, glass_blur: 6, glass_bend: 6, player_glass_buttons: false, custom_titlebar: true, often: Default::default() }
     }
 }
 
@@ -2442,24 +2444,33 @@ impl App {
         let mut changed = false;
         for (key, title, desc) in [
             ("hide-explicit", "Hide explicit content", ""),
-            ("hide-video", "Hide video songs", ""),
-            ("music-only", "Music only", "No videos or podcasts on Home or in search"),
+            ("video-songs", "Video songs", "Auto plays the song version when there is one"),
+            ("music-only", "Hide podcasts", "No shows or episodes on Home or in search"),
         ] {
             if let Some(cy) = self.row(ui, pg, title, desc) {
                 changed |= self.revert(ui, pg, |o, d| match key {
                     "hide-explicit" => o.hide_explicit = d.hide_explicit,
-                    "hide-video" => o.hide_video = d.hide_video,
+                    "video-songs" => (o.hide_video, o.swap_videos) = (d.hide_video, d.swap_videos),
                     _ => o.music_only = d.music_only,
                 });
+                if key == "video-songs" {
+                    let cur = if self.opts.hide_video { 2 } else { self.opts.swap_videos as usize };
+                    let sel = segmented(ui, &self.t, key, right, cy, &["Always", "Auto", "Never"], cur);
+                    if sel != cur {
+                        (self.opts.hide_video, self.opts.swap_videos) = (sel == 2, sel == 1);
+                        changed = true;
+                    }
+                    continue;
+                }
                 let o = &mut self.opts;
-                let v = match key { "hide-explicit" => &mut o.hide_explicit, "hide-video" => &mut o.hide_video, _ => &mut o.music_only };
+                let v = if key == "hide-explicit" { &mut o.hide_explicit } else { &mut o.music_only };
                 changed |= toggle(ui, &self.t, key, right, cy, v);
             }
         }
         if changed {
             self.opts.apply_globals();
             crate::data::HIDE_EXPLICIT.store(self.opts.hide_explicit, std::sync::atomic::Ordering::Relaxed);
-            crate::data::HIDE_VIDEO.store(self.opts.hide_video, std::sync::atomic::Ordering::Relaxed);
+            crate::data::set_video_songs(self.opts.hide_video, self.opts.swap_videos);
             self.data.refilter();
         }
         if let Some(cy) = self.row(ui, pg, "Unavailable items", "From offline sources") {
@@ -3306,6 +3317,31 @@ impl App {
         }
     }
 
+    /// Which of the Google account's channels YouTube Music is used as.
+    fn channel_row(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
+        let (t, right, ctx) = (self.t, pg.right(), ui.ctx().clone());
+        self.data.status.ensure(&ctx, crate::backend::status);
+        let signed_in = matches!(&*self.data.status.lock(), State::Ready(s) if s.youtube.logged_in);
+        if signed_in {
+            self.data.channels.ensure(&ctx, || crate::backend::get("/youtube/channels"));
+        }
+        let Some(cy) = self.row(ui, pg, "Channel", "Whose library and history to use") else { return };
+        let (list, why) = match &*self.data.channels.lock() {
+            _ if !signed_in => (None, Some("Sign in first")),
+            State::Ready(v) if v.len() > 1 => (Some(v.clone()), None),
+            State::Ready(v) => (Some(v.clone()), Some("This account has one channel")),
+            State::Failed(_) => (None, Some("Couldn't load your channels")),
+            _ => (None, Some("Loading your channels")),
+        };
+        let list = list.as_deref().map_or(&[][..], |v| v.as_slice());
+        let cur = list.iter().position(|c| c.selected).unwrap_or(0);
+        let sel = channel_pick(ui, &t, right, cy, list, cur);
+        if sel != cur && why.is_none() {
+            self.data.pick_channel(&ctx, list[sel].id.clone());
+        }
+        self.gate(ui, pg, cy, "yt-channel", why);
+    }
+
     /// The page of the source in `sources.open`.
     fn source_page(&mut self, ui: &mut egui::Ui, pg: &mut Page) {
         let ctx = ui.ctx().clone();
@@ -3370,6 +3406,9 @@ impl App {
                 toggle(ui, &self.t, "spconnect", right, cy, &mut self.opts.spotify_connect);
                 self.gate(ui, pg, cy, "spconnect", free);
             }
+        }
+        if s.id == "yt" {
+            self.channel_row(ui, pg);
         }
         let src_off = (!s.enabled).then_some("Needs this source turned on");
         if has("home") {
@@ -4336,7 +4375,7 @@ impl App {
         crate::cache::set_limit(o.cache_mb, o.cache_audio);
         o.apply_globals();
         crate::data::HIDE_EXPLICIT.store(o.hide_explicit, std::sync::atomic::Ordering::Relaxed);
-        crate::data::HIDE_VIDEO.store(o.hide_video, std::sync::atomic::Ordering::Relaxed);
+        crate::data::set_video_songs(o.hide_video, o.swap_videos);
         set_fonts(ctx, &o.font);
         set_scale(ctx, o.ui_scale);
         set_scroll_speed(ctx, o.scroll_speed);
@@ -4672,6 +4711,37 @@ fn dropdown(ui: &egui::Ui, t: &crate::theme::Theme, key: &'static str, right: f3
     }
     ui.data_mut(|d| d.insert_temp(id, open));
     out
+}
+
+/// [`dropdown`] with each channel's picture and handle.
+fn channel_pick(ui: &egui::Ui, t: &crate::theme::Theme, right: f32, cy: f32, list: &[crate::data::Channel], sel: usize) -> usize {
+    const KEY: &str = "yt-channel";
+    let id = ui.scope_id().with(("settings-dd", KEY));
+    let mut open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+    let name = list.get(sel).map_or("None", |c| c.name.as_str());
+    let out = if phone() {
+        open |= pill_under(ui, t, ("dd", KEY), name);
+        let items: Vec<_> = list
+            .iter()
+            .map(|c| crate::phone::sheet::Item { desc: c.handle.as_deref(), art: c.avatar.as_deref(), round: true, ..crate::phone::sheet::Item::new(&c.name) })
+            .collect();
+        crate::phone::sheet::list_sheet(ui.ctx(), t, ("dd", KEY), &mut open, &row_title(ui), &items, Some(sel))
+    } else {
+        if picker_pill(ui, t, ("dd", KEY), right, cy, name) {
+            open = !open;
+        }
+        let pill = Rect::from_min_size(pos2(right - 200., cy - 16.), vec2(200., 32.));
+        let items: Vec<Item> = list
+            .iter()
+            .enumerate()
+            .map(|(i, c)| Item::Pick { id: i, label: &c.name, sub: c.handle.clone().unwrap_or_default(), art: c.avatar.clone(), on: i == sel, dim: false, round: true })
+            .collect();
+        let out = crate::menu::show(ui.ctx(), t, KEY, &mut open, pos2(right - 232., pill.max.y + 6.), pill, &items);
+        open &= out.is_none();
+        out
+    };
+    ui.data_mut(|d| d.insert_temp(id, open));
+    out.unwrap_or(sel)
 }
 
 /// Two-or-more option control; returns the selected index.

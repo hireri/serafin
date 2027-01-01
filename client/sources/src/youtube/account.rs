@@ -113,6 +113,31 @@ pub(super) fn test(yt: &YouTube) -> Result<Account> {
     })
 }
 
+impl YouTube {
+    /// The channels of the signed-in Google account. `id` is what to save as the sign-in's `dataSyncId`.
+    pub fn channels(&self) -> Result<Vec<Value>> {
+        signed(self)?;
+        let reply = self.post("account/accounts_list", json!({}), true)?;
+        let mut items = parse::find_all(&reply, "accountItem");
+        items.extend(parse::find_all(&reply, "accountItemRenderer"));
+        Ok(items.into_iter().filter_map(|item| account_channel(self, item)).collect())
+    }
+}
+
+fn account_channel(yt: &YouTube, item: &Value) -> Option<Value> {
+    let page = parse::find(item, "pageId").and_then(Value::as_str);
+    let id = match page {
+        Some(page) => page,
+        None => parse::find(item, "datasyncIdToken")?["datasyncIdToken"].as_str()?.split("||").next()?,
+    };
+    // With no channel saved, requests go to the main one.
+    let current = yt.login.data_sync_id.as_deref().map_or(page.is_none(), |saved| saved == id);
+    Some(json!({
+        "id": format!("{id}||"), "name": parse::text(&item["accountName"])?, "handle": parse::text(&item["channelHandle"]),
+        "selected": current, "avatar": parse::thumbnail(&item["accountPhoto"]),
+    }))
+}
+
 /// Every page of the list at `browse_id`, handing each list container to `each`.
 fn walk(yt: &YouTube, browse_id: &str, mut each: impl FnMut(&Value)) -> Result<()> {
     let mut reply = yt.browse(browse_id, None)?;

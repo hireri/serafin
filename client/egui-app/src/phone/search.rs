@@ -34,7 +34,7 @@ impl App {
         let ctx = ui.ctx().clone();
         let q = self.submitted.clone();
         let kinds = crate::live::search_kinds();
-        // A chip that "Music only" has just taken away falls back to All.
+        // A chip that "Hide podcasts" has just taken away falls back to All.
         if !kinds.contains(&self.phone.dock.ty) {
             self.phone.dock.ty = ALL;
         }

@@ -25,7 +25,7 @@ pub(crate) const CATEGORIES: [(&str, &str, &[&str]); 6] = [
     ]),
     (LYRICS, "Layout, providers, picks for a song", &["romaji", "lyrics_best", "lyrics_center", "lyrics_follow", "lyrics_tap_seek", "lyrics_order", "lyrics_off"]),
     ("Library & browsing", "Pins, sorting, Home, language", &[
-        "hide_off", "home_layout", "hide_explicit", "hide_video", "show_bio", "show_subs", "show_monthly", "artist_banner", "hide_recents",
+        "hide_off", "home_layout", "hide_explicit", "hide_video", "swap_videos", "show_bio", "show_subs", "show_monthly", "artist_banner", "hide_recents",
         "hide_moods", "hide_top_picks", "hide_shorts", "music_only", "search_chips", "search_recents", "search_browse",
         "search_top_played", "auto_playlists", "lib_sort", "content_language", "content_country", PIN,
     ]),

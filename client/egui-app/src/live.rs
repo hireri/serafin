@@ -16,10 +16,10 @@ const CAR_SLIDE: f64 = 0.45;
 pub const CHIPS: [(&str, &str); 5] = [("All", ""), ("Songs", "song"), ("Albums", "album"), ("Playlists", "playlist"), ("Artists", "artist")];
 const SEARCH_CHIPS: [&str; 7] = ["All", "Songs", "Videos", "Albums", "Artists", "Playlists", "Podcasts"];
 
-/// The search chips on offer, as indices into `SEARCH_CHIPS` (the phone's list has the same order): "Music only" drops two.
+/// The search chips on offer, as indices into `SEARCH_CHIPS` (the phone's list has the same order): "Hide podcasts" drops one.
 pub(crate) fn search_kinds() -> Vec<usize> {
-    let music = crate::data::music_only();
-    (0..SEARCH_CHIPS.len()).filter(|&i| !(music && matches!(SEARCH_CHIPS[i], "Videos" | "Podcasts"))).collect()
+    let hide = crate::data::hide_podcasts();
+    (0..SEARCH_CHIPS.len()).filter(|&i| !(hide && SEARCH_CHIPS[i] == "Podcasts")).collect()
 }
 
 /// Adds the later pages' rows to the first page's, skipping repeats.

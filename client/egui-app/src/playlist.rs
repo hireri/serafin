@@ -604,7 +604,7 @@ impl App {
             if !lists.is_empty() {
                 items.push(crate::menu::Item::Divider);
             }
-            items.extend(lists.iter().enumerate().map(|(n, (id, title, _, sub, art))| crate::menu::Item::Pick { id: n, label: title, sub: sub.clone(), art: art.clone(), on: near.contains(&n) && has(ctx, id), dim: false }));
+            items.extend(lists.iter().enumerate().map(|(n, (id, title, _, sub, art))| crate::menu::Item::Pick { id: n, label: title, sub: sub.clone(), art: art.clone(), on: near.contains(&n) && has(ctx, id), dim: false, round: false }));
             if let Some((many, why, arts)) = &rest {
                 items.push(crate::menu::Item::Stack(many.clone(), why.clone(), arts.clone()));
             }

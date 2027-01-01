@@ -15,8 +15,8 @@ object YouTubeAuth {
         YouTube.visitorData = creds.visitorData?.takeIf { it.isNotBlank() && it != "null" }
             ?: YouTube.visitorData().getOrNull()
         YouTube.dataSyncId = creds.dataSyncId?.let {
-            // same normalisation as upstream App.kt
-            it.takeIf { v -> !v.contains("||") } ?: it.takeIf { v -> v.endsWith("||") }?.substringBefore("||") ?: it.substringAfter("||")
+            // `channel||account` for a secondary channel, `account||` for the main one.
+            it.substringBefore("||")
         }
     }
 }

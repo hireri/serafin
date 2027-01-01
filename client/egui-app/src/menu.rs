@@ -49,7 +49,7 @@ pub enum Item<'a> {
     /// An empty URL is a picture still being looked up.
     Rich(usize, &'a str, String, &'static str, Option<String>),
     /// A row with a picture and subtext, and a tick when chosen: (id, label, subtext, picture, checked).
-    Pick { id: usize, label: &'a str, sub: String, art: Option<String>, on: bool, dim: bool },
+    Pick { id: usize, label: &'a str, sub: String, art: Option<String>, on: bool, dim: bool, round: bool },
     /// Things that can't be picked now: how many and why, beside a fan of their covers.
     Stack(String, String, Vec<Option<String>>),
     /// A choice led by its logo (at a size), with a tick when chosen; one with an `off` can't be picked, and says why.
@@ -275,14 +275,14 @@ pub fn show_sized(ctx: &Context, t: &Theme, id: &'static str, open: &mut bool, a
                             x += 48.;
                         }
                     }
-                    Item::Pick { id, label, sub, art, on, dim } => {
+                    Item::Pick { id, label, sub, art, on, dim, round } => {
                         let r = Rect::from_min_size(pos2(x0, y), vec2(x1 - x0, 44.));
                         if hot(ui, k, r, false).clicked() && *open {
                             picked = Some(*id);
                         }
                         let c = pos2(r.min.x + 22., r.center().y);
                         match art {
-                            Some(u) => paint_slot(ui, Some(u.as_str()), Rect::from_center_size(c, vec2(32., 32.)), rad(6.), false),
+                            Some(u) => paint_slot(ui, Some(u.as_str()), Rect::from_center_size(c, vec2(32., 32.)), rad(if *round { 16. } else { 6. }), false),
                             None => icon(ui, icon!("pl"), c, 16., t.tm),
                         };
                         let (x, w) = (r.min.x + 46., r.width() - 52. - if *on { 24. } else { 0. });
