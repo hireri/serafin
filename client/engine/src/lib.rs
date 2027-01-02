@@ -22,6 +22,7 @@ pub mod server;
 pub mod settings;
 pub mod store;
 pub mod syncplay;
+pub mod wrapped;
 
 use serafin_sources::Held;
 use serafin_sources::{ItemKind, Track, Web};

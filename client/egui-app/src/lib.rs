@@ -83,6 +83,8 @@ mod viewer;
 #[cfg(feature = "video")]
 mod video;
 mod viz;
+mod wrapped;
+mod wrapped_cover;
 mod viz_gl;
 mod viz_pm;
 mod viz_thread;

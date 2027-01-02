@@ -344,6 +344,8 @@ pub struct App {
     pub lfm_buf: Option<[String; 2]>,
     /// The one-time setup, until it is done.
     pub(crate) setup: Option<crate::onboarding::Setup>,
+    /// The year in review, while it is open.
+    pub(crate) recap: crate::wrapped::Recap,
     /// Phone shell state (tab, search, player animation); unused on desktop.
     pub(crate) phone: crate::phone::State,
     /// Last YouTube song whose missing artist/album ids were filled from `song_info`.
@@ -395,11 +397,14 @@ pub(crate) struct Prefs {
     lyr_pick: std::collections::HashMap<String, String>,
     /// The current cover's tone, so the next start opens in its colours instead of changing to them.
     tone: Option<(f32, f32)>,
+    /// The last year whose Wrapped was seen to its end: it opens on the overview from then on.
+    wrapped_seen: i32,
+    wrapped_told: i32,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { onboarded: true, lib_open: true, player_open: true, lib_w: LIB_OPEN, player_w: PLAYER_W, lib_sort: LibSort::Recents, lib_view: LibView::List, view: PlayerView::Art, volume: if cfg!(any(target_os = "android", target_os = "ios")) { 1.0 } else { 0.7 }, opts: Opts::default(), recents: Vec::new(), pin_flipped: Vec::new(), lib_played: Vec::new(), pl_used: Vec::new(), shuffle: false, repeat: 0, guest: String::new(), me: Default::default(), party: None, queue: Vec::new(), queue_cur: 0, queue_from: None, played: Vec::new(), queue_pos: 0., lyr_pick: Default::default(), tone: None }
+        Prefs { onboarded: true, lib_open: true, player_open: true, lib_w: LIB_OPEN, player_w: PLAYER_W, lib_sort: LibSort::Recents, lib_view: LibView::List, view: PlayerView::Art, volume: if cfg!(any(target_os = "android", target_os = "ios")) { 1.0 } else { 0.7 }, opts: Opts::default(), recents: Vec::new(), pin_flipped: Vec::new(), lib_played: Vec::new(), pl_used: Vec::new(), shuffle: false, repeat: 0, guest: String::new(), me: Default::default(), party: None, queue: Vec::new(), queue_cur: 0, queue_from: None, played: Vec::new(), queue_pos: 0., lyr_pick: Default::default(), tone: None, wrapped_seen: 0, wrapped_told: 0 }
     }
 }
 
@@ -669,6 +674,7 @@ impl App {
             clip: Default::default(),
             lfm_buf: None,
             setup,
+            recap: crate::wrapped::Recap::new(prefs.wrapped_seen, prefs.wrapped_told),
             phone: Default::default(),
             filled_song: String::new(),
             #[cfg(target_os = "ios")]
@@ -1916,6 +1922,7 @@ impl App {
                 crate::notify::send_quiet("Sleep timer", &m);
             }
         }
+        self.wrapped_notice(ctx);
         let fade = self.fade();
         if fade < 1. || self.faded {
             self.pl.engine.set_volume(self.engine_volume() * fade);
@@ -2210,7 +2217,7 @@ impl App {
     pub(crate) fn prefs(&self) -> Prefs {
         let (queue, queue_cur) = if self.opts.restore_queue { self.pl.snapshot() } else { Default::default() };
         let played = if self.opts.restore_queue { self.pl.played_tracks() } else { Vec::new() };
-        Prefs { onboarded: !self.in_setup(), lib_open: self.lib_open || self.narrow.auto[0], player_open: self.player_open || self.narrow.auto[1], lib_w: self.lib_pref, player_w: self.player_pref, lib_sort: self.lib_sort, lib_view: self.lib_view, view: self.view, volume: self.devs.saved_volume.unwrap_or(self.volume), opts: self.opts.clone(), recents: self.recents.clone(), pin_flipped: self.pin_flipped.clone(), lib_played: self.lib_played.clone(), pl_used: self.pl_used.clone(), shuffle: self.opts.remember_modes && self.pl.shuffle, repeat: if self.opts.remember_modes { self.pl.repeat } else { 0 }, guest: self.guest.clone(), me: self.me.clone(), party: self.party.saved(), queue, queue_cur, queue_from: self.pl.from.clone(), played, queue_pos: self.pl.pos, lyr_pick: self.pl.lyr_pick.clone(), tone: self.art_tone.flatten() }
+        Prefs { onboarded: !self.in_setup(), lib_open: self.lib_open || self.narrow.auto[0], player_open: self.player_open || self.narrow.auto[1], lib_w: self.lib_pref, player_w: self.player_pref, lib_sort: self.lib_sort, lib_view: self.lib_view, view: self.view, volume: self.devs.saved_volume.unwrap_or(self.volume), opts: self.opts.clone(), recents: self.recents.clone(), pin_flipped: self.pin_flipped.clone(), lib_played: self.lib_played.clone(), pl_used: self.pl_used.clone(), shuffle: self.opts.remember_modes && self.pl.shuffle, repeat: if self.opts.remember_modes { self.pl.repeat } else { 0 }, guest: self.guest.clone(), me: self.me.clone(), party: self.party.saved(), queue, queue_cur, queue_from: self.pl.from.clone(), played, queue_pos: self.pl.pos, lyr_pick: self.pl.lyr_pick.clone(), tone: self.art_tone.flatten(), wrapped_seen: self.recap.seen, wrapped_told: self.recap.told }
     }
 }
 
@@ -2280,7 +2287,7 @@ impl eframe::App for App {
         #[cfg(feature = "testctl")]
         crate::testctl::poll(self, &ctx);
         self.follow_track(&ctx);
-        if !setup {
+        if !setup && self.recap.show.is_none() {
             self.palette_toggle(&ctx);
             self.keys(&ctx);
         }
@@ -2311,8 +2318,33 @@ impl eframe::App for App {
         }
         // Ahead of the phone branch, which returns early.
         self.link_tick(&ctx);
+        if self.wrapped_covers(&ctx) {
+            let mut full = full;
+            if crate::phone::is_phone() {
+                // The phone's own frame, which is not drawn, has the fingers and the back gesture.
+                crate::phone::begin(&ctx);
+                #[cfg(target_os = "android")]
+                crate::android::set_back(true);
+                #[cfg(any(target_os = "android", target_os = "ios"))]
+                crate::host::set_bars_hidden(true, true);
+                full = ui.max_rect();
+            }
+            self.wrapped(ui, full);
+            crate::toast::show(&ctx, &t, 0.);
+            crate::finish::snap_rounds(&ctx);
+            return crate::finish::window_alpha(&ctx);
+        }
+        // Opening or closing, Wrapped has the app showing around it, which stays where it is.
+        let under = self.recap.show.is_some();
+        if under {
+            ctx.input_mut(|i| i.smooth_scroll_delta = egui::Vec2::ZERO);
+        }
         if crate::phone::is_phone() {
+            let was = crate::phone::scroll::inert(&ctx);
+            crate::phone::scroll::set_inert(&ctx, was || under);
             self.phone_ui(ui, ui.max_rect());
+            crate::phone::scroll::set_inert(&ctx, was);
+            self.wrapped(ui, ui.max_rect());
             return crate::finish::snap_rounds(&ctx);
         }
         if self.setup.is_some() {
@@ -2469,6 +2501,7 @@ impl eframe::App for App {
         if im_t > 0. {
             self.immersive(ui, full, im_t);
         }
+        self.wrapped(ui, unbarred);
         if crate::glass::liquid_on() {
             crate::glass::new_layer(&ctx);
         }

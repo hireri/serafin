@@ -18,6 +18,9 @@ pub struct Entry {
     /// The device it was played on, when it came from another one.
     #[serde(default)]
     pub dev: Option<String>,
+    /// Heard in a listening party. Nothing about which one or with whom.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub party: bool,
 }
 
 pub struct PlayLog {
@@ -34,8 +37,8 @@ impl PlayLog {
         read(&self.file.held())
     }
 
-    pub fn add(&self, track: Track) -> Result<()> {
-        append(&self.file.held(), &[Entry { at: now_ms(), track, dev: None }])
+    pub fn add(&self, track: Track, party: bool) -> Result<()> {
+        append(&self.file.held(), &[Entry { at: now_ms(), track, dev: None, party }])
     }
 
     /// Removes the plays up to `before` (epoch ms); later ones stay.
@@ -81,9 +84,11 @@ pub fn dedup(plays: Vec<Entry>) -> Vec<Entry> {
     for e in plays {
         let k = dedup_key(&e);
         if let Some(&i) = index.get(&k) {
+            let party = out[i].party || e.party;
             if is_old_tag(&out[i]) && !is_old_tag(&e) {
                 out[i] = e;
             }
+            out[i].party = party;
         } else {
             index.insert(k, out.len());
             out.push(e);
@@ -122,7 +127,18 @@ mod tests {
 
     fn entry(at: u64, source: &str, raw: &str) -> Entry {
         let id = if source == "yt" { raw.into() } else { format!("{source}:{raw}") };
-        Entry { at, track: Track { id, source: source.into(), ..Default::default() }, dev: None }
+        Entry { at, track: Track { id, source: source.into(), ..Default::default() }, dev: None, party: false }
+    }
+
+    #[test]
+    fn the_party_flag_is_only_written_when_set_and_old_lines_still_load() {
+        let old = r#"{"at":1,"track":{"id":"a","title":"","artists":[],"source":"yt"}}"#;
+        let mut e: Entry = serde_json::from_str(&serde_json::to_string(&entry(1, "yt", "a")).unwrap()).unwrap();
+        assert!(!serde_json::to_string(&e).unwrap().contains("party"));
+        assert!(!serde_json::from_str::<Entry>(old).is_ok_and(|e| e.party));
+        assert!(serde_json::from_str::<Entry>(old).is_ok());
+        e.party = true;
+        assert!(serde_json::from_str::<Entry>(&serde_json::to_string(&e).unwrap()).unwrap().party);
     }
 
     #[test]

@@ -297,17 +297,58 @@ fn landing(ctx: &Context) -> Option<(f32, Rect)> {
     Some((dt as f32 * 1000., view))
 }
 
+fn part_id() -> Id {
+    Id::NULL.with("setup-part")
+}
+
+/// The page comes back into place from now on, as it does after setup.
+pub(crate) fn land(ctx: &Context, now: f64, view: Rect) {
+    ctx.data_mut(|d| {
+        d.remove::<(f64, Rect, Pos2)>(part_id());
+        if !reduced_motion() {
+            d.insert_temp(land_id(), (now, view));
+        }
+    });
+}
+
+/// The other way around: from now on everything on the page flies out past the viewer, what is nearest `from` first.
+pub(crate) fn part(ctx: &Context, now: f64, view: Rect, from: Pos2) {
+    ctx.data_mut(|d| {
+        d.remove::<(f64, Rect)>(land_id());
+        d.insert_temp(part_id(), (now, view, from));
+    });
+}
+
+/// Seconds since the page started to come apart, the view and the point it does so from.
+fn parting(ctx: &Context) -> Option<(f32, Rect, Pos2)> {
+    let (t0, view, from) = ctx.data(|d| d.get_temp::<(f64, Rect, Pos2)>(part_id()))?;
+    Some(((ctx.input(|i| i.time) - t0) as f32, view, from))
+}
+
+/// How far something `d` (0..1) away from that point has gone, `t` seconds in.
+fn parted(t: f32, d: f32) -> f32 {
+    bezier(0.5, 0., 0.6, 0.6, ((t - 0.1 - 0.16 * d) / 0.62).clamp(0., 1.))
+}
+
 /// Right after setup, brings what was painted on `ui` since `from` (an element at `r`) in from further out and larger, as
 /// icons do when a phone is unlocked. Does nothing at any other time.
 pub fn settle(ui: &Ui, from: egui::layers::ShapeIdx, r: Rect) {
-    let Some((ms, view)) = landing(ui.ctx()) else { return };
-    let (c, v) = (r.center(), r.center() - view.center());
-    let d = (vec2(v.x / (view.width() / 2.), v.y / (view.height() / 2.)).length() / 1.3).min(1.);
-    let k = landed(ms, d);
+    let far = |v: Vec2, view: Rect| (vec2(v.x / (view.width() / 2.), v.y / (view.height() / 2.)).length() / 1.3).min(1.);
+    let c = r.center();
+    let (v, k, out) = if let Some((t, view, from)) = parting(ui.ctx()) {
+        let v = c - from;
+        let gone = parted(t, far(v, view));
+        (v, 1. - gone, gone * 1.1)
+    } else if let Some((ms, view)) = landing(ui.ctx()) {
+        let v = c - view.center();
+        let k = landed(ms, far(v, view));
+        (v, k, (1. - bezier(0.17, 0.84, 0.24, 1., k)) * if crate::phone::is_phone() { 0.55 } else { 0.28 })
+    } else {
+        return;
+    };
     if k >= 1. {
         return;
     }
-    let out = (1. - bezier(0.17, 0.84, 0.24, 1., k)) * if crate::phone::is_phone() { 0.55 } else { 0.28 };
     let s = 1. + out;
     let tf = egui::emath::TSTransform::new(c.to_vec2() * (1. - s) + v * out, s);
     let (alpha, clip) = ((k / 0.3).min(1.), ui.clip_rect());
@@ -329,6 +370,9 @@ pub fn settle(ui: &Ui, from: egui::layers::ShapeIdx, r: Rect) {
 
 /// How far what frames the page still is from its place, 1 being out of sight: the phone's dock, the desktop's sidebar and bars.
 pub fn aside(ctx: &Context) -> f32 {
+    if let Some((t, ..)) = parting(ctx) {
+        return parted(t, 0.);
+    }
     landing(ctx).map_or(0., |(ms, _)| 1. - bezier(0.17, 0.84, 0.24, 1., ((ms - 110.) / 620.).clamp(0., 1.)))
 }
 

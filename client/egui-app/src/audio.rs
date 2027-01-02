@@ -1024,7 +1024,7 @@ fn best_config(dev: cpal::Device) -> Option<(cpal::Device, SupportedStreamConfig
 }
 
 /// The device called `name`, or the default one when `name` is empty or no longer exists.
-fn output_device(name: &str) -> Option<(cpal::Device, SupportedStreamConfig)> {
+pub(crate) fn output_device(name: &str) -> Option<(cpal::Device, SupportedStreamConfig)> {
     let host = cpal::default_host();
     let named = || host.output_devices().ok()?.find(|d| listed(d).is_some_and(|n| n == name));
     let dev = Some(name).filter(|n| !n.is_empty()).and_then(|_| named()).or_else(|| host.default_output_device())?;

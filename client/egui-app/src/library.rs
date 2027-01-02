@@ -84,7 +84,12 @@ impl LibItem {
     }
 }
 
-/// "Recents": what was last played comes first. The rest takes turns across kinds and sources,
+/// The id in an entry of `App::lib_played`. A `+` in front says that it was added, not played yet.
+fn bare(entry: &str) -> &str {
+    entry.strip_prefix('+').unwrap_or(entry)
+}
+
+/// "Recents": what was last played or added comes first. The rest takes turns across kinds and sources,
 /// each keeping the order its provider sent, so no kind or source sits in a block.
 fn sort_recents(order: &mut [usize], items: &[LibItem], used: &[String]) {
     let mut seen = std::collections::HashMap::new();
@@ -96,7 +101,7 @@ fn sort_recents(order: &mut [usize], items: &[LibItem], used: &[String]) {
             *n
         })
         .collect();
-    order.sort_by_cached_key(|&i| (used.iter().position(|u| *u == items[i].id).unwrap_or(usize::MAX), turn[i]));
+    order.sort_by_cached_key(|&i| (used.iter().position(|u| bare(u) == items[i].id).unwrap_or(usize::MAX), turn[i]));
 }
 
 impl App {
@@ -104,8 +109,12 @@ impl App {
         if crate::data::is_radio(id) {
             return;
         }
-        self.lib_played.retain(|u| u != id);
-        self.lib_played.insert(0, id.to_string());
+        self.lib_recent(id, id.to_string());
+    }
+
+    fn lib_recent(&mut self, id: &str, entry: String) {
+        self.lib_played.retain(|u| bare(u) != id);
+        self.lib_played.insert(0, entry);
         self.lib_played.truncate(200);
     }
 
@@ -134,6 +143,9 @@ impl App {
             None => {}
         }
         d.load_library(ctx);
+        for id in std::mem::take(&mut *d.added.lock().unwrap()) {
+            self.lib_recent(&id, format!("+{id}"));
+        }
         match &*d.library.lock() {
             State::Ready(v) if !self.lib_loaded || self.lib_rev != d.lib_rev.load(std::sync::atomic::Ordering::Relaxed) => {
                 self.lib_items = v.iter().map(|(k, i)| LibItem::from_item(*k, i.clone())).collect();
@@ -591,7 +603,7 @@ mod tests {
         let it = |id: &str, kind, source: &str| LibItem { id: id.into(), thumb: None, title: id.into(), sub: String::new(), by: String::new(), kind, editable: false, off: None, source: Some(source.into()) };
         let items = [it("p1", 1, "yt"), it("p2", 1, "yt"), it("p3", 1, "sp"), it("a1", 2, "yt"), it("r1", 3, "yt")];
         let mut order: Vec<usize> = (0..items.len()).collect();
-        sort_recents(&mut order, &items, &["r1".into(), "p2".into()]);
+        sort_recents(&mut order, &items, &["+r1".into(), "p2".into()]);
         assert_eq!(order, [4, 1, 0, 2, 3]);
     }
 }

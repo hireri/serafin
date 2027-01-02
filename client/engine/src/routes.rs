@@ -198,6 +198,16 @@ impl Engine {
                 let id = self.own.create(title(body)?, body["description"].as_str().unwrap_or_default(), &tracks)?;
                 Ok(json!({ "id": id, "added": tracks.len() }))
             }
+            ("GET", ["music", "wrapped"]) => out(self.wrapped()?.into_iter().map(|l| l.0).collect::<Vec<_>>()),
+            (_, ["music", "playlist", id, rest @ ..]) if crate::wrapped::is(id) => {
+                if method != "GET" || !rest.is_empty() {
+                    return Err("This playlist is made by Serafin and can't be changed".into());
+                }
+                let (item, tracks) = self.wrapped()?.into_iter().find(|l| l.0.id == *id).ok_or("This playlist isn't there anymore")?;
+                // The page counts its songs itself.
+                out(Page { item: Item { subtitle: None, ..item }, tracks: self.matched(tracks), ..Default::default() })
+            }
+            ("GET", ["music", "radio", id]) if crate::wrapped::is(id) => out(self.blend(self.wrapped()?.into_iter().find(|l| l.0.id == *id).map(|l| l.1).unwrap_or_default())),
             ("GET", ["music", "playlist", id]) if Own::id(id) == Some(own::LIKED) => out(self.liked_page()?),
             (_, ["music", "playlist", id, rest @ ..]) if Own::id(id).is_some() => {
                 let id = Own::id(id).unwrap_or_default();
@@ -317,10 +327,7 @@ impl Engine {
             }
 
             ("GET", ["history", "plays"]) => {
-                let known: Vec<_> = self.registry.configs()?.into_iter().map(|c| (c.id, c.kind)).collect();
-                let mut plays = self.plays.all();
-                plays.iter_mut().for_each(|p| ns::adopt(&mut p.track, &known));
-                out(crate::playlog::dedup(plays))
+                out(self.logged_plays()?)
             }
             ("POST", ["history", "plays"]) => {
                 let mut track: Track = read(body)?;
@@ -328,7 +335,7 @@ impl Engine {
                     track.source = "yt".into();
                 }
                 if settings::report_history(&self.store.prefs()) {
-                    self.plays.add(track)?;
+                    self.plays.add(track, q("party") == "true")?;
                 }
                 NONE
             }

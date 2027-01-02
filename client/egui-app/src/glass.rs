@@ -1223,6 +1223,19 @@ unsafe fn capture(_: &mut Gl, gl: &glow::Context, _: glow::Texture, [x0, y0, x1,
     gl.copy_tex_sub_image_2d(glow::TEXTURE_2D, 0, x0, y0, x0, y0, x1 - x0, y1 - y0);
 }
 
+/// Copies each box `[x, y, w, h]` of what is drawn so far to its place in `tex`, which is bound. `fbo` is one of the caller's.
+pub(crate) unsafe fn copy_boxes(gl: &glow::Context, fbo: Option<glow::Framebuffer>, tex: glow::Texture, boxes: &[([i32; 4], [i32; 2])]) {
+    #[cfg(target_os = "ios")]
+    blit_screen(gl, fbo, tex, boxes);
+    #[cfg(not(target_os = "ios"))]
+    {
+        let _ = (fbo, tex);
+        for &([x, y, w, h], [tx, ty]) in boxes {
+            gl.copy_tex_sub_image_2d(glow::TEXTURE_2D, 0, tx, ty, x, y, w, h);
+        }
+    }
+}
+
 /// The same pixels by a blit: `glCopyTexSubImage2D` held the CPU for some 6 ms each time on an A13.
 #[cfg(target_os = "ios")]
 unsafe fn capture(st: &mut Gl, gl: &glow::Context, tex: glow::Texture, [x0, y0, x1, y1]: [i32; 4]) {

@@ -404,7 +404,11 @@ impl App {
                 let id = self.sel.clone().unwrap().1;
                 self.library_tracks_page(ui, card, &id);
             }
-            Route::History => self.stats_page(ui, card),
+            Route::History => {
+                let from = crate::gfx::mark(ui);
+                self.stats_page(ui, card);
+                crate::onboarding::settle(ui, from, card);
+            }
             Route::Downloads => self.offline_page(ui, card),
             Route::Local => self.local_page(ui, card),
             r => self.plain(ui, card, r),

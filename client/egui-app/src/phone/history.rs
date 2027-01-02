@@ -63,8 +63,9 @@ impl App {
             if log.0.is_empty() {
                 return note(ui, "Nothing here yet. A song is logged once it has played for 30 seconds, from any source (not during a private session).");
             }
-            // Range pills
             ui.add_space(16.);
+            self.wrapped_banner(ui, l, iw, false);
+            // Range pills
             let (_, cr) = ui.allocate_space(vec2(w, CHIP_H));
             let labels: Vec<&str> = Range::ALL.iter().map(|r| r.label()).collect();
             let rcur = Range::ALL.iter().position(|r| *r == range).unwrap_or(0);

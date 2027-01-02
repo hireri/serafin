@@ -8,6 +8,8 @@ use std::sync::Mutex;
 
 /// Stands in for the system's back gesture.
 pub static PEEK: Mutex<Option<f32>> = Mutex::new(None);
+/// Where `film` puts its frames, how many it has, and how many it wants.
+static FILM: Mutex<(String, u32, u32)> = Mutex::new((String::new(), 0, 0));
 static EVENTS: Mutex<std::collections::VecDeque<eframe::egui::Event>> = Mutex::new(std::collections::VecDeque::new());
 
 /// Slow motion: how much slower, the real time of the last frame, and the time shown then.
@@ -58,6 +60,17 @@ pub fn poll(app: &mut App, ctx: &Context) {
     // Keeps frames coming while the window is hidden or idle.
     app.pl.test_loaded();
     ctx.request_repaint_after(std::time::Duration::from_millis(50));
+    let mut film = FILM.lock().unwrap();
+    if film.1 < film.2 {
+        film.1 += 1;
+        let path = format!("{}/{:03}-{}.rgba", film.0, film.1, "raw");
+        ctx.request_repaint();
+        ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Screenshot(eframe::egui::ScreenshotCallback::new(move |img| {
+            let px: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
+            let _ = std::fs::write(&path, px);
+        })));
+    }
+    drop(film);
     while let Ok(line) = rx.try_recv() {
         let mut w = line.split_whitespace();
         let out = match (w.next(), w.next()) {
@@ -287,6 +300,13 @@ pub fn poll(app: &mut App, ctx: &Context) {
             (Some("palette"), _) => {
                 app.setup = None;
                 app.open_palette(ctx, crate::palette::Mode::Command);
+                "ok".into()
+            }
+            // `wrapped open` from the banner's place, `wrapped 5` to that page at once, `wrapped close`.
+            (Some("wrapped"), Some(what)) => app.wrapped_test(ctx, what),
+            // `film dir n`: every one of the next n frames, to catch what shows for one only.
+            (Some("film"), Some(dir)) => {
+                *FILM.lock().unwrap() = (dir.to_string(), 0, w.next().and_then(|n| n.parse().ok()).unwrap_or(30));
                 "ok".into()
             }
             (Some("png"), Some(path)) => {

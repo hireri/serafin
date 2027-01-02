@@ -833,6 +833,42 @@ fn load_radio(seed: Option<RadioSeed>, page: &str, old: &[Track]) -> Result<Deta
     Ok(Detail { item, tracks, ..Default::default() })
 }
 
+/// Blocking: the picture files at `urls`, all at once.
+fn pictures(urls: &[String]) -> Vec<Option<Vec<u8>>> {
+    std::thread::scope(|s| {
+        let hs: Vec<_> = urls.iter().map(|u| s.spawn(move || match u.strip_prefix("file://") {
+            Some(p) => std::fs::read(p).ok(),
+            None => crate::covers::fetch(u).ok(),
+        })).collect();
+        hs.into_iter().map(|h| h.join().ok().flatten()).collect()
+    })
+}
+
+/// Blocking: gives Wrapped's playlists covers made of their own songs', each led by one that no cover before it has.
+fn wrapped_covers(lists: &mut [Item]) {
+    let mut led: Vec<String> = vec![];
+    for i in lists {
+        let Some(need) = crate::wrapped_cover::needs(&i.id) else { continue };
+        let Ok(d) = backend::get::<Detail>(&format!("/music/playlist/{}", backend::enc(&i.id))) else { continue };
+        let mut urls: Vec<String> = vec![];
+        for u in d.tracks.iter().filter_map(|t| t.thumbnail.as_deref()) {
+            let u = crate::gfx::sized_url(u, 544);
+            if !urls.contains(&u) {
+                urls.push(u);
+            }
+        }
+        if need < 4 {
+            // Stable: the rest keep their order behind the new ones.
+            urls.sort_by_key(|u| led.contains(u));
+        }
+        urls.truncate(need);
+        if need < 4 {
+            led.extend(urls.iter().cloned());
+        }
+        i.thumbnail = crate::wrapped_cover::url(&i.id, &urls, pictures);
+    }
+}
+
 /// Blocking: draws and stores a cover from the first three different pictures, the seed's ahead of the songs'. With no songs yet it
 /// is the first cover: the seed's picture in front of sleeves that are still loading.
 fn radio_cover_url(seed: Option<&str>, tracks: &[Track], page: &str) -> Option<String> {
@@ -846,13 +882,7 @@ fn radio_cover_url(seed: Option<&str>, tracks: &[Track], page: &str) -> Option<S
             break;
         }
     }
-    let covers: Vec<Vec<u8>> = std::thread::scope(|s| {
-        let hs: Vec<_> = urls.iter().map(|u| s.spawn(move || match u.strip_prefix("file://") {
-            Some(p) => std::fs::read(p).ok(),
-            None => crate::covers::fetch(u).ok(),
-        })).collect();
-        hs.into_iter().filter_map(|h| h.join().ok().flatten()).collect()
-    });
+    let covers: Vec<Vec<u8>> = pictures(&urls).into_iter().flatten().collect();
     if tracks.is_empty() && covers.is_empty() {
         return None;
     }
@@ -1060,7 +1090,7 @@ impl Written {
 /// A fetched page of playlist `id` with its recent writes on it; a playlist made here has one before the service does.
 fn settle_page(writes: &Writes, id: &str, got: Result<Detail, String>) -> Result<Detail, String> {
     // Serafin's own never lag, and another device may have changed them since. That one's files can't be played here.
-    if is_own(id) {
+    if is_own(id) || id.starts_with("wrapped:") {
         return got.map(|mut d| {
             d.tracks.iter_mut().filter(|t| t.source == crate::local::SOURCE).for_each(|t| t.unavailable = !std::path::Path::new(&t.id).is_file());
             d
@@ -1249,6 +1279,8 @@ pub struct Play {
     /// Epoch milliseconds.
     pub at: i64,
     pub track: Track,
+    /// Heard in a listening party.
+    pub party: bool,
 }
 
 /// Every logged play, oldest first.
@@ -1301,36 +1333,13 @@ pub struct Bar {
     pub plays: usize,
 }
 
-/// Lowercased letters and digits of `s`, without credits and edition tags in brackets or after a dash, so the same song
-/// matches across sources ("Song (feat. X)" on YouTube, "Song - Remastered 2011" on Spotify).
 fn plain(s: &str) -> String {
-    const TAGS: [&str; 12] = ["feat", "ft.", "with ", "prod", "remaster", "version", "edit", "official", "video", "audio", "lyric", "mv"];
-    let lower = s.to_lowercase();
-    let mut out = String::new();
-    let mut rest = lower.as_str();
-    while let Some(i) = rest.find(['(', '[', '（', '【']) {
-        out.push_str(&rest[..i]);
-        let close = rest[i..].find([')', ']', '）', '】']).map_or(rest.len(), |j| i + j + rest[i + j..].chars().next().map_or(1, char::len_utf8));
-        let inner = &rest[i..close];
-        if !TAGS.iter().any(|t| inner.contains(t)) {
-            out.push_str(inner);
-        }
-        rest = &rest[close..];
-    }
-    out.push_str(rest);
-    if let Some(i) = out.find(" - ").filter(|&i| TAGS.iter().any(|t| out[i..].contains(t))) {
-        out.truncate(i);
-    }
-    out.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
+    serafin_engine::wrapped::plain(s)
 }
 
-/// The same song from any source: first artist and title, made plain. Falls back to the id when the title is empty.
+/// The same song from any source, see [`serafin_engine::wrapped::song_key`].
 pub fn song_key(t: &Track) -> String {
-    let title = plain(&t.title);
-    if title.is_empty() {
-        return t.id.clone();
-    }
-    format!("{}\u{0}{title}", t.artists.first().map_or(String::new(), |a| plain(a)))
+    serafin_engine::wrapped::song_key(&t.id, &t.title, t.artists.first().map(String::as_str))
 }
 
 /// What the History & stats page shows for one range and source filter.
@@ -1652,6 +1661,10 @@ pub struct Data {
     radio_covers: Arc<RadioCovers>,
     /// The radio page being saved.
     saving_radio: Mutex<Option<String>>,
+    /// Wrapped's playlists on their way into the library.
+    claiming: Mutex<HashSet<String>>,
+    /// What came into the library since the app last looked, oldest first.
+    pub(crate) added: Mutex<Vec<String>>,
     /// A radio that was just saved: its page id and the new playlist's, for the app to move over to.
     pub saved_radio: Mutex<Option<(String, String)>>,
 }
@@ -1694,6 +1707,8 @@ impl Data {
             refreshing_radios: Default::default(),
             radio_covers: Default::default(),
             saving_radio: Default::default(),
+            claiming: Default::default(),
+            added: Default::default(),
             saved_radio: Default::default(),
         }
     }
@@ -1857,6 +1872,60 @@ impl Data {
             ctx.request_repaint();
             me.refresh_library();
             me.refresh_detail("playlist", &new);
+            ctx.request_repaint();
+        });
+    }
+
+    /// Wrapped's playlists of `year`, once they are worked out.
+    pub(crate) fn wrapped_lists(&self, ctx: &Context, year: i32) -> Arc<std::sync::OnceLock<Vec<Item>>> {
+        let (slot, ctx) = (Arc::new(std::sync::OnceLock::new()), ctx.clone());
+        let to = slot.clone();
+        std::thread::spawn(move || {
+            let mut lists = backend::get::<Vec<Item>>("/music/wrapped").unwrap_or_else(|e| {
+                eprintln!("wrapped playlists: {e}");
+                vec![]
+            });
+            lists.retain(|i| i.id.ends_with(&format!(":{year}")));
+            wrapped_covers(&mut lists);
+            let _ = to.set(lists);
+            ctx.request_repaint();
+        });
+        slot
+    }
+
+    /// Whether Wrapped's playlist is being kept right now, and whether it is in the library already. By its name, so that
+    /// this holds on every device, and no longer once the playlist is deleted.
+    pub(crate) fn claimed(&self, item: &Item) -> (bool, bool) {
+        let kept = matches!(&*self.library.lock(), State::Ready(l) if l.iter().any(|(k, i)| *k == 1 && i.source.as_deref() == Some(SERAFIN) && i.title == item.title));
+        (self.claiming.lock().unwrap().contains(&item.id), kept)
+    }
+
+    /// Keeps one of Wrapped's playlists as an ordinary one in the library, with its cover.
+    pub(crate) fn claim(self: &Arc<Self>, ctx: &Context, item: &Item) {
+        if self.claimed(item).1 || !self.claiming.lock().unwrap().insert(item.id.clone()) {
+            return;
+        }
+        let (me, ctx, item) = (self.clone(), ctx.clone(), item.clone());
+        std::thread::spawn(move || {
+            let about = "From Serafin Wrapped";
+            let made = backend::get::<Detail>(&format!("/music/playlist/{}", backend::enc(&item.id))).map(Detail::clean).and_then(|d| Ok((create_on(SERAFIN, &item.title, Some(about), &d.tracks)?.0, d.tracks)));
+            match made {
+                Ok((new, tracks)) => {
+                    let cover = item.thumbnail.as_deref().and_then(|u| {
+                        let sent = std::fs::read(u.strip_prefix("file://")?).map_err(|e| e.to_string()).and_then(|b| backend::set_image("playlist", &new, "image/jpeg", &b)).is_ok();
+                        if sent { Some(u.to_string()) } else { crate::radio_cover::keep(u, &new).ok() }
+                    });
+                    me.created(new_item(SERAFIN, new.clone(), item.title.clone(), cover), Some(about.into()), tracks);
+                    crate::sync::lists_changed();
+                    me.claiming.lock().unwrap().remove(&item.id);
+                    ctx.request_repaint();
+                    me.refresh_library();
+                }
+                Err(e) => {
+                    me.claiming.lock().unwrap().remove(&item.id);
+                    crate::toast::error(format!("Couldn't keep “{}”: {e}", item.title));
+                }
+            }
             ctx.request_repaint();
         });
     }
@@ -2533,6 +2602,7 @@ impl Data {
             let v = Arc::make_mut(v);
             v.retain(|(k, i)| !(*k == n && i.id == item.id));
             if on {
+                self.added.lock().unwrap().push(item.id.clone());
                 v.insert(0, (n, item));
             }
             self.lib_rev.fetch_add(1, Ordering::Relaxed);
@@ -2817,7 +2887,7 @@ mod like_tests {
 
     #[test]
     fn one_artists_plays_count_across_sources_and_rank_among_the_rest() {
-        let play = |at, id: &str, title: &str, artist: &str, source: &str| Play { at, track: Track { id: id.into(), title: title.into(), artists: vec![artist.into()], source: source.into(), duration_sec: Some(1800), ..Default::default() } };
+        let play = |at, id: &str, title: &str, artist: &str, source: &str| Play { at, party: false, track: Track { id: id.into(), title: title.into(), artists: vec![artist.into()], source: source.into(), duration_sec: Some(1800), ..Default::default() } };
         let log = Log::load(vec![
             play(5, "b", "Paper", "Kiko", "yt"),
             play(4, "x", "Glass", "Aurora", "spotify"),
@@ -2969,7 +3039,7 @@ mod log_tests {
     fn stats_scope_by_range_and_source() {
         let day = 86_400_000;
         let now = chrono::Local::now().timestamp_millis();
-        let play = |id: &str, src: &str, ago: i64| Play { at: now - ago * day, track: Track { id: id.into(), title: id.into(), artists: vec!["A".into()], duration_sec: Some(60), source: src.into(), ..Default::default() } };
+        let play = |id: &str, src: &str, ago: i64| Play { party: false, at: now - ago * day, track: Track { id: id.into(), title: id.into(), artists: vec!["A".into()], duration_sec: Some(60), source: src.into(), ..Default::default() } };
         let log = Log(vec![play("old", "yt", 400), play("a", "yt", 3), play("a", "jf", 2), play("b", "jf", 0)]);
         let all = log.stats(Range::All, None);
         assert_eq!((all.plays, all.songs, all.secs), (4, 3, 240));
@@ -2982,7 +3052,7 @@ mod log_tests {
     #[test]
     fn same_song_on_two_sources_counts_once() {
         let now = chrono::Local::now().timestamp_millis();
-        let play = |id: &str, title: &str, artist: &str, src: &str| Play { at: now - 3_600_000, track: Track { id: id.into(), title: title.into(), artists: vec![artist.into()], source: src.into(), ..Default::default() } };
+        let play = |id: &str, title: &str, artist: &str, src: &str| Play { party: false, at: now - 3_600_000, track: Track { id: id.into(), title: title.into(), artists: vec![artist.into()], source: src.into(), ..Default::default() } };
         let log = Log(vec![
             play("yt1", "Dash of Miku (feat. Hatsune Miku)", "ilyeucli", "yt"),
             play("sp1", "Dash of Miku", "Ilyeucli", "spotify"),

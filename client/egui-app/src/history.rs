@@ -49,6 +49,8 @@ pub struct History {
     last: Option<Instant>,
     /// Listening carried over from the device this song moved from, applied when the song starts here.
     seed: Option<(String, f32, bool)>,
+    /// The player is in a listening party, so a play logged now says so.
+    pub party: bool,
 }
 
 /// The id a play of `s` is tracked and logged under.
@@ -127,8 +129,9 @@ impl History {
 
     fn log(&self) {
         let t = self.track.clone();
+        let path = if self.party { "/history/plays?party=true" } else { "/history/plays" };
         std::thread::spawn(move || {
-            match backend::send_json_ok("POST", "/history/plays", &t) {
+            match backend::send_json_ok("POST", path, &t) {
                 Ok(()) => {
                     mark_logged();
                     crate::sync::poke();

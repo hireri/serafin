@@ -333,7 +333,7 @@ mod tests {
     /// whose change restarts the Android app; and `keep_search`, which clears the recent searches when it goes off.
     const LOCAL: &[&str] = &[
         "compact", "spotify_direct", "spotify_connect", "video_h", "pip", "discord", "notify_requests", "notify_people", "notify_ended",
-        "notify_background", "cache_mb", "cache_audio", "local_dirs", "local_seeded", "shuffle_local", "independent_volume", "font",
+        "notify_background", "notify_events", "cache_mb", "cache_audio", "local_dirs", "local_seeded", "shuffle_local", "independent_volume", "font",
         "lyrics_size", "reduce_motion", "custom_titlebar", "close_tray", "start_minimized", "autostart", "keep_search", "ui_scale",
         "opacity", "scroll_speed", "eq", "eq_tone", "eq_mode", "sleep_log", "sleep_told", "image_cache", "auto_update", "output",
         "logo", "viz_fps", "immersive_window", "liquid_glass", "glass_tint", "glass_blur", "glass_bend", "player_glass_buttons", "often", "theme_file",

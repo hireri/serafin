@@ -20,6 +20,7 @@ tungstenite = { version = "0.30", default-features = false, features = ["handsha
 unicode-normalization = "0.1"
 iana-time-zone = "0.1"
 sys-locale = "0.3"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 
 # The iPhone reads Japanese with the system's own tokenizer, which spares it the 47 MB dictionary.
 [target.'cfg(not(target_os = "ios"))'.dependencies]

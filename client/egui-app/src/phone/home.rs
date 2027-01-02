@@ -576,6 +576,9 @@ impl App {
             let (from, y) = (mark(ui), ui.cursor().min.y);
             self.phone_home_head(ui, rect, user.as_ref());
             crate::onboarding::settle(ui, from, Rect::from_x_y_ranges(rect.x_range(), y..=ui.cursor().min.y));
+            if self.home_chip == 0 {
+                self.wrapped_banner(ui, rect.min.x + PAD, rect.width() - 2. * PAD, true);
+            }
             match &g {
                 State::Failed(e) => {
                     let (_, r) = ui.allocate_space(vec2(rect.width(), 60.));
@@ -679,7 +682,11 @@ impl App {
         }
         match self.route {
             Route::Home => self.phone_home(ui, rect),
-            Route::History => self.phone_history(ui, rect),
+            Route::History => {
+                let from = mark(ui);
+                self.phone_history(ui, rect);
+                crate::onboarding::settle(ui, from, rect);
+            }
             Route::Shelf => self.phone_shelf(ui, rect),
             Route::Album | Route::Artist if self.sel.is_some() => {
                 let (kind, id) = self.sel.clone().unwrap();

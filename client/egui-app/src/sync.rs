@@ -137,6 +137,8 @@ pub(crate) struct Play {
     track: serde_json::Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     dev: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    party: bool,
 }
 
 /// What a device tells the others about itself.
@@ -1389,7 +1391,7 @@ mod tests {
     }
 
     fn play(at: i64, dev: Option<&str>) -> Play {
-        Play { at, track: serde_json::json!({"id": at.to_string()}), dev: dev.map(Into::into) }
+        Play { at, track: serde_json::json!({"id": at.to_string()}), dev: dev.map(Into::into), party: false }
     }
 
     #[test]

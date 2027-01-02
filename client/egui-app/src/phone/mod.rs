@@ -122,6 +122,24 @@ fn has_detail_header(searching: bool, route: crate::app::Route, has_sel: bool) -
     !searching && matches!(route, crate::app::Route::Album | crate::app::Route::Artist) && has_sel
 }
 
+/// Reads the fingers and the system's back gesture for this frame: how far it is while held, and whether one just completed.
+pub(crate) fn begin(ctx: &egui::Context) -> (Option<f32>, bool) {
+    scroll::begin_frame(ctx);
+    // The system's back gesture (Android 14+): how far it is while the finger is down, and whether one just completed.
+    #[cfg(target_os = "android")]
+    let (system, invoked) = crate::android::back_gesture();
+    #[cfg(not(target_os = "android"))]
+    let (system, invoked) = (None::<f32>, false);
+    if invoked {
+        let e = egui::Event::Key { key: egui::Key::BrowserBack, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+        ctx.input_mut(|i| i.events.push(e));
+    }
+    #[cfg(feature = "testctl")]
+    let system = crate::testctl::PEEK.lock().unwrap().or(system);
+    scroll::set_peek(ctx, system.unwrap_or(0.));
+    (system, invoked)
+}
+
 impl App {
     /// The whole phone screen. `window` is the whole window rect, system bars included.
     pub(crate) fn phone_ui(&mut self, ui: &mut egui::Ui, window: Rect) {
@@ -173,26 +191,15 @@ impl App {
                 return self.cinema_picture(ui, window);
             }
         }
-        scroll::begin_frame(&ctx);
-        // The system's back gesture (Android 14+): how far it is while the finger is down, and whether one just completed.
-        #[cfg(target_os = "android")]
-        let (system, invoked) = crate::android::back_gesture();
-        #[cfg(not(target_os = "android"))]
-        let (system, invoked) = (None::<f32>, false);
-        if invoked {
-            let e = egui::Event::Key { key: egui::Key::BrowserBack, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
-            ctx.input_mut(|i| i.events.push(e));
-        }
-        #[cfg(feature = "testctl")]
-        let system = crate::testctl::PEEK.lock().unwrap().or(system);
-        scroll::set_peek(&ctx, system.unwrap_or(0.));
+        let (system, invoked) = begin(&ctx);
         self.phone_back_peek(&ctx, system, invoked);
         let swipe = self.phone_back_swipe(&ctx, full, system);
         #[cfg(any(target_os = "android", target_os = "ios"))]
         {
             let player = self.phone.anim.e() > 0.5;
             let (bare, video) = (layout::fullscreen(full), self.phone.cinema.on);
-            crate::host::set_bars_hidden(video || bare && player, video || bare);
+            let wrapped = self.wrapped_bare();
+            crate::host::set_bars_hidden(video || wrapped || bare && player, video || wrapped || bare);
             // The page's own picture runs up behind the status bar, unless it is framed; an artist's banner never is.
             let picture = has_detail_header(self.phone.dock.searching, self.route, self.sel.is_some())
                 && (self.opts.cover_style != 1 || self.route == crate::app::Route::Artist)
@@ -241,7 +248,7 @@ impl App {
         self.phone_back(&ctx);
         // With nothing left to close the system gets the gesture, and shows its own back-to-home preview.
         #[cfg(target_os = "android")]
-        crate::android::set_back(!self.back.is_empty() || self.route == crate::app::Route::Settings || self.phone.dock.searching || self.phone.anim.p.to > 0.5 || scroll::modal(&ctx));
+        crate::android::set_back(self.recap.show.is_some() || !self.back.is_empty() || self.route == crate::app::Route::Settings || self.phone.dock.searching || self.phone.anim.p.to > 0.5 || scroll::modal(&ctx));
 
         // Page area: below the status bar, down to the screen's edge (pages leave room for the dock themselves).
         let top = full.min.y + m.top;
@@ -597,7 +604,7 @@ impl App {
     /// Android back / Esc: closes a sheet or dialog, then search, the player, then goes back a page.
     fn phone_back(&mut self, ctx: &egui::Context) {
         use egui::{Key, Modifiers};
-        if !ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::BrowserBack)) {
+        if self.recap.show.is_some() || !ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::BrowserBack)) {
             return;
         }
         // Sheets, menus and dialogs are drawn after this and all close on Escape, so hand them the press.

@@ -815,7 +815,7 @@ impl App {
             self.sync_library(ctx);
         }
         // The last list played from, but only if this song is on it: songs are also played from search and shelves.
-        let list = self.lib_played.first().and_then(|id| self.lib_items.iter().find(|i| i.id == *id && i.kind < 3 && i.off.is_none())).map(|i| (i.item(), i.endpoint()));
+        let list = self.lib_played.iter().find(|u| !u.starts_with('+')).and_then(|id| self.lib_items.iter().find(|i| i.id == *id && i.kind < 3 && i.off.is_none())).map(|i| (i.item(), i.endpoint()));
         if let Some((it, kind)) = list {
             if let Some(d) = self.data.detail(ctx, kind, &it.id).ready().filter(|d| d.tracks.iter().any(|t| t.id == song.id)) {
                 let thumbnail = d.item.thumbnail.clone().or(it.thumbnail);
@@ -978,6 +978,9 @@ impl App {
             let from = crate::gfx::mark(ui);
             self.home_head(ui, card, hr.min.y, user);
             crate::onboarding::settle(ui, from, Rect::from_min_size(pos2(card.min.x + page_x(), hr.min.y), vec2(300., hr.height())));
+            if kind.is_empty() {
+                self.wrapped_banner(ui, l + 8., w - 16., true);
+            }
             if let Some(s) = quick {
                 self.home_top(ui, (l, w, area.width()), lead, &s.items);
             }

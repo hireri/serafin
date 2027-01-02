@@ -56,7 +56,7 @@ fn blobs(turned: bool) -> RgbImage {
 }
 
 /// YouTube's 4:3 video stills are 16:9 pictures with black bars above and below.
-fn unbarred(img: RgbImage) -> RgbImage {
+pub(crate) fn unbarred(img: RgbImage) -> RgbImage {
     let (w, h) = img.dimensions();
     let inner = w * 9 / 16;
     // Two rows more off each side: compression smears the bar's edge.
@@ -77,7 +77,7 @@ pub fn shrunk(bytes: &[u8]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-fn square(img: &RgbImage, side: u32) -> RgbImage {
+pub(crate) fn square(img: &RgbImage, side: u32) -> RgbImage {
     let edge = img.width().min(img.height());
     let crop = image::imageops::crop_imm(img, (img.width() - edge) / 2, (img.height() - edge) / 2, edge, edge);
     image::imageops::resize(&*crop, side, side, FilterType::Lanczos3)

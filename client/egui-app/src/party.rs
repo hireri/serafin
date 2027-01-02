@@ -1138,6 +1138,7 @@ impl App {
             }
         }
         self.pl.in_party = self.party.in_room();
+        self.history.party = self.pl.in_party;
         if self.party.room.is_none() {
             (self.pl.party_failed, self.pl.party_matching) = (None, None);
             return;

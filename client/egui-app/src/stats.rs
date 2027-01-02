@@ -224,6 +224,7 @@ impl App {
             let full = area.width();
             let p = ui.painter().clone();
             ui.add_space(8.);
+            self.wrapped_banner(ui, l, w, false);
 
             // Source chips: each names its plays in range, so the filter doubles as a summary. They wrap when they don't fit.
             let order = self.sources.names();

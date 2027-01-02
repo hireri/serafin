@@ -138,6 +138,7 @@ const ICONS: &[(&str, &[u8])] = &[
     ("bytes://icons/star.svg", include_bytes!("../assets/icons/star.svg")),
     ("bytes://icons/starf.svg", include_bytes!("../assets/icons/starf.svg")),
     ("bytes://icons/vhi.svg", include_bytes!("../assets/icons/vhi.svg")),
+    ("bytes://icons/vmute.svg", include_bytes!("../assets/icons/vmute.svg")),
     ("bytes://icons/vlo.svg", include_bytes!("../assets/icons/vlo.svg")),
     ("bytes://icons/check.svg", include_bytes!("../assets/icons/check.svg")),
     ("bytes://icons/grid.svg", include_bytes!("../assets/icons/grid.svg")),
@@ -1391,7 +1392,7 @@ pub fn cover_shown(ctx: &Context, url: &str, size: egui::Vec2) -> f32 {
     smooth(progress(ctx, url, size).1)
 }
 
-fn smooth(x: f32) -> f32 {
+pub(crate) fn smooth(x: f32) -> f32 {
     let x = x.clamp(0., 1.);
     x * x * (3. - 2. * x)
 }
